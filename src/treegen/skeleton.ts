@@ -1,0 +1,503 @@
+// Branch skeletons (polylines with radii) and leaf anchors for the four species.
+// Pure math, no rendering dependencies.
+import { Vector3 } from 'three'
+import { Rng } from './rng'
+
+export interface BranchNode {
+  p: Vector3
+  r: number
+  /** distance along the branch from its start, metres */
+  s: number
+}
+
+export interface Branch {
+  level: number
+  parent: number
+  /** node index in the parent branch where this branch attaches (-1 for trunk) */
+  attachNode: number
+  nodes: BranchNode[]
+  /** unit tangents, one per node */
+  tan: Vector3[]
+  /** wind bend weight per node (0 at trunk base .. 1 at twig tips) */
+  bendW: number[]
+  length: number
+  /** trunk-relative radial direction at attachment, used for card placement */
+  startT: number
+}
+
+export interface LeafAnchor {
+  p: Vector3
+  dir: Vector3
+  level: number
+  /** wind bend weight inherited from the branch */
+  bendW: number
+  /** relative size multiplier from position in crown / branch order */
+  size: number
+}
+
+export interface FrondSpec {
+  base: Vector3
+  az: number
+  el: number
+  length: number
+  droop: number
+  /** 0 = young upright, 1 = old drooping; drives colour tint */
+  age: number
+  roll: number
+}
+
+export interface Crown {
+  cx: number
+  cy: number
+  cz: number
+  rx: number
+  ry: number
+  rz: number
+}
+
+export interface Skeleton {
+  kind: 'broadleaf' | 'palm'
+  branches: Branch[]
+  anchors: LeafAnchor[]
+  fronds: FrondSpec[]
+  crown: Crown
+  height: number
+  /** vertical drop of lowest foliage below the anchor height; used for card sizing sanity */
+  drop: number
+}
+
+// ---------------------------------------------------------------- config types
+
+export interface ShapeCfg {
+  steps: number
+  /** constant upward steering (dir.y += up * ds) */
+  up?: number
+  /** random curvature, radians per metre */
+  bend: number
+  /** vertical spring toward slabY, strength per metre */
+  slabY?: number
+  slabK?: number
+  /** horizontal outward push away from the trunk axis, per metre */
+  out?: number
+  /** random push to grow horizontally outwards (uses distance from axis, adds sideways wander) */
+  sideways?: number
+  minDirY?: number
+  maxDirY?: number
+  /** extra upward steering in the last part of the branch */
+  tipLift?: number
+  taper?: number
+  /** multiply slabY/up by this when branch is long (keeps crown tight) */
+}
+
+export interface SpawnCfg {
+  count: [number, number]
+  tStart: number
+  tEnd: number
+  /** angle away from the parent tangent, degrees */
+  angle: [number, number]
+  lenAbs?: [number, number]
+  lenRatio?: [number, number]
+  radiusRatio: [number, number]
+  minDirY?: number
+  maxDirY?: number
+  /** 0..1 pull of child direction toward radially outward horizontal */
+  radialBias?: number
+  /** child length multiplier depending on t along parent: [at tStart, at tEnd] */
+  lengthTaper?: [number, number]
+  /** angular offset of children azimuth order: golden-angle spiral (true) or random (false) */
+  golden?: boolean
+}
+
+export interface BroadleafCfg {
+  trunk: { length: number; r0: number; steps: number; bend: number; lean: number }
+  /** extra upright limbs from the trunk tip that fill the centre of the crown */
+  leader?: { count: number; angle: [number, number]; lenAbs?: [number, number]; lenRatio?: [number, number]; radiusRatio: [number, number] }
+  shapes: ShapeCfg[]
+  spawns: SpawnCfg[]
+  /** branches at this level and deeper carry leaf anchors */
+  anchorLevel: number
+  /** minimum arc spacing between anchors along anchor branches (0 = at every node) */
+  anchorSpacing: number
+  /** extra anchors scattered near the tip of the finest branches (creates dense spray without twig tubes) */
+  tipAnchors: [number, number]
+  /** scatter box around a twig tip: horizontal radius and vertical range (m) */
+  tipScatter?: { xy: number; yLow: number; yHigh: number }
+  /** anchors also at the tips of (anchorLevel - 1) branches (count per tip) */
+  parentTipAnchors: number
+  /** leaf shell: extra anchors scattered through the outer crown envelope to close gaps */
+  shell?: { count: number; rMin: number; rMax: number; yMin: number; yMax: number }
+}
+
+export interface PalmCfg {
+  trunkH: number
+  leanX: number
+  leanZ: number
+  rBase: number
+  rTop: number
+  baseFlare: number
+  trunkStepsNear: number
+  trunkStepsMid: number
+  trunkSidesNear: number
+  trunkSidesMid: number
+  fronds: number
+  frondLen: [number, number]
+  frondElevation: [number, number]
+  frondDroop: [number, number]
+  frondStepsNear: number
+  frondStepsMid: number
+  frondsMid: number
+}
+
+// ---------------------------------------------------------------- helpers
+
+function randPerp(d: Vector3, rng: Rng): Vector3 {
+  // random unit vector perpendicular to d
+  const a = rng.next() * Math.PI * 2
+  const ref = Math.abs(d.y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(1, 0, 0)
+  const u = new Vector3().crossVectors(d, ref).normalize()
+  const v = new Vector3().crossVectors(d, u).normalize()
+  return u.multiplyScalar(Math.cos(a)).addScaledVector(v, Math.sin(a))
+}
+
+export function sampleBranch(b: Branch, t: number): { p: Vector3; tan: Vector3; r: number; bendW: number } {
+  const n = b.nodes.length
+  const f = Math.max(0, Math.min(1, t)) * (n - 1)
+  const i = Math.min(n - 2, Math.floor(f))
+  const k = f - i
+  const a = b.nodes[i], c = b.nodes[i + 1]
+  return {
+    p: a.p.clone().lerp(c.p, k),
+    tan: b.tan[i].clone().lerp(b.tan[i + 1], k).normalize(),
+    r: a.r + (c.r - a.r) * k,
+    bendW: b.bendW[i] + (b.bendW[i + 1] - b.bendW[i]) * k,
+  }
+}
+
+const GOLDEN = Math.PI * (3 - Math.sqrt(5)) * 2
+
+export function crownFromPoints(pts: { p: Vector3; w?: number }[], pad = 1.08): Crown {
+  let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
+  for (const q of pts) {
+    const p = q.p
+    if (p.x < minX) minX = p.x
+    if (p.y < minY) minY = p.y
+    if (p.z < minZ) minZ = p.z
+    if (p.x > maxX) maxX = p.x
+    if (p.y > maxY) maxY = p.y
+    if (p.z > maxZ) maxZ = p.z
+  }
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, cz = (minZ + maxZ) / 2
+  return {
+    cx, cy, cz,
+    rx: Math.max(0.5, ((maxX - minX) / 2) * pad),
+    ry: Math.max(0.5, ((maxY - minY) / 2) * pad),
+    rz: Math.max(0.5, ((maxZ - minZ) / 2) * pad),
+  }
+}
+
+// ---------------------------------------------------------------- broadleaf
+
+export function growBroadleaf(cfg: BroadleafCfg, rng: Rng): Skeleton {
+  const branches: Branch[] = []
+  const H_EST = cfg.trunk.length * 3.2
+
+  function makeBranch(level: number, parent: number, attachNode: number, start: Vector3, dir: Vector3, length: number, r0: number, startT: number): Branch {
+    const shape = cfg.shapes[level] ?? cfg.shapes[cfg.shapes.length - 1]
+    const steps = Math.max(1, shape.steps)
+    const taper = shape.taper ?? 0.32
+    const nodes: BranchNode[] = []
+    const p = start.clone()
+    const d = dir.clone().normalize()
+    const ax = new Vector3()
+    let s = 0
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps
+      const r = Math.max(0.008, r0 * (1 - (1 - taper) * Math.pow(t, 0.85)))
+      nodes.push({ p: p.clone(), r, s })
+      if (k === steps) break
+      // the trunk gets extra rings near the ground (root flare), everything else is evenly spaced
+      const tt = (n: number) => (level === 0 ? Math.pow(n / steps, 1.35) : n / steps)
+      const ds = length * (tt(k + 1) - tt(k))
+      // random curvature: small rotation around a random perpendicular axis
+      if (shape.bend > 0) {
+        ax.copy(randPerp(d, rng))
+        d.applyAxisAngle(ax, shape.bend * ds * (0.5 + 1.5 * rng.next()) * rng.sign())
+      }
+      // steering forces
+      if (shape.up) d.y += shape.up * ds
+      if (shape.slabY !== undefined) d.y += (shape.slabY - p.y) * (shape.slabK ?? 0.2) * ds
+      if (shape.out) {
+        const hl = Math.hypot(p.x, p.z)
+        if (hl > 0.15) {
+          d.x += (p.x / hl) * shape.out * ds
+          d.z += (p.z / hl) * shape.out * ds
+        }
+      }
+      if (shape.tipLift) {
+        const tt = (k + 1) / steps
+        if (tt > 0.62) d.y += shape.tipLift * ((tt - 0.62) / 0.38) * ds
+      }
+      if (shape.minDirY !== undefined && d.y < shape.minDirY) d.y = shape.minDirY
+      if (shape.maxDirY !== undefined && d.y > shape.maxDirY) d.y = shape.maxDirY
+      d.normalize()
+      p.addScaledVector(d, ds)
+      s += ds
+    }
+    const tan: Vector3[] = []
+    for (let k = 0; k < nodes.length; k++) {
+      const a = nodes[Math.max(0, k - 1)].p, b = nodes[Math.min(nodes.length - 1, k + 1)].p
+      tan.push(b.clone().sub(a).normalize())
+    }
+    const bendW: number[] = nodes.map((_, k) => {
+      const t = k / (nodes.length - 1)
+      if (level === 0) return 0.1 * t
+      return Math.min(1, 0.18 + 0.15 * (level - 1) + 0.5 * t)
+    })
+    const b: Branch = { level, parent, attachNode, nodes, tan, bendW, length, startT }
+    branches.push(b)
+    return b
+  }
+
+  // trunk
+  const tcfg = cfg.trunk
+  const tdir = new Vector3(rng.range(-tcfg.lean, tcfg.lean), 1, rng.range(-tcfg.lean, tcfg.lean)).normalize()
+  makeBranch(0, -1, -1, new Vector3(0, 0, 0), tdir, tcfg.length, tcfg.r0, 0)
+
+  // upright limbs continuing from the trunk tip
+  if (cfg.leader) {
+    const trunk = branches[0]
+    const tip = trunk.nodes[trunk.nodes.length - 1]
+    const tan = trunk.tan[trunk.nodes.length - 1]
+    const ldAz = rng.next() * Math.PI * 2
+    for (let i = 0; i < cfg.leader.count; i++) {
+      const ang = (rng.range(cfg.leader.angle[0], cfg.leader.angle[1]) * Math.PI) / 180
+      const az = ldAz + (i * Math.PI * 2) / cfg.leader.count + rng.range(-0.35, 0.35)
+      const ref = Math.abs(tan.y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(1, 0, 0)
+      const u = new Vector3().crossVectors(tan, ref).normalize()
+      const v = new Vector3().crossVectors(tan, u).normalize()
+      const axis = u.multiplyScalar(Math.cos(az)).addScaledVector(v, Math.sin(az)).normalize()
+      const dir = tan.clone().applyAxisAngle(axis, ang)
+      const Lb = cfg.leader.lenAbs ? rng.range(cfg.leader.lenAbs[0], cfg.leader.lenAbs[1]) : tcfg.length * rng.range((cfg.leader.lenRatio ?? [1, 1])[0], (cfg.leader.lenRatio ?? [1, 1])[1])
+      const L = Lb * (0.9 + 0.2 * rng.next())
+      const r0 = Math.max(0.02, tip.r * rng.range(cfg.leader.radiusRatio[0], cfg.leader.radiusRatio[1]))
+      makeBranch(1, 0, 0, tip.p.clone().addScaledVector(tan, -0.06), dir, L, r0, 1)
+    }
+    // the trunk ends as wide as its limbs, so no open rim shows around them
+    const limb = Math.max(...branches.slice(1).map((b) => b.nodes[0].r))
+    tip.r = Math.min(tip.r, limb * 0.72)
+    const below = trunk.nodes[trunk.nodes.length - 2]
+    below.r = Math.min(below.r, (tip.r + trunk.nodes[trunk.nodes.length - 3].r) / 2)
+  }
+
+  // breadth-first growth level by level
+  const maxLevel = cfg.spawns.length
+  for (let parentLevel = 0; parentLevel < maxLevel; parentLevel++) {
+    const sc = cfg.spawns[parentLevel]
+    const parents = branches.filter((b) => b.level === parentLevel)
+    const goldenBase = rng.next() * Math.PI * 2
+    for (const parent of parents) {
+      const count = rng.int(sc.count[0], sc.count[1])
+      for (let i = 0; i < count; i++) {
+        const t = sc.tStart + ((i + rng.range(0.15, 0.85)) / count) * (sc.tEnd - sc.tStart)
+        const smp = sampleBranch(parent, t)
+        const Lbase = sc.lenAbs ? rng.range(sc.lenAbs[0], sc.lenAbs[1]) : parent.length * rng.range((sc.lenRatio ?? [0.6, 0.6])[0], (sc.lenRatio ?? [0.6, 0.6])[1])
+        const lt = sc.lengthTaper ? sc.lengthTaper[0] + (sc.lengthTaper[1] - sc.lengthTaper[0]) * t : 1
+        const L = Lbase * lt * (0.86 + 0.28 * rng.next())
+        const r0 = Math.max(0.011, smp.r * rng.range(sc.radiusRatio[0], sc.radiusRatio[1]))
+        const ang = (rng.range(sc.angle[0], sc.angle[1]) * Math.PI) / 180
+        const az = sc.golden ? goldenBase + i * GOLDEN + parentLevel * 1.3 + rng.range(-0.25, 0.25) : rng.next() * Math.PI * 2
+        // perpendicular axis around the tangent, at azimuth az
+        const ref = Math.abs(smp.tan.y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(1, 0, 0)
+        const u = new Vector3().crossVectors(smp.tan, ref).normalize()
+        const v = new Vector3().crossVectors(smp.tan, u).normalize()
+        const axis = u.multiplyScalar(Math.cos(az)).addScaledVector(v, Math.sin(az)).normalize()
+        const dir = smp.tan.clone().applyAxisAngle(axis, ang)
+        if (sc.radialBias) {
+          const hl = Math.hypot(smp.p.x, smp.p.z)
+          if (hl > 0.25) {
+            dir.x += (smp.p.x / hl) * sc.radialBias
+            dir.z += (smp.p.z / hl) * sc.radialBias
+            dir.normalize()
+          }
+        }
+        if (sc.minDirY !== undefined && dir.y < sc.minDirY) { dir.y = sc.minDirY; dir.normalize() }
+        if (sc.maxDirY !== undefined && dir.y > sc.maxDirY) { dir.y = sc.maxDirY; dir.normalize() }
+        // start slightly inside the parent so the collar overlaps it
+        const start = smp.p.clone().addScaledVector(dir, -Math.min(0.08, smp.r * 0.5))
+        makeBranch(parentLevel + 1, branches.indexOf(parent), 0, start, dir, L, r0, t)
+      }
+    }
+  }
+
+  // ---- leaf anchors
+  const anchors: LeafAnchor[] = []
+  const rng2 = new Rng(Math.floor(rng.next() * 0xffffffff))
+  const jitter = new Vector3()
+  const tsc = cfg.tipScatter ?? { xy: 0.3, yLow: -0.16, yHigh: 0.24 }
+  for (const b of branches) {
+    if (b.level < cfg.anchorLevel) continue
+    let lastS = -Infinity
+    for (let k = 0; k < b.nodes.length; k++) {
+      const nd = b.nodes[k]
+      if (k === 0 && b.level === cfg.anchorLevel) continue
+      if (cfg.anchorSpacing > 0 && k < b.nodes.length - 1 && nd.s - lastS < cfg.anchorSpacing) continue
+      lastS = nd.s
+      jitter.set(rng2.gauss(), rng2.gauss(), rng2.gauss()).multiplyScalar(0.12 + 0.1 * rng2.next())
+      anchors.push({
+        p: nd.p.clone().add(jitter),
+        dir: b.tan[k].clone(),
+        level: b.level,
+        bendW: b.bendW[k],
+        size: 0.86 + 0.26 * rng2.next(),
+      })
+    }
+    // tip anchors scattered around the branch tip
+    const tip = b.nodes[b.nodes.length - 1]
+    const nTip = rng2.int(cfg.tipAnchors[0], cfg.tipAnchors[1])
+    for (let i = 0; i < nTip; i++) {
+      const dir = b.tan[b.nodes.length - 1].clone()
+      dir.x += rng2.range(-0.6, 0.6)
+      dir.y += rng2.range(-0.2, 0.5)
+      dir.z += rng2.range(-0.6, 0.6)
+      dir.normalize()
+      jitter.set(rng2.range(-tsc.xy, tsc.xy), rng2.range(tsc.yLow, tsc.yHigh), rng2.range(-tsc.xy, tsc.xy))
+      anchors.push({
+        p: tip.p.clone().add(jitter),
+        dir,
+        level: b.level,
+        bendW: Math.min(1, b.bendW[b.bendW.length - 1] + 0.08),
+        size: 0.84 + 0.3 * rng2.next(),
+      })
+    }
+  }
+  if (cfg.parentTipAnchors > 0) {
+    for (const b of branches) {
+      if (b.level !== cfg.anchorLevel - 1) continue
+      const tip = b.nodes[b.nodes.length - 1]
+      for (let i = 0; i < cfg.parentTipAnchors; i++) {
+        const dir = b.tan[b.nodes.length - 1].clone()
+        dir.x += rng2.range(-0.6, 0.6)
+        dir.y += rng2.range(-0.12, 0.45)
+        dir.z += rng2.range(-0.6, 0.6)
+        dir.normalize()
+        jitter.set(rng2.range(-0.3, 0.3), rng2.range(-0.16, 0.2), rng2.range(-0.3, 0.3))
+        anchors.push({
+          p: tip.p.clone().add(jitter),
+          dir,
+          level: b.level,
+          bendW: Math.min(1, b.bendW[b.bendW.length - 1] + 0.06),
+          size: 0.86 + 0.26 * rng2.next(),
+        })
+      }
+    }
+  }
+
+  // crown from branch anchors, then fill the outer envelope with shell anchors. Each shell point is
+  // pulled toward the nearest twig/limb node so cards hang off real branches instead of floating.
+  const crown0 = crownFromPoints(anchors.map((a) => ({ p: a.p })), 1.0)
+  if (cfg.shell) {
+    const sh = cfg.shell
+    const nodes: { p: Vector3; bendW: number }[] = []
+    for (const b of branches) {
+      if (b.level < 2) continue
+      for (let k = 1; k < b.nodes.length; k++) nodes.push({ p: b.nodes[k].p, bendW: b.bendW[k] })
+    }
+    for (let i = 0; i < sh.count; i++) {
+      const r = new Rng(Math.floor(rng2.next() * 0xffffffff))
+      const yy = r.range(sh.yMin, sh.yMax)
+      const az = r.range(0, Math.PI * 2)
+      const rf = Math.sqrt(r.range(sh.rMin * sh.rMin, sh.rMax * sh.rMax))
+      // horizontal extent of the ellipsoid at height yy, widened slightly below centre for an umbrella skirt
+      const rho = Math.sqrt(Math.max(0, 1 - yy * yy)) * (1 + 0.1 * Math.max(0, -yy))
+      const sx = crown0.cx + Math.cos(az) * rho * rf * crown0.rx
+      const sy = crown0.cy + yy * rf * crown0.ry
+      const sz = crown0.cz + Math.sin(az) * rho * rf * crown0.rz
+      let best = 0, bestD = Infinity
+      for (let n = 0; n < nodes.length; n++) {
+        const q = nodes[n].p
+        const d = (q.x - sx) * (q.x - sx) + (q.y - sy) * (q.y - sy) + (q.z - sz) * (q.z - sz)
+        if (d < bestD) { bestD = d; best = n }
+      }
+      const near = Math.min(1, Math.sqrt(bestD) / 2.2)
+      const pull = 0.2 + 0.26 * near // how far from the shell point toward the branch node
+      const nn = nodes[best]
+      const px = sx + (nn.p.x - sx) * pull
+      const py = sy + (nn.p.y - sy) * pull
+      const pz = sz + (nn.p.z - sz) * pull
+      const nx = (px - crown0.cx) / (crown0.rx * crown0.rx), ny = (py - crown0.cy) / (crown0.ry * crown0.ry) + 0.15, nz = (pz - crown0.cz) / (crown0.rz * crown0.rz)
+      // up along the crown surface, projected off the normal inside addLeafCard
+      const dir = new Vector3(-nx * ny, nx * nx + nz * nz, -nz * ny)
+      if (dir.lengthSq() < 1e-5) dir.set(1, 0, 0)
+      dir.normalize()
+      anchors.push({
+        p: new Vector3(px, py, pz),
+        dir,
+        level: cfg.anchorLevel,
+        bendW: Math.min(1, nn.bendW + 0.08),
+        size: 0.9 + 0.24 * r.next(),
+      })
+    }
+  }
+  const crown = crownFromPoints(anchors.map((a) => ({ p: a.p })), 1.07)
+  let topY = 0
+  for (const b of branches) for (const nd of b.nodes) if (nd.p.y > topY) topY = nd.p.y
+  const height = Math.max(topY, crown.cy + crown.ry) * 1.04
+  void H_EST
+  return { kind: 'broadleaf', branches, anchors, fronds: [], crown, height, drop: 0 }
+}
+
+// ---------------------------------------------------------------- coconut palm
+
+export function palmTrunk(cfg: PalmCfg, steps: number): { p: Vector3; r: number; s: number }[] {
+  const out: { p: Vector3; r: number; s: number }[] = []
+  let s = 0
+  let prev = new Vector3(0, 0, 0)
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps
+    const y = cfg.trunkH * t
+    const bend = Math.pow(t, 1.7)
+    const p = new Vector3(cfg.leanX * bend, y, cfg.leanZ * bend)
+    if (i > 0) s += p.distanceTo(prev)
+    prev = p
+    const flare = 1 + cfg.baseFlare * Math.exp(-y / 0.55)
+    // ringed trunk: alternate bulges / waists
+    const ring = 1 + (i % 2 === 0 ? 0.045 : -0.035) * Math.min(1, t * 12)
+    const r = (cfg.rBase + (cfg.rTop - cfg.rBase) * Math.pow(t, 0.8)) * flare * ring
+    out.push({ p, r, s })
+  }
+  return out
+}
+
+export function growPalm(cfg: PalmCfg, rng: Rng): Skeleton {
+  const trunkTop = new Vector3(cfg.leanX, cfg.trunkH, cfg.leanZ)
+  const fronds: FrondSpec[] = []
+  const baseAz = rng.next() * Math.PI * 2
+  // three tiers (young upright, spreading, old hanging); the golden angle spreads each tier all round
+  const tiers = [
+    { el: 62, droop: 0.58, len: 0.86, age: 0.1 },
+    { el: 30, droop: 0.66, len: 1.0, age: 0.45 },
+    { el: -4, droop: 0.74, len: 0.95, age: 0.95 },
+  ]
+  for (let i = 0; i < cfg.fronds; i++) {
+    const tier = tiers[i % 3]
+    const az = baseAz + i * 2.39996323 + rng.range(-0.14, 0.14)
+    const el = (tier.el + rng.range(-11, 11)) * (Math.PI / 180)
+    const length = rng.range(cfg.frondLen[0], cfg.frondLen[1]) * tier.len
+    const droop = tier.droop * rng.range(0.88, 1.12)
+    const attachR = 0.13 * rng.range(0.7, 1.2)
+    const base = new Vector3(trunkTop.x + Math.cos(az) * attachR, trunkTop.y - 0.05 - tier.age * 0.45, trunkTop.z + Math.sin(az) * attachR)
+    fronds.push({ base, az, el, length, droop, age: tier.age, roll: rng.range(-0.3, 0.3) })
+  }
+  // crown from frond sample points
+  const pts: { p: Vector3 }[] = []
+  for (const f of fronds) {
+    for (let k = 0; k <= 6; k++) {
+      const t = k / 6
+      const horiz = Math.cos(f.el) * f.length * (0.15 + 0.85 * t)
+      const y = Math.sin(f.el) * f.length * t - (f.droop * f.length * t * t) / 4
+      pts.push({ p: new Vector3(f.base.x + Math.cos(f.az) * horiz, f.base.y + y, f.base.z + Math.sin(f.az) * horiz) })
+    }
+  }
+  const crown = crownFromPoints(pts, 1.12)
+  return { kind: 'palm', branches: [], anchors: [], fronds, crown, height: Math.max(crown.cy + crown.ry, cfg.trunkH) * 1.02, drop: 0 }
+}

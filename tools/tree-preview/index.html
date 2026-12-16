@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tree Preview — Dhaka Metro</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: rgba(16, 20, 27, 0.82);
+    --line: rgba(255, 255, 255, 0.09);
+    --line-strong: rgba(255, 255, 255, 0.18);
+    --text: #e8ecf1;
+    --muted: #8b95a5;
+    --accent: #8fd06a;
+    --accent-ink: #10200a;
+    --warn: #ffb454;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+    font: 13px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; cursor: grab; }
+  #view.dragging { cursor: grabbing; }
+
+  #panel { position: fixed; top: 14px; left: 14px; width: 286px; max-height: calc(100% - 28px); overflow-y: auto;
+    background: var(--panel); backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2);
+    border: 1px solid var(--line); border-radius: 14px; padding: 14px 14px 12px; box-shadow: 0 12px 34px rgba(0,0,0,.38); }
+  #panel.hidden, #hud.hidden, #hint.hidden { display: none; }
+  .brand { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 12px; }
+  .brand h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+  .brand span { color: var(--muted); font-size: 11px; }
+  .group { margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
+  .group:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
+  .label { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 11px;
+    text-transform: uppercase; letter-spacing: .07em; margin-bottom: 6px; }
+  .label output { color: var(--text); font-variant-numeric: tabular-nums; text-transform: none; letter-spacing: 0; font-size: 12px; }
+
+  .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; background: rgba(255,255,255,.045);
+    padding: 3px; border-radius: 9px; border: 1px solid var(--line); }
+  .seg button { appearance: none; border: 0; background: transparent; color: var(--muted); font: inherit; font-weight: 550;
+    padding: 6px 4px; border-radius: 6px; cursor: pointer; transition: background .12s, color .12s; }
+  .seg button:hover { color: var(--text); }
+  .seg button.on { background: var(--accent); color: var(--accent-ink); }
+
+  select, input[type="number"] { width: 100%; background: rgba(255,255,255,.055); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 8px; font: inherit; outline: none; }
+  select:focus, input[type="number"]:focus { border-color: var(--line-strong); }
+  option { background: #161b22; color: var(--text); }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .row > select { flex: 1; min-width: 0; }
+  .row > input[type="number"] { width: 78px; flex: none; }
+
+  .btn { appearance: none; border: 1px solid var(--line); background: rgba(255,255,255,.055); color: var(--text);
+    font: inherit; font-weight: 550; padding: 6px 10px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+  .btn:hover { background: rgba(255,255,255,.1); border-color: var(--line-strong); }
+  .btn:active { transform: translateY(1px); }
+
+  input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%; height: 20px; background: transparent; margin: 0; cursor: pointer; }
+  input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 3px; background: rgba(255,255,255,.14); }
+  input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%;
+    background: var(--accent); border: 2px solid #0f141a; box-shadow: 0 0 0 1px rgba(143,208,106,.35); }
+  input[type="range"]::-moz-range-track { height: 4px; border-radius: 3px; background: rgba(255,255,255,.14); }
+  input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--accent); border: 2px solid #0f141a; }
+  .slider-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+  .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .check { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
+    background: rgba(255,255,255,.035); cursor: pointer; user-select: none; font-weight: 500; }
+  .check:hover { border-color: var(--line-strong); }
+  .check input { accent-color: var(--accent); margin: 0; }
+  .check.on { border-color: rgba(143,208,106,.45); background: rgba(143,208,106,.1); }
+
+  #info { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; line-height: 1.55; }
+  #info b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  #info .warn { color: var(--warn); }
+
+  #hud { position: fixed; top: 14px; right: 14px; min-width: 214px; background: var(--panel); backdrop-filter: blur(14px) saturate(1.2);
+    -webkit-backdrop-filter: blur(14px) saturate(1.2); border: 1px solid var(--line); border-radius: 14px; padding: 11px 13px;
+    box-shadow: 0 12px 34px rgba(0,0,0,.38); font-variant-numeric: tabular-nums; }
+  #hud .stat { display: flex; justify-content: space-between; gap: 16px; padding: 2px 0; }
+  #hud .stat span { color: var(--muted); }
+  #hud .stat b { font-weight: 600; }
+  #fps.bad { color: var(--warn); }
+  #hud hr { border: 0; border-top: 1px solid var(--line); margin: 7px 0; }
+  #lodcounts { color: var(--muted); font-size: 11.5px; }
+
+  #hint { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); color: rgba(232,236,241,.72); font-size: 11.5px;
+    background: rgba(13,17,23,.55); border: 1px solid var(--line); border-radius: 999px; padding: 5px 14px; white-space: nowrap;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); pointer-events: none; }
+
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; background: #0d1117; color: var(--muted); z-index: 10; transition: opacity .3s; }
+  #loading.done { opacity: 0; pointer-events: none; }
+  #loading .box { text-align: center; }
+  #loading .bar { width: 220px; height: 3px; background: rgba(255,255,255,.1); border-radius: 3px; overflow: hidden; margin: 12px auto 0; }
+  #loading .bar i { display: block; height: 100%; width: 40%; background: var(--accent); border-radius: 3px; animation: load 1.1s ease-in-out infinite; }
+  @keyframes load { 0% { transform: translateX(-100%); } 100% { transform: translateX(280%); } }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0"></canvas>
+
+<div id="loading"><div class="box"><div id="loadingText">Building procedural trees…</div><div class="bar"><i></i></div></div></div>
+
+<aside id="panel">
+  <div class="brand"><h1>Tree Preview</h1><span>Dhaka Metro · procedural trees</span></div>
+
+  <div class="group">
+    <div class="label">Scene</div>
+    <div class="seg" id="modeSeg">
+      <button data-mode="single" class="on">Single tree</button>
+      <button data-mode="forest">Forest (360)</button>
+    </div>
+  </div>
+
+  <div class="group">
+    <div class="label">Species</div>
+    <div class="row">
+      <select id="species">
+        <option value="mango">Mango</option>
+        <option value="krishnachura">Krishnachura (Flamboyant)</option>
+        <option value="raintree">Rain tree</option>
+        <option value="coconut">Coconut palm</option>
+      </select>
+    </div>
+    <div class="label" style="margin-top: 10px">Seed</div>
+    <div class="row">
+      <input id="seed" type="number" min="0" max="99999" step="1" value="7">
+      <button id="seedRandom" class="btn" title="Random seed">Random</button>
+    </div>
+  </div>
+
+  <div class="group">
+    <div class="label">Level of detail</div>
+    <div class="seg" id="lodSeg">
+      <button data-lod="auto" class="on">Auto</button>
+      <button data-lod="near">Near</button>
+      <button data-lod="mid">Mid</button>
+      <button data-lod="far">Far</button>
+    </div>
+  </div>
+
+  <div class="group">
+    <div class="label">Wind <output id="windOut">0.60</output></div>
+    <input id="wind" type="range" min="0" max="2" step="0.05" value="0.6">
+    <div class="label" style="margin-top: 8px">Sun</div>
+    <div class="slider-row">
+      <div>
+        <div class="label" style="margin-bottom: 2px">Azimuth <output id="sunAzOut">-55°</output></div>
+        <input id="sunAz" type="range" min="-180" max="180" step="1" value="-55">
+      </div>
+      <div>
+        <div class="label" style="margin-bottom: 2px">Elevation <output id="sunElOut">40°</output></div>
+        <input id="sunEl" type="range" min="8" max="82" step="1" value="40">
+      </div>
+    </div>
+  </div>
+
+  <div class="group">
+    <div class="label">Debug</div>
+    <div class="checks">
+      <label class="check" id="wireLbl"><input id="wire" type="checkbox"> Wireframe</label>
+<label><input type="checkbox" id="aoView"> Vertex AO only</label>
+      <label class="check" id="overdrawLbl"><input id="overdraw" type="checkbox"> Leaf overdraw</label>
+    </div>
+  </div>
+
+  <div id="info">Loading…</div>
+</aside>
+
+<div id="hud">
+  <div class="stat"><span>FPS</span><b id="fps">—</b></div>
+  <div class="stat"><span>Scene triangles</span><b id="tris">—</b></div>
+  <div class="stat"><span>Draw calls</span><b id="draws">—</b></div>
+  <div class="stat"><span>Resolved LOD</span><b id="lodres">—</b></div>
+  <hr>
+  <div id="lodcounts">—</div>
+</div>
+
+<div id="hint">Drag: orbit · Right-drag / Shift+drag: pan · Wheel: zoom · H: hide UI</div>
+
+<!-- APP_SCRIPT -->
+</body>
+</html>

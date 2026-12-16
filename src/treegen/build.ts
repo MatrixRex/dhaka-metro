@@ -1,0 +1,619 @@
+// Turns a skeleton into GPU geometry: bark tubes, cut-out leaf cards and palm fronds.
+// Two LODs are built from the same skeleton: 'near' (full) and 'mid' (fewer/larger cards, low-poly wood).
+import { BufferGeometry, Float32BufferAttribute, IcosahedronGeometry, Quaternion, Vector3 } from 'three'
+import type { AtlasCell, AtlasMeta, SpeciesId } from './types'
+import type { Branch, BranchNode, Crown, FrondSpec, Skeleton } from './skeleton'
+import { growBroadleaf, growPalm, palmTrunk } from './skeleton'
+import { PRESETS, type SpeciesPreset } from './species'
+import { Rng, hashSeed } from './rng'
+
+export interface BuiltLod {
+  foliage: BufferGeometry
+  bark: BufferGeometry
+  trisFoliage: number
+  trisBark: number
+  cards: number
+}
+
+export interface TreeSkeletonBundle {
+  species: SpeciesId
+  seed: number
+  skel: Skeleton
+  /** per-anchor card decision shared between near and mid LODs: cell name, or null for skipped */
+  anchorCell: (string | null)[]
+}
+
+export function smoothstep(a: number, b: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
+  return t * t * (3 - 2 * t)
+}
+
+class MeshBuf {
+  pos: number[] = []
+  nrm: number[] = []
+  uv: number[] = []
+  col: number[] = []
+  wind: number[] = []
+  ao: number[] = []
+  idx: number[] = []
+
+  vert(px: number, py: number, pz: number, nx: number, ny: number, nz: number, u: number, v: number, cr: number, cg: number, cb: number, w0: number, w1: number, w2: number, w3: number): number {
+    const i = this.pos.length / 3
+    this.pos.push(px, py, pz)
+    this.nrm.push(nx, ny, nz)
+    this.uv.push(u, v)
+    this.col.push(cr, cg, cb)
+    this.wind.push(w0, w1, w2, w3)
+    this.ao.push(1)
+    return i
+  }
+
+  geometry(): BufferGeometry {
+    const g = new BufferGeometry()
+    g.setAttribute('position', new Float32BufferAttribute(this.pos, 3))
+    g.setAttribute('normal', new Float32BufferAttribute(this.nrm, 3))
+    g.setAttribute('uv', new Float32BufferAttribute(this.uv, 2))
+    g.setAttribute('color', new Float32BufferAttribute(this.col, 3))
+    g.setAttribute('aWind', new Float32BufferAttribute(this.wind, 4))
+    g.setAttribute('aAo', new Float32BufferAttribute(this.ao, 1))
+    g.setIndex(this.idx)
+    g.computeBoundingSphere()
+    g.computeBoundingBox()
+    return g
+  }
+}
+
+// ------------------------------------------------------------------ crown shading
+
+interface Shade {
+  nx: number
+  ny: number
+  nz: number
+  ex: number
+  ey: number
+  ez: number
+}
+
+function crownShade(x: number, y: number, z: number, c: Crown): Shade {
+  const ex = (x - c.cx) / c.rx, ey = (y - c.cy) / c.ry, ez = (z - c.cz) / c.rz
+  let nx = ex / c.rx, ny = ey / c.ry + 0.34, nz = ez / c.rz
+  const l = Math.hypot(nx, ny, nz) || 1
+  return { nx: nx / l, ny: ny / l, nz: nz / l, ex, ey, ez }
+}
+
+// ------------------------------------------------------------------ skeleton + anchors
+
+export function makeSkeletonBundle(species: SpeciesId, seed: number): TreeSkeletonBundle {
+  const preset = PRESETS[species]
+  const rng = new Rng(hashSeed(species, seed, 'skeleton'))
+  const skel = preset.palm ? growPalm(preset.palm, rng) : growBroadleaf(preset.broadleaf!, rng)
+
+  // Decide once per anchor what kind of card it carries (shared by near & mid).
+  const anchorCell: (string | null)[] = []
+  for (let i = 0; i < skel.anchors.length; i++) {
+    const a = skel.anchors[i]
+    const r = new Rng(hashSeed(species, seed, 'anchor', i))
+    let cellName: string | null = null
+    if (preset.flower) {
+      const s = crownShade(a.p.x, a.p.y, a.p.z, skel.crown)
+      const top = smoothstep(-0.35, 0.85, s.ey)
+      const outer = smoothstep(0.35, 1.0, Math.hypot(s.ex, s.ey, s.ez))
+      const p = preset.flower.prob * ((1 - preset.flower.topBias) + preset.flower.topBias * (0.25 + 0.75 * top) * (0.55 + 0.45 * outer))
+      // flowers only near the top half of the crown
+      cellName = r.next() < p && s.ey > -0.25 ? preset.flower.cell : null
+    }
+    if (!cellName) {
+      const cells = preset.card.cells
+      let tot = 0
+      for (const c of cells) tot += c[1]
+      let pick = r.next() * tot
+      cellName = cells[0][0]
+      for (const c of cells) {
+        pick -= c[1]
+        if (pick <= 0) {
+          cellName = c[0]
+          break
+        }
+      }
+    }
+    anchorCell.push(cellName)
+  }
+  return { species, seed, skel, anchorCell }
+}
+
+// ------------------------------------------------------------------ bark tubes
+
+interface TubeOpts {
+  sides: number
+  texTile: number
+  height: number
+  isTrunk: boolean
+  trunkFlare?: boolean
+  flarePhase: number
+  tint: number
+  /** subset of node indices to use (mid LOD); undefined = all */
+  nodeStep: number
+}
+
+function addTube(buf: MeshBuf, branch: Branch, atlasDummy: null, o: TubeOpts) {
+  void atlasDummy
+  // pick nodes
+  const nAll = branch.nodes.length
+  const src: number[] = []
+  if (o.nodeStep <= 1) {
+    for (let i = 0; i < nAll; i++) src.push(i)
+  } else {
+    src.push(0)
+    for (let i = o.nodeStep; i < nAll - 1; i += o.nodeStep) src.push(i)
+    if (nAll > 1) src.push(nAll - 1)
+  }
+  const n = src.length
+  if (n < 2) return
+  const P: Vector3[] = [], R: number[] = [], S: number[] = [], BW: number[] = [], T: Vector3[] = []
+  for (let i = 0; i < n; i++) {
+    const nd = branch.nodes[src[i]]
+    P.push(nd.p)
+    R.push(nd.r)
+    S.push(nd.s)
+    BW.push(branch.bendW[src[i]])
+  }
+  for (let i = 0; i < n; i++) {
+    const a = P[Math.max(0, i - 1)], b = P[Math.min(n - 1, i + 1)]
+    T.push(b.clone().sub(a).normalize())
+  }
+  const sides = o.sides
+  // parallel transport frame
+  let u: Vector3
+  const ref = Math.abs(T[0].y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(1, 0, 0)
+  u = new Vector3().crossVectors(T[0], ref).normalize()
+  let v = new Vector3().crossVectors(T[0], u).normalize()
+  const q = new Quaternion()
+  const rMean = R[0] * 0.75 + R[n - 1] * 0.25
+  const uTile = Math.max(0.35, (2 * Math.PI * rMean) / o.texTile)
+  const vOff = o.isTrunk ? 0 : (Math.abs(Math.sin(branch.parent * 12.9898 + branch.level * 4.1 + R[0] * 91.7)) * 7.0) % 1
+  // effective radius factor per ring vertex (root flare on trunk base)
+  const lobes = 5
+  const effR = (i: number, ang: number): number => {
+    let r = R[i]
+    if (i === 0 && !o.isTrunk) r *= branch.startT >= 0.99 ? 1.0 : 1.25 // branch collar
+    if (o.trunkFlare) {
+      const y = Math.max(0, P[i].y)
+      const fall = Math.exp(-y / 0.44)
+      r *= 1 + 0.66 * fall * (0.6 + 0.4 * Math.cos(lobes * ang + o.flarePhase))
+    }
+    return r
+  }
+  const rings: number[][] = []
+  const ringR: number[][] = []
+  for (let i = 0; i < n; i++) {
+    if (i > 0) {
+      // transport frame to the new tangent
+      q.setFromUnitVectors(T[i - 1], T[i])
+      u = u.clone().applyQuaternion(q).normalize()
+      v = new Vector3().crossVectors(T[i], u).normalize()
+    }
+    const rr: number[] = []
+    const ids: number[] = []
+    const vv = vOff + S[i] / o.texTile
+    for (let k = 0; k <= sides; k++) {
+      const ang = (k / sides) * Math.PI * 2
+      const ca = Math.cos(ang), sa = Math.sin(ang)
+      const rx = u.x * ca + v.x * sa, ry = u.y * ca + v.y * sa, rz = u.z * ca + v.z * sa
+      const r = effR(i, ang)
+      rr.push(r)
+      const px = P[i].x + rx * r, py = P[i].y + ry * r, pz = P[i].z + rz * r
+      // slope along the branch for normal tilt
+      const i0 = Math.max(0, i - 1), i1 = Math.min(n - 1, i + 1)
+      const ds = Math.max(1e-4, S[i1] - S[i0])
+      const dr = (effR(i1, ang) - effR(i0, ang)) / ds
+      let nx = rx - T[i].x * dr, ny = ry - T[i].y * dr, nz = rz - T[i].z * dr
+      const nl = Math.hypot(nx, ny, nz) || 1
+      nx /= nl; ny /= nl; nz /= nl
+      // gentle ambient occlusion: darker near the ground on the trunk and inside the crown for branches
+      let shade = o.tint
+      if (o.isTrunk) shade *= 0.66 + 0.34 * smoothstep(0.0, 1.9, py)
+      else shade *= 0.88 + 0.12 * smoothstep(0.0, 1.0, py / o.height)
+      const sway = Math.pow(Math.max(0, Math.min(1.2, py / o.height)), 1.5)
+      ids.push(buf.vert(px, py, pz, nx, ny, nz, (k / sides) * uTile, vv, shade, shade * 0.985, shade * 0.95, sway, BW[i], 0, 0))
+    }
+    rings.push(ids)
+    ringR.push(rr)
+  }
+  if (o.isTrunk) {
+    // close the top of the trunk
+    const end = P[n - 1], t = T[n - 1], h = R[n - 1] * 0.35
+    const apex = buf.vert(end.x + t.x * h, end.y + t.y * h, end.z + t.z * h, t.x, t.y, t.z, 0, vOff + (S[n - 1] + h) / o.texTile, o.tint, o.tint * 0.985, o.tint * 0.95, 1, BW[n - 1], 0, 0)
+    for (let k = 0; k < sides; k++) buf.idx.push(rings[n - 1][k], rings[n - 1][k + 1], apex)
+  }
+  for (let i = 0; i < n - 1; i++) {
+    const a = rings[i], b = rings[i + 1]
+    for (let k = 0; k < sides; k++) {
+      buf.idx.push(a[k], a[k + 1], b[k], a[k + 1], b[k + 1], b[k])
+    }
+  }
+  void ringR
+}
+
+// ------------------------------------------------------------------ branch clumps
+// A clump is two crossed, arched planes carrying one baked branch texture. The texture's stem is at
+// v=0, so v always points away from the trunk (outward).
+
+export interface Clump {
+  base: Vector3
+  /** unit growth direction, outward from the trunk */
+  axis: Vector3
+  length: number
+  cell: string
+  roll: number
+  bendW: number
+  tint: number
+  phase: number
+}
+
+const UP = new Vector3(0, 1, 0)
+
+/** Thin the leaf anchors to an even spacing and give each survivor an outward-facing branch clump. */
+function makeClumps(preset: SpeciesPreset, bundle: TreeSkeletonBundle, lod: 'near' | 'mid'): Clump[] {
+  const { skel, anchorCell } = bundle
+  const cc = preset.card
+  const c = skel.crown
+  if (lod === 'mid') {
+    const all = makeClumps(preset, bundle, 'near')
+    const kept: Vector3[] = []
+    const picked = all.filter((k) => {
+      const centre = k.base.clone().addScaledVector(k.axis, k.length * 0.55)
+      if (kept.some((q) => q.distanceToSquared(centre) < (cc.spacing * 1.3) ** 2)) return false
+      kept.push(centre)
+      return true
+    })
+    const grow = Math.sqrt(all.length / picked.length) * 0.97
+    return picked.map((k) => ({ ...k, base: k.base.clone().addScaledVector(k.axis, -k.length * 0.55 * (grow - 1)), length: k.length * grow }))
+  }
+  const spacing = cc.spacing
+  const rng = new Rng(hashSeed(bundle.species, bundle.seed, 'clumps', 'near'))
+  const order = skel.anchors.map((_, i) => i)
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = Math.floor(rng.next() * (i + 1))
+    ;[order[i], order[j]] = [order[j], order[i]]
+  }
+  // wood that is actually built; card stems start on it
+  const joints: Vector3[] = []
+  for (const br of skel.branches) {
+    if (br.level === 0 || br.nodes[0].r < minRadius(preset, br.level, 'near')) continue
+    for (let k = 1; k < br.nodes.length; k++) joints.push(br.nodes[k].p)
+  }
+  const taken: Vector3[] = []
+  const out: Clump[] = []
+  for (const i of order) {
+    const a = skel.anchors[i]
+    if (taken.some((q) => q.distanceToSquared(a.p) < spacing * spacing)) continue
+    taken.push(a.p)
+    const flower = !!preset.flower && anchorCell[i] === preset.flower.cell
+    const ey = Math.max(-1, Math.min(1, (a.p.y - c.cy) / c.ry))
+    const radial = new Vector3(a.p.x - c.cx, 0, a.p.z - c.cz)
+    const rl = radial.length()
+    if (rl > 1e-3) radial.divideScalar(rl)
+    const axis = radial.clone().multiplyScalar(Math.min(1, rl / Math.max(c.rx, c.rz) + 0.25)).addScaledVector(a.dir, 0.35)
+    // crown top grows up, lower skirt hangs
+    axis.y += ey > 0 ? ey * ey * 1.1 : ey * cc.droop
+    axis.x += rng.range(-0.35, 0.35)
+    axis.y += rng.range(-0.25, 0.3)
+    axis.z += rng.range(-0.35, 0.35)
+    axis.normalize()
+    const length = rng.range(cc.size[0], cc.size[1]) * a.size * (flower ? preset.flower!.sizeScale : 1)
+    const base = a.p.clone().addScaledVector(axis, -length * 0.55)
+    if (flower) base.y += 0.25
+    else {
+      let best: Vector3 | null = null, bd = (length * 0.8) ** 2
+      for (const j of joints) {
+        const d = j.distanceToSquared(a.p)
+        if (d < bd) { bd = d; best = j }
+      }
+      if (best && bd > 0.04) {
+        // start on the real branch and reach toward the anchor, still heading outward
+        axis.addScaledVector(a.p.clone().sub(best).normalize(), 0.9).normalize()
+        base.copy(best)
+      }
+    }
+    out.push({
+      base, axis, length,
+      cell: flower ? preset.flower!.cell : cc.cells[0][0],
+      roll: rng.range(-1.35, 1.35),
+      bendW: Math.min(1, a.bendW + 0.05),
+      tint: 1 + cc.tintVar * rng.range(-1, 1),
+      phase: rng.next() * Math.PI * 2,
+    })
+  }
+  return out
+}
+
+/** One trimmed, V-folded, sagging card: 8 triangles. */
+function addClump(buf: MeshBuf, preset: SpeciesPreset, atlas: AtlasMeta, k: Clump, crown: Crown, height: number) {
+  const cell = atlas.cells[k.cell]
+  if (!cell?.strip) return
+  const cc = preset.card
+  const tint = preset.flower && k.cell === preset.flower.cell ? preset.flower.tint : cc.tint
+  const side = new Vector3().crossVectors(k.axis, UP)
+  if (side.lengthSq() < 0.01) side.set(1, 0, 0)
+  side.normalize()
+  side.applyAxisAngle(k.axis, k.roll)
+  const face = new Vector3().crossVectors(side, k.axis).normalize()
+  if (face.y < 0) face.negate()
+  const L = k.length, W = L * cc.aspect
+  const c = cell.content
+  const p = new Vector3()
+  const ids: number[][] = []
+  for (const r of cell.strip) {
+    const row: number[] = []
+    for (const x of [r.l, 0.5, r.r]) {
+      const centre = x === 0.5
+      p.copy(k.base)
+        .addScaledVector(k.axis, L * r.t)
+        .addScaledVector(side, (x - 0.5) * W)
+        .addScaledVector(face, centre ? cc.bend * W : 0)
+      p.y -= cc.tipCurl * L * r.t * r.t
+      const sh = crownShade(p.x, p.y, p.z, crown)
+      const u = (cell.x + (c.x + x * c.w) * cell.w) / atlas.width
+      const v = 1 - (cell.y + (c.y + (1 - r.t) * c.h) * cell.h) / atlas.height
+      const sway = Math.pow(Math.max(0, Math.min(1.2, p.y / height)), 1.5)
+      row.push(buf.vert(p.x, p.y, p.z, sh.nx, sh.ny, sh.nz, u, v, tint[0] * k.tint, tint[1] * k.tint, tint[2] * k.tint,
+        sway, k.bendW, r.t * (centre ? 0.5 : 1), k.phase))
+    }
+    ids.push(row)
+  }
+  for (let r = 0; r < ids.length - 1; r++) {
+    for (let q = 0; q < 2; q++) {
+      const a0 = ids[r][q], a1 = ids[r][q + 1], b0 = ids[r + 1][q], b1 = ids[r + 1][q + 1]
+      buf.idx.push(a0, a1, b1, a0, b1, b0)
+    }
+  }
+}
+
+/** Twigs thinner than this are left out of the mesh: the branch texture already carries them. */
+function minRadius(preset: SpeciesPreset, level: number, lod: 'near' | 'mid'): number {
+  const r = preset.midMinRadius[Math.min(preset.midMinRadius.length - 1, level)]
+  return lod === 'near' ? r : r * 1.15
+}
+
+// ------------------------------------------------------------------ baked vertex AO
+
+/** Foliage density voxels; each vertex marches rays toward the sky to see how buried it is. */
+function makeOcclusion(points: Vector3[], strength: number): (x: number, y: number, z: number) => number {
+  const CELL_M = 0.8
+  const grid = new Map<number, number>()
+  const key = (x: number, y: number, z: number) => (x + 64) + (y + 64) * 128 + (z + 64) * 16384
+  for (const p of points) {
+    const gx = p.x / CELL_M - 0.5, gy = p.y / CELL_M - 0.5, gz = p.z / CELL_M - 0.5
+    const x0 = Math.floor(gx), y0 = Math.floor(gy), z0 = Math.floor(gz)
+    for (let dz = 0; dz < 2; dz++) for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+      const w = (dx ? gx - x0 : 1 - (gx - x0)) * (dy ? gy - y0 : 1 - (gy - y0)) * (dz ? gz - z0 : 1 - (gz - z0))
+      const k = key(x0 + dx, y0 + dy, z0 + dz)
+      grid.set(k, (grid.get(k) ?? 0) + w)
+    }
+  }
+  // ray directions: up (weighted most) and a ring at 30 degrees
+  const dirs: [number, number, number, number][] = [[0, 1, 0, 2.5]]
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2
+    dirs.push([Math.cos(a) * 0.7, 0.714, Math.sin(a) * 0.7, 1.2])
+    dirs.push([Math.cos(a + 0.5), 0.05, Math.sin(a + 0.5), 0.55])
+  }
+  const total = dirs.reduce((t, d) => t + d[3], 0)
+  return (x, y, z) => {
+    let vis = 0
+    for (const d of dirs) {
+      let occ = 0
+      for (let i = 1; i <= 9; i++) {
+        const r = i * CELL_M * 0.9
+        occ += grid.get(key(Math.floor((x + d[0] * r) / CELL_M), Math.floor((y + d[1] * r) / CELL_M), Math.floor((z + d[2] * r) / CELL_M))) ?? 0
+      }
+      vis += d[3] * Math.exp(-strength * occ)
+    }
+    return vis / total
+  }
+}
+
+/** Stretch raw visibility so the tree's most buried foliage is dark and its outer foliage is open. */
+function normalizeOcclusion(raw: (x: number, y: number, z: number) => number, samples: Vector3[]) {
+  const values = samples.map((p) => raw(p.x, p.y, p.z)).sort((a, b) => a - b)
+  const lo = values[Math.floor(values.length * 0.04)], hi = values[Math.floor(values.length * 0.9)]
+  return (x: number, y: number, z: number) => 0.3 + 0.7 * smoothstep(0, 1, (raw(x, y, z) - lo) / Math.max(1e-3, hi - lo))
+}
+
+function applyOcclusion(buf: MeshBuf, ao: (x: number, y: number, z: number) => number, floor: number) {
+  for (let i = 0; i < buf.pos.length / 3; i++) {
+    const v = Math.max(floor, ao(buf.pos[i * 3], buf.pos[i * 3 + 1], buf.pos[i * 3 + 2]))
+    buf.col[i * 3] *= v
+    buf.col[i * 3 + 1] *= v
+    buf.col[i * 3 + 2] *= v
+    buf.ao[i] = v
+  }
+}
+
+// ------------------------------------------------------------------ palm fronds
+
+function frondWidthScale(cell: AtlasCell, atlas: AtlasMeta, L: number): number {
+  // metres per cell-v unit: content.w spans the frond length L
+  return (L * (cell.h * atlas.height) / (cell.w * atlas.width)) / cell.content.w
+}
+
+function addFrond(buf: MeshBuf, frond: FrondSpec, atlas: AtlasMeta, cellName: string, crown: Crown, height: number, segs: number, fold: number, tint: [number, number, number], tintVar: number, rng: Rng) {
+  const cell = atlas.cells[cellName]
+  if (!cell || !cell.profile) return
+  const prof = cell.profile
+  const cols = prof.length - 1
+  const sample = (t: number): [number, number] => {
+    const f = Math.max(0, Math.min(1, t)) * cols
+    const i = Math.min(cols - 1, Math.floor(f)), k = f - i
+    return [prof[i][0] + (prof[i + 1][0] - prof[i][0]) * k, prof[i][1] + (prof[i + 1][1] - prof[i][1]) * k]
+  }
+  const L = frond.length
+  const wScale = frondWidthScale(cell, atlas, L)
+  const dirH = new Vector3(Math.cos(frond.az), 0, Math.sin(frond.az))
+  const sideH = new Vector3(-Math.sin(frond.az), 0, Math.cos(frond.az))
+  const rachisV = 0.5
+  const AW = atlas.width, AH = atlas.height
+  const b = 1 + tintVar * (rng.next() * 2 - 1)
+  const ageTint = 0.86 + 0.14 * (1 - frond.age)
+  const tr = tint[0] * b * ageTint * (1 + 0.1 * frond.age)
+  const tg = tint[1] * b * ageTint
+  const tb = tint[2] * b * ageTint * (1 - 0.18 * frond.age)
+  const phase = rng.next() * Math.PI * 2
+  const rows: number[][] = []
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs
+    const horiz = L * Math.cos(frond.el) * t * (1 - 0.06 * t)
+    const y = L * (Math.sin(frond.el) * t - frond.droop * t * t)
+    const cx = frond.base.x + dirH.x * horiz, cy = frond.base.y + y, cz = frond.base.z + dirH.z * horiz
+    // tangent
+    const dh = L * Math.cos(frond.el) * (1 - 0.12 * t)
+    const dy = L * (Math.sin(frond.el) - 2 * frond.droop * t)
+    const T = new Vector3(dirH.x * dh, dy, dirH.z * dh).normalize()
+    const side = new Vector3().crossVectors(T, new Vector3(0, 1, 0)).normalize()
+    const N = new Vector3().crossVectors(side, T).normalize()
+    // roll the frond slightly around its axis
+    const cr = Math.cos(frond.roll), sr = Math.sin(frond.roll)
+    const sideR = side.clone().multiplyScalar(cr).addScaledVector(N, sr)
+    const NR = N.clone().multiplyScalar(cr).addScaledVector(side, -sr)
+    const [vBot, vTop] = sample(t)
+    const wTop = Math.max(0.03, (vTop - rachisV)) * wScale
+    const wBot = Math.max(0.03, (rachisV - vBot)) * wScale
+    const uCell = cell.content.x + t * cell.content.w
+    const u = (cell.x + uCell * cell.w) / AW
+    // three vertices: left (image top), center (rachis), right (image bottom)
+    const pts: [number, number, number, number, number][] = [
+      [-(wTop), -fold * wTop, u, 1 - (cell.y + (1 - vTop) * cell.h) / AH, 1.0], // left edge
+      [0, 0, u, 1 - (cell.y + (1 - rachisV) * cell.h) / AH, 0.25], // rachis
+      [wBot, -fold * wBot, u, 1 - (cell.y + (1 - vBot) * cell.h) / AH, 1.0], // right edge
+    ]
+    const ids: number[] = []
+    for (const [ox, oz, uu, vv, fl] of pts) {
+      const wx = cx + sideR.x * ox + NR.x * oz, wy = cy + sideR.y * ox + NR.y * oz, wz = cz + sideR.z * ox + NR.z * oz
+      const sh = crownShade(wx, wy, wz, crown)
+      const sway = Math.pow(Math.max(0, Math.min(1.2, wy / height)), 1.5)
+      const bendW = 0.22 + 0.62 * t
+      ids.push(buf.vert(wx, wy, wz, sh.nx, sh.ny, sh.nz, uu, vv, tr, tg, tb, sway, bendW, (0.15 + 1.05 * Math.pow(t, 1.35)) * fl, phase))
+    }
+    rows.push(ids)
+  }
+  for (let i = 0; i < segs; i++) {
+    const a = rows[i], c = rows[i + 1]
+    // left-center quad
+    buf.idx.push(a[1], a[0], c[1], a[0], c[0], c[1])
+    // center-right quad
+    buf.idx.push(a[2], a[1], c[2], a[1], c[1], c[2])
+  }
+  void sideH
+}
+
+// ------------------------------------------------------------------ main LOD builder
+
+export function buildLod(preset: SpeciesPreset, bundle: TreeSkeletonBundle, atlas: AtlasMeta, lod: 'near' | 'mid'): BuiltLod {
+  const fol = new MeshBuf()
+  const bark = new MeshBuf()
+  const { skel } = bundle
+  const near = lod === 'near'
+  const tweak = (arr: number[], level: number) => arr[Math.min(arr.length - 1, level)]
+
+  let count = 0
+  const bump = (n: number) => { count += n }
+  if (skel.kind === 'broadleaf') {
+    const pc = preset.broadleaf!
+    // ---- bark
+    const rngB = new Rng(hashSeed(bundle.species, bundle.seed, 'bark', lod))
+    for (const branch of skel.branches) {
+      if (branch.nodes[0].r < minRadius(preset, branch.level, lod)) continue
+      const sides = tweak(near ? preset.barkSidesNear : preset.barkSidesMid, branch.level)
+      if (sides < 3) continue
+      const isTrunk = branch.level === 0
+      addTube(bark, branch, null, {
+        sides,
+        texTile: preset.barkTile,
+        height: skel.height,
+        isTrunk,
+        trunkFlare: isTrunk,
+        flarePhase: rngB.next() * Math.PI * 2,
+        tint: isTrunk ? 0.95 : 0.86 + 0.12 * rngB.next(),
+        nodeStep: near && isTrunk ? 1 : near ? 1 : 2,
+      })
+    }
+    // ---- foliage
+    const clumps = makeClumps(preset, bundle, lod)
+    for (const k of clumps) addClump(fol, preset, atlas, k, skel.crown, skel.height)
+    bump(clumps.length)
+  } else {
+    // ---- palm trunk
+    const pc = preset.palm!
+    const steps = near ? pc.trunkStepsNear : pc.trunkStepsMid
+    const nodesRaw = palmTrunk(pc, steps)
+    const nodes: BranchNode[] = nodesRaw.map((nd) => ({ p: nd.p, r: nd.r, s: nd.s }))
+    const tan: Vector3[] = nodes.map((_, i) => {
+      const a = nodes[Math.max(0, i - 1)].p, b = nodes[Math.min(nodes.length - 1, i + 1)].p
+      return b.clone().sub(a).normalize()
+    })
+    const bendW = nodes.map((_, i) => 0.1 * (i / (nodes.length - 1)))
+    const trunk: Branch = { level: 0, parent: 0, attachNode: -1, nodes, tan, bendW, length: nodes[nodes.length - 1].s, startT: 0 }
+    addTube(bark, trunk, null, {
+      sides: near ? pc.trunkSidesNear : pc.trunkSidesMid,
+      texTile: preset.barkTile,
+      height: skel.height,
+      isTrunk: true,
+      trunkFlare: false,
+      flarePhase: 0,
+      tint: 1.0,
+      nodeStep: 1,
+    })
+    // ---- coconuts: a tight bunch under the frond bases
+    {
+      const nut = new IcosahedronGeometry(0.17, near ? 1 : 0)
+      const np = nut.getAttribute('position'), nn = nut.getAttribute('normal'), nu = nut.getAttribute('uv')
+      const top = nodes[nodes.length - 1].p
+      for (let k = 0; k < 9; k++) {
+        const a = k * 2.39996, r = 0.24 + 0.1 * (k % 3)
+        const cx = top.x + Math.cos(a) * r, cy = top.y - 0.45 - 0.11 * (k % 4), cz = top.z + Math.sin(a) * r
+        const start = bark.pos.length / 3
+        for (let i = 0; i < np.count; i++) {
+          bark.vert(cx + np.getX(i), cy + np.getY(i) * 1.2, cz + np.getZ(i), nn.getX(i), nn.getY(i), nn.getZ(i),
+            nu.getX(i) * 0.3, nu.getY(i) * 0.3, 1.5, 1.35, 0.35, 1, 0.1, 0, 0)
+        }
+        for (let i = 0; i < np.count; i++) bark.idx.push(start + i)
+      }
+    }
+    // ---- fronds
+    const rngF = new Rng(hashSeed(bundle.species, bundle.seed, 'fronds', lod))
+    const total = skel.fronds.length
+    const frondCount = near ? total : Math.min(total, pc.frondsMid)
+    const step = total / frondCount
+    const fold = near ? preset.frond!.foldNear : preset.frond!.foldMid
+    for (let k = 0; k < frondCount; k++) {
+      const f = skel.fronds[Math.floor((k + 0.5) * step * 0.999) % total]
+      addFrond(fol, f, atlas, preset.frond!.cell, skel.crown, skel.height, near ? pc.frondStepsNear : pc.frondStepsMid, fold, preset.frond!.tint, preset.frond!.tintVar, rngF)
+      bump(1)
+    }
+  }
+
+  // occlusion always comes from the near-LOD foliage so both LODs shade alike
+  const mass: Vector3[] = skel.kind === 'broadleaf'
+    ? makeClumps(preset, bundle, 'near').map((k) => k.base.clone().addScaledVector(k.axis, k.length * 0.6))
+    : skel.fronds.map((f) => f.base.clone())
+  // several points per clump, so the density reflects the cards' real extent
+  const filled = skel.kind === 'broadleaf'
+    ? makeClumps(preset, bundle, 'near').flatMap((k) => [0.3, 0.6, 0.9].map((t) => k.base.clone().addScaledVector(k.axis, k.length * t)))
+    : mass
+  const ao = normalizeOcclusion(makeOcclusion(filled, preset.aoStrength), filled)
+  applyOcclusion(fol, ao, 0.3)
+  applyOcclusion(bark, ao, 0.45)
+
+  return {
+    foliage: fol.geometry(),
+    bark: bark.geometry(),
+    trisFoliage: fol.idx.length / 3,
+    trisBark: bark.idx.length / 3,
+    cards: count,
+  }
+}
+
+/** count triangles of a built geometry */
+export function triCount(lod: { trisFoliage: number; trisBark: number }): number {
+  return lod.trisFoliage + lod.trisBark
+}

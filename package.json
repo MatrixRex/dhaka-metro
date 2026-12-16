@@ -5,7 +5,8 @@
     "test": "node --experimental-strip-types --test src/sim.test.ts src/route.test.ts src/corridor.test.ts src/auto.test.ts",
     "dev": "vite",
     "build": "tsc --noEmit && vite build && node package-web.mjs",
-    "bake": "node scripts/bake.mjs"
+    "bake": "node scripts/bake.mjs",
+    "tree-preview": "node tools/tree-textures/process.mjs && node tools/tree-preview/build.mjs"
   },
   "type": "module",
   "dependencies": {
