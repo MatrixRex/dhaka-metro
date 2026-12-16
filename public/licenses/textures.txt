@@ -1,0 +1,9 @@
+CC0 environment and PBR textures
+https://polyhaven.com/a/kloofendal_48d_partly_cloudy
+https://polyhaven.com/a/concrete_wall_007
+https://polyhaven.com/a/concrete_floor_02
+https://polyhaven.com/a/asphalt_02
+https://polyhaven.com/a/terrazzo_tiles
+https://polyhaven.com/a/white_plaster_02
+https://ambientcg.com/view?id=Metal009
+Textures converted to WebP or JPEG for this web build.

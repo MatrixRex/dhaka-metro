@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Dhaka Metro · MRT Line 6</title>
+<meta name="theme-color" content="#101d22">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2300aa75' rx='8'/%3E%3Cpath fill='none' stroke='white' stroke-width='2' d='M8 18V9Q8 6 16 6T24 9V18Q24 21 21 21H11Q8 21 8 18M8 14H24M12 21L8 26M20 21L24 26'/%3E%3C/svg%3E">
+<style>
+body{margin:0;background:#0b1922;color:white}
+#load{position:fixed;inset:0;z-index:20;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 45%,#18343c,#0c1a23 65%);font:500 14px system-ui;color:#f7fcff}
+#load section{width:min(420px,86vw)}
+#load header{position:static;display:flex;align-items:center;justify-content:flex-start;gap:15px;margin-bottom:36px}
+#load svg{width:54px;height:54px;flex:none}
+#load b{display:block;font-size:29px;line-height:1.2;letter-spacing:-1.1px}
+#load small{display:block;letter-spacing:2.5px;font-size:11px;color:#62ebb7;font-weight:700;margin-top:4px}
+#load .line{display:flex;align-items:center;justify-content:space-between;gap:16px}
+#percent{color:#64f0bc;font-weight:700;font-variant-numeric:tabular-nums}
+#meter{height:7px;background:#ffffff20;border-radius:9px;overflow:hidden;margin:14px 0 12px}
+#bar{height:100%;width:0;background:#55efb2;transition:width .18s linear;border-radius:inherit;position:relative;overflow:hidden}
+#bar:after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 25%,#ffffff88,transparent 75%);animation:travel 1.4s infinite linear}
+@keyframes travel{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+#load p{font-size:13px;color:#bdd0d9;line-height:1.55;min-height:21px}
+#load a{display:inline-block;color:#73ebbd;margin:8px 20px 0 0}
+#load [hidden]{display:none}
+#load[data-error] #bar{background:#ff9a86}#load[data-error] #bar:after{display:none}
+</style>
+</head><body>
+<div id="load"><section>
+<header><svg viewBox="0 0 52 52" fill="none" aria-hidden="true"><rect width="52" height="52" rx="14" fill="#0ba777"/><g stroke="white" stroke-width="2.4" stroke-linecap="round"><rect x="14" y="10" width="24" height="26" rx="6"/><path d="M14 24H38M26 11V24M20 36L16 42M32 36L36 42M20 30h1m10 0h1"/></g></svg><div><b>Dhaka Metro</b><small>MRT LINE 6</small></div></header>
+<div class="line"><span id="stage" role="status">Loading game files…</span><span id="percent">0%</span></div>
+<div id="meter" role="progressbar" aria-label="Game startup" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="bar"></div></div>
+<p id="detail">MRT Line 6 · Uttara North → Motijheel</p>
+<div id="recovery" hidden><a href="" id="reload">Retry</a><a href="?renderer=webgl" id="fallback">Use WebGL 2</a><a id="offline" hidden>Download for offline play</a></div>
+<noscript>Enable JavaScript to play Dhaka Metro.</noscript>
+</section></div>
+<script>
+(()=>{
+ const el=id=>document.getElementById(id), load=el('load')
+ const local=location.protocol==='http:' && location.hostname.startsWith('192.168.') && location.pathname.endsWith('/')
+ if(local){el('offline').href='./download';el('offline').hidden=false}
+ if(!navigator.gpu||location.search.includes('renderer=webgl'))el('fallback').hidden=true
+ let since=Date.now(),last=-1
+ const showHelp=()=>{el('recovery').hidden=false}
+ const timer=setInterval(()=>{
+  if(!load.isConnected||load.dataset.error){clearInterval(timer);return}
+  const t=Math.floor((Date.now()-since)/1000)
+  if(t>=8){showHelp();el('detail').textContent='Still working on this step · '+t+' s elapsed'}
+ },1000)
+ window.metroProgress=(n,stage,detail)=>{
+   if(load.dataset.error||!load.isConnected||n<last)return
+   last=n;since=Date.now()
+   el('stage').textContent=stage
+   el('percent').textContent=n+'%'
+   el('meter').setAttribute('aria-valuenow',n)
+   el('bar').style.width=n+'%'
+   el('detail').textContent=detail||''
+ }
+ window.metroFailure=error=>{
+  if(!load.isConnected||load.dataset.error)return
+  load.dataset.error='true'
+  const step=el('stage').textContent.replace(/…$/,'')
+  el('stage').textContent='Unable to start the game'
+  el('detail').textContent=step+' — '+String(error?.message||error||'Check your connection and reload.').slice(0,165)
+  showHelp()
+ }
+ addEventListener('error',e=>{
+   if(e.target instanceof HTMLScriptElement)window.metroFailure('The game script failed to load.')
+   else if(e.message)window.metroFailure(e.message)
+ },true)
+ addEventListener('unhandledrejection',e=>window.metroFailure(e.reason))
+})()
+</script>
+<main id="hud"></main><script type="module" src="./src/main.ts"></script></body></html>
