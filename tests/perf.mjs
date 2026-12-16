@@ -1,10 +1,13 @@
 // Frame-time and draw-count benchmark of the built game. Run `npm run build` first.
 // node tests/perf.mjs [output.json] [stills prefix]
+// PERF_DIST measures another build; PERF_FROM starts at that station index (11 is Karwan Bazar).
 import { chromium } from 'playwright'
 import { join, dirname } from 'node:path'
 import { mkdirSync, writeFileSync } from 'node:fs'
 
 const [out = 'Docs/Features/full-line/perf.json', stills] = process.argv.slice(2)
+const dist = process.env.PERF_DIST || join(process.cwd(), 'dist')
+const from = process.env.PERF_FROM
 const viewport = { width: 1920, height: 1080 }
 const modes = [
   { name: 'default', query: '', args: [] },
@@ -37,8 +40,13 @@ async function open(browser, mode) {
     const rel = new URL(r.request().url()).pathname.slice('/game/'.length)
     return rel.includes('..')
       ? r.abort()
-      : r.fulfill({ path: join(process.cwd(), 'dist', rel || 'index.html') })
+      : r.fulfill({ path: join(dist, rel || 'index.html') })
   })
+  if (from)
+    await page.addInitScript(
+      (from) => localStorage.setItem('dhaka-metro.route', JSON.stringify({ from, to: 15 })),
+      +from,
+    )
   const start = Date.now()
   await page.goto('http://localhost:4107/game/' + mode.query)
   await page.waitForSelector('#load', { state: 'detached', timeout: 120000 })

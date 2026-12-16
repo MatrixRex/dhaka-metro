@@ -22,12 +22,14 @@ import {
   ChevronsDown,
   Megaphone,
   Route,
+  Map as MapIcon,
 } from 'lucide'
 import { Service } from './service'
 import { Sim, stations } from './sim'
 import { legTargets } from './timetable'
 import { TrainAudio } from './audio'
 import { createWorld } from './world'
+import { createMapView } from './mapview'
 
 const $ = (id: string) => document.getElementById(id)!
 const icon = (node: Parameters<typeof createElement>[0]) => createElement(node).outerHTML
@@ -75,6 +77,7 @@ const controls = [
   ['T', 'Open / close doors'],
   ['H', 'Horn'],
   ['C', 'Change camera'],
+  ['M', 'Map of the line'],
   ['1 / 2 / 3 / 4', 'Exterior / cab / roof / passenger'],
   ['Drag / scroll', 'Look around / zoom exterior'],
   ['F2', 'Hide / show interface'],
@@ -85,8 +88,9 @@ $('hud').innerHTML = `
 <header>
 <div class="brand glass"><i>${icon(TrainFront)}</i><div>Dhaka Metro<small>MRT LINE 6</small></div></div>
 <div class="station glass"><div class="row"><div>${icon(MapPin)}</div><div class="grow"><small id="nextLabel">NEXT STATION</small><b id="stop"></b></div><strong id="distance"></strong></div><div class="track"><div id="progress"></div></div><div id="strip"></div><div class="ends"><span id="first"></span><span id="final"></span></div><div id="ahead"></div><div id="due"></div></div>
-<nav>${button('sound', 'Sound', Volume2)}${button('camera', 'Change camera (C)', Camera)}${button('settings', 'Settings', Settings)}${button('pause', 'Pause (Esc)', Pause)}</nav>
+<nav>${button('map', 'Map (M)', MapIcon)}${button('sound', 'Sound', Volume2)}${button('camera', 'Change camera (C)', Camera)}${button('settings', 'Settings', Settings)}${button('pause', 'Pause (Esc)', Pause)}</nav>
 </header>
+<canvas id="minimap" title="Map (M)" aria-label="Map of the line around the train"></canvas>
 <div class="speed glass">
 <svg viewBox="0 0 220 220"><path d="${arc(100, 92)}" stroke="#ffffff38"/><path id="arc"/>${ticks}</svg>
 <div class="reading"><strong id="speed"></strong>km/h</div><div id="limit"></div></div>
@@ -107,6 +111,8 @@ let view = 0,
   last = 0,
   lastPaint = 0
 let world: Awaited<ReturnType<typeof createWorld>>
+let maps: ReturnType<typeof createMapView>
+const mapState = () => ({ position: sim.position, from: sim.from, to: sim.to, next: sim.next })
 // Static HUD nodes only; dialog contents are rebuilt and looked up each time.
 const ui = Object.fromEntries(
   [
@@ -235,6 +241,7 @@ function refresh() {
     }
   }
   label('notice', msg)
+  maps?.mini($('minimap') as HTMLCanvasElement, mapState())
   const action = msg.includes('Press B now')
     ? 'b'
     : msg.includes('Press T')
@@ -281,16 +288,18 @@ function reset() {
 function show(title: string) {
   paused = true
   audio.horn(false)
+  dialog.classList.toggle('wide', title === 'Map')
   label('title', title)
   document.body.classList.remove('immersive')
   let content = ''
-  if (title === 'Controls')
+  if (title === 'Map') content = '<canvas id="fullmap"></canvas><small>SCROLL TO ZOOM · DRAG TO PAN · M TO CLOSE</small>'
+  else if (title === 'Controls')
     content =
       '<div class="list">' +
       controls.map(([k, t]) => `<p>${t}<kbd>${k}</kbd></p>`).join('') +
       '</div><p>Stop within 6 m of the marker. Open the doors, wait five seconds, then close them to depart.</p>'
   else if (title === 'Settings')
-    content = `<small>GRAPHICS</small><div class="choices">${['Auto', 'Low', 'Balanced', 'High'].map((q) => '<button class="' + (q === quality ? 'selected' : '') + '" data-level="' + q + '">' + q + '</button>').join('')}</div><p>Auto adjusts resolution and view distance to target 60 FPS.</p><small>ACTIVE RENDERER</small><p id="gpu"></p><p>${world.stats()}</p><p>On Windows, set your browser to High performance in System → Display → Graphics and restart it to request the dedicated GPU.</p>`
+    content = `<small>GRAPHICS</small><div class="choices">${['Auto', 'Low', 'Balanced', 'High'].map((q) => '<button class="' + (q === quality ? 'selected' : '') + '" data-level="' + q + '">' + q + '</button>').join('')}</div><p>Auto adjusts resolution and view distance to target 60 FPS.</p><small>ACTIVE RENDERER</small><p id="gpu"></p><p>${world.stats()}</p><p>On Windows, set your browser to High performance in System → Display → Graphics and restart it to request the dedicated GPU.</p><p>Map data © OpenStreetMap contributors</p>`
   else if (title === 'Route') {
     const options = (first: number, last: number, chosen: number) =>
       stations
@@ -385,6 +394,8 @@ function show(title: string) {
       : title === 'Timetable' ? 'Start timetable' : sim.complete ? 'Play again' : started ? 'Resume' : 'Back',
   )
   if (!dialog.open) dialog.showModal()
+  // The canvas has no size until the dialog is on screen.
+  if (title === 'Map') maps.explore($('fullmap') as HTMLCanvasElement, mapState())
 }
 function drive(key: string) {
   if (paused) return
@@ -425,6 +436,7 @@ function bind() {
   $('challenge').onclick = () => show('Timetable')
   $('route').onclick = () => show('Route')
   $('pause').onclick = () => show('Paused')
+  $('map').onclick = $('minimap').onclick = () => show('Map')
   $('help').onclick = () => show('Controls')
   $('settings').onclick = () => show('Settings')
   $('sound').onclick = () => {
@@ -459,7 +471,15 @@ function bind() {
       }),
   )
   addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.altKey || e.metaKey || paused) return
+    if (e.ctrlKey || e.altKey || e.metaKey) return
+    if (e.key.toLowerCase() === 'm') {
+      e.preventDefault()
+      if (e.repeat) return
+      if (dialog.open && dialog.classList.contains('wide')) resume()
+      else if (!paused) show('Map')
+      return
+    }
+    if (paused) return
     if (e.key === 'F2') {
       e.preventDefault()
       document.body.classList.toggle('immersive')
@@ -522,6 +542,7 @@ function frame(t: number) {
 }
 async function init() {
   world = await createWorld(route.from)
+  maps = createMapView(world.corridor)
   drawStrip()
   refresh()
   await world.prepare(sim)

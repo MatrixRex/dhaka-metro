@@ -1,6 +1,8 @@
-// Turn the cached OSM data (scripts/osm/fetch.mjs) into src/route/line6.data.ts.
+// Turn the cached OSM data (scripts/osm/fetch.mjs) into src/route/line6.data.ts
+// and public/route/corridor.bin.gz.
 // Offline and deterministic. --check also verifies the station chainages.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { buildCorridor } from './corridor.mjs'
 
 const LAT = 23.78195,
   LON = 90.38343
@@ -8,7 +10,8 @@ const STEP = 5,
   EXTEND = 400,
   LATERAL = 1.0, // m/s² on curves
   MERGE = 150,
-  SPAN = 4 // samples either side used to measure the radius
+  SPAN = 4, // samples either side used to measure the radius
+  TOLERANCE = 1 // metres the faired track may move off the mapped one
 // Southbound track, Uttara North to past Motijheel.
 const chain = [1125634732, 1422433428, 1222449654, 1125709174, 612562211, 1184216723]
 const stopIds = [
@@ -29,10 +32,8 @@ const ways = new Map(elements.filter((e) => e.type === 'way').map((e) => [e.id, 
 const phi = (LAT * Math.PI) / 180
 const perLat = 111132.92 - 559.82 * Math.cos(2 * phi) + 1.175 * Math.cos(4 * phi)
 const perLon = 111412.84 * Math.cos(phi) - 93.5 * Math.cos(3 * phi)
-const project = (id) => {
-  const n = nodes.get(id)
-  return [(n.lon - LON) * perLon, (LAT - n.lat) * perLat]
-}
+const local = (lat, lon) => [(lon - LON) * perLon, (LAT - lat) * perLat]
+const project = (id) => local(nodes.get(id).lat, nodes.get(id).lon)
 
 const ids = []
 for (const wayId of chain) {
@@ -80,14 +81,35 @@ dense.unshift(extend(dense[10], dense[0]))
 dense.push(extend(dense.at(-11), dense.at(-1)))
 
 // Chainage 0 is the first chain node, Uttara North.
-const along = [-EXTEND]
-for (let i = 1; i < dense.length; i++) along.push(along[i - 1] + dist(dense[i - 1], dense[i]))
-const samples = []
-for (let s = -EXTEND, i = 0; s <= along.at(-1) + 1e-6; s += STEP) {
-  while (i < dense.length - 2 && along[i + 1] < s) i++
-  const f = (s - along[i]) / (along[i + 1] - along[i])
-  samples.push([0, 1].map((k) => dense[i][k] + (dense[i + 1][k] - dense[i][k]) * f))
+let along
+function resample() {
+  along = [-EXTEND]
+  for (let i = 1; i < dense.length; i++) along.push(along[i - 1] + dist(dense[i - 1], dense[i]))
+  const out = []
+  for (let s = -EXTEND, i = 0; s <= along.at(-1) + 1e-6; s += STEP) {
+    while (i < dense.length - 2 && along[i + 1] < s) i++
+    const f = (s - along[i]) / (along[i + 1] - along[i])
+    out.push([0, 1].map((k) => dense[i][k] + (dense[i + 1][k] - dense[i][k]) * f))
+  }
+  return out
 }
+// The mapped nodes are unevenly placed, and a spline through every one of them kinks
+// (74 m radius near Farmgate on a curve of about 180 m). Even out the changes of
+// curvature without leaving the mapped line by more than the tolerance.
+function fair(points) {
+  const p = points.map((q) => [...q])
+  for (let pass = 0; pass < 4000; pass++)
+    for (let i = 2; i < p.length - 2; i++) {
+      for (let k = 0; k < 2; k++)
+        p[i][k] -= 0.06 * (p[i - 2][k] - 4 * p[i - 1][k] + 6 * p[i][k] - 4 * p[i + 1][k] + p[i + 2][k])
+      const off = dist(p[i], points[i])
+      if (off > TOLERANCE)
+        for (let k = 0; k < 2; k++) p[i][k] = points[i][k] + ((p[i][k] - points[i][k]) * TOLERANCE) / off
+    }
+  return p
+}
+dense.splice(0, dense.length, ...fair(resample()))
+const samples = resample()
 
 function chainage(p) {
   let best = Infinity,
@@ -175,6 +197,7 @@ writeFileSync(
   ].join('\n'),
 )
 console.log(samples.length, 'samples,', end, 'm,', limits.length, 'speed segments')
+buildCorridor({ samples, step: STEP, start: -EXTEND, stations, project: local })
 
 if (process.argv.includes('--check')) {
   let bad = 0

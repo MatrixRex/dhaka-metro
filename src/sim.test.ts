@@ -149,16 +149,17 @@ test('a run can start and end part way down the line', () => {
 })
 
 test('a curve limit applies until the tail has cleared it', () => {
+  // The curve south of Farmgate.
   const s = new Sim()
-  s.position = 120
+  s.position = 12960
   assert.equal(s.limit, 80)
   assert.equal(s.upcoming!.limit, 45)
-  s.position = 300
+  s.position = 13200
   assert.equal(s.limit, 45)
-  s.position = 560
+  s.position = 13400
   assert.equal(s.limit, 45)
   assert.equal(s.upcoming!.limit, 80)
-  s.position = 640
+  s.position = 13460
   assert.equal(s.limit, 80)
 })
 

@@ -490,7 +490,41 @@ dialog small {
 .cab.moving .bottom {
   bottom: 42%;
 }
+#minimap,
+#fullmap {
+  display: block;
+  pointer-events: auto;
+  border-radius: 14px;
+  touch-action: none;
+}
+#minimap {
+  position: absolute;
+  inset: var(--pad) auto auto calc(50% + clamp(298px, 25vw, 396px) / 2 + 12px);
+  width: clamp(130px, 10vw, 180px);
+  aspect-ratio: 1;
+  border: 1px solid #ffffff38;
+  box-shadow: 0 4px 18px #00121b45;
+  cursor: pointer;
+}
+#fullmap {
+  position: static;
+  width: 100%;
+  height: min(68vh, 900px);
+  margin-bottom: 10px;
+  cursor: grab;
+}
+dialog.wide {
+  width: min(1000px, 94vw);
+}
+@media (max-width: 1200px) {
+  #minimap {
+    inset: calc(var(--pad) + 80px) auto auto var(--pad);
+  }
+}
 @media (max-width: 960px) {
+  #minimap {
+    width: 104px;
+  }
   :root {
     --pad: 14px;
   }

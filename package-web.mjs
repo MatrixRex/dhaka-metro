@@ -3,12 +3,21 @@ import { join, extname } from 'node:path'
 
 const read = (path) => readFileSync(join('dist', path), 'utf8')
 function data(path) {
-  const type = { '.jpg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2', '.woff': 'font/woff' }[
-    extname(path)
-  ]
+  const type = {
+    '.jpg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.woff2': 'font/woff2',
+    '.woff': 'font/woff',
+    '.gz': 'application/octet-stream',
+  }[extname(path)]
   return 'data:' + type + ';base64,' + readFileSync(join('dist', path)).toString('base64')
 }
-const files = ['sky.webp', 'lighting.jpg', ...readdirSync('dist/materials').map((f) => 'materials/' + f)]
+const files = [
+  'sky.webp',
+  'lighting.jpg',
+  'route/corridor.bin.gz',
+  ...readdirSync('dist/materials').map((f) => 'materials/' + f),
+]
 const images = Object.fromEntries(files.map((f) => ['./' + f, data(f)]))
 const credits = readdirSync('dist/licenses')
   .map((f) => read('licenses/' + f))

@@ -2,7 +2,7 @@
 
 Line numbers refer to the pre-change code. Every phase leaves the game playable and visibly better.
 
-**PAUSE (user, 2026-12-16): finish Phase 3, then stop. Do not start the map view, Phase 4 or later until the user says so.**
+**User, 2026-12-16: resumed. Do Phase 4 (with the map view), then stop for review. Do not start Phase 5 or 6 until the user says so.**
 
 ## Verification (every phase)
 `npm test`, `npx tsc --noEmit`, `npm run build`, `node tests/browser.mjs`, `node tests/camera.mjs`, `node tests/perf.mjs` (compare with `perf.json`), `node tests/drive-check.mjs`. Look at the preview stills.

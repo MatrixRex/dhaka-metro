@@ -14,27 +14,6 @@ export function bend(x: number, z: number) {
   return { x: f.x - f.dirZ * x, z: f.z + f.dirX * x, heading: f.heading }
 }
 
-const CELL = 64
-let cells: Map<string, number[][]> | undefined
-/** True when no part of the line comes within the given distance of a world position. */
-export function clearOfTrack(x: number, z: number, distance: number) {
-  if (!cells) {
-    cells = new Map()
-    for (let s = line6.start; s <= line6.length; s += line6.step) {
-      const f = line6.frame(s)
-      const key = Math.floor(f.x / CELL) + ',' + Math.floor(f.z / CELL)
-      if (!cells.has(key)) cells.set(key, [])
-      cells.get(key)!.push([f.x, f.z])
-    }
-  }
-  const reach = Math.ceil(distance / CELL)
-  for (let i = -reach; i <= reach; i++)
-    for (let j = -reach; j <= reach; j++)
-      for (const [px, pz] of cells.get(Math.floor(x / CELL) + i + ',' + (Math.floor(z / CELL) + j)) ?? [])
-        if (Math.hypot(px - x, pz - z) < distance) return false
-  return true
-}
-
 /** A rectangular section swept along the line: u across from the southbound track, y up. */
 function ribbon(from: number, to: number, u0: number, u1: number, y0: number, y1: number, origin: T.Vector3) {
   const stops = [from]

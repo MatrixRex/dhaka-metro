@@ -43,3 +43,14 @@
 - Phases 1-3 done and verified (tests 14/14, tsc). PAUSED by user until they say so.
 - Next: map view, then Phases 4-6 (PLAN.md).
 - To check: ~74 m radius curve at 12.45-12.6 km (planner estimated 170+ m) may be a spline/data artefact; map accuracy matters.
+
+## Curve check, Phase 4 and map view (2026-12-16, awaiting user review)
+- Curve: the 74 m radius near Farmgate was an artefact. Raw OSM nodes are unevenly placed and the spline kinked through them; circle fits to the raw nodes give 180-195 m. build.mjs now evens out curvature, staying within 1 m of the old spline. Minimum radius on the whole line (40 m chord) is 169 m. Speed segments 39 -> 27; full-line timetable targets 1716 -> 1594 s.
+- Phase 4: done. scripts/osm/corridor.mjs -> public/route/corridor.bin.gz (382 KB); src/corridor.ts, city.ts, stream.ts; old procedural city removed. Standalone HTML 4.62 MB.
+  - 16150 buildings; heights: 39 tagged, 701 from levels, 15410 guessed. Dropped: 69 within 9 m of the viaduct, 16 station structures, 1 in a station envelope. 2235 road pieces, 61 water, 176 green areas, 956 mapped trees, 3862 scattered in green areas (invented; OSM has few).
+  - Coverage is uneven in OSM (sparse around Uttara, Agargaon and Shahbagh).
+  - Flat layers do not write depth and the ground is polygon-offset back, so they cannot z-fight.
+  - fetch.mjs takes four Overpass servers and caches per 2 km segment; rerun if some fail.
+- Map view: src/mapview.ts (minimap, full map on M).
+- Perf: perf.json / perf-karwanbazar.json against perf-phase4-before*.json, same session. Mostly faster; Karwan Bazar cab draws 134 -> 152. Occasional 50-70 ms frames while driving happen both before and after; one 115 ms WebGL frame after was not reproduced.
+- Not done (Phase 5/6): facade styles, landmarks, traffic, tone mapping, proper trees, README (still describes the three-station procedural version).

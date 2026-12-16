@@ -15,7 +15,7 @@ export async function createWorld(from = 0) {
   const inline = (globalThis as { metroFiles?: Record<string, string> }).metroFiles
   if (inline) T.DefaultLoadingManager.setURLModifier((url) => inline[url] ?? url)
   const scene = new T.Scene()
-  const camera = new T.PerspectiveCamera(46, 1, 0.08, 540)
+  const camera = new T.PerspectiveCamera(46, 1, 0.08, 1000)
   const forceWebGL = new URLSearchParams(location.search).get('renderer') === 'webgl'
   await stage(6, 'Starting graphics…', forceWebGL || !navigator.gpu ? 'WebGL 2' : 'WebGPU')
   let modern: T.WebGPURenderer | undefined
@@ -65,7 +65,7 @@ export async function createWorld(from = 0) {
   sun.layers.enable(7)
   ambient.layers.enable(7)
   scene.add(sun, sun.target, ambient)
-  const fog = (scene.fog = new T.FogExp2(0xd1deeb, 0.0057))
+  const fog = (scene.fog = new T.FogExp2(0xd1deeb, 0.0022))
   await stage(12, 'Loading station lettering…', api)
   await document.fonts.load('bold 24px "Noto Sans Bengali"', stations.map((s) => s.bn).join(''))
   await stage(16, 'Loading textures…', api)
@@ -77,7 +77,7 @@ export async function createWorld(from = 0) {
       done + ' of ' + total + ' images',
     )
   }
-  const { updateScene, steel } = await scenery(scene, worldRoot, stations[from].at)
+  const { updateScene, steel, corridor } = await scenery(scene, worldRoot, stations[from].at)
   manager.onProgress = () => {}
   // Avoid the extra PMREM pipelines on the legacy backend. Glazing still uses scene captures.
   if (gl) {
@@ -205,8 +205,8 @@ export async function createWorld(from = 0) {
     }
     const p = s.position
     const reduced = scale < 0.8
-    camera.far = reduced ? 345 : 515
-    fog.density = reduced ? 0.0066 : 0.0049
+    camera.far = reduced ? 700 : 1000
+    fog.density = reduced ? 0.0032 : 0.0022
     train.setDoors(s.doors)
     locate(p)
     if (view === 1 || !active || age % 0.25 < dt) cab.update(s)
@@ -295,6 +295,7 @@ export async function createWorld(from = 0) {
     draw,
     switchView,
     setQuality,
+    corridor,
     api,
     gpu,
     stats: () => {

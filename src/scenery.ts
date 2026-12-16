@@ -1,9 +1,11 @@
 import { stage } from './loading'
 import * as T from 'three'
 import { loadSurfaces, tiledBox } from './materials'
-import { bend, clearOfTrack, guideway } from './guideway'
+import { bend, guideway } from './guideway'
 import { mergeSteps, type Part } from './merge'
 import { stations } from './sim'
+import { loadCorridor } from './corridor'
+import { cityStream } from './stream'
 
 let seed = 601
 function rand() {
@@ -14,13 +16,11 @@ function pick<T>(a: T[]) {
   return a[Math.floor(rand() * a.length)]
 }
 const box = new T.BoxGeometry(),
-  cyl = new T.CylinderGeometry(0.5, 0.5, 1, 12),
-  crown = canopy()
+  cyl = new T.CylinderGeometry(0.5, 0.5, 1, 12)
 const solid = new T.MeshLambertMaterial()
 const bulbs = new T.MeshBasicMaterial()
 const head = new T.SphereGeometry(0.5, 8, 6)
-const facades: T.Material[] = []
-let concrete: T.Material, leaf: T.Material, trackBed: T.Material, asphalt: T.Material, platform: T.Material
+let concrete: T.Material, trackBed: T.Material, platform: T.Material
 const mat = (map: T.Texture) => new T.MeshLambertMaterial({ map })
 function canvas(w: number, h: number, paint: (c: CanvasRenderingContext2D) => void) {
   const el = document.createElement('canvas')
@@ -31,96 +31,6 @@ function canvas(w: number, h: number, paint: (c: CanvasRenderingContext2D) => vo
   tex.colorSpace = T.SRGBColorSpace
   tex.anisotropy = 4
   return tex
-}
-function facade(type: number, plaster: T.MeshStandardMaterial) {
-  const map = canvas(512, 768, (c) => {
-    const glass = type === 4
-    c.fillStyle = glass ? '#7092a1' : '#fffcf7'
-    c.fillRect(0, 0, 512, 768)
-    if (!glass) {
-      c.globalAlpha = 0.74
-      c.drawImage(plaster.map!.image as HTMLImageElement, 0, 0, 512, 768)
-      c.globalAlpha = 1
-    }
-    for (let j = 0; j < 6; j++)
-      for (let i = 0; i < 4; i++) {
-        let x = i * 128,
-          y = j * 128
-        const balcony = (type === 1 && i % 2 === 0) || (type === 2 && i === 1)
-        const w = glass ? 125 : balcony ? 118 : type === 3 ? 55 : 85
-        x += (128 - w) / 2
-        const h = glass ? 124 : balcony ? 103 : 72
-        const yy = y + (glass ? 2 : 18)
-        c.fillStyle = glass ? '#325775' : '#c2bab2'
-        c.fillRect(x - 3, yy - 3, w + 6, h + 9)
-        c.fillStyle = pick(
-          glass ? ['#54869b', '#487489', '#74a6b5'] : ['#385163', '#263945', '#465766', '#647581', '#252e32'],
-        )
-        c.fillRect(x, yy, w, h)
-        if (rand() < 0.37) {
-          c.fillStyle = pick(['#849398', '#bec6c3', '#f0debc', '#87949a'])
-          c.fillRect(x + 1, yy + 1, w * 0.45, h * 0.88)
-        }
-        c.fillStyle = 'rgba(15,18,24,.45)'
-        c.fillRect(x, yy, w, glass ? 4 : 11)
-        c.fillStyle = '#a4a59f'
-        c.fillRect(x + w * 0.5, yy, 3, h)
-        c.fillRect(x, yy + h * 0.6, w, 2)
-        if (balcony) {
-          c.fillStyle = '#31363b'
-          c.fillRect(x, yy + 59, w, 4)
-          for (let q = 0; q < w; q += 10) c.fillRect(x + q, yy + 62, 2, 32)
-          c.fillStyle = '#dfded3'
-          c.fillRect(x - 5, yy + 85, w + 10, 21)
-          if (rand() < 0.6) {
-            c.fillStyle = pick(['#ad4343', '#197992', '#df8934', '#fafafa'])
-            c.fillRect(x + 20, yy + 61, 29, 26)
-          }
-        }
-        if (!glass && rand() < 0.34) {
-          c.fillStyle = '#6d6962'
-          c.fillRect(x + 9, yy + h + 5, 36, 22)
-          c.fillStyle = '#e4e2d6'
-          c.fillRect(x + 7, yy + h + 4, 35, 19)
-          c.fillStyle = '#797d79'
-          c.beginPath()
-          c.arc(x + 19, yy + h + 13, 8, 0, 7)
-          c.fill()
-        }
-        if (!glass) {
-          c.fillStyle = 'rgba(28,29,34,.21)'
-          c.fillRect(i * 128, y, 128, 7)
-        }
-      }
-    for (let k = 0; k < 3000; k++) {
-      c.fillStyle = 'rgba(20,19,16,.055)'
-      c.fillRect(rand() * 512, rand() * 768, rand() * 4, rand() * 10)
-    }
-  })
-  if (type === 4) return new T.MeshStandardMaterial({ map, metalness: 0.32, roughness: 0.27 })
-  return new T.MeshStandardMaterial({
-    map,
-    normalMap: plaster.normalMap,
-    normalScale: plaster.normalScale,
-    roughnessMap: plaster.roughnessMap,
-  })
-}
-// Low-poly crown, jittered by vertex position so shared corners stay joined.
-function canopy() {
-  const geometry = new T.IcosahedronGeometry(1, 1)
-  const points = geometry.attributes.position,
-    v = new T.Vector3()
-  for (let i = 0; i < points.count; i++) {
-    v.fromBufferAttribute(points, i)
-    const key = Math.round(v.x * 100) * 12.9898 + Math.round(v.y * 100) * 78.233 + Math.round(v.z * 100) * 37.719
-    const noise = Math.sin(key + 601) * 43758.5453
-    v.multiplyScalar(0.76 + 0.42 * (noise - Math.floor(noise)))
-    points.setXYZ(i, v.x, v.y, v.z)
-    // Radial normals shade the crown as one soft mass instead of hard facets.
-    v.normalize()
-    geometry.attributes.normal.setXYZ(i, v.x, v.y, v.z)
-  }
-  return geometry
 }
 const up = new T.Vector3(0, 1, 0)
 const turn = new T.Quaternion(),
@@ -199,156 +109,18 @@ class Batch {
     group.position.copy(this.origin)
     for (const [material, parts] of this.items) {
       const mesh = new T.Mesh(yield* mergeSteps(parts), material)
-      mesh.castShadow = cast && material !== leaf && (!station || material === solid)
+      mesh.castShadow = cast && (!station || material === solid)
       mesh.receiveShadow = shadows
-      // Low-cost reflection pass includes the skyline, foliage and station shell.
-      // Omit fasteners, under-track geometry and the traffic below the viaduct.
-      if (station || material === leaf || facades.includes(material)) mesh.layers.enable(7)
+      // The low-cost reflection pass includes the station shell and the city blocks.
+      if (station) mesh.layers.enable(7)
       group.add(mesh)
       yield
     }
   }
 }
 const base = -14
-const roof = '#baa995',
-  metal = '#687781',
+const metal = '#687781',
   light = '#e9e7dc'
-function* city(b: Batch, z0: number) {
-  const add = b.add.bind(b)
-  for (const side of [-1, 1]) {
-    for (let row = 0; row < 9; row++) {
-      for (let k = 0; k < 6; k++) {
-        const z = z0 + 24 * k + rand() * 5
-        const x = 2.15 + side * (35 + row * 29 + rand() * 9)
-        if (rand() < (row === 0 ? 0.42 : 0.15)) continue
-        // Curves and switchbacks must not put a building on the line.
-        const spot = bend(x, z)
-        if (!clearOfTrack(spot.x, spot.z, 30)) continue
-        b.anchor = z
-        const w = 11 + rand() * 11,
-          d = 12 + rand() * 9,
-          h = (row < 2 ? 6 : 10) + Math.floor(rand() * (row < 2 ? 6 : 11)) * 3
-        const y = base + h
-        const type = rand() < 0.12 ? 4 : Math.floor(rand() * 4)
-        const col =
-          type === 4
-            ? '#ffffff'
-            : pick([
-                '#ffedda',
-                '#edc8a1',
-                '#ecebdc',
-                '#dabab2',
-                '#f9efe0',
-                '#d2d6cc',
-                '#c78970',
-                '#f2d6c1',
-                '#d7d6ba',
-                '#c2d5d7',
-              ])
-        add(x, base + h / 2, z, w, h, d, col, facades[type])
-        add(x, y, z, w + 0.35, 0.32, d + 0.4, roof)
-        add(x, y + 1.5, z, 5, 3, 4, col)
-        add(x + 3, y + 1.2, z + 4, 2.4, 2.4, 2.4, '#454440', solid, cyl)
-        if (row < 3) {
-          for (let s of [-1, 1]) {
-            add(x + s * (w / 2 - 0.08), y + 0.4, z, 0.18, 0.8, d, col)
-            add(x, y + 0.4, z + (s * d) / 2, w, 0.8, 0.17, col)
-          }
-          if (type === 1 || type === 2) {
-            for (let f = 0; f < 6; f++)
-              add(x - side * (w / 2 + 0.3), base + (f * h) / 6 + 0.2, z, 1, 0.23, d + 0.2, light)
-          }
-          add(x - (side * w) / 2, y - h / 2, z + d * 0.42, 0.24, h, 0.18, '#86796a')
-          if (rand() < 0.4) {
-            add(x - 2, y + 3, z - 4, 0.08, 6, 0.08, metal)
-            add(x - 2, y + 5.8, z - 4, 1.4, 0.045, 0.045, metal)
-          }
-        }
-      }
-      yield
-    }
-    for (let i = 0; i < 95; i++) {
-      const x = 2.15 + side * (14 + rand() ** 2 * 62),
-        z = z0 + rand() * 144
-      const size = 5 + rand() * 8.5,
-        y = base + size * (0.58 + rand() * 0.46)
-      const spot = bend(x, z)
-      if (!clearOfTrack(spot.x, spot.z, 11)) continue
-      b.anchor = z
-      add(x, (base + y) / 2, z, 0.36, y - base, 0.38, '#5a4833')
-      const col = pick(['#faffe1', '#cde6df', '#d2dcaf', '#a9cfc2', '#ffffcb'])
-      add(x, y, z, size * 0.44, size * 0.4, size * 0.44, col, leaf, crown, 0, x * 1.7 + z)
-    }
-    yield
-    b.anchor = undefined
-    const sx = 2.15 + side * 7
-    add(sx, base + 0.02, z0 + 72, 11, 0.05, 144, '#c4c5c6', asphalt)
-    for (let j = 0; j < 48; j++) {
-      add(sx + side * 5.44, base + 0.15, z0 + 1.5 + j * 3, 0.28, 0.27, 3, j % 2 ? '#393f41' : '#e6ded2')
-      add(sx - side * 5.32, base + 0.15, z0 + 1.5 + j * 3, 0.46, 0.27, 3, j % 2 ? '#f8c749' : '#272e31')
-    }
-    for (let j = 0; j < 6; j++) {
-      const x = sx + side * 5.7,
-        z = z0 + 12 + 24 * j
-      b.anchor = z
-      add(x, base + 5.45, z, 0.13, 11, 0.13, metal)
-      b.beam([x, base + 10.38, z], [x - side * 2.5, base + 11.4, z], 0.09, 0.09, metal)
-      add(x - side * 2.8, base + 11.36, z, 1.03, 0.17, 0.4, '#34424b')
-      add(x - side * 2.8, base + 11.25, z, 0.85, 0.065, 0.34, '#fff7d6', bulbs)
-    }
-    for (let i = 0; i < 16; i++) {
-      b.anchor = z0 + i * 9
-      add(sx, base + 0.07, z0 + i * 9, 0.15, 0.02, 4, light)
-      if (rand() < 0.5) continue
-      const x = sx + pick([-2.4, 2.4]),
-        z = z0 + i * 9
-      const bus = rand() < 0.25
-      add(
-        x,
-        base + (bus ? 1.5 : 0.72),
-        z,
-        2,
-        bus ? 2.8 : 1,
-        bus ? 8 : 4,
-        pick(['#127467', '#f1ca42', '#ebebe6', '#b1322c', '#46818e']),
-      )
-      add(x, base + (bus ? 2.2 : 1.38), z, bus ? 2.02 : 1.8, bus ? 1 : 0.56, bus ? 7.6 : 2.4, '#253444')
-      for (let s of [-1, 1]) {
-        for (let dir of [-1, 1]) {
-          add(
-            x + 0.95 * s,
-            base + 0.41,
-            z + dir * (bus ? 2.61 : 1.27),
-            0.25,
-            0.75,
-            0.75,
-            '#222426',
-            solid,
-            cyl,
-            0,
-            0,
-            1.57,
-          )
-          add(
-            x + 0.6 * s,
-            base + 0.87,
-            z + dir * (bus ? 4 : 2),
-            0.42,
-            0.19,
-            0.045,
-            dir === 1 ? '#d63821' : '#fff8cd',
-          )
-        }
-        if (bus)
-          for (let k = -3; k <= 3; k++) add(x + 1.02 * s, base + 2.18, z + k, 0.048, 1.04, 0.063, metal)
-      }
-      add(x, base + 0.093, z, 2.37, 0.03, bus ? 8.26 : 4.45, '#303336')
-      add(x, base + (bus ? 2.93 : 1.7), z, 1.93, 0.13, bus ? 8 : 2.6, light)
-    }
-    b.anchor = undefined
-    yield
-  }
-}
 const cement = '#e4dfd2'
 function* station(scene: T.Object3D, index: number) {
   seed = seedFor(1000 + index)
@@ -501,33 +273,29 @@ const BEHIND = 600,
   AHEAD = 900,
   KEEP = 300
 
-// One 144 m slice of city and viaduct, covering chainage 144j - 144 to 144j.
-function* chunk(cityGroup: T.Group, railGroup: T.Group, j: number) {
+// One 144 m slice of viaduct, covering chainage 144j - 144 to 144j.
+function* chunk(railGroup: T.Group, j: number) {
   seed = seedFor(j)
   const z = -CHUNK * j
   const centre = bend(2.15, z + CHUNK / 2),
-    origin = new T.Vector3(centre.x, 0, centre.z)
-  const district = new Batch(origin),
-    rails = new Batch(origin)
-  yield* city(district, z)
+    rails = new Batch(new T.Vector3(centre.x, 0, centre.z))
   yield* guideway(rails, CHUNK * (j - 1), CHUNK * j, { concrete, trackBed, paint: solid })
-  yield* district.finish(cityGroup, false)
   yield* rails.finish(railGroup)
 }
 
-type Piece = { from: number; to: number; groups: T.Group[]; build: () => Generator }
+type Piece = { from: number; to: number; rail: boolean; groups: T.Group[]; build: () => Generator }
 
 /** Builds the line around the train a few milliseconds at a time and drops what falls behind. */
 function stream(scene: T.Object3D) {
   const pieces: Piece[] = []
-  const piece = (from: number, to: number, count: number, build: (groups: T.Group[]) => Generator) => {
-    const p: Piece = { from, to, groups: [], build: () => build((p.groups = Array.from({ length: count }, () => new T.Group()))) }
+  const piece = (from: number, to: number, rail: boolean, build: (group: T.Group) => Generator) => {
+    const p: Piece = { from, to, rail, groups: [], build: () => build((p.groups = [new T.Group()])[0]) }
     pieces.push(p)
   }
   const end = stations[stations.length - 1].at + 250
   for (let j = -3; j <= Math.ceil((end + AHEAD) / CHUNK); j++)
-    piece(CHUNK * (j - 1), CHUNK * j, 2, ([a, b]) => chunk(a, b, j))
-  stations.forEach(({ at }, i) => piece(at - 130, at + 10, 1, ([group]) => station(group, i)))
+    piece(CHUNK * (j - 1), CHUNK * j, true, (group) => chunk(group, j))
+  stations.forEach(({ at }, i) => piece(at - 130, at + 10, false, (group) => station(group, i)))
 
   const built = new Set<Piece>()
   let job: { piece: Piece; work: Generator } | undefined
@@ -578,10 +346,11 @@ function stream(scene: T.Object3D) {
 
 export async function scenery(scene: T.Scene, world: T.Object3D, start: number) {
   const loader = new T.TextureLoader()
-  const [sky, lightMap, surfaces] = await Promise.all([
+  const [sky, lightMap, surfaces, corridor] = await Promise.all([
     loader.loadAsync('./sky.webp'),
     loader.loadAsync('./lighting.jpg'),
     loadSurfaces(),
+    loadCorridor(),
   ])
   sky.mapping = T.EquirectangularReflectionMapping
   sky.colorSpace = T.SRGBColorSpace
@@ -594,24 +363,34 @@ export async function scenery(scene: T.Scene, world: T.Object3D, start: number) 
   concrete = surfaces.concrete
   platform = surfaces.platform
   trackBed = surfaces.track
-  asphalt = surfaces.asphalt
-  await stage(45, 'Building city scenery…', 'Trees and building façades')
-  leaf = new T.MeshLambertMaterial({ color: '#3f7537' })
-  for (let n = 0; n < 5; n++) facades.push(facade(n, surfaces.plaster))
+  await stage(45, 'Building city scenery…', 'Map data © OpenStreetMap contributors')
+  const city = cityStream(world, corridor, surfaces.plaster, surfaces.asphalt)
   // Merged chunks carry their tints per vertex.
-  for (const m of [solid, bulbs, leaf, concrete, platform, trackBed, asphalt, ...facades])
+  for (const m of [solid, bulbs, concrete, platform, trackBed, surfaces.asphalt])
     (m as T.MeshLambertMaterial).vertexColors = true
   const ground = new T.Mesh(
     new T.PlaneGeometry(2400, 2400).rotateX(-Math.PI / 2),
-    new T.MeshLambertMaterial({ color: '#7a8852' }),
+    // Pushed back in depth so the roads and parks lying on it always win.
+    new T.MeshLambertMaterial({ color: '#99978a', polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 8 }),
   )
   // Drawn after the city, so that hidden stretches of it cost nothing.
   ground.renderOrder = 1
   scene.add(ground)
+  // Fades out above the roofs, so the far city melts into the sky.
+  const fade = canvas(4, 64, (c) => {
+    const g = c.createLinearGradient(0, 0, 0, 64)
+    g.addColorStop(0, '#000')
+    g.addColorStop(0.2, '#fff')
+    c.fillStyle = g
+    c.fillRect(0, 0, 4, 64)
+  })
+  fade.colorSpace = T.NoColorSpace
   const haze = new T.Mesh(
     new T.CylinderGeometry(1, 1, 0.34, 48, 1, true),
-    new T.MeshBasicMaterial({ side: T.BackSide, color: 0xd1deeb }),
+    new T.MeshBasicMaterial({ side: T.BackSide, color: 0xd1deeb, alphaMap: fade, transparent: true, depthWrite: false }),
   )
+  // Before the glazing, which must blend over it.
+  haze.renderOrder = -1
   scene.add(haze)
   const line = stream(world)
   const total = line.pending(start)
@@ -625,18 +404,28 @@ export async function scenery(scene: T.Scene, world: T.Object3D, start: number) 
     const left = line.pending(start)
     while (line.pending(start) === left) line.update(start, 0)
   }
+  const sections = city.pending(start)
+  while (city.pending(start)) {
+    await stage(68, 'Building the city…', sections - city.pending(start) + 1 + ' of ' + sections + ' blocks')
+    const left = city.pending(start)
+    while (city.pending(start) === left) city.update(start, 1000, 0)
+  }
   return {
+    corridor,
     steel: surfaces.steel,
     updateScene: (p: number, far: number, budget = 3) => {
       // Haze and ground stay under the train, in render space.
       const here = bend(0, -p)
-      haze.position.set(here.x + world.position.x, -0.138 * far, here.z + world.position.z)
+      haze.position.set(here.x + world.position.x, -0.11 * far, here.z + world.position.z)
       ground.position.set(haze.position.x, base - 0.01, haze.position.z)
       haze.scale.setScalar(0.89 * far)
+      const began = performance.now()
       line.update(p, budget)
-      for (const { from, to, groups } of line.built) {
+      // The city takes what the viaduct left of the frame's budget.
+      city.update(p, far, Math.max(1, budget - (performance.now() - began)))
+      for (const { from, to, rail, groups } of line.built) {
         // Stations stay visible; only the long run of chunks is distance culled.
-        if (groups.length === 2) {
+        if (rail) {
           const visible = Math.abs((from + to) / 2 - p) < far + 70
           for (const group of groups) group.visible = visible
         }
