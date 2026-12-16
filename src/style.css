@@ -490,40 +490,61 @@ dialog small {
 .cab.moving .bottom {
   bottom: 42%;
 }
-#minimap,
-#fullmap {
-  display: block;
-  pointer-events: auto;
-  border-radius: 14px;
-  touch-action: none;
-}
 #minimap {
   position: absolute;
-  inset: var(--pad) auto auto calc(50% + clamp(298px, 25vw, 396px) / 2 + 12px);
-  width: clamp(130px, 10vw, 180px);
+  top: var(--pad);
+  left: calc(50% + clamp(298px, 25vw, 396px) / 2 + 12px);
+  width: clamp(132px, 10.5vw, 178px);
   aspect-ratio: 1;
-  border: 1px solid #ffffff38;
-  box-shadow: 0 4px 18px #00121b45;
+  padding: 0;
+  border: 1px solid #ffffff30;
+  border-radius: 18px;
+  background: #0b1a24;
+  box-shadow:
+    0 10px 26px #00121b52,
+    inset 0 1px #ffffff1f;
   cursor: pointer;
+  transition:
+    border-color 0.16s,
+    box-shadow 0.16s,
+    transform 0.16s;
+}
+#minimap:hover {
+  border-color: #55efb299;
+  box-shadow:
+    0 12px 30px #00121b66,
+    0 0 0 3px #55efb21f;
+  transform: translateY(-1px);
+}
+#minimap:active {
+  transform: scale(0.985);
+}
+dialog.wide {
+  width: min(1160px, 96vw);
 }
 #fullmap {
   position: static;
   width: 100%;
-  height: min(68vh, 900px);
-  margin-bottom: 10px;
+  height: min(68vh, 820px);
+  border: 1px solid #ffffff1f;
+  border-radius: 16px;
+  background: #0b1b25;
+  box-shadow: inset 0 1px #ffffff14;
   cursor: grab;
 }
-dialog.wide {
-  width: min(1000px, 94vw);
+#fullmap:active {
+  cursor: grabbing;
 }
-@media (max-width: 1200px) {
+@media (max-width: 1160px) {
   #minimap {
-    inset: calc(var(--pad) + 80px) auto auto var(--pad);
+    top: calc(var(--pad) + 80px);
+    left: var(--pad);
   }
 }
 @media (max-width: 960px) {
   #minimap {
-    width: 104px;
+    width: 108px;
+    border-radius: 15px;
   }
   :root {
     --pad: 14px;
@@ -650,6 +671,11 @@ dialog.wide {
     left: 0;
     transform: none;
     width: 52vw;
+  }
+  #minimap {
+    top: calc(var(--pad) + 96px);
+    left: var(--pad);
+    width: 100px;
   }
   nav {
     display: grid;
@@ -826,4 +852,8 @@ dialog.wide {
 .results {
   max-height: 42vh;
   overflow-y: auto;
+}
+
+dialog a {
+  color: var(--green);
 }
