@@ -9,6 +9,7 @@ import { createSaloon } from './saloon'
 import { createTrain } from './train'
 import { type Sim, stations } from './sim'
 import { line6 } from './route'
+import { createFlycam } from './flycam'
 
 export async function createWorld(from = 0) {
   // Offline HTML embeds the same static assets as the hosted version.
@@ -54,14 +55,16 @@ export async function createWorld(from = 0) {
   document.body.prepend(canvas)
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = T.BasicShadowMap
-  const sun = new T.DirectionalLight(0xffe6c8, 2.48)
+  renderer.toneMapping = T.AgXToneMapping
+  const sun = new T.DirectionalLight(0xffe2bc, 3.0)
   sun.castShadow = true
   sun.shadow.mapSize.setScalar(gl ? 1024 : 1536)
   Object.assign(sun.shadow.camera, { left: -31, right: 31, top: 31, bottom: -31, near: 1, far: 160 })
   sun.shadow.normalBias = gl ? 0.038 : 0.018
   sun.shadow.bias = gl ? -0.00072 : -0.00021
   sun.shadow.radius = 1.8
-  const ambient = new T.HemisphereLight(0xe0efff, 0xb8b2a9, 1.47)
+  const ambient = new T.HemisphereLight(0xe0efff, 0xb8b2a9, 1.75)
+  const ambientLegacy = 2.33
   sun.layers.enable(7)
   ambient.layers.enable(7)
   scene.add(sun, sun.target, ambient)
@@ -82,7 +85,7 @@ export async function createWorld(from = 0) {
   // Avoid the extra PMREM pipelines on the legacy backend. Glazing still uses scene captures.
   if (gl) {
     scene.environment = null
-    ambient.intensity = 1.95
+    ambient.intensity = ambientLegacy
   }
   await stage(68, 'Building the six-car train…', api)
   const probes = legacy ?? glazing(modern!, scene, sun.shadow, rig)
@@ -101,6 +104,7 @@ export async function createWorld(from = 0) {
   const sunFrom = new T.Vector3(-46, 53, -50),
     across = new T.Vector3(0, 1, 0).cross(sunFrom).normalize(),
     along = sunFrom.clone().normalize().cross(across)
+  const fly = createFlycam()
   function locate(p: number) {
     const f = frameAt(p)
     if (Math.hypot(f.x - origin.x, f.z - origin.z) > 1000) {
@@ -117,6 +121,44 @@ export async function createWorld(from = 0) {
     }
     sun.target.position.sub(origin)
     sun.position.copy(sun.target.position).add(sunFrom)
+  }
+  // The other track runs 4.3 m to the right of the surveyed one. A northbound train is a second
+  // train placed along it, with chainage counted from the far end so that its cars trail it.
+  const northFrame = (u: number) => {
+    const f = line6.frame(line6.length - u)
+    f.x -= f.dirZ * 4.3
+    f.z += f.dirX * 4.3
+    f.dirX = -f.dirX
+    f.dirZ = -f.dirZ
+    f.heading += Math.PI
+    return f
+  }
+  let oncoming: ReturnType<typeof createTrain> | undefined,
+    building = false,
+    other: { s: number; doors: number } | undefined
+  function placeOncoming() {
+    if (!oncoming) return
+    oncoming.group.visible = !!other
+    if (!other) return
+    oncoming.setDoors(other.doors)
+    oncoming.place(northFrame, line6.length - other.s, origin)
+  }
+  /** Where the northbound train is, or nothing when there is none near. */
+  function setOncoming(next: typeof other) {
+    other = next
+    dirty = true
+    if (!next || oncoming || building) return
+    building = true
+    const extra = createTrain(steel, probes.glass, createSaloon())
+    // Build its shaders off screen, so that adding it does not freeze the game.
+    extra.place(northFrame, line6.length - next.s, origin)
+    renderer
+      .compileAsync(extra.group, camera, scene)
+      .catch((e) => console.warn('Could not prepare the second train', e))
+      .then(() => {
+        oncoming = extra
+        scene.add(extra.group)
+      })
   }
   let view = 0,
     angle = -0.52,
@@ -149,6 +191,16 @@ export async function createWorld(from = 0) {
   function setQuality(q: string) {
     quality = q
     sun.shadow.mapSize.setScalar(gl || q === 'Low' || q === 'Balanced' ? 1024 : 1536)
+    // Soft PCF filtering only on the explicit High setting; other levels keep the fast lookup.
+    const shadows = q === 'High' ? T.PCFShadowMap : T.BasicShadowMap
+    if (renderer.shadowMap.type !== shadows) {
+      renderer.shadowMap.type = shadows
+      scene.traverse((o) => {
+        const m = (o as T.Mesh).material
+        if (Array.isArray(m)) m.forEach((x) => (x.needsUpdate = true))
+        else if (m) m.needsUpdate = true
+      })
+    }
     scale = q === 'Auto' ? autoStart() : q === 'Low' ? 0.67 : q === 'Balanced' ? 0.85 : 1
     age = 0
     resize()
@@ -157,7 +209,7 @@ export async function createWorld(from = 0) {
   addEventListener('resize', resize)
   let drag: number | null = null
   canvas.onpointerdown = (e) => {
-    if (view === 2) return
+    if (view === 2 && !fly.active) return
     drag = e.pointerId
     canvas.setPointerCapture(drag)
   }
@@ -165,6 +217,7 @@ export async function createWorld(from = 0) {
   canvas.onpointermove = (e) => {
     if (e.pointerId !== drag) return
     dirty = true
+    if (fly.active) return fly.look(e.movementX, e.movementY)
     if (view === 3 || view === 1) {
       const max = view === 3 ? Math.PI : 1.24
       pan = T.MathUtils.clamp(pan - e.movementX * 0.004, -max, max)
@@ -176,6 +229,7 @@ export async function createWorld(from = 0) {
   }
   canvas.onwheel = (e) => {
     dirty = true
+    if (fly.active) return fly.wheel(e.deltaY)
     zoom = T.MathUtils.clamp(zoom + e.deltaY * 0.0007, 0.74, 2.3)
   }
   const switchView = (v: number) => {
@@ -187,7 +241,7 @@ export async function createWorld(from = 0) {
     zoom = 1
   }
   function draw(s: Sim, dt: number, active: boolean) {
-    if (!dirty && !active) return
+    if (!dirty && !active && !fly.active) return
     dirty = false
     perf.begin()
     if (dt > 0 && dt < 0.25 && active) {
@@ -205,10 +259,12 @@ export async function createWorld(from = 0) {
     }
     const p = s.position
     const reduced = scale < 0.8
+    if (fly.active) fly.update(dt)
     camera.far = reduced ? 700 : 1000
     fog.density = reduced ? 0.0032 : 0.0022
     train.setDoors(s.doors)
     locate(p)
+    placeOncoming()
     if (view === 1 || !active || age % 0.25 < dt) cab.update(s)
     updateScene(p, camera.far)
     const shake = Math.sin(p * 1.9) * 0.00024 * s.speed
@@ -248,12 +304,25 @@ export async function createWorld(from = 0) {
       camera.rotation.y += pan
       camera.rotation.x += tilt
     }
+    if (fly.active) {
+      camera.position.copy(fly.position).sub(origin)
+      camera.rotation.copy(fly.rotation)
+      camera.fov = 60
+    }
     camera.updateProjectionMatrix()
-    const inside = view === 1 || view === 3
+    const inside = !fly.active && (view === 1 || view === 3)
     if (legacy) legacy.update(p, inside, true, reduced)
     else probes.update(p, inside, reduced)
     renderer.render(scene, camera)
     perf.end(scale)
+  }
+  /** Switches the free camera on or off, and reports which it now is. */
+  function toggleFly(s: Sim) {
+    if (fly.active) {
+      fly.exit()
+    } else fly.enter(camera.position.clone().add(origin), camera.quaternion)
+    dirty = true
+    return fly.active
   }
   // Build everything around a new starting point before the next frame.
   function rebuild(from: number) {
@@ -294,6 +363,11 @@ export async function createWorld(from = 0) {
     rebuild,
     draw,
     switchView,
+    toggleFly,
+    setOncoming,
+    get flying() {
+      return fly.active
+    },
     setQuality,
     corridor,
     api,

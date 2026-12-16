@@ -18,6 +18,9 @@ You enter the southbound service in motion, 500 m beyond Uttara North. The two p
 | C | Cycle cameras |
 | Mouse drag | Orbit outside or look around inside |
 | Mouse wheel | Exterior zoom |
+| M | Map of the line |
+| O | Automatic trains, both directions |
+| V | Free camera for inspection (WASD, Q/E, Shift, wheel) |
 | F2 | Toggle interface |
 | Esc / ? | Pause / controls |
 

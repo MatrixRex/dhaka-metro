@@ -32,6 +32,7 @@ function directSky(scene: T.Scene) {
       uniform sampler2D panorama;
       void main() {
         gl_FragColor = texture2D(panorama, equirectUv(rotation * normalize(ray)));
+        #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }
     `,
@@ -49,6 +50,7 @@ function directSky(scene: T.Scene) {
 // meshes and avoids generating node shaders for every material variation.
 export function createLegacy(scene: T.Scene, rig: Rig) {
   const renderer = new WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
+  renderer.toneMapping = T.AgXToneMapping
   const probes = createProbes(renderer, scene, renderer.shadowMap, rig)
   const uniforms = {
     front: { value: probes.exterior[0].texture },
@@ -108,6 +110,7 @@ export function createLegacy(scene: T.Scene, rig: Rig) {
         float alpha = onboard ? 0.083 + grazing * 0.17 : 0.666 + grazing * 0.31;
         vec3 color = mix(vec3(0.008, 0.024, 0.043), env * vec3(0.57, 0.78, 1.0), 0.56 + 0.4 * grazing);
         gl_FragColor = vec4(color, alpha);
+        #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }
     `,

@@ -857,3 +857,33 @@ dialog.wide {
 dialog a {
   color: var(--green);
 }
+
+body.flying #hud > :not(dialog):not(header),
+body.flying header > :not(nav),
+body.flying nav > :not(#noclip):not(#auto) {
+  display: none;
+}
+body.flying header {
+  display: flex;
+  justify-content: flex-end;
+}
+nav button.on {
+  background: var(--green);
+  color: #08241a;
+}
+#flyhint {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 94vw;
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 12px;
+  text-align: center;
+  pointer-events: none;
+}
+body.immersive #flyhint {
+  display: none;
+}

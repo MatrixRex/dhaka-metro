@@ -16,7 +16,7 @@ export async function bake() {
   renderer.setSize(size * 2, size * 2)
   const scene = new T.Scene()
   scene.background = new T.Color(0x3a4851)
-  const sun = new T.DirectionalLight(0xffe6c8, 2.48)
+  const sun = new T.DirectionalLight(0xffe2bc, 3.0)
   sun.position.set(-46, 53, -50)
   const { steel } = await loadSurfaces()
   const glass = new T.MeshBasicMaterial({ visible: false })
@@ -24,7 +24,7 @@ export async function bake() {
   const cab = createCab()
   cab.update(new Sim())
   train.cars[0].add(cab.group)
-  scene.add(train.group, sun, new T.HemisphereLight(0xe0efff, 0xb8b2a9, 1.95))
+  scene.add(train.group, sun, new T.HemisphereLight(0xe0efff, 0xb8b2a9, 2.33))
 
   // Canvas rows are top-down. Use the file cubemap convention (+X points
   // left in Three's world) so both backends can upload the faces unchanged.

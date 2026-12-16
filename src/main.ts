@@ -20,6 +20,8 @@ import {
   RotateCcw,
   ChevronsUp,
   ChevronsDown,
+  Bot,
+  Move3d,
   Megaphone,
   Route,
   Map as MapIcon,
@@ -30,6 +32,7 @@ import { legTargets } from './timetable'
 import { TrainAudio } from './audio'
 import { createWorld } from './world'
 import { createMapView } from './mapview'
+import { autopilot, northbound } from './auto'
 
 const $ = (id: string) => document.getElementById(id)!
 const icon = (node: Parameters<typeof createElement>[0]) => createElement(node).outerHTML
@@ -78,6 +81,8 @@ const controls = [
   ['H', 'Horn'],
   ['C', 'Change camera'],
   ['M', 'Map of the line'],
+  ['O', 'Automatic trains'],
+  ['V', 'Free camera (inspection)'],
   ['1 / 2 / 3 / 4', 'Exterior / cab / roof / passenger'],
   ['Drag / scroll', 'Look around / zoom exterior'],
   ['F2', 'Hide / show interface'],
@@ -88,7 +93,7 @@ $('hud').innerHTML = `
 <header>
 <div class="brand glass"><i>${icon(TrainFront)}</i><div>Dhaka Metro<small>MRT LINE 6</small></div></div>
 <div class="station glass"><div class="row"><div>${icon(MapPin)}</div><div class="grow"><small id="nextLabel">NEXT STATION</small><b id="stop"></b></div><strong id="distance"></strong></div><div class="track"><div id="progress"></div></div><div id="strip"></div><div class="ends"><span id="first"></span><span id="final"></span></div><div id="ahead"></div><div id="due"></div></div>
-<nav>${button('map', 'Map (M)', MapIcon)}${button('sound', 'Sound', Volume2)}${button('camera', 'Change camera (C)', Camera)}${button('settings', 'Settings', Settings)}${button('pause', 'Pause (Esc)', Pause)}</nav>
+<nav>${button('map', 'Map (M)', MapIcon)}${button('sound', 'Sound', Volume2)}${button('camera', 'Change camera (C)', Camera)}${button('auto', 'Automatic trains (O)', Bot)}${button('noclip', 'Free camera, for inspection (V)', Move3d)}${button('settings', 'Settings', Settings)}${button('pause', 'Pause (Esc)', Pause)}</nav>
 </header>
 <canvas id="minimap" title="Map (M)" aria-label="Map of the line around the train"></canvas>
 <div class="speed glass">
@@ -112,6 +117,30 @@ let view = 0,
   lastPaint = 0
 let world: Awaited<ReturnType<typeof createWorld>>
 let maps: ReturnType<typeof createMapView>
+// Automatic running: the player's train drives itself and trains run on the other track.
+let auto: ReturnType<typeof autopilot> | undefined,
+  oncoming: ReturnType<typeof northbound> | undefined,
+  service_time = 0,
+  finished = 0
+function setAuto(on: boolean) {
+  if (on === !!auto) return
+  $('auto').classList.toggle('on', on)
+  $('auto').setAttribute('aria-pressed', String(on))
+  finished = 0
+  if (!on) {
+    auto = undefined
+    world.setOncoming(undefined)
+    return
+  }
+  sim.assisted = true
+  auto = autopilot(sim)
+  oncoming ??= northbound()
+  begin()
+}
+function toggleFly() {
+  audio.horn(false)
+  $('noclip').classList.toggle('on', world.toggleFly(sim))
+}
 const mapState = () => ({ position: sim.position, from: sim.from, to: sim.to, next: sim.next })
 // Static HUD nodes only; dialog contents are rebuilt and looked up each time.
 const ui = Object.fromEntries(
@@ -251,7 +280,7 @@ function refresh() {
         : ''
   ui.notice.toggleAttribute('disabled', !action)
   ui.notice.onclick = action ? () => drive(action) : null
-  if (sim.complete && !paused) show('Run complete')
+  if (sim.complete && !paused && !auto) show('Run complete')
 }
 function begin() {
   if (paused) return
@@ -273,6 +302,7 @@ function resume() {
   dialog.close()
 }
 function reset() {
+  setAuto(false)
   sim = new Sim(route.from, route.to)
   targets = legTargets(route.from, route.to)
   service = new Service(targets, route.from)
@@ -399,6 +429,8 @@ function show(title: string) {
 }
 function drive(key: string) {
   if (paused) return
+  // Touching the controls takes over from the autopilot.
+  if (key !== 'h') setAuto(false)
   begin()
   switch (key) {
     case 'a':
@@ -445,6 +477,8 @@ function bind() {
     $('sound').innerHTML = icon(muted ? VolumeX : Volume2)
   }
   $('camera').onclick = () => change((view + 1) % 4)
+  $('auto').onclick = () => setAuto(!auto)
+  $('noclip').onclick = toggleFly
   $('close').onclick = $('back').onclick = resume
   dialog.oncancel = (e) => {
     e.preventDefault()
@@ -480,11 +514,23 @@ function bind() {
       return
     }
     if (paused) return
+    if (e.key.toLowerCase() === 'v' || (world.flying && e.key === 'Escape')) {
+      e.preventDefault()
+      if (!e.repeat) toggleFly()
+      return
+    }
+    if (e.key.toLowerCase() === 'o') {
+      e.preventDefault()
+      if (!e.repeat) setAuto(!auto)
+      return
+    }
     if (e.key === 'F2') {
       e.preventDefault()
       document.body.classList.toggle('immersive')
       return
     }
+    // The free camera has the other keys to itself.
+    if (world.flying) return
     const k = e.key.toLowerCase()
     if (
       ![
@@ -527,12 +573,24 @@ function bind() {
 function frame(t: number) {
   const dt = last ? (t - last) / 1000 : 0
   last = t
-  if (started && !paused) {
+  // Under manual control the train holds still while the free camera is looking around.
+  if (started && !paused && (auto || !world.flying)) {
     const delta = Math.min(0.15, dt)
+    if (auto) {
+      auto()
+      service_time += delta
+      world.setOncoming(oncoming!.nearest(service_time, sim.position - 60))
+      // At the end of the run, wait a moment and start again.
+      finished = sim.complete ? finished + delta : 0
+      if (finished > 8) {
+        reset()
+        setAuto(true)
+      }
+    }
     sim.step(delta)
     service.step(sim, delta)
   }
-  audio.update(sim, paused || !started, muted, view === 1 || view === 3)
+  audio.update(sim, paused || !started || (world.flying && !auto), muted, view === 1 || view === 3)
   if (t - lastPaint > 65) {
     refresh()
     lastPaint = t

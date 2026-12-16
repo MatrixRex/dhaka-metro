@@ -358,7 +358,7 @@ export async function scenery(scene: T.Scene, world: T.Object3D, start: number) 
   lightMap.colorSpace = T.SRGBColorSpace
   scene.background = sky
   scene.environment = lightMap
-  scene.environmentIntensity = 0.52
+  scene.environmentIntensity = 0.58
   scene.backgroundRotation.y = 0.32
   concrete = surfaces.concrete
   platform = surfaces.platform

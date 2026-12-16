@@ -2,6 +2,9 @@
 import * as T from 'three'
 import { cityMeshes } from './city'
 import type { Corridor } from './corridor'
+import { createLandmarks } from './landmarks'
+import { createTraffic } from './traffic'
+import { createTrees } from './trees'
 
 // Chainage behind and ahead of the train, and how far past that a chunk is kept.
 const NEAR = [300, 700, 100],
@@ -16,6 +19,9 @@ type Chunk = {
 
 export function cityStream(scene: T.Object3D, corridor: Corridor, plaster: T.MeshStandardMaterial, asphalt: T.Material) {
   const build = cityMeshes(corridor, plaster, asphalt)
+  createLandmarks(scene)
+  const trees = createTrees(scene, corridor)
+  const traffic = createTraffic(scene, corridor)
   const chunks: Chunk[] = Array.from({ length: corridor.count }, (_, j) => ({ s: corridor.middle(j) }))
   const blocks = Array.from({ length: Math.ceil(corridor.count / BLOCK) }, (_, i) => {
     const from = i * BLOCK,
@@ -108,6 +114,8 @@ export function cityStream(scene: T.Object3D, corridor: Corridor, plaster: T.Mes
     }
     // A lake can reach well beyond the chunk that holds it.
     for (const b of blocks) b.group.visible = Math.abs(b.s - at) < view + 1500
+    trees.update(at, view)
+    traffic.update(at)
   }
 
   return { update, pending }

@@ -12,6 +12,17 @@ export const BUILDING = 0,
   WATER = 2,
   GREEN = 3,
   TREE = 4
+
+// Six hand-built landmarks in src/landmarks.ts. Their OSM footprints are kept as the
+// placement, size and orientation source, then removed from the generic extrusion.
+const LANDMARKS = {
+  way435037012: { kind: 'stadium', height: 31 },
+  way24448507: { kind: 'conference', height: 27 },
+  way32562242: { kind: 'sonargaon', height: 56 },
+  relation7392256: { kind: 'museum', height: 17 },
+  way264272612: { kind: 'curzon', height: 15.5 },
+  way186664126: { kind: 'mosque', height: 38 },
+}
 const CHUNK = 200,
   REACH = 300, // clip distance either side
   VIADUCT = 2.15, // viaduct centre, metres right of the mapped southbound track
@@ -234,6 +245,7 @@ export function buildCorridor({ samples, step, start, stations, project }) {
       ?.type ?? ''
 
   const stats = {
+    landmarks: 0,
     buildings: 0,
     heightTag: 0,
     levelsTag: 0,
@@ -256,6 +268,37 @@ export function buildCorridor({ samples, step, start, stations, project }) {
   // Where a kept building's height came from.
   const source = (tags) =>
     parseFloat(tags.height) > 0 ? 'heightTag' : parseFloat(tags['building:levels']) > 0 ? 'levelsTag' : 'guessed'
+  const sites = []
+  /** Minimum-area bounding rectangle of a footprint in the ground plane. */
+  function orientedBox(ring) {
+    let best
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i],
+        b = ring[(i + 1) % ring.length]
+      const angle = Math.atan2(b[1] - a[1], b[0] - a[0]),
+        ca = Math.cos(angle),
+        sa = Math.sin(angle)
+      let u0 = Infinity,
+        u1 = -Infinity,
+        v0 = Infinity,
+        v1 = -Infinity
+      for (const p of ring) {
+        const u = p[0] * ca + p[1] * sa,
+          v = -p[0] * sa + p[1] * ca
+        if (u < u0) u0 = u
+        if (u > u1) u1 = u
+        if (v < v0) v0 = v
+        if (v > v1) v1 = v
+      }
+      const box = { area: (u1 - u0) * (v1 - v0), angle, wu: u1 - u0, wv: v1 - v0 }
+      if (!best || box.area < best.area) {
+        const cu = (u0 + u1) / 2,
+          cv = (v0 + v1) / 2
+        best = { ...box, cx: cu * ca - cv * sa, cz: cu * sa + cv * ca }
+      }
+    }
+    return best
+  }
   function height(e, size, zone) {
     const tagged = parseFloat(e.tags.height)
     if (tagged > 0) return Math.min(150, tagged)
@@ -282,16 +325,37 @@ export function buildCorridor({ samples, step, start, stations, project }) {
     return (low + Math.floor(r() * (high - low + 1))) * 3.2 + 0.8
   }
 
-  // Facade style 0..4 (4 is glass) and one of ten wall tints.
+  // Facade style 0..6 and one of ten wall tints. Styles 0-2 are residential plaster
+  // (balconies, grilles, AC units), 3 and 6 institutional concrete, 4 glass commercial,
+  // 5 red brick campuses and civic buildings.
   function style(e, size, tall, zone) {
     const r = random(e.id * 7 + 3)
     r()
-    const type = e.tags.building
-    const commercial = /commercial|office|bank|hotel/.test(type) || /commercial|retail/.test(zone)
+    const tags = e.tags,
+      type = tags.building || '',
+      name = [tags.name, tags['name:en']].filter(Boolean).join(' ')
+    const academic =
+      /^(university|college|school|academic|dormitory|kindergarten|educational_institution)$/.test(type) ||
+      /^(university|college|school|kindergarten)$/.test(tags.amenity || '') ||
+      /university|college|school|institute|academy|madrasa|বিদ্যালয়|কলেজ|বিশ্ববিদ্যালয়/i.test(name)
+    const civic =
+      /^(government|public|courthouse|civic|stadium|grandstand|military)$/.test(type) ||
+      /^(courthouse|townhall|public_building|police|prison|post_office|fire_station)$/.test(tags.amenity || '') ||
+      tags.office === 'government' ||
+      /ministry|secretariat|supreme court|high court|parliament|sangsad|circuit house|jatiya sangsad/i.test(name)
+    const health =
+      /^hospital$/.test(type) || /hospital|clinic|doctors|health/.test(tags.amenity || '') || /hospital|medical|clinic/i.test(name)
+    const worship = /^(mosque|temple|church|place_of_worship|shrine)$/.test(type) || /place_of_worship/.test(tags.amenity || '')
+    const commercial =
+      /^(commercial|office|retail|hotel|supermarket|mall|shop|bank)$/.test(type) ||
+      /^(commercial|office|bank|marketplace)$/.test(tags.office || '') ||
+      /commercial|retail/.test(zone)
     let s
-    if (commercial && tall > 16 && size > 150 && r() < 0.6) s = 4
-    else if (/residential|apartments|house/.test(type) || zone === 'residential') s = Math.floor(r() * 3)
-    else s = r() < 0.04 && tall > 18 ? 4 : Math.floor(r() * 4)
+    if (academic) s = r() < 0.72 ? 5 : 6
+    else if (civic) s = r() < 0.4 ? 5 : 6
+    else if (health || worship) s = 6
+    else if (commercial && tall > 12 && size > 110 && r() < 0.78) s = 4
+    else s = Math.floor(r() * 3)
     return s + 8 * Math.floor(r() * 10)
   }
 
@@ -350,6 +414,38 @@ export function buildCorridor({ samples, step, start, stations, project }) {
       }
       if (inStation) {
         stats.droppedStationEnvelope++
+        continue
+      }
+      const key = e.type + e.id
+      if (LANDMARKS[key] && !sites.some((q) => q.id === key)) {
+        // Keep the mapped centre, footprint size and orientation; face the track.
+        const box = orientedBox(outer)
+        const tp = samples[Math.max(0, Math.min(samples.length - 1, Math.round((at.s - start) / step)))]
+        const tx = tp[0] - box.cx,
+          tz = tp[1] - box.cz,
+          ca = Math.cos(box.angle),
+          sa = Math.sin(box.angle)
+        const options = [
+          { dx: -sa, dz: ca, yaw: -box.angle, w: box.wu, d: box.wv },
+          { dx: sa, dz: -ca, yaw: Math.PI - box.angle, w: box.wu, d: box.wv },
+          { dx: ca, dz: sa, yaw: Math.PI / 2 - box.angle, w: box.wv, d: box.wu },
+          { dx: -ca, dz: -sa, yaw: -Math.PI / 2 - box.angle, w: box.wv, d: box.wu },
+        ].sort((p, q) => q.dx * tx + q.dz * tz - (p.dx * tx + p.dz * tz))
+        const face = options[0]
+        sites.push({
+          id: key,
+          kind: LANDMARKS[key].kind,
+          x: Math.round(box.cx * 10) / 10,
+          z: Math.round(box.cz * 10) / 10,
+          yaw: Math.round(face.yaw * 1000) / 1000,
+          w: Math.round(face.w * 10) / 10,
+          d: Math.round(face.d * 10) / 10,
+          h: LANDMARKS[key].height,
+          s: Math.round(at.s),
+          dist: Math.round(at.d),
+        })
+        footprints.push({ ring: outer, c, radius })
+        stats.landmarks++
         continue
       }
       stats.buildings++
@@ -548,6 +644,29 @@ export function buildCorridor({ samples, step, start, stations, project }) {
   const packed = gzipSync(raw, { level: 9 })
   mkdirSync('public/route', { recursive: true })
   writeFileSync('public/route/corridor.bin.gz', packed)
+  writeFileSync(
+    'src/landmarks.data.ts',
+    [
+      '// Generated by scripts/osm/corridor.mjs. Do not edit.',
+      '// Map data (c) OpenStreetMap contributors, ODbL.',
+      'export type LandmarkSite = {',
+      '  id: string',
+      '  kind: string',
+      '  x: number',
+      '  z: number',
+      '  yaw: number',
+      '  w: number',
+      '  d: number',
+      '  h: number',
+      '  s: number',
+      '  dist: number',
+      '}',
+      'export const landmarkSites: LandmarkSite[] = [',
+      ...sites.map((site) => '  ' + JSON.stringify(site) + ','),
+      ']',
+      '',
+    ].join('\n'),
+  )
   console.log(stats)
   console.log('corridor', chunkCount, 'chunks,', raw.length, 'bytes,', packed.length, 'gzipped')
 }

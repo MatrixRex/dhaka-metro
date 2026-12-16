@@ -54,3 +54,8 @@
 - Map view: src/mapview.ts (minimap, full map on M).
 - Perf: perf.json / perf-karwanbazar.json against perf-phase4-before*.json, same session. Mostly faster; Karwan Bazar cab draws 134 -> 152. Occasional 50-70 ms frames while driving happen both before and after; one 115 ms WebGL frame after was not reproduced.
 - Not done (Phase 5/6): facade styles, landmarks, traffic, tone mapping, proper trees, README (still describes the three-station procedural version).
+
+## Free camera and automatic trains (2026-12-16)
+- V / nav button: dev-only no-clip camera (src/flycam.ts). The city still loads around the train, by user decision.
+- O / nav button: src/auto.ts drives the player's train; a second train runs northbound on the other track (only the nearest one is drawn). Manual input switches it off.
+- Phase 5 is being done by DeepSeek in a worktree; merge by 3-way (main.ts, world.ts, style.css changed here too).
