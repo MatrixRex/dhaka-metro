@@ -42,10 +42,32 @@ export interface FrondSpec {
   az: number
   el: number
   length: number
-  droop: number
+  /** how far the frond's own weight turns it downward from base to tip, radians */
+  bend: number
   /** 0 = young upright, 1 = old drooping; drives colour tint */
   age: number
   roll: number
+  /** dried out and hanging against the trunk */
+  dead?: boolean
+}
+
+/** Points and slope angles along a frond: an arc that keeps its length and bends more towards the tip. */
+export function frondCurve(f: FrondSpec, segs: number): { p: Vector3; th: number }[] {
+  const dx = Math.cos(f.az), dz = Math.sin(f.az)
+  const angle = (t: number) => Math.max(-1.54, f.el - f.bend * Math.pow(t, 1.35))
+  const out = [{ p: f.base.clone(), th: angle(0) }]
+  const sub = 4
+  const p = f.base.clone()
+  for (let i = 0; i < segs; i++) {
+    for (let k = 0; k < sub; k++) {
+      const th = angle((i + (k + 0.5) / sub) / segs), ds = f.length / (segs * sub)
+      p.x += dx * Math.cos(th) * ds
+      p.z += dz * Math.cos(th) * ds
+      p.y += Math.sin(th) * ds
+    }
+    out.push({ p: p.clone(), th: angle((i + 1) / segs) })
+  }
+  return out
 }
 
 export interface Crown {
@@ -62,6 +84,8 @@ export interface Skeleton {
   branches: Branch[]
   anchors: LeafAnchor[]
   fronds: FrondSpec[]
+  /** coconut centres */
+  nuts?: Vector3[]
   crown: Crown
   height: number
   /** vertical drop of lowest foliage below the anchor height; used for card sizing sanity */
@@ -527,11 +551,11 @@ export function palmTrunk(cfg: PalmCfg, steps: number): { p: Vector3; r: number;
   for (let i = 0; i <= steps; i++) {
     const t = i / steps
     const y = cfg.trunkH * t
-    const bend = Math.pow(t, 1.7)
+    const bend = 1 - Math.pow(1 - t, 2.1)
     const p = new Vector3(cfg.leanX * bend, y, cfg.leanZ * bend)
     if (i > 0) s += p.distanceTo(prev)
     prev = p
-    const flare = 1 + cfg.baseFlare * Math.exp(-y / 0.55)
+    const flare = 1 + cfg.baseFlare * Math.exp(-y / 0.7)
     // ringed trunk: alternate bulges / waists
     const ring = 1 + (i % 2 === 0 ? 0.045 : -0.035) * Math.min(1, t * 12)
     const r = (cfg.rBase + (cfg.rTop - cfg.rBase) * Math.pow(t, 0.8)) * flare * ring
@@ -544,32 +568,45 @@ export function growPalm(cfg: PalmCfg, rng: Rng): Skeleton {
   const trunkTop = new Vector3(cfg.leanX, cfg.trunkH, cfg.leanZ)
   const fronds: FrondSpec[] = []
   const baseAz = rng.next() * Math.PI * 2
-  // three tiers (young upright, spreading, old hanging); the golden angle spreads each tier all round
-  const tiers = [
-    { el: 62, droop: 0.58, len: 0.86, age: 0.1 },
-    { el: 30, droop: 0.66, len: 1.0, age: 0.45 },
-    { el: -4, droop: 0.74, len: 0.95, age: 0.95 },
-  ]
+  // Youngest first: each new frond sits one golden angle round and a step lower, which fills a sphere.
+  // Old fronds lose strength, so they leave the trunk lower and their own weight turns them further down.
+  const rad = Math.PI / 180
   for (let i = 0; i < cfg.fronds; i++) {
-    const tier = tiers[i % 3]
-    const az = baseAz + i * 2.39996323 + rng.range(-0.14, 0.14)
-    const el = (tier.el + rng.range(-11, 11)) * (Math.PI / 180)
-    const length = rng.range(cfg.frondLen[0], cfg.frondLen[1]) * tier.len
-    const droop = tier.droop * rng.range(0.88, 1.12)
-    const attachR = 0.13 * rng.range(0.7, 1.2)
-    const base = new Vector3(trunkTop.x + Math.cos(az) * attachR, trunkTop.y - 0.05 - tier.age * 0.45, trunkTop.z + Math.sin(az) * attachR)
-    fronds.push({ base, az, el, length, droop, age: tier.age, roll: rng.range(-0.3, 0.3) })
+    const age = i / (cfg.fronds - 1)
+    const az = baseAz + i * 2.39996323 + rng.range(-0.12, 0.12)
+    const el = (83 - 100 * Math.pow(age, 0.95) + rng.range(-7, 7)) * rad
+    const bend = (48 + 42 * Math.sin(Math.PI * Math.min(1, age * 0.85)) + rng.range(-8, 8)) * rad
+    const length = rng.range(cfg.frondLen[0], cfg.frondLen[1]) * (0.68 + 0.32 * Math.min(1, age * 2.2))
+    const base = new Vector3(trunkTop.x + Math.cos(az) * 0.07, trunkTop.y + 0.34 - age * 0.34, trunkTop.z + Math.sin(az) * 0.07)
+    fronds.push({ base, az, el, length, bend, age, roll: rng.range(-0.25, 0.25) })
+  }
+  // some palms still carry dried fronds hanging straight down
+  const luck = rng.next()
+  const deadCount = luck < 0.45 ? 0 : luck < 0.75 ? 1 : luck < 0.92 ? 2 : 3
+  for (let i = 0; i < deadCount; i++) {
+    const az = baseAz + i * 2.2 + rng.range(-0.6, 0.6)
+    const base = new Vector3(trunkTop.x + Math.cos(az) * 0.15, trunkTop.y - 0.08, trunkTop.z + Math.sin(az) * 0.15)
+    fronds.push({ base, az, el: rng.range(-62, -48) * rad, length: rng.range(3.4, 4.6), bend: rng.range(25, 40) * rad, age: 1, roll: rng.range(-0.3, 0.3), dead: true })
+  }
+  // coconuts: how many bunches and how full differs from palm to palm
+  const nuts: Vector3[] = []
+  const lot = rng.next()
+  const bunches = lot < 0.12 ? 0 : lot < 0.32 ? 1 : lot < 0.65 ? 2 : lot < 0.9 ? 3 : 4
+  const nutAz = rng.next() * Math.PI * 2
+  for (let b = 0; b < bunches; b++) {
+    const a = nutAz + b * 2.39996323
+    const count = 2 + Math.floor(rng.next() * 5)
+    const drop = rng.range(0.34, 0.6)
+    for (let n = 0; n < count; n++) {
+      const row = Math.floor(n / 2)
+      const an = a + (n % 2 ? 0.3 : -0.3) + rng.range(-0.08, 0.08)
+      const r = 0.4 + 0.08 * (row % 2) + rng.range(-0.03, 0.03)
+      nuts.push(new Vector3(trunkTop.x + Math.cos(an) * r, trunkTop.y - drop - 0.2 * row, trunkTop.z + Math.sin(an) * r))
+    }
   }
   // crown from frond sample points
   const pts: { p: Vector3 }[] = []
-  for (const f of fronds) {
-    for (let k = 0; k <= 6; k++) {
-      const t = k / 6
-      const horiz = Math.cos(f.el) * f.length * (0.15 + 0.85 * t)
-      const y = Math.sin(f.el) * f.length * t - (f.droop * f.length * t * t) / 4
-      pts.push({ p: new Vector3(f.base.x + Math.cos(f.az) * horiz, f.base.y + y, f.base.z + Math.sin(f.az) * horiz) })
-    }
-  }
+  for (const f of fronds) pts.push(...frondCurve(f, 6))
   const crown = crownFromPoints(pts, 1.12)
-  return { kind: 'palm', branches: [], anchors: [], fronds, crown, height: Math.max(crown.cy + crown.ry, cfg.trunkH) * 1.02, drop: 0 }
+  return { kind: 'palm', branches: [], anchors: [], fronds, nuts, crown, height: Math.max(crown.cy + crown.ry, cfg.trunkH) * 1.02, drop: 0 }
 }

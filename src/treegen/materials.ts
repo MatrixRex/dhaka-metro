@@ -172,7 +172,15 @@ float leafHash( vec2 p ) { return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) *
     if ( n > 0.965 && vLeaf.x < 0.1 ) shift = vec3( 2.3, 1.35, 0.45 );
     // green pixels only, so flowers and stems keep their colour
     float green = smoothstep( 0.0, 0.03, diffuseColor.g - diffuseColor.r );
-    diffuseColor.rgb *= mix( vec3( 1.0 ), shift, green * clamp( uAgeVar, 0.0, 2.0 ) );
+    if ( vLeaf.z < 1.5 ) diffuseColor.rgb *= mix( vec3( 1.0 ), shift, green * clamp( uAgeVar, 0.0, 2.0 ) );
+    else {
+      // palm fronds: greyer than their picture, then yellow and finally dry brown as they age
+      float lum = dot( diffuseColor.rgb, vec3( 0.3, 0.6, 0.1 ) );
+      vec3 frond = mix( diffuseColor.rgb, vec3( lum ), 0.32 );
+      float ragged = vLeaf.x + ( leafHash( floor( q * 2.0 ) ) - 0.5 ) * 0.22 * step( 0.02, vLeaf.x );
+      frond = mix( frond, lum * vec3( 1.6, 1.32, 0.42 ), smoothstep( 0.22, 0.95, ragged ) );
+      diffuseColor.rgb = mix( frond, lum * vec3( 1.55, 0.98, 0.52 ), smoothstep( 0.95, 1.4, ragged ) );
+    }
   }`)
     // cards seen edge-on fade out, so their planes do not read as streaks
     shader.fragmentShader = shader.fragmentShader.replace('#include <alphatest_fragment>', `
@@ -203,7 +211,7 @@ reflectedLight.indirectDiffuse *= 1.3;
 #endif`,
       )
   }
-  foliage.customProgramCacheKey = () => 'tree-foliage-v3'
+  foliage.customProgramCacheKey = () => 'tree-foliage-v6'
 
 
   // ---------------- bark

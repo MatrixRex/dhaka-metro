@@ -3,7 +3,7 @@
 import { BufferGeometry, Float32BufferAttribute, IcosahedronGeometry, Quaternion, Vector3 } from 'three'
 import type { AtlasCell, AtlasMeta, SpeciesId } from './types'
 import type { Branch, BranchNode, Crown, FrondSpec, LeafAnchor, Skeleton } from './skeleton'
-import { growBroadleaf, growPalm, palmTrunk, sampleBranch } from './skeleton'
+import { frondCurve, growBroadleaf, growPalm, palmTrunk, sampleBranch } from './skeleton'
 import { PRESETS, type SpeciesPreset } from './species'
 import { Rng, hashSeed } from './rng'
 
@@ -777,7 +777,7 @@ function frondWidthScale(cell: AtlasCell, atlas: AtlasMeta, L: number): number {
   return (L * (cell.h * atlas.height) / (cell.w * atlas.width)) / cell.content.w
 }
 
-function addFrond(buf: MeshBuf, frond: FrondSpec, atlas: AtlasMeta, cellName: string, crown: Crown, height: number, segs: number, fold: number, tint: [number, number, number], tintVar: number, rng: Rng) {
+function addFrond(buf: MeshBuf, frond: FrondSpec, atlas: AtlasMeta, cellName: string, crown: Crown, height: number, segs: number, fold: number, tint: [number, number, number], tintVar: number, rng: Rng, width = 1) {
   const cell = atlas.cells[cellName]
   if (!cell || !cell.profile) return
   const prof = cell.profile
@@ -788,36 +788,32 @@ function addFrond(buf: MeshBuf, frond: FrondSpec, atlas: AtlasMeta, cellName: st
     return [prof[i][0] + (prof[i + 1][0] - prof[i][0]) * k, prof[i][1] + (prof[i + 1][1] - prof[i][1]) * k]
   }
   const L = frond.length
-  const wScale = frondWidthScale(cell, atlas, L)
-  const dirH = new Vector3(Math.cos(frond.az), 0, Math.sin(frond.az))
+  const wScale = frondWidthScale(cell, atlas, L) * width * (frond.dead ? 0.6 : 1)
+  if (frond.dead) fold = Math.max(fold, 0.85) // withered leaflets fold together
   const sideH = new Vector3(-Math.sin(frond.az), 0, Math.cos(frond.az))
   const rachisV = 0.5
   const AW = atlas.width, AH = atlas.height
   const b = 1 + tintVar * (rng.next() * 2 - 1)
-  const ageTint = 0.86 + 0.14 * (1 - frond.age)
-  const tr = tint[0] * b * ageTint * (1 + 0.1 * frond.age)
-  const tg = tint[1] * b * ageTint
-  const tb = tint[2] * b * ageTint * (1 - 0.18 * frond.age)
+  const tr = tint[0] * b, tg = tint[1] * b, tb = tint[2] * b
   const phase = rng.next() * Math.PI * 2
   const rows: number[][] = []
+  const curve = frondCurve(frond, segs)
   for (let i = 0; i <= segs; i++) {
     const t = i / segs
-    const horiz = L * Math.cos(frond.el) * t * (1 - 0.06 * t)
-    const y = L * (Math.sin(frond.el) * t - frond.droop * t * t)
-    const cx = frond.base.x + dirH.x * horiz, cy = frond.base.y + y, cz = frond.base.z + dirH.z * horiz
-    // tangent
-    const dh = L * Math.cos(frond.el) * (1 - 0.12 * t)
-    const dy = L * (Math.sin(frond.el) - 2 * frond.droop * t)
-    const T = new Vector3(dirH.x * dh, dy, dirH.z * dh).normalize()
-    const side = new Vector3().crossVectors(T, new Vector3(0, 1, 0)).normalize()
+    const { x: cx, y: cy, z: cz } = curve[i].p
+    const th = curve[i].th
+    const T = new Vector3(Math.cos(frond.az) * Math.cos(th), Math.sin(th), Math.sin(frond.az) * Math.cos(th))
+    const side = sideH
     const N = new Vector3().crossVectors(side, T).normalize()
     // roll the frond slightly around its axis
     const cr = Math.cos(frond.roll), sr = Math.sin(frond.roll)
     const sideR = side.clone().multiplyScalar(cr).addScaledVector(N, sr)
     const NR = N.clone().multiplyScalar(cr).addScaledVector(side, -sr)
     const [vBot, vTop] = sample(t)
-    const wTop = Math.max(0.03, (vTop - rachisV)) * wScale
-    const wBot = Math.max(0.03, (rachisV - vBot)) * wScale
+    // bare stalk first, as on a real frond: it keeps the crown's root and the nuts in view
+    const open = 0.04 + 0.96 * smoothstep(0.07, 0.27, t)
+    const wTop = Math.max(0.03, (vTop - rachisV)) * wScale * open
+    const wBot = Math.max(0.03, (rachisV - vBot)) * wScale * open
     const uCell = cell.content.x + t * cell.content.w
     const u = (cell.x + uCell * cell.w) / AW
     // three vertices: left (image top), center (rachis), right (image bottom)
@@ -831,8 +827,12 @@ function addFrond(buf: MeshBuf, frond: FrondSpec, atlas: AtlasMeta, cellName: st
       const wx = cx + sideR.x * ox + NR.x * oz, wy = cy + sideR.y * ox + NR.y * oz, wz = cz + sideR.z * ox + NR.z * oz
       const sh = crownShade(wx, wy, wz, crown)
       const sway = Math.pow(Math.max(0, Math.min(1.2, wy / height)), 1.5)
-      const bendW = 0.22 + 0.62 * t
-      ids.push(buf.vert(wx, wy, wz, sh.nx, sh.ny, sh.nz, uu, vv, tr, tg, tb, sway, bendW, (0.15 + 1.05 * Math.pow(t, 1.35)) * fl, phase))
+      // starts at the trunk top's own bending, so the root stays on the trunk in the wind
+      const bendW = 0.1 + 0.72 * t
+      ids.push(buf.vert(wx, wy, wz, sh.nx, sh.ny, sh.nz, uu, vv, tr, tg, tb, sway, bendW, 1.2 * Math.pow(t, 1.35) * fl, phase))
+      // ageing creeps in from the tip; 2 = fully dried
+      buf.age[ids[ids.length - 1]] = frond.dead ? 2 : Math.max(0, frond.age * 1.7 - 0.45 - 1.1 * (1 - t))
+      buf.stem[ids[ids.length - 1]] = 2 // marks a frond for the shader
     }
     rows.push(ids)
   }
@@ -843,7 +843,54 @@ function addFrond(buf: MeshBuf, frond: FrondSpec, atlas: AtlasMeta, cellName: st
     // center-right quad
     buf.idx.push(a[2], a[1], c[2], a[1], c[1], c[2])
   }
-  void sideH
+}
+
+/**
+ * The fibrous head that covers the top of the trunk, the stalk of every live frond and the coconuts.
+ * All of it moves with the trunk top, so nothing slides apart in the wind.
+ */
+function addPalmHead(buf: MeshBuf, skel: Skeleton, top: Vector3, near: boolean) {
+  const sway = Math.pow(Math.max(0, Math.min(1.2, top.y / skel.height)), 1.5)
+  const ball = (c: Vector3, rx: number, ry: number, detail: number, col: [number, number, number], uv: number, spread: number) => {
+    const g = new IcosahedronGeometry(1, detail)
+    const p = g.getAttribute('position'), n = g.getAttribute('normal'), t = g.getAttribute('uv')
+    const start = buf.pos.length / 3
+    for (let i = 0; i < p.count; i++) {
+      buf.vert(c.x + p.getX(i) * rx, c.y + p.getY(i) * ry, c.z + p.getZ(i) * rx, n.getX(i), n.getY(i), n.getZ(i),
+        uv + t.getX(i) * spread, uv + t.getY(i) * spread, col[0], col[1], col[2], sway, 0.1, 0, 0)
+      buf.idx.push(start + i)
+    }
+    g.dispose()
+  }
+  ball(new Vector3(top.x, top.y + 0.05, top.z), 0.27, 0.55, near ? 1 : 0, [1.15, 0.95, 0.62], 0, 0.6)
+  // far enough out, every other nut reads as the same bunch
+  for (const nut of (skel.nuts ?? []).filter((_, i) => near || i % 2 === 0)) ball(nut, 0.17, 0.21, near ? 1 : 0, [1.5, 2.2, 0.55], 0.06, 0)
+  // stalks: tapered three-sided, following the first part of each frond
+  for (const f of near ? skel.fronds : []) {
+    const reach = 0.2
+    const curve = frondCurve({ ...f, length: f.length * reach, bend: f.bend * Math.pow(reach, 1.35) }, 2)
+    const side = new Vector3(-Math.sin(f.az), 0, Math.cos(f.az))
+    const col: [number, number, number] = f.dead ? [1.25, 0.95, 0.6] : [1.5, 2.0, 0.65]
+    const rings = curve.map((c, i) => {
+      const t = (i / 2) * reach
+      const T = new Vector3(Math.cos(f.az) * Math.cos(c.th), Math.sin(c.th), Math.sin(f.az) * Math.cos(c.th))
+      const N = new Vector3().crossVectors(side, T).normalize()
+      const r = 0.1 - 0.036 * i
+      return [0, 1, 2].map((k) => {
+        const a = (k / 3) * Math.PI * 2
+        const d = side.clone().multiplyScalar(Math.sin(a)).addScaledVector(N, Math.cos(a))
+        const sw = Math.pow(Math.max(0, Math.min(1.2, c.p.y / skel.height)), 1.5)
+        return buf.vert(c.p.x + d.x * r * 1.5, c.p.y + d.y * r, c.p.z + d.z * r * 1.5, d.x, d.y, d.z,
+          0.06, 0.06, col[0], col[1], col[2], sw, 0.1 + 0.72 * t, 0, 0)
+      })
+    })
+    for (let i = 0; i < 2; i++) {
+      for (let k = 0; k < 3; k++) {
+        const a = rings[i][k], b = rings[i][(k + 1) % 3], c = rings[i + 1][k], d = rings[i + 1][(k + 1) % 3]
+        buf.idx.push(a, b, c, b, d, c)
+      }
+    }
+  }
 }
 
 // ------------------------------------------------------------------ main LOD builder
@@ -903,22 +950,8 @@ export function buildLod(preset: SpeciesPreset, bundle: TreeSkeletonBundle, atla
       tint: 1.0,
       nodeStep: 1,
     })
-    // ---- coconuts: a tight bunch under the frond bases
-    {
-      const nut = new IcosahedronGeometry(0.17, near ? 1 : 0)
-      const np = nut.getAttribute('position'), nn = nut.getAttribute('normal'), nu = nut.getAttribute('uv')
-      const top = nodes[nodes.length - 1].p
-      for (let k = 0; k < 9; k++) {
-        const a = k * 2.39996, r = 0.24 + 0.1 * (k % 3)
-        const cx = top.x + Math.cos(a) * r, cy = top.y - 0.45 - 0.11 * (k % 4), cz = top.z + Math.sin(a) * r
-        const start = bark.pos.length / 3
-        for (let i = 0; i < np.count; i++) {
-          bark.vert(cx + np.getX(i), cy + np.getY(i) * 1.2, cz + np.getZ(i), nn.getX(i), nn.getY(i), nn.getZ(i),
-            nu.getX(i) * 0.3, nu.getY(i) * 0.3, 1.5, 1.35, 0.35, 1, 0.1, 0, 0)
-        }
-        for (let i = 0; i < np.count; i++) bark.idx.push(start + i)
-      }
-    }
+    // ---- crown head, frond stalks and coconuts
+    addPalmHead(bark, skel, nodes[nodes.length - 1].p, near)
     // ---- fronds
     const rngF = new Rng(hashSeed(bundle.species, bundle.seed, 'fronds', lod))
     const total = skel.fronds.length
@@ -927,7 +960,7 @@ export function buildLod(preset: SpeciesPreset, bundle: TreeSkeletonBundle, atla
     const fold = near ? preset.frond!.foldNear : preset.frond!.foldMid
     for (let k = 0; k < frondCount; k++) {
       const f = skel.fronds[Math.floor((k + 0.5) * step * 0.999) % total]
-      addFrond(fol, f, atlas, preset.frond!.cell, skel.crown, skel.height, near ? pc.frondStepsNear : pc.frondStepsMid, fold, preset.frond!.tint, preset.frond!.tintVar, rngF)
+      addFrond(fol, f, atlas, preset.frond!.cell, skel.crown, skel.height, near ? pc.frondStepsNear : pc.frondStepsMid, fold, preset.frond!.tint, preset.frond!.tintVar, rngF, preset.frond!.width ?? 1)
       bump(1)
     }
   }

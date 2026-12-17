@@ -87,7 +87,9 @@ export interface SpeciesPreset {
     tint: [number, number, number]
   }
   /** frond (coconut) settings */
-  frond?: { cell: string; foldNear: number; foldMid: number; tint: [number, number, number]; tintVar: number }
+  frond?: { cell: string; foldNear: number; /** share of the picture's natural width the frond is built at */
+    width?: number
+    foldMid: number; tint: [number, number, number]; tintVar: number }
 }
 
 export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
@@ -287,23 +289,23 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
     midMinRadius: [0],
     barkTile: 1.2,
     palm: {
-      trunkH: 11.5,
-      leanX: 1.5,
+      trunkH: 10.2,
+      leanX: 1.25,
       leanZ: -0.7,
-      rBase: 0.25,
+      rBase: 0.3,
       rTop: 0.15,
-      baseFlare: 0.62,
+      baseFlare: 0.85,
       trunkStepsNear: 34,
       trunkStepsMid: 8,
       trunkSidesNear: 12,
       trunkSidesMid: 6,
-      fronds: 21,
-      frondLen: [4.4, 5.3],
+      fronds: 24,
+      frondLen: [5.6, 6.5],
       frondElevation: [2, 84],
       frondDroop: [0.42, 0.72],
       frondStepsNear: 14,
       frondStepsMid: 6,
-      frondsMid: 18,
+      frondsMid: 17,
     },
     card: {
       cells: [],
@@ -317,7 +319,7 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
       tintVar: 0,
     },
     aoStrength: 0.05,
-    frond: { cell: CELL.frondCoconut, foldNear: 0.36, foldMid: 0.3, tint: [0.72, 0.8, 0.68], tintVar: 0.1 },
+    frond: { cell: CELL.frondCoconut, foldNear: 0.42, foldMid: 0.3, width: 0.72, tint: [0.62, 0.58, 0.8], tintVar: 0.1 },
     midCell: 2,
     midScale: 1.4,
   },
