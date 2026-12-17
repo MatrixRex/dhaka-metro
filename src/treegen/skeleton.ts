@@ -88,6 +88,8 @@ export interface ShapeCfg {
   /** extra upward steering in the last part of the branch */
   tipLift?: number
   taper?: number
+  /** a sagging branch levels off at this height */
+  floorY?: number
   /** pull the branch toward a dome: height = y0 + h * sqrt(1 - (distance from axis / r)^2) */
   dome?: { y0: number; h: number; r: number; k: number }
   /** multiply slabY/up by this when branch is long (keeps crown tight) */
@@ -108,8 +110,20 @@ export interface SpawnCfg {
   radialBias?: number
   /** child length multiplier depending on t along parent: [at tStart, at tEnd] */
   lengthTaper?: [number, number]
+  /** >1 keeps children long further up before they taper (rounded shoulders) */
+  taperPow?: number
+  /** extra random child length, 0..1, for a ragged outline */
+  lenJitter?: number
   /** angular offset of children azimuth order: golden-angle spiral (true) or random (false) */
   golden?: boolean
+  /**
+   * limb weight by height: elevation (degrees) and share of the shape's gravity `up` for children at the
+   * bottom, middle and top of the spawn range. Heavy low limbs sag, light top ones reach up.
+   */
+  elevation?: [number, number, number]
+  weight?: [number, number, number]
+  /** shorten the lowest children: length x `factor` at tStart, full again `span` further up */
+  baseShort?: { span: number; factor: number }
 }
 
 export interface BroadleafCfg {
@@ -209,7 +223,7 @@ export function growBroadleaf(cfg: BroadleafCfg, rng: Rng): Skeleton {
   const branches: Branch[] = []
   const H_EST = cfg.trunk.length * 3.2
 
-  function makeBranch(level: number, parent: number, attachNode: number, start: Vector3, dir: Vector3, length: number, r0: number, startT: number): Branch {
+  function makeBranch(level: number, parent: number, attachNode: number, start: Vector3, dir: Vector3, length: number, r0: number, startT: number, weight = 1): Branch {
     const shape = cfg.shapes[level] ?? cfg.shapes[cfg.shapes.length - 1]
     const steps = Math.max(1, shape.steps)
     const taper = shape.taper ?? 0.32
@@ -232,7 +246,7 @@ export function growBroadleaf(cfg: BroadleafCfg, rng: Rng): Skeleton {
         d.applyAxisAngle(ax, shape.bend * ds * (0.5 + 1.5 * rng.next()) * rng.sign())
       }
       // steering forces
-      if (shape.up) d.y += shape.up * ds
+      if (shape.up) d.y += shape.up * weight * ds
       if (shape.slabY !== undefined) d.y += (shape.slabY - p.y) * (shape.slabK ?? 0.2) * ds
       if (shape.dome) {
         const dm = shape.dome
@@ -252,6 +266,7 @@ export function growBroadleaf(cfg: BroadleafCfg, rng: Rng): Skeleton {
       }
       if (shape.minDirY !== undefined && d.y < shape.minDirY) d.y = shape.minDirY
       if (shape.maxDirY !== undefined && d.y > shape.maxDirY) d.y = shape.maxDirY
+      if (shape.floorY !== undefined && p.y < shape.floorY && d.y < 0) d.y = 0
       d.normalize()
       p.addScaledVector(d, ds)
       s += ds
@@ -314,8 +329,12 @@ export function growBroadleaf(cfg: BroadleafCfg, rng: Rng): Skeleton {
         const t = sc.tStart + ((i + rng.range(0.15, 0.85)) / count) * (sc.tEnd - sc.tStart)
         const smp = sampleBranch(parent, t)
         const Lbase = sc.lenAbs ? rng.range(sc.lenAbs[0], sc.lenAbs[1]) : parent.length * rng.range((sc.lenRatio ?? [0.6, 0.6])[0], (sc.lenRatio ?? [0.6, 0.6])[1])
-        const lt = sc.lengthTaper ? sc.lengthTaper[0] + (sc.lengthTaper[1] - sc.lengthTaper[0]) * t : 1
-        const L = Lbase * lt * (0.86 + 0.28 * rng.next())
+        const tu = sc.taperPow ? Math.pow(Math.max(0, (t - sc.tStart) / (sc.tEnd - sc.tStart)), sc.taperPow) : t
+        const lt = sc.lengthTaper ? sc.lengthTaper[0] + (sc.lengthTaper[1] - sc.lengthTaper[0]) * tu : 1
+        const bs = sc.baseShort
+        const low = bs ? bs.factor + (1 - bs.factor) * Math.min(1, (t - sc.tStart) / bs.span) : 1
+        let L = Lbase * lt * low * (0.86 + 0.28 * rng.next())
+        if (sc.lenJitter) L *= 1 + sc.lenJitter * rng.range(-1, 1)
         const r0 = Math.max(0.011, smp.r * rng.range(sc.radiusRatio[0], sc.radiusRatio[1]))
         const ang = (rng.range(sc.angle[0], sc.angle[1]) * Math.PI) / 180
         const az = sc.golden ? goldenBase + i * GOLDEN + parentLevel * 1.3 + rng.range(-0.25, 0.25) : rng.next() * Math.PI * 2
@@ -335,9 +354,16 @@ export function growBroadleaf(cfg: BroadleafCfg, rng: Rng): Skeleton {
         }
         if (sc.minDirY !== undefined && dir.y < sc.minDirY) { dir.y = sc.minDirY; dir.normalize() }
         if (sc.maxDirY !== undefined && dir.y > sc.maxDirY) { dir.y = sc.maxDirY; dir.normalize() }
+        const at = Math.max(0, Math.min(1, (t - sc.tStart) / (sc.tEnd - sc.tStart)))
+        const byHeight = (v: [number, number, number]) => (at < 0.5 ? v[0] + (v[1] - v[0]) * at * 2 : v[1] + (v[2] - v[1]) * (at * 2 - 1))
+        if (sc.elevation) {
+          const e = ((byHeight(sc.elevation) + rng.range(-3, 3)) * Math.PI) / 180
+          const h = Math.hypot(dir.x, dir.z) || 1
+          dir.set((dir.x / h) * Math.cos(e), Math.sin(e), (dir.z / h) * Math.cos(e))
+        }
         // start slightly inside the parent so the collar overlaps it
         const start = smp.p.clone().addScaledVector(dir, -Math.min(0.08, smp.r * 0.5))
-        makeBranch(parentLevel + 1, branches.indexOf(parent), 0, start, dir, L, r0, t)
+        makeBranch(parentLevel + 1, branches.indexOf(parent), 0, start, dir, L, r0, t, sc.weight ? byHeight(sc.weight) : 1)
       }
     }
   }

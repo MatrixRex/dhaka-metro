@@ -992,6 +992,7 @@ function wireUI() {
   let shownFor = ''
   let tpl = ''
   let topview = ''
+  let frond = ''
   renderTextures = () => {
     if (shownFor === state.species) return
     shownFor = state.species
@@ -1026,14 +1027,16 @@ function wireUI() {
   }
   if (served) {
     $('promptBox').classList.add('on')
-    fetch('/api/prompt').then((r) => r.json()).then((j) => { tpl = j.template; topview = j.topview }).catch(() => { /* ignore */ })
+    fetch('/api/prompt').then((r) => r.json()).then((j) => { tpl = j.template; topview = j.topview; frond = j.frond }).catch(() => { /* ignore */ })
     $('pCopy').addEventListener('click', async () => {
       const v = (id: string, tag: string) => { const x = $<HTMLInputElement>(id).value.trim(); return x || tag }
       // flat leaf fans need the picture seen from above, not from the side
       let base = tpl.replaceAll('\r\n', '\n')
       const a = base.indexOf('COMPOSITION (strict)'), b = base.indexOf('BACKGROUND (strict)')
-      // standing and hanging cards (mango, debdaru) want the side view
-      if (PRESETS[state.species].card.spray?.view === 'top' && topview && a >= 0 && b > a) base = base.slice(0, a) + topview.replaceAll('\r\n', '\n') + '\n\n' + base.slice(b)
+      // standing cards (mango) want the side view, hanging sprigs (debdaru) one narrow twig
+      const view = PRESETS[state.species].card.spray?.view
+      const block = view === 'top' ? topview : view === 'frond' ? frond : ''
+      if (block && a >= 0 && b > a) base = base.slice(0, a) + block.replaceAll('\r\n', '\n') + '\n\n' + base.slice(b)
       const out = base.replaceAll('{SPECIES}', v('pSpecies', '{SPECIES}')).replaceAll('{SIZE}', v('pSize', '{SIZE}'))
         .replaceAll('{LEAVES}', v('pLeaves', '{LEAVES}')).replaceAll('{EXTRAS}', v('pExtras', '{EXTRAS}'))
         .replaceAll('{BARK}', v('pBark', '{BARK}'))

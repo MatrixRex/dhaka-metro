@@ -52,6 +52,26 @@ CAMERA AND LIGHT
 - Natural true-to-life colour, medium brightness, not oversaturated. All green leaves share the same overall brightness.
 ```
 
+## Hanging sprig (trees with long drooping twigs: debdaru)
+
+One narrow twig with leaves down both sides. The crown hangs it downwards, so it is drawn growing upwards.
+The editor swaps the block below in place of the COMPOSITION and CAMERA AND LIGHT sections.
+
+```frond
+COMPOSITION (strict)
+- Square 1:1 image, highest resolution.
+- ONE single long thin twig, NOT a whole branch: no side twigs, no forks, no flowers or fruit.
+- The twig enters through the BOTTOM EDGE at the exact horizontal CENTRE (50% of width) and runs straight up to near the top.
+- About 25 long leaves grow alternately from both sides of the twig, each angled 30 to 50 degrees from the twig and pointing toward its tip, like a feather.
+- The whole sprig is tall and narrow: about twice as tall as it is wide, centred, with empty space left and right. Nothing is cropped.
+- Every leaf is clearly separated at its tip, with small gaps between leaves.
+
+CAMERA AND LIGHT
+- Straight-on orthographic view, no perspective, everything in sharp focus, no depth of field.
+- Flat albedo like a material scan: completely even diffuse light, no cast shadows, no highlights, no gradient.
+- Natural true-to-life colour, medium brightness, not oversaturated.
+```
+
 ## Slots
 
 | Slot | What to write | Example |

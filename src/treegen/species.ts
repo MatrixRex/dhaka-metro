@@ -15,7 +15,17 @@ export interface SprayCfg {
   /** tilt of the outer cards around their own stem, radians */
   roll: number
   /** the camera angle its texture is drawn from: top for flat cards; side cards must stand stem down */
-  view: 'top' | 'side'
+  /**
+   * arching boughs placed along every limb (instead of shuffled anchors): a leading card that drapes past
+   * the station and two splayed to the sides; the last station always covers the tip
+   */
+  bough?: boolean
+  /** random spread of each card's pitch and roll, so hanging sprigs don't line up */
+  pitchVar?: number
+  rollVar?: number
+  /** card tips are turned up so they never hang below this height */
+  floor?: number
+  view: 'top' | 'side' | 'frond'
   /** leaves gather on the outer shell of the crown dome: drooping outside, upright and sparse inside */
   layered?: boolean
   /** limbs round the lower rim that arch out and hang under their own weight, `drop` m below the dome base */
@@ -231,38 +241,38 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
   debdaru: {
     id: 'debdaru',
     bark: 'broad',
-    barkSidesNear: [8, 5, 3],
-    barkSidesMid: [6, 4, 3],
-    midMinRadius: [0, 0.02, 0.03],
+    barkSidesNear: [10, 3],
+    barkSidesMid: [6, 3],
+    midMinRadius: [0, 0.008],
     barkTile: 1.0,
     broadleaf: {
-      trunk: { length: 11.5, r0: 0.2, steps: 10, bend: 0.025, lean: 0.012 },
+      trunk: { length: 11.8, r0: 0.33, steps: 10, bend: 0.015, lean: 0.01 },
       shapes: [
-        { steps: 10, bend: 0.02, taper: 0.2 },
-        { steps: 4, bend: 0.05, up: -0.1, minDirY: -0.7, maxDirY: 0.3, taper: 0.3 },
-        { steps: 3, bend: 0.1, up: -0.12, minDirY: -0.9, taper: 0.4 },
+        { steps: 10, bend: 0.012, taper: 0.16 },
+        // limbs reach out, then sag under their own weight
+        { steps: 3, bend: 0.06, up: -0.36, floorY: 2.9, minDirY: -0.8, maxDirY: 0.95, taper: 0.3 },
       ],
       spawns: [
-        { count: [46, 52], tStart: 0.14, tEnd: 1.0, angle: [58, 78], lenAbs: [0.75, 0.95], radiusRatio: [0.22, 0.3], golden: true, lengthTaper: [1.0, 0.7], minDirY: -0.2, maxDirY: 0.3 },
-        { count: [2, 3], tStart: 0.35, tEnd: 0.95, angle: [28, 50], lenRatio: [0.4, 0.6], radiusRatio: [0.4, 0.55], minDirY: -0.8 },
+        // a full cone: limbs stop short of the leaf outline, so no bare wood shows past it
+        { count: [38, 40], tStart: 0.31, tEnd: 0.97, angle: [52, 76], elevation: [6, 16, 58], weight: [0.85, 0.45, 0.05], lenAbs: [2.3, 2.6], radiusRatio: [0.24, 0.32], golden: true, baseShort: { span: 0.12, factor: 0.85 }, lengthTaper: [1.12, 0.46], taperPow: 1.4, lenJitter: 0.02 },
       ],
       anchorLevel: 1,
-      anchorSpacing: 0.4,
-      tipAnchors: [2, 3],
-      tipScatter: { xy: 0.22, yLow: -0.5, yHigh: 0.1 },
-      parentTipAnchors: 4,
+      anchorSpacing: 0.5,
+      tipAnchors: [0, 1],
+      tipScatter: { xy: 0.2, yLow: -0.2, yHigh: 0.05 },
+      parentTipAnchors: 0,
     },
     card: {
       cells: [[CELL.leafDebdaru, 1]],
-      size: [1.4, 1.9],
-      aspect: 0.66,
-      spacing: 0.66,
+      size: [1.4, 1.8],
+      aspect: 1.0,
+      spacing: 0.6,
       droop: 1.5,
-      bend: 0.15,
-      tipCurl: 0.25,
-      spray: { view: 'side', pitch: -2.2, rimDrop: 0.3, yaw: 0.5, roll: 0.25, apex: { count: 30, span: 2.6 } },
-      tint: [0.38, 0.5, 0.34],
-      tintVar: 0.2,
+      bend: 0.2,
+      tipCurl: 0.5,
+      spray: { view: 'frond', bough: true, floor: 2.1, pitch: 0, rimDrop: 0, yaw: 0.9, roll: 0.45, apex: { count: 18, span: 3.0 } },
+      tint: [0.66, 0.72, 0.7],
+      tintVar: 0.18,
     },
     aoStrength: 0.1,
     midCell: 1.3,

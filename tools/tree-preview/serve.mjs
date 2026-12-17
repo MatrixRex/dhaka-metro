@@ -82,7 +82,8 @@ http.createServer(async (req, res) => {
       const md = readFileSync(KEY_PY.replace('key.py', 'PROMPT.md'), 'utf8')
       const m = md.match(/```text\r?\n([\s\S]*?)```/)
       const top = md.match(/```topview\r?\n([\s\S]*?)```/)
-      return send(res, 200, JSON.stringify({ template: m ? m[1].trim() : '', topview: top ? top[1].trim() : '' }))
+      const frond = md.match(/```frond\r?\n([\s\S]*?)```/)
+      return send(res, 200, JSON.stringify({ template: m ? m[1].trim() : '', topview: top ? top[1].trim() : '', frond: frond ? frond[1].trim() : '' }))
     }
     if (req.method === 'GET' && u.pathname.startsWith('/tex/')) {
       const s = SLOTS[u.pathname.slice(5)]
