@@ -64,6 +64,20 @@ interface CamPose {
 const camSingle: CamPose = { target: new T.Vector3(0, 5.5, 0), az: 0.55, el: 0.07, dist: 19 }
 const camForest: CamPose = { target: new T.Vector3(0, 7.4, 0), az: 0.38, el: 0.145, dist: 54 }
 
+// after a texture drop the page reloads; this restores species, seed, mode and camera
+let resumed = false
+try {
+  const r = JSON.parse(sessionStorage.getItem('treePreview.resume') || 'null')
+  if (r) {
+    Object.assign(state, r.state)
+    for (const [cam, v] of [[camSingle, r.camSingle], [camForest, r.camForest]] as const) {
+      cam.target.set(v.target.x, v.target.y, v.target.z); cam.az = v.az; cam.el = v.el; cam.dist = v.dist
+    }
+    resumed = true
+    sessionStorage.removeItem('treePreview.resume')
+  }
+} catch { /* ignore */ }
+
 let frozen = false
 let windTime = 2.4
 
@@ -545,7 +559,8 @@ type Weights = { near: number | null; mid: number | null; far: number | null }
 /** Per-species switch sizes in pixels (see src/treegen/lod.ts); the sliders edit these live. */
 const lodCfg: Record<SpeciesId, LodPx> = { ...LOD_PX }
 for (const k of Object.keys(lodCfg) as SpeciesId[]) lodCfg[k] = { ...LOD_PX[k] }
-let framedOnce = false
+let renderTextures: () => void = () => {}
+let framedOnce = resumed
 const LOD_KEY = 'treePreview.lod.v1'
 function applyLodJson(j: Record<string, Partial<LodPx>>) {
   for (const k of Object.keys(lodCfg) as SpeciesId[]) {
@@ -737,6 +752,7 @@ function syncUI() {
   ;(document.querySelectorAll('#modeSeg button') as NodeListOf<HTMLButtonElement>).forEach((b) => b.classList.toggle('on', b.dataset.mode === state.mode))
   ;(document.querySelectorAll('#lodSeg button') as NodeListOf<HTMLButtonElement>).forEach((b) => b.classList.toggle('on', b.dataset.lod === state.lod))
   $<HTMLSelectElement>('species').value = state.species
+  renderTextures()
   $<HTMLInputElement>('seed').value = String(state.seed)
   $<HTMLInputElement>('wind').value = String(state.wind)
   $('windOut').textContent = state.wind.toFixed(2)
@@ -962,6 +978,70 @@ function wireUI() {
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 2000)
   })
+  // ---- texture drop slots for the selected tree (need the local server: npm run tree-editor)
+  const SLOTS: Record<SpeciesId, [string, string][]> = {
+    mango: [['mango', 'Foliage'], ['bark-broadleaf', 'Bark (all broadleaf)']],
+    krishnachura: [['krishnachura', 'Foliage: flowered'], ['krishnachura-green', 'Foliage: green'], ['bark-broadleaf', 'Bark (all broadleaf)']],
+    raintree: [['raintree', 'Foliage'], ['bark-broadleaf', 'Bark (all broadleaf)']],
+    debdaru: [['debdaru', 'Foliage'], ['bark-broadleaf', 'Bark (all broadleaf)']],
+    coconut: [['coconut', 'Frond'], ['bark-palm', 'Bark (palm)']],
+  }
+  const served = location.protocol.startsWith('http')
+  const dropMsg = $('dropMsg')
+  let shownFor = ''
+  let tpl = ''
+  let topview = ''
+  renderTextures = () => {
+    if (shownFor === state.species) return
+    shownFor = state.species
+    const name = SPECIES_LABEL[state.species]
+    $('texTitle').textContent = `Textures: ${name}`
+    $('drops').innerHTML = ''
+    dropMsg.textContent = served ? '' : 'Open this page through the server to enable drops: npm run tree-editor'
+    $<HTMLInputElement>('pSpecies').value = name
+    $('promptTitle').textContent = `Gemini prompt for ${name}`
+    for (const [slot, label] of SLOTS[state.species]) {
+      const el = document.createElement('div')
+      el.className = 'drop'
+      el.innerHTML = `<span>${label}</span>`
+      if (served) el.style.backgroundImage = `url(/tex/${slot}?t=${Date.now()})`
+      $('drops').appendChild(el)
+      if (!served) continue
+      el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('over') })
+      el.addEventListener('dragleave', () => el.classList.remove('over'))
+      el.addEventListener('drop', async (e) => {
+        e.preventDefault(); el.classList.remove('over')
+        const f = e.dataTransfer?.files?.[0]
+        if (!f) return
+        el.classList.add('busy'); dropMsg.textContent = `${label}: repacking...`
+        try {
+          const r = await (await fetch(`/api/texture?slot=${slot}`, { method: 'POST', body: f })).json()
+          if (!r.ok) { dropMsg.textContent = `${label}: failed at ${r.step ?? 'upload'}\n${String(r.log ?? '').slice(-400)}`; el.classList.remove('busy'); return }
+          sessionStorage.setItem('treePreview.resume', JSON.stringify({ state, camSingle, camForest }))
+          location.reload()
+        } catch { dropMsg.textContent = `${label}: the editor server is not running. Start it with: npm run tree-editor`; el.classList.remove('busy') }
+      })
+    }
+  }
+  if (served) {
+    $('promptBox').classList.add('on')
+    fetch('/api/prompt').then((r) => r.json()).then((j) => { tpl = j.template; topview = j.topview }).catch(() => { /* ignore */ })
+    $('pCopy').addEventListener('click', async () => {
+      const v = (id: string, tag: string) => { const x = $<HTMLInputElement>(id).value.trim(); return x || tag }
+      // flat leaf fans need the picture seen from above, not from the side
+      let base = tpl.replaceAll('\r\n', '\n')
+      const a = base.indexOf('COMPOSITION (strict)'), b = base.indexOf('BACKGROUND (strict)')
+      if (PRESETS[state.species].card.spray && topview && a >= 0 && b > a) base = base.slice(0, a) + topview.replaceAll('\r\n', '\n') + '\n\n' + base.slice(b)
+      const out = base.replaceAll('{SPECIES}', v('pSpecies', '{SPECIES}')).replaceAll('{SIZE}', v('pSize', '{SIZE}'))
+        .replaceAll('{LEAVES}', v('pLeaves', '{LEAVES}')).replaceAll('{EXTRAS}', v('pExtras', '{EXTRAS}'))
+        .replaceAll('{BARK}', v('pBark', '{BARK}'))
+      try { await navigator.clipboard.writeText(out); dropMsg.textContent = 'Prompt copied.' } catch { dropMsg.textContent = 'Copy failed (clipboard blocked).' }
+    })
+  }
+  renderTextures()
+  // a drop anywhere else must not navigate the page to the image
+  window.addEventListener('dragover', (e) => e.preventDefault())
+  window.addEventListener('drop', (e) => e.preventDefault())
   $('lodLoad').addEventListener('click', () => $('lodFile').click())
   $<HTMLInputElement>('lodFile').addEventListener('change', async (e) => {
     const f = (e.target as HTMLInputElement).files?.[0]

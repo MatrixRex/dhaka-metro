@@ -1,0 +1,26 @@
+Photorealistic texture-atlas cut-out of ONE single tree branch: Mango (Mangifera indica).
+
+SUBJECT
+One real branch of Mango (Mangifera indica), about 70 cm long in real life, botanically accurate:
+- leaves: long narrow lance-shaped leathery leaves 20-30 cm with a pale midrib and wavy margin, in drooping whorls at twig tips; mostly dark green, a few young copper-red ones
+- flowers or fruit: none
+- bark: brown-grey, lightly fissured
+
+COMPOSITION (strict)
+- Square 1:1 image, highest resolution.
+- Exactly one main stem. Its cut end touches the BOTTOM EDGE at the exact horizontal CENTRE (50% of width).
+- The main stem runs straight up, vertical, to about two thirds of the height. No lean, no S-curve.
+- Side twigs fork left and right in a balanced, roughly symmetric fan.
+- The whole branch fills about 90% of the frame. Nothing is cropped at the left, right or top; only the stem touches the bottom edge.
+- Leaves spread flat, facing the camera, like a pressed herbarium specimen with a little natural overlap. Small gaps between leaf clusters stay open so the background shows through.
+
+CAMERA AND LIGHT
+- Straight-on orthographic view, no perspective, everything in sharp focus, no depth of field.
+- Perfectly flat, even, shadowless light, like an albedo map scan: no cast shadows, no rim light, no glare, no dark interior, no vignetting.
+- Natural true-to-life colour, medium brightness, not oversaturated.
+
+BACKGROUND (strict)
+- Pure flat solid magenta #FF00FF everywhere behind the branch: one single colour, no gradient, no texture, no shadow, no floor.
+- The background colour never tints or reflects onto leaves, flowers or bark. Crisp clean edges.
+
+Do NOT include: a whole tree or trunk, a pot, hands, sky, ground, text, labels, watermark, border, frame, a second branch, loose floating leaves.

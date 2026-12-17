@@ -6,7 +6,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build && node package-web.mjs",
     "bake": "node scripts/bake.mjs",
-    "tree-preview": "node tools/tree-textures/process.mjs && node tools/tree-preview/build.mjs"
+    "tree-preview": "node tools/tree-textures/process.mjs && node tools/tree-preview/build.mjs",
+    "tree-editor": "node tools/tree-textures/process.mjs && node tools/tree-preview/build.mjs && node tools/tree-preview/serve.mjs"
   },
   "type": "module",
   "dependencies": {

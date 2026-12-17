@@ -51,6 +51,16 @@
   .row > select { flex: 1; min-width: 0; }
   .row > input[type="number"] { width: 78px; flex: none; }
 
+  .drops { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .drop { position: relative; border: 1px dashed var(--line-strong); border-radius: 8px; height: 132px; display: grid; place-items: end start;
+    padding: 4px 6px; font-size: 11px; color: var(--muted); background: rgba(255,255,255,.03) center / contain no-repeat; overflow: hidden; }
+  .drop span { background: rgba(0,0,0,.55); padding: 1px 5px; border-radius: 4px; color: var(--text); }
+  .drop.over { border-color: var(--accent); background-color: rgba(255,255,255,.12); }
+  .drop.busy { opacity: .5; pointer-events: none; }
+  #promptBox input, #promptBox select { width: 100%; box-sizing: border-box; margin-bottom: 4px; background: rgba(255,255,255,.055); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 12px; }
+  #promptBox { display: none; margin-top: 10px; }
+  #promptBox.on { display: block; }
+  #dropMsg { font-size: 11px; color: var(--muted); margin-top: 6px; white-space: pre-wrap; }
   .btn { appearance: none; border: 1px solid var(--line); background: rgba(255,255,255,.055); color: var(--text);
     font: inherit; font-weight: 550; padding: 6px 10px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
   .btn:hover { background: rgba(255,255,255,.1); border-color: var(--line-strong); }
@@ -153,6 +163,21 @@
       <button id="lodReset" title="Back to the values in src/treegen/lod.json">Reset</button>
     </div>
     <input id="lodFile" type="file" accept="application/json" hidden>
+  </div>
+
+  <div class="group" id="texGroup">
+    <div class="label" id="texTitle">Textures</div>
+    <div class="drops" id="drops"></div>
+    <div id="dropMsg"></div>
+    <div id="promptBox">
+      <div class="label" id="promptTitle">Gemini prompt</div>
+      <input id="pSpecies" placeholder="Species, e.g. Mango (Mangifera indica)">
+      <input id="pSize" placeholder="Branch length, e.g. 70 cm">
+      <input id="pLeaves" placeholder="Leaves: shape, size, arrangement, colour">
+      <input id="pExtras" placeholder="Flowers or fruit, or none">
+      <input id="pBark" placeholder="Bark colour and texture">
+      <button class="btn" id="pCopy" style="width:100%">Copy prompt</button>
+    </div>
   </div>
 
   <div class="group">

@@ -18,6 +18,8 @@ export interface CardCfg {
   bend: number
   /** tip sag, fraction of length */
   tipCurl: number
+  /** flat fan of three cards on each branch end, instead of one randomly rolled card */
+  spray?: boolean
   /** texture tint (multiplied with vertex colour and atlas) */
   tint: [number, number, number]
   /** per-clump brightness variation */
@@ -139,16 +141,17 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
       cells: [[CELL.leafKrishnaGreen, 1]],
       size: [2.0, 2.6],
       aspect: 1.0,
-      spacing: 0.7,
+      spacing: 1.45,
       droop: 0.35,
-      bend: 0.12,
-      tipCurl: 0.08,
-      tint: [0.5, 0.6, 0.46],
+      bend: 0.2,
+      tipCurl: 0.14,
+      spray: true,
+      tint: [1.0, 1.0, 0.96],
       tintVar: 0.14,
     },
     aoStrength: 0.08,
     // flowered cards crown the sunlit top and outer edge, plain green cards fill the inside
-    flower: { cell: CELL.leafKrishna, prob: 1.0, topBias: 0.9, sizeScale: 1.0, midCell: 1.5, midScale: 1.42, tint: [0.5, 0.6, 0.46] },
+    flower: { cell: CELL.leafKrishna, prob: 1.0, topBias: 0.9, sizeScale: 1.0, midCell: 1.5, midScale: 1.42, tint: [1.0, 1.0, 0.96] },
     midCell: 1.2,
     midScale: 1.7,
   },

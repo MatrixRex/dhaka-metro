@@ -436,5 +436,7 @@ def render(name):
     print('rendered', name, 'size', round(size, 2))
 
 
-for name in (sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv and sys.argv[sys.argv.index('--') + 1:] else SPECIES):
+# painted by hand, so a plain run does not overwrite them (name them explicitly to re-render)
+HAND_MADE = {'krishnachura', 'krishnachura-green'}
+for name in (sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv and sys.argv[sys.argv.index('--') + 1:] else [n for n in SPECIES if n not in HAND_MADE]):
     render(name)
