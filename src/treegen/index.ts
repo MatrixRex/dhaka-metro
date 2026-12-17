@@ -11,6 +11,7 @@ import type { TreeTextureSet } from './textures'
 export * from './types'
 export { SPECIES_LABEL, CELL } from './types'
 export { PRESETS } from './species'
+export * from './lod'
 export { Rng, hashSeed } from './rng'
 export { loadTreeTextures, makeFoliageTexture, makeImageTexture } from './textures'
 export type { TreeTextureSet } from './textures'
@@ -76,10 +77,10 @@ export class TreeKit {
     }
   }
 
-  /** Bake the far impostor for an asset (uses its near geometry). Call after the sun is set. */
+  /** Bake the far impostor for an asset (uses its mid geometry, the LOD it takes over from). Call after the sun is set. */
   bakeImpostor(asset: TreeAsset, lights: ImpostorLights, opts?: ImpostorOptions) {
     const barkMat = this.barkMaterialFor(asset.species)
-    const imp = bakeImpostor(this.renderer, asset.near, barkMat, this.materials, lights, opts)
+    const imp = bakeImpostor(this.renderer, asset.mid, barkMat, this.materials, lights, opts)
     asset.far = { geometry: imp.geometry, material: imp.material, texture: imp.texture.texture }
     asset.stats.far = 2
     this.impostorTargets.push(imp.texture)
@@ -100,7 +101,5 @@ export class TreeKit {
     this.materials.barkBroadDepth.dispose()
     this.materials.barkPalm.dispose()
     this.materials.barkPalmDepth.dispose()
-    this.materials.overdraw.dispose()
-    this.materials.overdrawBark.dispose()
   }
 }

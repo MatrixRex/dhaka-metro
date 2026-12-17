@@ -86,6 +86,8 @@ export interface ShapeCfg {
   /** extra upward steering in the last part of the branch */
   tipLift?: number
   taper?: number
+  /** pull the branch toward a dome: height = y0 + h * sqrt(1 - (distance from axis / r)^2) */
+  dome?: { y0: number; h: number; r: number; k: number }
   /** multiply slabY/up by this when branch is long (keeps crown tight) */
 }
 
@@ -126,6 +128,8 @@ export interface BroadleafCfg {
   parentTipAnchors: number
   /** leaf shell: extra anchors scattered through the outer crown envelope to close gaps */
   shell?: { count: number; rMin: number; rMax: number; yMin: number; yMax: number }
+  /** leaf shell laid on a dome instead of an ellipsoid: cards sit up to `thick` m under the surface y0 + h*sqrt(1-(rho/r)^2) */
+  domeShell?: { count: number; r: number; rMin: number; y0: number; h: number; thick: number }
 }
 
 export interface PalmCfg {
@@ -226,6 +230,11 @@ export function growBroadleaf(cfg: BroadleafCfg, rng: Rng): Skeleton {
       // steering forces
       if (shape.up) d.y += shape.up * ds
       if (shape.slabY !== undefined) d.y += (shape.slabY - p.y) * (shape.slabK ?? 0.2) * ds
+      if (shape.dome) {
+        const dm = shape.dome
+        const rho = Math.min(1, Math.hypot(p.x, p.z) / dm.r)
+        d.y += (dm.y0 + dm.h * Math.sqrt(1 - rho * rho) - p.y) * dm.k * ds
+      }
       if (shape.out) {
         const hl = Math.hypot(p.x, p.z)
         if (hl > 0.15) {
@@ -435,6 +444,25 @@ export function growBroadleaf(cfg: BroadleafCfg, rng: Rng): Skeleton {
         level: cfg.anchorLevel,
         bendW: Math.min(1, nn.bendW + 0.08),
         size: 0.9 + 0.24 * r.next(),
+      })
+    }
+  }
+  if (cfg.domeShell) {
+    const ds = cfg.domeShell
+    for (let i = 0; i < ds.count; i++) {
+      const az = rng2.range(0, Math.PI * 2)
+      const rho = ds.r * Math.sqrt(rng2.range(ds.rMin * ds.rMin, 1))
+      const q = Math.sqrt(Math.max(1e-4, 1 - (rho / ds.r) ** 2))
+      const y = ds.y0 + ds.h * q - ds.thick * (0.3 + 0.7 * q) * Math.pow(rng2.next(), 1.4)
+      const slope = (-ds.h * rho) / (ds.r * ds.r * q)
+      // "up" along the dome surface points toward the apex: inward and rising
+      const dir = new Vector3(-Math.cos(az), Math.min(1.2, -slope), -Math.sin(az)).normalize()
+      anchors.push({
+        p: new Vector3(Math.cos(az) * rho, y, Math.sin(az) * rho),
+        dir,
+        level: cfg.anchorLevel,
+        bendW: 0.75,
+        size: 0.9 + 0.24 * rng2.next(),
       })
     }
   }

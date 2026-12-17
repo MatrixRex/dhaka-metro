@@ -302,8 +302,7 @@ function makeClumps(preset: SpeciesPreset, bundle: TreeSkeletonBundle, lod: 'nea
     axis.normalize()
     const length = rng.range(cc.size[0], cc.size[1]) * a.size * (flower ? preset.flower!.sizeScale : 1)
     const base = a.p.clone().addScaledVector(axis, -length * 0.55)
-    if (flower) base.y += 0.25
-    else {
+    {
       let best: Vector3 | null = null, bd = (length * 0.8) ** 2
       for (const j of joints) {
         const d = j.distanceToSquared(a.p)

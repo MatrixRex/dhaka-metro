@@ -56,7 +56,7 @@ async function shot(name) {
 async function capture(species, lod, camOverride) {
   return await page.evaluate(async ({ species, lod, seed, cam }) => {
     const tp = window.treePreview
-    tp.applyState({ mode: 'single', species, seed, lod, wire: false, overdraw: false, wind: 0.6, sunAz: -55, sunEl: 40 }, { keepCamera: true })
+    tp.applyState({ mode: 'single', species, seed, lod, wire: false, wind: 0.6, sunAz: -55, sunEl: 40 }, { keepCamera: true })
     let camera = tp.defaultCamera('single')
     if (cam) camera = { ...camera, ...cam }
     return await tp.capture({ camera, windTime: 2.4 })
@@ -92,28 +92,21 @@ for (const sp of SPECIES) {
   await shot(`${sp}-closeup.png`)
 }
 
-// debug extras: wireframe + overdraw for mango (single view)
+// debug extras: wireframe for mango (single view)
 if (!closeupsOnly && !quick && !shotsOnly) {
   await page.evaluate(async () => {
     const tp = window.treePreview
-    tp.applyState({ mode: 'single', species: 'mango', seed: 7, lod: 'near', wire: true, overdraw: false, wind: 0.6, sunAz: -55, sunEl: 40 }, { keepCamera: true })
+    tp.applyState({ mode: 'single', species: 'mango', seed: 7, lod: 'near', wire: true, wind: 0.6, sunAz: -55, sunEl: 40 }, { keepCamera: true })
     const camera = tp.defaultCamera('single')
     await tp.capture({ camera, windTime: 2.4 })
   })
   await shot('mango-near-wireframe.png')
-  await page.evaluate(async () => {
-    const tp = window.treePreview
-    tp.applyState({ mode: 'single', species: 'mango', seed: 7, lod: 'near', wire: false, overdraw: true, wind: 0.6, sunAz: -55, sunEl: 40 }, { keepCamera: true })
-    const camera = tp.defaultCamera('single')
-    await tp.capture({ camera, windTime: 2.4 })
-  })
-  await shot('mango-near-overdraw.png')
 }
 
 // ---------------------------------------------------------------- forest
 const forestSnap = await page.evaluate(async () => {
   const tp = window.treePreview
-  tp.applyState({ mode: 'forest', lod: 'auto', wire: false, overdraw: false, wind: 0.6, sunAz: -55, sunEl: 40 }, { keepCamera: true })
+  tp.applyState({ mode: 'forest', lod: 'auto', wire: false, wind: 0.6, sunAz: -55, sunEl: 40 }, { keepCamera: true })
   const camera = tp.defaultCamera('forest')
   tp.setCamera(camera)
   return await tp.capture({ camera, windTime: 2.4 })
@@ -144,7 +137,7 @@ if (!shotsOnly && !quick) {
   for (const sp of SPECIES) {
     await page.evaluate(({ sp, seed }) => {
       const tp = window.treePreview
-      tp.applyState({ mode: 'single', species: sp, seed, lod: 'near', wire: false, overdraw: false, wind: 0.6 }, { keepCamera: true })
+      tp.applyState({ mode: 'single', species: sp, seed, lod: 'near', wire: false, wind: 0.6 }, { keepCamera: true })
       const camera = tp.defaultCamera('single')
       tp.setCamera(camera)
     }, { sp, seed: SEEDS[sp] })

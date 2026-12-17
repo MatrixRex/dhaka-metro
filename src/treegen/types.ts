@@ -1,14 +1,15 @@
 // Shared types for the procedural tree generator.
 
-export type SpeciesId = 'mango' | 'krishnachura' | 'raintree' | 'coconut'
+export type SpeciesId = 'mango' | 'krishnachura' | 'raintree' | 'coconut' | 'debdaru'
 
-export const SPECIES_IDS: SpeciesId[] = ['mango', 'krishnachura', 'raintree', 'coconut']
+export const SPECIES_IDS: SpeciesId[] = ['mango', 'krishnachura', 'raintree', 'coconut', 'debdaru']
 
 export const SPECIES_LABEL: Record<SpeciesId, string> = {
   mango: 'Mango',
   krishnachura: 'Krishnachura (Flamboyant)',
   raintree: 'Rain tree',
   coconut: 'Coconut palm',
+  debdaru: 'Debdaru (False ashoka)',
 }
 
 /** One packed cell of public/trees/foliage-atlas.png, written by tools/tree-textures/process.mjs. */
@@ -40,7 +41,9 @@ export interface AtlasMeta {
 export const CELL = {
   leafMango: 'leaf-mango',
   leafKrishna: 'leaf-krishnachura',
+  leafKrishnaGreen: 'leaf-krishnachura-green',
   leafRaintree: 'leaf-raintree',
+  leafDebdaru: 'leaf-debdaru',
   flowerKrishna: 'flower-krishnachura',
   frondCoconut: 'frond-coconut',
 } as const

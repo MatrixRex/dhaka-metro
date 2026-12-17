@@ -121,6 +121,7 @@
         <option value="krishnachura">Krishnachura (Flamboyant)</option>
         <option value="raintree">Rain tree</option>
         <option value="coconut">Coconut palm</option>
+        <option value="debdaru">Debdaru (False ashoka)</option>
       </select>
     </div>
     <div class="label" style="margin-top: 10px">Seed</div>
@@ -138,6 +139,20 @@
       <button data-lod="mid">Mid</button>
       <button data-lod="far">Far</button>
     </div>
+  </div>
+
+  <div class="group">
+    <div class="label">LOD switch size (this species)</div>
+    <div class="label" style="margin-bottom: 2px">Near to mid below <output id="lodNearOut"></output></div>
+    <input id="lodNear" type="range" min="200" max="2600" step="10" value="1100">
+    <div class="label" style="margin: 6px 0 2px">Mid to far below <output id="lodMidOut"></output></div>
+    <input id="lodMid" type="range" min="60" max="1400" step="10" value="400">
+    <div class="seg" style="margin-top: 8px">
+      <button id="lodSave" title="Downloads lod.json: copy it to src/treegen/lod.json for the game">Save LOD</button>
+      <button id="lodLoad">Load</button>
+      <button id="lodReset" title="Back to the values in src/treegen/lod.json">Reset</button>
+    </div>
+    <input id="lodFile" type="file" accept="application/json" hidden>
   </div>
 
   <div class="group">
@@ -161,7 +176,6 @@
     <div class="checks">
       <label class="check" id="wireLbl"><input id="wire" type="checkbox"> Wireframe</label>
 <label><input type="checkbox" id="aoView"> Vertex AO only</label>
-      <label class="check" id="overdrawLbl"><input id="overdraw" type="checkbox"> Leaf overdraw</label>
     </div>
   </div>
 

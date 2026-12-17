@@ -13,7 +13,7 @@ const RAW = 'Docs/Features/trees/textures-raw'
 const OUT = 'public/trees'
 mkdirSync(OUT, { recursive: true })
 
-const ATLAS_W = 2048, ATLAS_H = 2048
+const ATLAS_W = 2048, ATLAS_H = 2560
 const RAW_NAMES = [
   'leaf-mango', 'leaf-krishnachura', 'leaf-raintree', 'flower-krishnachura',
   'frond-coconut', 'bark-broadleaf', 'bark-palm',
@@ -25,7 +25,7 @@ for (const n of RAW_NAMES) {
   else console.warn(`[process] MISSING raw texture ${n}.png -> using placeholder`)
 }
 
-for (const n of ['mango', 'krishnachura', 'raintree']) {
+for (const n of ['mango', 'krishnachura', 'krishnachura-green', 'raintree', 'debdaru']) {
   present['branch-' + n] = 'data:image/png;base64,' + readFileSync(`Docs/Features/trees/textures-baked/branch-${n}.png`).toString('base64')
 }
 
@@ -239,20 +239,14 @@ const result = await page.evaluate(async ({ present, ATLAS_W, ATLAS_H }) => {
       return { t: +(t * T).toFixed(4), l: +(l / w).toFixed(4), r: +((r + 1) / w).toFixed(4) }
     })
   }
-  for (const [name, x, y] of [['mango', 0, 0], ['krishnachura', 1024, 0], ['raintree', 0, 1024]]) {
+  for (const [name, x, y, sz = 1024] of [['mango', 0, 0], ['krishnachura', 1024, 0], ['raintree', 0, 1024], ['debdaru', 1024, 1536], ['krishnachura-green', 0, 2048, 512]]) {
     const img = await load(present['branch-' + name])
-    const canvas = mk(1024, 1024)
-    canvas.getContext('2d').drawImage(img, 0, 0, 1024, 1024)
+    const canvas = mk(sz, sz)
+    canvas.getContext('2d').drawImage(img, 0, 0, sz, sz)
     placeCell('leaf-' + name, canvas, x, y, { kind: 'leaf', content: { x: 0, y: 0, w: 1, h: 1 }, strip: cardStrip(canvas), coverage: coverage(canvas) })
   }
   {
-    const name = 'flower-krishnachura'
-    const img = await load(present[name])
-    const fit = fitCell(img ? cleanFoliage(img).canvas : placeholderCluster(name), 512, 512, 0.025)
-    placeCell(name, fit.canvas, 1024, 1024, { strip: cardStrip(fit.canvas), kind: 'flower', content: fit.content, coverage: coverage(fit.canvas), placeholder: !img })
-  }
-  {
-    const name = 'frond-coconut', x = 1024, y = 1536, w = 1024, h = 512
+    const name = 'frond-coconut', x = 1024, y = 1024, w = 1024, h = 512
     const img = await load(present[name])
     let src, info = {}
     if (img) { const r = cleanFoliage(img); src = r.canvas; info = { killed: r.killed, fringeSolid: r.fringeSolid } }

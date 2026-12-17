@@ -4,6 +4,7 @@ import { atlas, files } from 'virtual:tree-assets'
 import {
   TreeKit, SPECIES_IDS, SPECIES_LABEL, PRESETS,
   loadTreeTextures, Rng, hashSeed,
+  LOD_PX, boundingRadius, projScale, screenPx, lodWeights, type LodPx,
   type AtlasMeta, type SpeciesId, type TreeAsset, type TreeSkeletonBundle, type LodStats,
 } from '../../src/treegen/index'
 import type { TreeTextureSet } from '../../src/treegen/textures'
@@ -23,9 +24,9 @@ const fmtK = (n: number) => (n >= 10000 ? (n / 1000).toFixed(1) + 'k' : String(n
 
 const FOV = 40
 const MAX_UP = 45
-const DEFAULT_SEEDS: Record<SpeciesId, number> = { mango: 7, krishnachura: 7, raintree: 7, coconut: 7 }
-const DEFAULT_AZ: Record<SpeciesId, number> = { mango: 0.55, krishnachura: 2.15, raintree: 0.42, coconut: 0.62 }
-const FOREST_SEEDS: Record<SpeciesId, number> = { mango: 101, krishnachura: 202, raintree: 303, coconut: 404 }
+const DEFAULT_SEEDS: Record<SpeciesId, number> = { mango: 7, krishnachura: 7, raintree: 7, coconut: 7, debdaru: 7 }
+const DEFAULT_AZ: Record<SpeciesId, number> = { mango: 0.55, krishnachura: 2.15, raintree: 0.42, coconut: 0.62, debdaru: 0.5 }
+const FOREST_SEEDS: Record<SpeciesId, number> = { mango: 101, krishnachura: 202, raintree: 303, coconut: 404, debdaru: 505 }
 const FOREST_COUNT = 360
 
 type Mode = 'single' | 'forest'
@@ -40,7 +41,6 @@ interface State {
   sunAz: number
   sunEl: number
   wire: boolean
-  overdraw: boolean
 }
 
 const state: State = {
@@ -52,7 +52,6 @@ const state: State = {
   sunAz: -55,
   sunEl: 40,
   wire: false,
-  overdraw: false,
 }
 
 interface CamPose {
@@ -310,7 +309,7 @@ function makeForestLayout(): ForestTree[] {
     }
     if (!ok) continue
     const p = r.next()
-    const species: SpeciesId = p < 0.33 ? 'mango' : p < 0.55 ? 'krishnachura' : p < 0.76 ? 'raintree' : 'coconut'
+    const species: SpeciesId = p < 0.28 ? 'mango' : p < 0.46 ? 'krishnachura' : p < 0.64 ? 'raintree' : p < 0.82 ? 'coconut' : 'debdaru'
     trees.push({ x, z, species, scale: r.range(0.86, 1.14), rot: r.range(0, Math.PI * 2), tilt: 0 })
   }
   return trees
@@ -520,11 +519,15 @@ function rebuildSingleMesh() {
     s.folNear.material = kit.materials.foliage
     s.folMid.material = kit.materials.foliage
     // default framing only when the user changes species/seed interactively (capture overrides camera afterwards)
-    const pose = defaultSinglePose(asset)
-    camSingle.target.copy(pose.target)
-    camSingle.az = pose.az
-    camSingle.el = pose.el
-    camSingle.dist = pose.dist
+    // framed once on load; switching species or seed keeps the camera where the user left it
+    if (!framedOnce) {
+      framedOnce = true
+      const pose = defaultSinglePose(asset)
+      camSingle.target.copy(pose.target)
+      camSingle.az = pose.az
+      camSingle.el = pose.el
+      camSingle.dist = pose.dist
+    }
   }
   const sunKey = `${state.sunAz}|${state.sunEl}`
   if (s.asset && (!s.asset.far || s.bakedAt !== sunKey)) {
@@ -539,15 +542,21 @@ function rebuildSingleMesh() {
 
 type Weights = { near: number | null; mid: number | null; far: number | null }
 
-/** Which LODs to draw at distance d, and the dither fade of each (see lodFade in materials.ts). */
-function lodWeights(d: number, nearD: number, midD: number): Weights {
-  const a = smooth(nearD * 0.82, nearD * 1.18, d), b = smooth(midD * 0.85, midD * 1.15, d)
-  return {
-    near: a < 1 ? a : null,
-    mid: a <= 0 || b >= 1 ? null : a < 1 ? -a : b,
-    far: b <= 0 ? null : b < 1 ? -b : 0,
+/** Per-species switch sizes in pixels (see src/treegen/lod.ts); the sliders edit these live. */
+const lodCfg: Record<SpeciesId, LodPx> = { ...LOD_PX }
+for (const k of Object.keys(lodCfg) as SpeciesId[]) lodCfg[k] = { ...LOD_PX[k] }
+let framedOnce = false
+const LOD_KEY = 'treePreview.lod.v1'
+function applyLodJson(j: Record<string, Partial<LodPx>>) {
+  for (const k of Object.keys(lodCfg) as SpeciesId[]) {
+    const v = j[k]
+    if (v && Number.isFinite(v.near) && Number.isFinite(v.mid)) lodCfg[k] = { near: v.near!, mid: v.mid! }
   }
 }
+try { const raw = localStorage.getItem(LOD_KEY); if (raw) applyLodJson(JSON.parse(raw)) } catch { /* no storage */ }
+const saveLocal = () => { try { localStorage.setItem(LOD_KEY, JSON.stringify(lodCfg)) } catch { /* ignore */ } }
+let lastPx = 0
+const pxScale = () => projScale(FOV * DEG, renderer.domElement.height)
 const only = (lod: 'near' | 'mid' | 'far'): Weights => ({ near: null, mid: null, far: null, [lod]: 0 })
 
 /** Give a geometry its per-instance fade attribute (once). */
@@ -568,10 +577,11 @@ function setFade(g: T.BufferGeometry, i: number, v: number) {
 
 function singleWeights(): Weights {
   if (state.lod !== 'auto') return only(state.lod)
-  const h = single.asset?.height ?? 10
-  const dist = Math.hypot(camera.position.x, camera.position.y - h * 0.45, camera.position.z)
-  const w = lodWeights(dist, h * 2.4, h * 5.8)
-  return state.overdraw && w.far !== null ? only('mid') : w
+  const a = single.asset
+  if (!a) return only('near')
+  const dist = Math.hypot(camera.position.x, camera.position.y - a.height * 0.45, camera.position.z)
+  lastPx = screenPx(boundingRadius(a), dist, pxScale())
+  return lodWeights(lastPx, lodCfg[a.species])
 }
 
 function refreshSingleVisibility() {
@@ -584,21 +594,16 @@ function refreshSingleVisibility() {
   setFade(a.near.foliage, 0, w.near ?? 0); setFade(a.near.bark, 0, w.near ?? 0)
   setFade(a.mid.foliage, 0, w.mid ?? 0); setFade(a.mid.bark, 0, w.mid ?? 0)
   if (a.far) setFade(s.far.geometry, 0, w.far ?? 0)
-  const ov = state.overdraw
   const wind = kit.materials.wind
   s.folNear.visible = s.barkNear.visible = w.near !== null
   s.folMid.visible = s.barkMid.visible = w.mid !== null
-  s.far.visible = w.far !== null && !ov && a.far !== undefined
+  s.far.visible = w.far !== null && a.far !== undefined
   s.ghostFol.visible = s.ghostBark.visible = w.near === null && w.mid === null
-  s.folNear.material = ov ? kit.materials.overdraw : kit.materials.foliage
-  s.folMid.material = ov ? kit.materials.overdraw : kit.materials.foliage
-  s.barkNear.material = ov ? kit.materials.overdrawBark : kit.barkMaterialFor(a.species)
-  s.barkMid.material = ov ? kit.materials.overdrawBark : kit.barkMaterialFor(a.species)
-  s.ghostFol.material = ov ? kit.materials.overdraw : ghosts.fol
-  s.ghostBark.material = ov ? kit.materials.overdrawBark : a.species === 'coconut' ? ghosts.palm : ghosts.broad
+  s.folNear.material = s.folMid.material = kit.materials.foliage
+  s.barkNear.material = s.barkMid.material = kit.barkMaterialFor(a.species)
+  s.ghostFol.material = ghosts.fol
+  s.ghostBark.material = a.species === 'coconut' ? ghosts.palm : ghosts.broad
   wind.uWindTime.value = windTime
-  // ghost shadow-only trees never draw colour; hide them in overdraw mode
-  if (ov) { s.ghostFol.visible = false; s.ghostBark.visible = false; s.far.visible = false }
 }
 
 // ------------------------------------------------------------------ forest mode
@@ -657,16 +662,15 @@ function refreshForestLod(force = false) {
     // still keep matrices valid when hidden
   }
   const camPos = forestCamera.position
-  const ov = state.overdraw
+  const ps = pxScale()
   lodCounts.near = 0; lodCounts.mid = 0; lodCounts.far = 0
   for (const si of forestInst) {
     const buckets: Record<'near' | 'mid' | 'far', number> = { near: 0, mid: 0, far: 0 }
-    const h = si.asset.height
+    const h = si.asset.height, R = boundingRadius(si.asset), cfg = lodCfg[si.species]
     for (const t of si.trees) {
       const dx = t.x - camPos.x, dy = h * 0.45 * t.scale - camPos.y, dz = t.z - camPos.z
       const d = Math.hypot(dx, dy, dz)
-      let w = state.lod === 'auto' ? lodWeights(d, Math.max(20, h * 2.2) * t.scale, Math.max(46, h * 4.6) * t.scale) : only(state.lod)
-      if (ov && w.far !== null) w = only('mid') // impostors have no overdraw representation
+      let w = state.lod === 'auto' ? lodWeights(screenPx(R * t.scale, d, ps), cfg) : only(state.lod)
       _v.set(t.x, 0, t.z)
       _q.setFromAxisAngle(_up, t.rot)
       _s.setScalar(t.scale)
@@ -697,11 +701,7 @@ function refreshForestLod(force = false) {
     set(si.nearBark, buckets.near)
     set(si.midFol, buckets.mid)
     set(si.midBark, buckets.mid)
-    set(si.far, ov ? 0 : buckets.far)
-    si.nearFol.material = ov ? kit.materials.overdraw : kit.materials.foliage
-    si.midFol.material = ov ? kit.materials.overdraw : kit.materials.foliage
-    si.nearBark.material = ov ? kit.materials.overdrawBark : kit.barkMaterialFor(si.species)
-    si.midBark.material = ov ? kit.materials.overdrawBark : kit.barkMaterialFor(si.species)
+    set(si.far, buckets.far)
     if (si.asset.far) si.far.material = si.asset.far.material
   }
 }
@@ -716,46 +716,19 @@ function rebakeForestImpostors() {
   }
 }
 
-// ------------------------------------------------------------------ render mode (wireframe / overdraw / fog)
+// ------------------------------------------------------------------ render mode (wireframe)
 
-const BG_BLACK = new T.Color(0x000000)
-let savedBg: T.Color | null = null
 
 function applyRenderTweaks() {
   const m = kit.materials
-  m.uSolid.value = state.wire && !state.overdraw ? 1 : 0
+  m.uSolid.value = state.wire ? 1 : 0
   for (const mat of [m.foliage, m.barkBroad, m.barkPalm]) {
     mat.polygonOffset = state.wire
     mat.polygonOffsetFactor = mat.polygonOffsetUnits = 1
   }
-  if (m.foliage.alphaToCoverage === state.wire) {
-    m.foliage.alphaToCoverage = !state.wire
-    m.foliage.needsUpdate = true
-  }
-  m.overdraw.wireframe = state.wire
-  m.overdrawBark.wireframe = state.wire
   for (const mat of [m.foliageDepth, m.barkBroadDepth, m.barkPalmDepth]) mat.wireframe = false
   if (single?.asset?.far) single.asset.far.material.wireframe = state.wire
   for (const si of forestInst) if (si.asset.far) si.asset.far.material.wireframe = state.wire
-  const ov = state.overdraw
-  if (ov) {
-    if (!savedBg) savedBg = scene.fog ? (scene.fog as T.Fog).color.clone() : null
-    scene.background = BG_BLACK
-    scene.fog = null
-    sky.visible = false
-    ground.visible = false
-    person.visible = false
-    sun.intensity = 0
-    hemi.intensity = 0
-    ambient.intensity = 0
-  } else {
-    scene.background = null
-    if (!scene.fog) scene.fog = new T.Fog(savedBg ?? 0xbfd0e2, 70, 430)
-    sky.visible = true
-    ground.visible = true
-    person.visible = true
-    applySun()
-  }
 }
 
 // ------------------------------------------------------------------ state application
@@ -771,10 +744,11 @@ function syncUI() {
   $('sunAzOut').textContent = `${state.sunAz}°`
   $<HTMLInputElement>('sunEl').value = String(state.sunEl)
   $('sunElOut').textContent = `${state.sunEl}°`
+  const lc = lodCfg[state.species]
+  $<HTMLInputElement>('lodNear').value = String(lc.near); $('lodNearOut').textContent = `${lc.near} px`
+  $<HTMLInputElement>('lodMid').value = String(lc.mid); $('lodMidOut').textContent = `${lc.mid} px`
   $<HTMLInputElement>('wire').checked = state.wire
-  $<HTMLInputElement>('overdraw').checked = state.overdraw
   $('wireLbl').classList.toggle('on', state.wire)
-  $('overdrawLbl').classList.toggle('on', state.overdraw)
   for (const id of ['species', 'seed', 'seedRandom'] as const) {
     const el = $(id) as HTMLInputElement | HTMLButtonElement | HTMLSelectElement
     const singleOnly = id !== 'seedRandom'
@@ -806,7 +780,7 @@ function applyState(patch: Partial<State>, opts: { keepCamera?: boolean } = {}) 
   const prev = { ...state }
   Object.assign(state, patch)
   if (state.seed < 0 || !Number.isFinite(state.seed)) state.seed = 0
-  // restore fog/sky/lights before anything calls applySun (overdraw mode nulls the fog)
+  // restore fog/sky/lights before anything calls applySun
   applyRenderTweaks()
   // mode switches
   if (prev.mode !== state.mode) {
@@ -823,7 +797,7 @@ function applyState(patch: Partial<State>, opts: { keepCamera?: boolean } = {}) 
       // camSingle already reframed in rebuildSingleMesh when the key changed
     }
     person.position.set(state.species === 'coconut' ? 2.4 : 2.9, 0, state.species === 'coconut' ? 1.1 : 1.7)
-    person.visible = !state.overdraw
+    person.visible = true
   } else {
     if (singleGroup) singleGroup.visible = false
     if (!forestGroup) {
@@ -834,7 +808,7 @@ function applyState(patch: Partial<State>, opts: { keepCamera?: boolean } = {}) 
     kit.wind.uWindStrength.value = state.wind
     applySun()
     person.position.set(2.6, 0, 27.6)
-    person.visible = !state.overdraw
+    person.visible = true
   }
   refreshSingleVisibility()
   refreshForestLod()
@@ -904,7 +878,7 @@ function updateHud(now: number) {
   $('tris').textContent = fmtInt(tris)
   $('draws').textContent = String(renderer.info.render.calls)
   if (state.mode === 'single' && single?.asset) {
-    $('lodres').textContent = single.resolved + (state.lod === 'auto' ? ' (auto)' : '')
+    $('lodres').textContent = single.resolved + (state.lod === 'auto' ? ` (auto, ${Math.round(lastPx)} px)` : '')
     const st = single.asset.stats
     $('lodcounts').textContent = `near ${fmtInt(st.near)} · mid ${fmtInt(st.mid)} · far ${st.far || 2} tris`
   } else if (state.mode === 'forest') {
@@ -932,7 +906,7 @@ function renderFrame(now: number) {
   else kit.wind.uWindStrength.value = state.wind
   renderer.info.reset()
   renderer.render(scene, cam)
-  if (state.wire && !state.overdraw) {
+  if (state.wire) {
     // second pass: edges only, over the solid faces
     const hidden = [sky, ground, person].filter((o) => o.visible)
     for (const o of hidden) o.visible = false
@@ -973,6 +947,32 @@ function wireUI() {
   })
   $<HTMLInputElement>('seed').addEventListener('change', (e) => { unfreeze(); applyState({ seed: Math.floor(Number((e.target as HTMLInputElement).value) || 0) }) })
   $('seedRandom').addEventListener('click', () => { unfreeze(); applyState({ seed: Math.floor(Math.random() * 99999) }) })
+  for (const [id, key] of [['lodNear', 'near'], ['lodMid', 'mid']] as const) {
+    $<HTMLInputElement>(id).addEventListener('input', (e) => {
+      lodCfg[state.species][key] = Number((e.target as HTMLInputElement).value)
+      $(id + 'Out').textContent = `${lodCfg[state.species][key]} px`
+      saveLocal()
+    })
+  }
+  $('lodSave').addEventListener('click', () => {
+    saveLocal()
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(lodCfg, null, 2) + '\n'], { type: 'application/json' }))
+    a.download = 'lod.json'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+  })
+  $('lodLoad').addEventListener('click', () => $('lodFile').click())
+  $<HTMLInputElement>('lodFile').addEventListener('change', async (e) => {
+    const f = (e.target as HTMLInputElement).files?.[0]
+    if (!f) return
+    try { applyLodJson(JSON.parse(await f.text())); saveLocal(); syncUI() } catch { /* bad file */ }
+    ;(e.target as HTMLInputElement).value = ''
+  })
+  $('lodReset').addEventListener('click', () => {
+    for (const k of Object.keys(lodCfg) as SpeciesId[]) lodCfg[k] = { ...LOD_PX[k] }
+    saveLocal(); syncUI()
+  })
   $<HTMLInputElement>('wind').addEventListener('input', (e) => { unfreeze(); applyState({ wind: Number((e.target as HTMLInputElement).value) }) })
   $<HTMLInputElement>('sunAz').addEventListener('input', (e) => {
     unfreeze()
@@ -987,7 +987,6 @@ function wireUI() {
     else { rebakeForestImpostors() }
   })
   $<HTMLInputElement>('wire').addEventListener('change', (e) => { unfreeze(); applyState({ wire: (e.target as HTMLInputElement).checked }) })
-  $<HTMLInputElement>('overdraw').addEventListener('change', (e) => { unfreeze(); applyState({ overdraw: (e.target as HTMLInputElement).checked }) })
   window.addEventListener('keydown', (e) => {
     if (e.key === 'h' || e.key === 'H') {
       for (const id of ['panel', 'hud', 'hint']) $(id).classList.toggle('hidden')
@@ -1099,6 +1098,28 @@ interface CaptureOpts {
       renderFrame(performance.now())
     }
     return snapshot()
+  },
+  /** median GPU time of the main render, from timer queries */
+  gpuMs: async (frames = 60) => {
+    const gl = renderer.getContext() as WebGL2RenderingContext
+    const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2')
+    if (!ext) return null
+    const next = () => new Promise<void>((res) => requestAnimationFrame(() => res()))
+    const times: number[] = []
+    frozen = true
+    for (let i = 0; i < frames; i++) {
+      await next()
+      const q = gl.createQuery()!
+      gl.beginQuery(ext.TIME_ELAPSED_EXT, q)
+      renderFrame(performance.now())
+      gl.endQuery(ext.TIME_ELAPSED_EXT)
+      while (!gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) await next()
+      if (!gl.getParameter(ext.GPU_DISJOINT_EXT)) times.push(gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6)
+      gl.deleteQuery(q)
+    }
+    frozen = false
+    times.sort((a, b) => a - b)
+    return times[times.length >> 1]
   },
   measureFps: async (ms: number) => {
     frozen = false

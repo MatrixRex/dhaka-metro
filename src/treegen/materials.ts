@@ -1,4 +1,4 @@
-// Shared tree materials: bark, foliage, alpha-test depth (shadow) materials, overdraw debug material.
+// Shared tree materials: bark, foliage, alpha-test depth (shadow) materials.
 // Wind is injected into the standard materials' vertex shaders (and the matching depth materials),
 // so shadows move with the wind.
 import * as T from 'three'
@@ -91,8 +91,6 @@ export interface TreeMaterials {
   barkBroadDepth: T.MeshDepthMaterial
   barkPalm: T.MeshStandardMaterial
   barkPalmDepth: T.MeshDepthMaterial
-  overdraw: T.ShaderMaterial
-  overdrawBark: T.MeshBasicMaterial
   /** 1 = show the baked vertex AO only */
   uAoView: { value: number }
   /** 1 = opaque flat-shaded faces, no alpha (for wireframe inspection) */
@@ -178,6 +176,7 @@ reflectedLight.indirectDiffuse *= 1.3;
   }
   foliage.customProgramCacheKey = () => 'tree-foliage-v1'
 
+
   // ---------------- bark
   function makeBark(map: T.Texture, normalMap: T.Texture, tileHint: string, rough: number, nScale: number): [T.MeshStandardMaterial, T.MeshDepthMaterial] {
     const m = new T.MeshStandardMaterial({
@@ -220,49 +219,5 @@ reflectedLight.indirectDiffuse *= 1.3;
   }
   foliageDepth.customProgramCacheKey = () => 'tree-foliage-depth-v1'
 
-  // ---------------- leaf overdraw debug (additive layers)
-  const overdraw = new T.ShaderMaterial({
-    uniforms: {
-      uMap: { value: foliageMap },
-      uAlphaTest: { value: ALPHA_TEST },
-      uLayerColor: { value: new T.Color(0.2, 0.24, 0.07) },
-      uWindTime: wind.uWindTime,
-      uWindStrength: wind.uWindStrength,
-      uWindDir: wind.uWindDir,
-    },
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      ${WIND_PARS}
-      void main() {
-        vUv = uv;
-        #include <begin_vertex>
-        ${WIND_BODY}
-        vec4 mv = viewMatrix * modelMatrix * vec4( transformed, 1.0 );
-        #ifdef USE_INSTANCING
-          mv = viewMatrix * modelMatrix * instanceMatrix * vec4( transformed, 1.0 );
-        #endif
-        gl_Position = projectionMatrix * mv;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform sampler2D uMap;
-      uniform float uAlphaTest;
-      uniform vec3 uLayerColor;
-      varying vec2 vUv;
-      void main() {
-        float a = texture2D( uMap, vUv ).a;
-        if ( a < uAlphaTest ) discard;
-        gl_FragColor = vec4( uLayerColor, 1.0 );
-      }
-    `,
-    transparent: true,
-    blending: T.AdditiveBlending,
-    depthWrite: false,
-    depthTest: true,
-    side: T.DoubleSide,
-    toneMapped: false,
-  })
-  const overdrawBark = new T.MeshBasicMaterial({ color: 0x1a1a1a, toneMapped: false })
-
-  return { wind, foliage, foliageDepth, barkBroad: barkBroadMat, barkBroadDepth, barkPalm: barkPalmMat, barkPalmDepth, overdraw, overdrawBark, uAoView, uSolid, uNoFade }
+  return { wind, foliage, foliageDepth, barkBroad: barkBroadMat, barkBroadDepth, barkPalm: barkPalmMat, barkPalmDepth, uAoView, uSolid, uNoFade }
 }

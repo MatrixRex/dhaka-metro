@@ -114,11 +114,11 @@ class Builder:
         """rows: list of rows of (position, (u, v))"""
         base = len(self.v)
         n = len(rows[0])
-        for row in rows:
+        for ri, row in enumerate(rows):
             for p, uv in row:
                 self.v.append(p)
                 self.uv.append(uv)
-                self.tint.append(tint)
+                self.tint.append(tint[ri] if isinstance(tint, list) else tint)
         for r in range(len(rows) - 1):
             for c in range(n - 1):
                 a = base + r * n + c
@@ -197,20 +197,41 @@ def leaf(b, R, pos, direction, length, width, tint, variant):
     b.grid(rows, tint)
 
 
-def leaflet(b, pos, direction, normal, length, width, tint):
+def leaflet(b, pos, direction, normal, length, width, tint, shade=True):
     d = direction.normalized()
     s = d.cross(normal).normalized()
-    rows = []
-    for t, w in ((0.0, 0.12), (0.22, 0.85), (0.55, 1.0), (0.85, 0.75), (1.0, 0.18)):
+    rows, tints = [], []
+    # darker at the base, lighter and slightly warmer at the tip: gives each leaflet some body
+    for (t, w), k in zip(((0.0, 0.12), (0.22, 0.85), (0.55, 1.0), (0.85, 0.75), (1.0, 0.18)), (0.7, 0.9, 1.0, 1.1, 1.2)):
         c = pos + d * (length * t)
         rows.append([(c - s * (w * width / 2), (0, 0)), (c, (0, 0)), (c + s * (w * width / 2), (0, 0))])
-    b.grid(rows, tint)
+        tints.append((tint[0] * k * (1 + 0.05 * (k - 1) * 4), tint[1] * k, tint[2] * k * (1 - 0.03 * (k - 1) * 4)))
+    b.grid(rows, tints if shade else tint)
+
+
+def flower(b, R, pos, normal, size):
+    """five petals fanned around a centre, slightly cupped; one cream banner petal"""
+    n = normal.normalized()
+    ref = Vector((0, 1, 0)) if abs(n.y) < 0.9 else Vector((1, 0, 0))
+    base_a = R.uniform(0, math.tau)
+    hue = R.uniform(0.0, 1.0)
+    for i in range(5):
+        a = base_a + i * math.tau / 5 + R.uniform(-0.12, 0.12)
+        radial = Matrix.Rotation(a, 3, n) @ (ref - n * ref.dot(n)).normalized()
+        d = (radial * math.cos(0.4) + n * math.sin(0.4)).normalized()
+        banner = i == 0
+        if banner:
+            col = (0.95, 0.42 + 0.2 * hue, 0.16)
+        else:
+            k = R.uniform(0.85, 1.15)
+            col = (0.82 * k, (0.035 + 0.04 * hue) * k, 0.02 * k)
+        leaflet(b, pos, d, n.cross(d).cross(d).normalized() if False else n, size * R.uniform(0.85, 1.1), size * 0.7, col)
 
 
 # ------------------------------------------------------------------ species
 def tone(R, base=1.0, var=0.16, warm=0.0):
     k = base * (1 + R.uniform(-var, var))
-    y = R.uniform(-0.06, 0.1) + warm
+    y = R.uniform(-0.12, 0.14) + warm
     return (k * (1 + y), k, k * (1 - y))
 
 
@@ -290,6 +311,9 @@ def compound(R, green, leaflets_b, wood, o):
             for i in range(o['pinnae']):
                 t = 0.14 + 0.86 * i / (o['pinnae'] - 1)
                 p, pd = point_on(rach, t)
+                # young growth toward the tip is paler and yellower, the base is older and darker
+                yk = 0.86 + 0.4 * t
+                ycol = (col[0] * yk * (1 + 0.25 * t), col[1] * yk, col[2] * yk * (1 - 0.15 * t))
                 normal = Matrix.Rotation(roll, 3, pd) @ UP
                 for sgn in (-1, 1):
                     pa = Matrix.Rotation(sgn * (1.05 - 0.35 * t), 3, normal) @ pd
@@ -299,8 +323,63 @@ def compound(R, green, leaflets_b, wood, o):
                         at = p + pa * (pl * v)
                         for s2 in (-1, 1):
                             fd = Matrix.Rotation(s2 * 1.2, 3, normal) @ pa
-                            tc = (col[0] * R.uniform(0.85, 1.15), col[1] * R.uniform(0.85, 1.15), col[2])
+                            tc = (ycol[0] * R.uniform(0.8, 1.2), ycol[1] * R.uniform(0.8, 1.2), ycol[2] * R.uniform(0.85, 1.15))
                             leaflet(leaflets_b, at, fd, normal, o['len'] * (1 - 0.25 * v), o['wid'], tc)
+    if o.get('flowers'):
+        for tw in twigs:
+            if R.random() > o['flowers']:
+                continue
+            q, qd = point_on(tw, R.uniform(0.7, 1.0))
+            for _ in range(R.randint(5, 9)):
+                c = q + Vector((R.uniform(-1, 1), R.uniform(-1, 1), 0)) * 0.1 + Vector((0, 0, R.uniform(0.03, 0.12)))
+                nrm = Vector((R.uniform(-0.45, 0.45), R.uniform(-0.2, 0.5), 1.0))
+                flower(leaflets_b, R, c, nrm, o['fsize'])
+
+
+def lance(b, R, pos, direction, normal, length, width, tint):
+    """a long pointed leaf with a wavy margin and a slight sideways curve (debdaru)"""
+    d = direction.normalized()
+    s = d.cross(normal).normalized()
+    bend = R.uniform(-0.18, 0.18) * length
+    ph = R.uniform(0, 6.28)
+    prof = ((0.0, 0.05), (0.1, 0.5), (0.28, 0.85), (0.48, 1.0), (0.68, 0.82), (0.86, 0.45), (1.0, 0.0))
+    rows, tints = [], []
+    for t, w in prof:
+        c = pos + d * (length * t) + s * (bend * t * t)
+        wave = math.sin(t * 13 + ph) * 0.045 * width
+        k = 0.62 + 0.62 * t
+        tn = (tint[0] * k * (1 + 0.5 * max(0, t - 0.6)), tint[1] * k, tint[2] * k)
+        rows.append([(c - s * (w * width / 2) + normal * wave, (0, 0)), (c, (0, 0)), (c + s * (w * width / 2) - normal * wave, (0, 0))])
+        tints.append(tn)
+    b.grid(rows, tints)
+
+
+def debdaru(R):
+    wood = Builder(material('wood', rgb=(0.06, 0.045, 0.03)))
+    lf = Builder(material('lance', rgb=(1, 1, 1)))
+    twigs = branch_skeleton(R, wood, 1.5, 0.75, 8, 0.02)
+    for tw in twigs:
+        n = len(tw) - 1
+        count = max(6, int(14 * (len(tw) / 8)) + 4)
+        for i in range(count):
+            t = 0.12 + 0.88 * i / max(1, count - 1)
+            q, qd = point_on(tw, t)
+            sgn = -1 if i % 2 else 1
+            ang = sgn * R.uniform(0.35, 0.95)
+            ld = Matrix.Rotation(ang, 3, UP) @ qd
+            ld = Vector((ld.x, ld.y, R.uniform(-0.3, 0.3)))
+            nrm = Vector((R.uniform(-0.25, 0.25), R.uniform(-0.25, 0.25), 1.0)).normalized()
+            young = t > 0.8 and R.random() < 0.55
+            base = (0.2, 0.4, 0.06) if young else (0.045, 0.16, 0.04)
+            k = 1 + R.uniform(-0.25, 0.3)
+            ln = R.uniform(0.2, 0.3) * (1.1 - 0.35 * (1 - t))
+            lance(lf, R, q, ld, nrm, ln, ln * R.uniform(0.17, 0.23), (base[0] * k, base[1] * k, base[2] * k))
+        # terminal leaf
+        e = tw[-1]
+        de = (tw[-1] - tw[-2]).normalized()
+        lance(lf, R, e, Vector((de.x, de.y, 0.1)), Vector((0, 0, 1)), 0.26, 0.05, (0.2, 0.4, 0.06))
+    wood.build()
+    lf.build()
 
 
 def fine(R, o, rgb, wood_rgb):
@@ -313,8 +392,12 @@ def fine(R, o, rgb, wood_rgb):
 
 SPECIES = {
     'mango': (7, mango),
-    'krishnachura': (11, lambda R: fine(R, dict(main=1.5, side=0.8, per_twig=3, leaf=0.34, pinnae=9, pinna=0.3, leaflets=8, len=0.026, wid=0.0105),
+    'krishnachura': (11, lambda R: fine(R, dict(main=1.5, side=0.8, per_twig=3, leaf=0.34, pinnae=9, pinna=0.3, leaflets=8, len=0.026, wid=0.0105, flowers=0.95, fsize=0.085),
                                         (0.105, 0.25, 0.018), (0.09, 0.062, 0.03))),
+    'debdaru': (31, debdaru),
+    # the same twigs and leaves as krishnachura, without flowers: fills the inside of the crown
+    'krishnachura-green': (11, lambda R: fine(R, dict(main=1.5, side=0.8, per_twig=3, leaf=0.34, pinnae=9, pinna=0.3, leaflets=8, len=0.026, wid=0.0105, flowers=0.0, fsize=0.062),
+                                              (0.105, 0.25, 0.018), (0.09, 0.062, 0.03))),
     'raintree': (23, lambda R: fine(R, dict(main=1.5, side=0.8, per_twig=3, leaf=0.3, pinnae=5, pinna=0.4, leaflets=5, len=0.052, wid=0.027),
                                     (0.05, 0.15, 0.016), (0.07, 0.052, 0.03))),
 }

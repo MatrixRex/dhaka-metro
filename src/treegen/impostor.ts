@@ -1,5 +1,5 @@
-// Runtime-baked far impostor: renders the near-LOD tree from 8 horizontal directions into an atlas
-// (4x2 cells) and shows it as a yaw-billboard. Lit and tonemapped at bake time, fogged at render time.
+// Runtime-baked far impostor: renders the mid-LOD tree from 16 horizontal directions into an atlas
+// (4x4 cells) and shows it as a yaw-billboard. Lit and tonemapped at bake time, fogged at render time.
 import * as T from 'three'
 import type { TreeMaterials } from './materials'
 
@@ -10,7 +10,6 @@ export interface ImpostorLights {
 }
 
 export interface ImpostorOptions {
-  views?: number
   cell?: number
   elevationDeg?: number
   padding?: number
@@ -59,6 +58,8 @@ export function impostorMaterial(rt: T.Texture, span: T.Vector2, centerY: number
       uniform float uCenterY;
       uniform vec2 uOffsetXZ;
       varying vec2 vUv;
+      varying vec2 vUvNext;
+      varying float vMix;
       attribute float aFade;
       varying float vFade;
       #include <fog_pars_vertex>
@@ -76,16 +77,20 @@ export function impostorMaterial(rt: T.Texture, span: T.Vector2, centerY: number
         float dl = length( toCam );
         vec3 fwd = dl > 1e-4 ? toCam / dl : vec3( 0.0, 0.0, 1.0 );
         vec3 right = vec3( fwd.z, 0.0, -fwd.x );
-        vec3 center = origin + vec3( uOffsetXZ.x, 0.0, uOffsetXZ.y ) * sc;
+        // the tree's own heading, so the billboard shows the same side as the mesh it replaces
+        float yaw = atan( im[ 2 ].x, im[ 2 ].z );
+        vec3 off = mat3( im ) * vec3( uOffsetXZ.x, 0.0, uOffsetXZ.y );
+        vec3 center = origin + vec3( off.x, 0.0, off.z );
         float bottomY = ( uCenterY - uSpan.y * 0.5 ) * sc;
         vec3 world = center + right * ( position.x * uSpan.x * sc )
                    + vec3( 0.0, bottomY + position.y * uSpan.y * sc, 0.0 );
-        float az = atan( fwd.x, fwd.z );
-        az = az < 0.0 ? az + 6.28318530718 : az;
-        float cell = min( floor( az / 0.7853981633974 ), 7.0 );
-        float col = mod( cell, 4.0 );
-        float row = floor( cell / 4.0 );
-        vUv = vec2( ( col + uv.x ) * 0.25, ( row + uv.y ) * 0.5 );
+        // view k was baked at (k + 0.5) * 22.5 degrees: blend the two either side of the camera
+        float f = mod( ( atan( fwd.x, fwd.z ) - yaw ) / 0.3926990816987 - 0.5, 16.0 );
+        float cell = floor( f );
+        float next = mod( cell + 1.0, 16.0 );
+        vMix = smoothstep( 0.25, 0.75, f - cell );
+        vUv = vec2( ( mod( cell, 4.0 ) + uv.x ) * 0.25, ( floor( cell / 4.0 ) + uv.y ) * 0.25 );
+        vUvNext = vec2( ( mod( next, 4.0 ) + uv.x ) * 0.25, ( floor( next / 4.0 ) + uv.y ) * 0.25 );
         vec4 mvPosition = viewMatrix * vec4( world, 1.0 );
         gl_Position = projectionMatrix * mvPosition;
         #include <fog_vertex>
@@ -94,11 +99,16 @@ export function impostorMaterial(rt: T.Texture, span: T.Vector2, centerY: number
     fragmentShader: /* glsl */ `
       uniform sampler2D uAtlas;
       varying vec2 vUv;
+      varying vec2 vUvNext;
+      varying float vMix;
       varying float vFade;
       #include <common>
       #include <fog_pars_fragment>
       void main() {
-        vec4 t = texture2D( uAtlas, vUv );
+        // screen-door choice between the two views (noise offset so it does not track the LOD fade)
+        float pick = fract( 52.9829189 * fract( dot( gl_FragCoord.xy + vec2( 23.0, 71.0 ), vec2( 0.06711056, 0.00583715 ) ) ) );
+        vec4 a = texture2D( uAtlas, vUv ), b = texture2D( uAtlas, vUvNext );
+        vec4 t = pick < vMix ? b : a;
         if ( t.a < 0.3 ) discard;
         float n = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
         if ( ( vFade > 0.0 && n < vFade ) || ( vFade < 0.0 && n >= -vFade ) ) discard;
@@ -115,16 +125,16 @@ export function impostorMaterial(rt: T.Texture, span: T.Vector2, centerY: number
   return mat
 }
 
-export function bakeImpostor(renderer: T.WebGLRenderer, near: { foliage: T.BufferGeometry; bark: T.BufferGeometry }, barkMat: T.Material, mats: TreeMaterials, lights: ImpostorLights, opts: ImpostorOptions = {}): BakedImpostor {
-  const views = opts.views ?? 8
-  const cell = opts.cell ?? 1024
+export function bakeImpostor(renderer: T.WebGLRenderer, lod: { foliage: T.BufferGeometry; bark: T.BufferGeometry }, barkMat: T.Material, mats: TreeMaterials, lights: ImpostorLights, opts: ImpostorOptions = {}): BakedImpostor {
+  const views = 16 // 4x4 atlas; the shader assumes this
+  const cell = opts.cell ?? 256
   const el = ((opts.elevationDeg ?? 9) * Math.PI) / 180
   const padding = opts.padding ?? 1.06
 
   // canonical bounds from geometry
-  near.foliage.computeBoundingBox()
-  near.bark.computeBoundingBox()
-  const fb = near.foliage.boundingBox!, bb = near.bark.boundingBox!
+  lod.foliage.computeBoundingBox()
+  lod.bark.computeBoundingBox()
+  const fb = lod.foliage.boundingBox!, bb = lod.bark.boundingBox!
   const minX = Math.min(fb.min.x, bb.min.x), maxX = Math.max(fb.max.x, bb.max.x)
   const minY = Math.min(fb.min.y, bb.min.y), maxY = Math.max(fb.max.y, bb.max.y)
   const minZ = Math.min(fb.min.z, bb.min.z), maxZ = Math.max(fb.max.z, bb.max.z)
@@ -178,15 +188,15 @@ export function bakeImpostor(renderer: T.WebGLRenderer, near: { foliage: T.Buffe
   barkBake.customProgramCacheKey = () => 'tree-bark-bake-' + barkMat.customProgramCacheKey()
   barkBake.transparent = true
   barkBake.depthWrite = true
-  const folMesh = new T.Mesh(near.foliage, folMat)
-  const barkMesh = new T.Mesh(near.bark, barkBake)
+  const folMesh = new T.Mesh(lod.foliage, folMat)
+  const barkMesh = new T.Mesh(lod.bark, barkBake)
   folMesh.frustumCulled = false
   barkMesh.frustumCulled = false
   folMesh.castShadow = true // no self-shadow on leaves, as in the live view
   barkMesh.castShadow = barkMesh.receiveShadow = true
   scene.add(barkMesh, folMesh)
 
-  const rt = new T.WebGLRenderTarget(cell * 4, cell * 2, {
+  const rt = new T.WebGLRenderTarget(cell * 4, cell * 4, {
     minFilter: T.LinearMipmapLinearFilter,
     magFilter: T.LinearFilter,
     format: T.RGBAFormat,
@@ -232,7 +242,7 @@ export function bakeImpostor(renderer: T.WebGLRenderer, near: { foliage: T.Buffe
     renderer.render(scene, cam)
     if (k === 0) renderer.shadowMap.autoUpdate = false
   }
-  rt.viewport.set(0, 0, cell * 4, cell * 2)
+  rt.viewport.set(0, 0, cell * 4, cell * 4)
   rt.scissorTest = false
   renderer.setRenderTarget(prevTarget)
   mats.uNoFade.value = prevNoFade
