@@ -18,6 +18,8 @@ export interface SprayCfg {
   view: 'top' | 'side'
   /** leaves gather on the outer shell of the crown dome: drooping outside, upright and sparse inside */
   layered?: boolean
+  /** limbs round the lower rim that arch out and hang under their own weight, `drop` m below the dome base */
+  weep?: { count: number; drop: [number, number] }
   /** cards spiralling round the top `span` metres of the trunk, so a single-stemmed tree has no bare tip */
   apex?: { count: number; span: number }
 }
@@ -82,8 +84,8 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
   mango: {
     id: 'mango',
     bark: 'broad',
-    barkSidesNear: [9, 6, 4, 3, 3, 3],
-    barkSidesMid: [7, 5, 4, 3, 3, 3],
+    barkSidesNear: [8, 5, 3, 3, 3, 3],
+    barkSidesMid: [6, 4, 3, 3, 3, 3],
     midMinRadius: [0, 0, 0, 0.03, 0.036, 0.04],
     barkTile: 0.95,
     broadleaf: {
@@ -108,17 +110,17 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
       tipAnchors: [1, 2],
       tipScatter: { xy: 0.34, yLow: -0.18, yHigh: 0.24 },
       parentTipAnchors: 1,
-      domeShell: { count: 700, r: 4.6, rMin: 0, y0: 4.3, h: 5.0, thick: 0.9, clumps: { n: 44, r: 0.9 } },
+      domeShell: { count: 420, r: 4.6, rMin: 0, y0: 4.3, h: 5.0, thick: 0.9, clumps: { n: 34, r: 0.95 } },
     },
     card: {
       cells: [[CELL.leafMango, 1]],
-      size: [1.7, 2.2],
+      size: [2.3, 2.9],
       aspect: 1.0,
-      spacing: 0.6,
+      spacing: 1.15,
       droop: 0.9,
       bend: 0.2,
       tipCurl: 0.34,
-      spray: { pitch: 1.0, rimDrop: 0.5, wrap: 0.15, yaw: 0.9, roll: 0.5, view: 'side', layered: true },
+      spray: { pitch: 1.0, rimDrop: 0.5, wrap: 0.15, yaw: 0.9, roll: 0.5, view: 'side', layered: true, weep: { count: 11, drop: [-0.9, -0.1] } },
       tint: [0.6, 0.66, 0.6],
       tintVar: 0.14,
     },

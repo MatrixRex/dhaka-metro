@@ -21,6 +21,8 @@ export interface TreeSkeletonBundle {
   skel: Skeleton
   /** per-anchor card decision shared between near and mid LODs: cell name, or null for skipped */
   anchorCell: (string | null)[]
+  /** branch indices of the hanging limbs */
+  weepers?: number[]
 }
 
 export function smoothstep(a: number, b: number, x: number): number {
@@ -37,6 +39,8 @@ class MeshBuf {
   ao: number[] = []
   /** leaf age: -1 old .. 0 mature .. 1 young (foliage only) */
   age: number[] = []
+  /** image height (0 = stem end) on mirrored cards, 1 elsewhere: the shader cuts the drawn stem near 0 */
+  stem: number[] = []
   idx: number[] = []
 
   vert(px: number, py: number, pz: number, nx: number, ny: number, nz: number, u: number, v: number, cr: number, cg: number, cb: number, w0: number, w1: number, w2: number, w3: number): number {
@@ -48,6 +52,7 @@ class MeshBuf {
     this.wind.push(w0, w1, w2, w3)
     this.ao.push(1)
     this.age.push(0)
+    this.stem.push(1)
     return i
   }
 
@@ -60,6 +65,7 @@ class MeshBuf {
     g.setAttribute('aWind', new Float32BufferAttribute(this.wind, 4))
     g.setAttribute('aAo', new Float32BufferAttribute(this.ao, 1))
     g.setAttribute('aAge', new Float32BufferAttribute(this.age, 1))
+    g.setAttribute('aStem', new Float32BufferAttribute(this.stem, 1))
     g.setIndex(this.idx)
     g.computeBoundingSphere()
     g.computeBoundingBox()
@@ -124,6 +130,7 @@ export function makeSkeletonBundle(species: SpeciesId, seed: number): TreeSkelet
   }
   const bundle = { species, seed, skel, anchorCell }
   if (preset.card.spray && skel.kind === 'broadleaf') growSupports(preset, bundle)
+  if (preset.card.spray?.weep && preset.broadleaf?.domeShell) growWeepers(preset, bundle)
   return bundle
 }
 
@@ -264,6 +271,82 @@ export interface Clump {
 
 const UP = new Vector3(0, 1, 0)
 
+function isLowRim(preset: SpeciesPreset, p: Vector3): boolean {
+  const ds = preset.broadleaf?.domeShell
+  if (!preset.card.spray?.weep || !ds) return false
+  return p.y < ds.y0 - 0.2 && Math.hypot(p.x, p.z) > ds.r * 0.6
+}
+
+/** Limbs that leave the lower crown, arch outward and bend down toward the ground. */
+function growWeepers(preset: SpeciesPreset, bundle: TreeSkeletonBundle) {
+  const { skel } = bundle
+  const { count, drop } = preset.card.spray!.weep!
+  const ds = preset.broadleaf!.domeShell!
+  const rng = new Rng(hashSeed(bundle.species, bundle.seed, 'weepers'))
+  // leave from real limbs only, not from the thin card supports
+  const joints: { p: Vector3; r: number; bendW: number; branch: number; node: number }[] = []
+  skel.branches.forEach((br, bi) => {
+    if (br.level === 0 || br.support || !isBuilt(preset, br, 'mid')) return
+    br.nodes.forEach((n, k) => { if (k > 0) joints.push({ p: n.p, r: n.r, bendW: br.bendW[k], branch: bi, node: k }) })
+  })
+  bundle.weepers = []
+  const turn = rng.range(0, Math.PI * 2)
+  for (let i = 0; i < count; i++) {
+    const az = turn + (i / count) * Math.PI * 2 + rng.range(-0.2, 0.2)
+    const out = new Vector3(Math.cos(az), 0, Math.sin(az))
+    const from = out.clone().multiplyScalar(ds.r * 0.4).setY(ds.y0 + rng.range(0.3, 1.4))
+    let j = joints[0], best = Infinity
+    for (const q of joints) { const d = q.p.distanceToSquared(from); if (d < best) { best = d; j = q } }
+    const reach = ds.r * rng.range(0.86, 1.04)
+    const end = out.clone().multiplyScalar(reach).setY(ds.y0 - rng.range(drop[0], drop[1]))
+    const over = out.clone().multiplyScalar(reach * 0.88).setY(Math.max(j.p.y, ds.y0) + rng.range(0.3, 1.0))
+    const STEPS = 6
+    const pts = Array.from({ length: STEPS + 1 }, (_, k) => {
+      const t = k / STEPS
+      return j.p.clone().multiplyScalar((1 - t) * (1 - t)).addScaledVector(over, 2 * t * (1 - t)).addScaledVector(end, t * t)
+    })
+    let s = 0
+    const nodes = pts.map((p, k) => {
+      if (k) s += p.distanceTo(pts[k - 1])
+      return { p, r: Math.min(j.r * 0.85, 0.07) * (1 - 0.8 * (k / STEPS)), s }
+    })
+    skel.branches.push({
+      level: 2, parent: j.branch, attachNode: j.node, nodes, length: s, startT: 0, support: true,
+      tan: pts.map((_, k) => pts[Math.min(STEPS, k + 1)].clone().sub(pts[Math.max(0, k - 1)]).normalize()),
+      bendW: pts.map((_, k) => Math.min(1, j.bendW + (0.9 - j.bendW) * (k / STEPS))),
+    })
+    bundle.weepers.push(skel.branches.length - 1)
+  }
+}
+
+/** Leaves along each weeping limb: standing on top of the arch, hanging further out. */
+function addWeeperCards(out: Clump[], preset: SpeciesPreset, bundle: TreeSkeletonBundle, rng: Rng) {
+  const cc = preset.card
+  for (const bi of bundle.weepers ?? []) {
+    const br = bundle.skel.branches[bi]
+    // [node on the limb, sideways splay, vertical aim]
+    const spots: [number, number, number][] = [[2, 0, 1.0], [3, 1.0, -0.2], [4, -0.8, -0.5], [5, 0.4, -0.9], [6, -0.2, -1.4]]
+    spots.forEach(([k, yaw, pitch], n) => {
+      const base = br.nodes[k].p
+      const axis = new Vector3(base.x, 0, base.z).normalize().applyAxisAngle(UP, yaw + rng.range(-0.25, 0.25))
+      axis.y = pitch + rng.range(-0.25, 0.25)
+      axis.normalize()
+      out.push({
+        base: base.clone(), axis, length: rng.range(cc.size[0], cc.size[1]) * (pitch < -1.2 ? 0.75 : 0.9),
+        cell: cc.cells[0][0],
+        roll: rng.range(-0.4, 0.4),
+        bendW: br.bendW[k],
+        tint: 1 + cc.tintVar * rng.range(-1, 1),
+        phase: rng.next() * Math.PI * 2,
+        // a hanging card carries its stem at the far end, so the picture stays the right way up
+        flip: pitch < 0,
+        curl: 0,
+        nearOnly: n % 3 === 2,
+      })
+    })
+  }
+}
+
 /** For layered crowns: 0 at the heart of the crown dome, 1 on its surface; null for other trees. */
 function shellDepth(preset: SpeciesPreset, p: Vector3): number | null {
   const ds = preset.broadleaf?.domeShell
@@ -287,6 +370,8 @@ function pickAnchors(preset: SpeciesPreset, bundle: TreeSkeletonBundle): { picke
   const thin = new Rng(hashSeed(bundle.species, bundle.seed, 'shell'))
   for (const i of order) {
     if (picked.some((j) => anchors[j].p.distanceToSquared(anchors[i].p) < gap)) continue
+    // the lower rim belongs to the weeping limbs
+    if (isLowRim(preset, anchors[i].p)) continue
     // layered crowns: more and more cards toward the outside, very few deep inside
     const u = shellDepth(preset, anchors[i].p)
     if (u !== null && thin.next() > Math.max(0.1, smoothstep(0.45, 0.92, u))) continue
@@ -413,6 +498,7 @@ function makeClumps(preset: SpeciesPreset, bundle: TreeSkeletonBundle, lod: 'nea
       phase: rng.next() * Math.PI * 2,
     })
   }
+  if (cc.spray?.weep) addWeeperCards(out, preset, bundle, rng)
   if (cc.spray?.apex) addApex(out, preset, bundle, cc.spray.apex, rng)
   return out
 }
@@ -526,6 +612,7 @@ function addClump(buf: MeshBuf, preset: SpeciesPreset, atlas: AtlasMeta, k: Clum
       row.push(buf.vert(p.x, p.y, p.z, sh.nx, sh.ny, sh.nz, u, v, tint[0] * k.tint, tint[1] * k.tint, tint[2] * k.tint,
         sway, k.bendW, at * (centre ? 0.5 : 1), k.phase))
       buf.age[row[row.length - 1]] = age
+      if (k.flip) buf.stem[row[row.length - 1]] = r.t
     }
     ids.push(row)
   }

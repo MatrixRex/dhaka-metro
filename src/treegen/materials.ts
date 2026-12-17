@@ -151,14 +151,16 @@ export function createTreeMaterials(foliageMap: T.Texture, barkBroadTex: T.Textu
     // leaf age: one value per card, broken up into roughly leaf-sized patches across the atlas
     shader.uniforms.uAgeVar = uAgeVar
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aAge;\nvarying vec2 vLeaf;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLeaf = vec2( aAge, aWind.w );')
+      .replace('#include <common>', '#include <common>\nattribute float aAge;\nattribute float aStem;\nvarying vec3 vLeaf;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLeaf = vec3( aAge, aWind.w, aStem );')
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
 uniform float uAgeVar;
-varying vec2 vLeaf;
+varying vec3 vLeaf;
 float leafHash( vec2 p ) { return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453 ); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
+  // a mirrored card would show its drawn stem sticking out at the free end: drop what is not leaf there
+  if ( vLeaf.z < 0.22 && diffuseColor.g - diffuseColor.r < 0.004 ) discard;
   {
     // jittered cells about 80 atlas pixels wide, different on every card
     vec2 q = vMapUv * vec2( textureSize( map, 0 ) ) / 80.0;
@@ -201,7 +203,7 @@ reflectedLight.indirectDiffuse *= 1.3;
 #endif`,
       )
   }
-  foliage.customProgramCacheKey = () => 'tree-foliage-v2'
+  foliage.customProgramCacheKey = () => 'tree-foliage-v3'
 
 
   // ---------------- bark

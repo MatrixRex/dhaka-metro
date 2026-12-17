@@ -31,6 +31,7 @@ const FOREST_COUNT = 360
 
 type Mode = 'single' | 'forest'
 type LodSetting = 'auto' | 'near' | 'mid' | 'far'
+const LOD_NAME = { near: 'LOD0', mid: 'LOD1', far: 'LOD2' } as const
 
 interface State {
   mode: Mode
@@ -781,11 +782,11 @@ function updateInfo() {
     const st = a.stats
     info.innerHTML =
       `<b>${SPECIES_LABEL[a.species]}</b> · seed <b>${a.seed}</b> · height <b>${a.height.toFixed(1)} m</b> · crown <b>${(a.crown.rx * 2).toFixed(1)} m</b> wide<br>` +
-      `Near <b>${fmtInt(st.near)}</b> tris (${fmtInt(st.nearFoliage)} leaves / ${fmtInt(st.nearBark)} wood, ${st.nearCards} cards)<br>` +
-      `Mid <b>${fmtInt(st.mid)}</b> tris (${fmtInt(st.midFoliage)} leaves / ${fmtInt(st.midBark)} wood, ${st.midCards} cards)<br>` +
-      `Far <b>${st.far || 2}</b> tris · runtime-baked 8-view impostor (4096×2048 atlas)`
+      `LOD0 <b>${fmtInt(st.near)}</b> tris (${fmtInt(st.nearFoliage)} leaves / ${fmtInt(st.nearBark)} wood, ${st.nearCards} cards)<br>` +
+      `LOD1 <b>${fmtInt(st.mid)}</b> tris (${fmtInt(st.midFoliage)} leaves / ${fmtInt(st.midBark)} wood, ${st.midCards} cards)<br>` +
+      `LOD2 <b>${st.far || 2}</b> tris · billboard baked at runtime (16 views, 1024×1024)`
   } else if (state.mode === 'forest' && forestInst.length) {
-    const lines = forestInst.map((si) => `${SPECIES_LABEL[si.species].split(' ')[0]} <b>${si.trees.length}</b> · near <b>${fmtK(si.asset.stats.near)}</b> / mid <b>${fmtK(si.asset.stats.mid)}</b> tris`)
+    const lines = forestInst.map((si) => `${SPECIES_LABEL[si.species].split(' ')[0]} <b>${si.trees.length}</b> · LOD0 <b>${fmtK(si.asset.stats.near)}</b> / LOD1 <b>${fmtK(si.asset.stats.mid)}</b> tris`)
     info.innerHTML = `<b>${forestTrees.length} trees</b>, 4 shared species assets, instanced.<br>` + lines.join('<br>')
   } else {
     info.textContent = state.mode === 'forest' ? 'Building forest…' : ''
@@ -864,7 +865,7 @@ function sceneTriangles(): { tris: number; lodMixes: string } {
       tris += (n(si.midFol) + n(si.midBark)) * (si.asset.stats.mid / 2) * 2
       tris += n(si.far) * 2
     }
-    return { tris, lodMixes: `${lodCounts.near} near · ${lodCounts.mid} mid · ${lodCounts.far} far` }
+    return { tris, lodMixes: `LOD0 ${lodCounts.near} · LOD1 ${lodCounts.mid} · LOD2 ${lodCounts.far}` }
   }
   return { tris: 0, lodMixes: '' }
 }
@@ -894,11 +895,11 @@ function updateHud(now: number) {
   $('tris').textContent = fmtInt(tris)
   $('draws').textContent = String(renderer.info.render.calls)
   if (state.mode === 'single' && single?.asset) {
-    $('lodres').textContent = single.resolved + (state.lod === 'auto' ? ` (auto, ${Math.round(lastPx)} px)` : '')
+    $('lodres').textContent = LOD_NAME[single.resolved] + (state.lod === 'auto' ? ` (auto, ${Math.round(lastPx)} px)` : '')
     const st = single.asset.stats
-    $('lodcounts').textContent = `near ${fmtInt(st.near)} · mid ${fmtInt(st.mid)} · far ${st.far || 2} tris`
+    $('lodcounts').textContent = `LOD0 ${fmtInt(st.near)} · LOD1 ${fmtInt(st.mid)} · LOD2 ${st.far || 2} tris`
   } else if (state.mode === 'forest') {
-    $('lodres').textContent = state.lod === 'auto' ? 'auto' : state.lod
+    $('lodres').textContent = state.lod === 'auto' ? 'auto' : LOD_NAME[state.lod]
     $('lodcounts').textContent = `${lodCounts.near} near · ${lodCounts.mid} mid · ${lodCounts.far} far`
   } else {
     $('lodres').textContent = '—'

@@ -145,17 +145,17 @@
     <div class="label">Level of detail</div>
     <div class="seg" id="lodSeg">
       <button data-lod="auto" class="on">Auto</button>
-      <button data-lod="near">Near</button>
-      <button data-lod="mid">Mid</button>
-      <button data-lod="far">Far</button>
+      <button data-lod="near">LOD0</button>
+      <button data-lod="mid">LOD1</button>
+      <button data-lod="far">LOD2</button>
     </div>
   </div>
 
   <div class="group">
     <div class="label">LOD switch size (this species)</div>
-    <div class="label" style="margin-bottom: 2px">Near to mid below <output id="lodNearOut"></output></div>
+    <div class="label" style="margin-bottom: 2px">LOD0 to LOD1 below <output id="lodNearOut"></output></div>
     <input id="lodNear" type="range" min="200" max="2600" step="10" value="1100">
-    <div class="label" style="margin: 6px 0 2px">Mid to far below <output id="lodMidOut"></output></div>
+    <div class="label" style="margin: 6px 0 2px">LOD1 to LOD2 below <output id="lodMidOut"></output></div>
     <input id="lodMid" type="range" min="60" max="1400" step="10" value="400">
     <div class="seg" style="margin-top: 8px">
       <button id="lodSave" title="Downloads lod.json: copy it to src/treegen/lod.json for the game">Save LOD</button>
