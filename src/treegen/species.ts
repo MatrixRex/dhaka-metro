@@ -3,6 +3,25 @@ import type { BroadleafCfg, PalmCfg } from './skeleton'
 import type { SpeciesId } from './types'
 import { CELL } from './types'
 
+export interface SprayCfg {
+  /** vertical aim of the cards at the crown centre (0 = level, negative = hanging) */
+  pitch: number
+  /** how much lower they aim at the crown rim */
+  rimDrop: number
+  /** for round crowns: cards aim up near the top and down near the bottom by this much */
+  wrap?: number
+  /** sideways splay of the two outer cards, radians */
+  yaw: number
+  /** tilt of the outer cards around their own stem, radians */
+  roll: number
+  /** the camera angle its texture is drawn from: top for flat cards; side cards must stand stem down */
+  view: 'top' | 'side'
+  /** leaves gather on the outer shell of the crown dome: drooping outside, upright and sparse inside */
+  layered?: boolean
+  /** cards spiralling round the top `span` metres of the trunk, so a single-stemmed tree has no bare tip */
+  apex?: { count: number; span: number }
+}
+
 export interface CardCfg {
   /** branch cells (atlas names); the first is used */
   cells: [string, number][]
@@ -18,8 +37,8 @@ export interface CardCfg {
   bend: number
   /** tip sag, fraction of length */
   tipCurl: number
-  /** flat fan of three cards on each branch end, instead of one randomly rolled card */
-  spray?: boolean
+  /** fan of three cards on each branch end, instead of one randomly rolled card */
+  spray?: SprayCfg
   /** texture tint (multiplied with vertex colour and atlas) */
   tint: [number, number, number]
   /** per-clump brightness variation */
@@ -68,17 +87,18 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
     midMinRadius: [0, 0, 0, 0.03, 0.036, 0.04],
     barkTile: 0.95,
     broadleaf: {
-      trunk: { length: 2.7, r0: 0.44, steps: 4, bend: 0.2, lean: 0.06 },
-      leader: { count: 2, angle: [10, 26], lenAbs: [3.6, 4.6], radiusRatio: [0.5, 0.6] },
+      trunk: { length: 4.8, r0: 0.72, steps: 7, bend: 0.07, lean: 0.04 },
+      leader: { count: 2, angle: [12, 30], lenAbs: [2.6, 3.4], radiusRatio: [0.7, 0.8] },
+      // limbs bend toward a rounded dome, as high as it is half wide
       shapes: [
         { steps: 4, bend: 0.1 },
-        { steps: 4, up: 0.06, bend: 0.2, slabY: 7.4, slabK: 0.17, out: 0.1, tipLift: 0.14, minDirY: -0.2, maxDirY: 0.82, taper: 0.3 },
-        { steps: 3, up: 0.04, bend: 0.2, slabY: 7.1, slabK: 0.22, out: 0.04, tipLift: 0.1, minDirY: -0.3, taper: 0.32 },
-        { steps: 3, bend: 0.2, slabY: 6.7, slabK: 0.22, tipLift: 0.06, minDirY: -0.4, taper: 0.34 },
-        { steps: 2, bend: 0.2, slabY: 6.4, slabK: 0.22, minDirY: -0.46, taper: 0.36 },
+        { steps: 5, up: 0.04, bend: 0.28, dome: { y0: 4.4, h: 5.0, r: 4.8, k: 0.16 }, out: 0.08, minDirY: -0.2, maxDirY: 0.85, taper: 0.3 },
+        { steps: 3, bend: 0.2, dome: { y0: 4.4, h: 5.0, r: 4.8, k: 0.24 }, minDirY: -0.4, taper: 0.32 },
+        { steps: 3, bend: 0.2, dome: { y0: 4.4, h: 5.0, r: 4.8, k: 0.3 }, minDirY: -0.5, taper: 0.34 },
+        { steps: 2, bend: 0.2, dome: { y0: 4.4, h: 5.0, r: 4.8, k: 0.34 }, minDirY: -0.6, taper: 0.36 },
       ],
       spawns: [
-        { count: [3, 4], tStart: 0.72, tEnd: 1.0, angle: [48, 74], lenAbs: [3.5, 4.5], radiusRatio: [0.5, 0.62], golden: true, radialBias: 0.22 },
+        { count: [4, 5], tStart: 0.6, tEnd: 0.96, angle: [48, 72], lenAbs: [3.0, 3.9], radiusRatio: [0.55, 0.68], golden: true, radialBias: 0.22 },
         { count: [3, 4], tStart: 0.26, tEnd: 0.96, angle: [32, 58], lenRatio: [0.5, 0.66], radiusRatio: [0.52, 0.64], lengthTaper: [1.08, 0.82], radialBias: 0.34, minDirY: -0.3 },
         { count: [2, 3], tStart: 0.24, tEnd: 0.95, angle: [32, 60], lenRatio: [0.48, 0.64], radiusRatio: [0.52, 0.64], lengthTaper: [1.06, 0.82], radialBias: 0.24, minDirY: -0.4 },
         { count: [2, 3], tStart: 0.22, tEnd: 0.95, angle: [34, 62], lenRatio: [0.44, 0.6], radiusRatio: [0.52, 0.64], radialBias: 0.12, minDirY: -0.46 },
@@ -88,17 +108,18 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
       tipAnchors: [1, 2],
       tipScatter: { xy: 0.34, yLow: -0.18, yHigh: 0.24 },
       parentTipAnchors: 1,
-      shell: { count: 250, rMin: 0.72, rMax: 1.0, yMin: -0.55, yMax: 1.0 },
+      domeShell: { count: 700, r: 4.6, rMin: 0, y0: 4.3, h: 5.0, thick: 0.9, clumps: { n: 44, r: 0.9 } },
     },
     card: {
       cells: [[CELL.leafMango, 1]],
-      size: [1.7, 2.3],
+      size: [1.7, 2.2],
       aspect: 1.0,
       spacing: 0.6,
       droop: 0.9,
       bend: 0.2,
-      tipCurl: 0.2,
-      tint: [0.95, 0.95, 0.95],
+      tipCurl: 0.34,
+      spray: { pitch: 1.0, rimDrop: 0.5, wrap: 0.15, yaw: 0.9, roll: 0.5, view: 'side', layered: true },
+      tint: [0.6, 0.66, 0.6],
       tintVar: 0.14,
     },
     aoStrength: 0.085,
@@ -145,7 +166,7 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
       droop: 0.35,
       bend: 0.2,
       tipCurl: 0.14,
-      spray: true,
+      spray: { pitch: 0.3, rimDrop: 0.65, yaw: 0.8, roll: 0.45, view: 'top' },
       tint: [1.0, 1.0, 0.96],
       tintVar: 0.14,
     },
@@ -164,7 +185,7 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
     midMinRadius: [0, 0, 0, 0.035, 0.04, 0.045],
     barkTile: 1.3,
     broadleaf: {
-      trunk: { length: 3.1, r0: 0.66, steps: 4, bend: 0.14, lean: 0.045 },
+      trunk: { length: 3.1, r0: 0.66, steps: 4, bend: 0.2, lean: 0.045 },
       leader: { count: 3, angle: [12, 32], lenAbs: [4.2, 5.2], radiusRatio: [0.42, 0.52] },
       shapes: [
         { steps: 4, bend: 0.03 },
@@ -190,10 +211,11 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
       cells: [[CELL.leafRaintree, 1]],
       size: [2.1, 2.8],
       aspect: 1.0,
-      spacing: 0.82,
+      spacing: 1.15,
       droop: 0.45,
       bend: 0.14,
-      tipCurl: 0.1,
+      tipCurl: 0.14,
+      spray: { pitch: 0.3, rimDrop: 0.65, yaw: 0.8, roll: 0.45, view: 'top' },
       tint: [0.66, 0.72, 0.62],
       tintVar: 0.16,
     },
@@ -219,7 +241,7 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
         { steps: 3, bend: 0.1, up: -0.12, minDirY: -0.9, taper: 0.4 },
       ],
       spawns: [
-        { count: [46, 52], tStart: 0.14, tEnd: 1.0, angle: [58, 78], lenAbs: [1.3, 1.7], radiusRatio: [0.22, 0.3], golden: true, lengthTaper: [1.2, 0.3], minDirY: -0.2, maxDirY: 0.3 },
+        { count: [46, 52], tStart: 0.14, tEnd: 1.0, angle: [58, 78], lenAbs: [0.75, 0.95], radiusRatio: [0.22, 0.3], golden: true, lengthTaper: [1.0, 0.7], minDirY: -0.2, maxDirY: 0.3 },
         { count: [2, 3], tStart: 0.35, tEnd: 0.95, angle: [28, 50], lenRatio: [0.4, 0.6], radiusRatio: [0.4, 0.55], minDirY: -0.8 },
       ],
       anchorLevel: 1,
@@ -231,11 +253,12 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
     card: {
       cells: [[CELL.leafDebdaru, 1]],
       size: [1.4, 1.9],
-      aspect: 0.85,
-      spacing: 0.42,
+      aspect: 0.66,
+      spacing: 0.66,
       droop: 1.5,
       bend: 0.15,
       tipCurl: 0.25,
+      spray: { view: 'side', pitch: -2.2, rimDrop: 0.3, yaw: 0.5, roll: 0.25, apex: { count: 30, span: 2.6 } },
       tint: [0.38, 0.5, 0.34],
       tintVar: 0.2,
     },

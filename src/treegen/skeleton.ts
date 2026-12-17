@@ -23,6 +23,8 @@ export interface Branch {
   length: number
   /** trunk-relative radial direction at attachment, used for card placement */
   startT: number
+  /** grown to hold up a leaf card: built however thin it is */
+  support?: boolean
 }
 
 export interface LeafAnchor {
@@ -129,7 +131,9 @@ export interface BroadleafCfg {
   /** leaf shell: extra anchors scattered through the outer crown envelope to close gaps */
   shell?: { count: number; rMin: number; rMax: number; yMin: number; yMax: number }
   /** leaf shell laid on a dome instead of an ellipsoid: cards sit up to `thick` m under the surface y0 + h*sqrt(1-(rho/r)^2) */
-  domeShell?: { count: number; r: number; rMin: number; y0: number; h: number; thick: number }
+  domeShell?: { count: number; r: number; rMin: number; y0: number; h: number; thick: number
+    /** gather the cards into `n` rounded bunches of radius `r`, leaving gaps between them */
+    clumps?: { n: number; r: number } }
 }
 
 export interface PalmCfg {
@@ -450,10 +454,24 @@ export function growBroadleaf(cfg: BroadleafCfg, rng: Rng): Skeleton {
   if (cfg.domeShell) {
     const ds = cfg.domeShell
     for (let i = 0; i < ds.count; i++) {
-      const az = rng2.range(0, Math.PI * 2)
-      const rho = ds.r * Math.sqrt(rng2.range(ds.rMin * ds.rMin, 1))
+      let az = rng2.range(0, Math.PI * 2)
+      let rho = ds.r * Math.sqrt(rng2.range(ds.rMin * ds.rMin, 1))
+      let drop = Math.pow(rng2.next(), 1.4)
+      let dy = 0
+      const cl = ds.clumps
+      if (cl) {
+        // bunch centres spread evenly over the dome; each card sits somewhere in its bunch's ball
+        const k = i % cl.n
+        const caz = k * 2.39996, crho = ds.r * 0.93 * Math.sqrt((k + 0.5) / cl.n)
+        const ox = rng2.range(-cl.r, cl.r), oz = rng2.range(-cl.r, cl.r)
+        const x = Math.cos(caz) * crho + ox, z = Math.sin(caz) * crho + oz
+        az = Math.atan2(z, x)
+        rho = Math.min(ds.r, Math.hypot(x, z))
+        drop = ((k * 7) % 5) / 5 * 0.7
+        dy = rng2.range(-cl.r, cl.r) * 0.6
+      }
       const q = Math.sqrt(Math.max(1e-4, 1 - (rho / ds.r) ** 2))
-      const y = ds.y0 + ds.h * q - ds.thick * (0.3 + 0.7 * q) * Math.pow(rng2.next(), 1.4)
+      const y = ds.y0 + ds.h * q - ds.thick * (0.3 + 0.7 * q) * drop + dy
       const slope = (-ds.h * rho) / (ds.r * ds.r * q)
       // "up" along the dome surface points toward the apex: inward and rising
       const dir = new Vector3(-Math.cos(az), Math.min(1.2, -slope), -Math.sin(az)).normalize()

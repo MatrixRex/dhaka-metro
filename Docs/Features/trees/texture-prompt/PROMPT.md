@@ -31,7 +31,7 @@ BACKGROUND (strict)
 Do NOT include: a whole tree or trunk, a pot, hands, sky, ground, text, labels, watermark, border, frame, a second branch, loose floating leaves.
 ```
 
-## Top view (trees with flat leaf fans: krishnachura)
+## Top view (trees with flat leaf fans: krishnachura, rain tree)
 
 These cards lie almost flat in the crown, so the picture must be seen from above. The editor swaps the block below in place of
 the COMPOSITION and CAMERA AND LIGHT sections.

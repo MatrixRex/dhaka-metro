@@ -35,6 +35,8 @@ class MeshBuf {
   col: number[] = []
   wind: number[] = []
   ao: number[] = []
+  /** leaf age: -1 old .. 0 mature .. 1 young (foliage only) */
+  age: number[] = []
   idx: number[] = []
 
   vert(px: number, py: number, pz: number, nx: number, ny: number, nz: number, u: number, v: number, cr: number, cg: number, cb: number, w0: number, w1: number, w2: number, w3: number): number {
@@ -45,6 +47,7 @@ class MeshBuf {
     this.col.push(cr, cg, cb)
     this.wind.push(w0, w1, w2, w3)
     this.ao.push(1)
+    this.age.push(0)
     return i
   }
 
@@ -56,6 +59,7 @@ class MeshBuf {
     g.setAttribute('color', new Float32BufferAttribute(this.col, 3))
     g.setAttribute('aWind', new Float32BufferAttribute(this.wind, 4))
     g.setAttribute('aAo', new Float32BufferAttribute(this.ao, 1))
+    g.setAttribute('aAge', new Float32BufferAttribute(this.age, 1))
     g.setIndex(this.idx)
     g.computeBoundingSphere()
     g.computeBoundingBox()
@@ -119,7 +123,7 @@ export function makeSkeletonBundle(species: SpeciesId, seed: number): TreeSkelet
     anchorCell.push(cellName)
   }
   const bundle = { species, seed, skel, anchorCell }
-  if (preset.broadleaf?.domeShell) growSupports(preset, bundle)
+  if (preset.card.spray && skel.kind === 'broadleaf') growSupports(preset, bundle)
   return bundle
 }
 
@@ -252,9 +256,22 @@ export interface Clump {
   phase: number
   /** spray trees only: left out of the mid LOD */
   nearOnly?: boolean
+  /** texture mirrored along the stem, so drooping leaves reach upward instead */
+  flip?: boolean
+  /** overrides the species' tip curl */
+  curl?: number
 }
 
 const UP = new Vector3(0, 1, 0)
+
+/** For layered crowns: 0 at the heart of the crown dome, 1 on its surface; null for other trees. */
+function shellDepth(preset: SpeciesPreset, p: Vector3): number | null {
+  const ds = preset.broadleaf?.domeShell
+  if (!preset.card.spray?.layered || !ds) return null
+  // the underside is flatter than the top
+  const h = p.y > ds.y0 ? ds.h : ds.h * 0.5
+  return Math.hypot(Math.hypot(p.x, p.z) / ds.r, (p.y - ds.y0) / h)
+}
 
 /** Anchors that get a card: a shuffled subset at least `spacing` apart. */
 function pickAnchors(preset: SpeciesPreset, bundle: TreeSkeletonBundle): { picked: number[]; rng: Rng } {
@@ -267,7 +284,14 @@ function pickAnchors(preset: SpeciesPreset, bundle: TreeSkeletonBundle): { picke
   }
   const gap = preset.card.spacing ** 2
   const picked: number[] = []
-  for (const i of order) if (!picked.some((j) => anchors[j].p.distanceToSquared(anchors[i].p) < gap)) picked.push(i)
+  const thin = new Rng(hashSeed(bundle.species, bundle.seed, 'shell'))
+  for (const i of order) {
+    if (picked.some((j) => anchors[j].p.distanceToSquared(anchors[i].p) < gap)) continue
+    // layered crowns: more and more cards toward the outside, very few deep inside
+    const u = shellDepth(preset, anchors[i].p)
+    if (u !== null && thin.next() > Math.max(0.1, smoothstep(0.45, 0.92, u))) continue
+    picked.push(i)
+  }
   return { picked, rng }
 }
 
@@ -277,14 +301,14 @@ function pickAnchors(preset: SpeciesPreset, bundle: TreeSkeletonBundle): { picke
  */
 function growSupports(preset: SpeciesPreset, bundle: TreeSkeletonBundle) {
   const { skel } = bundle
-  const REACH = 0.8, SHORT = 0.5, LEVEL = 3, R0 = 0.06
+  const REACH = 0.8, SHORT = 0.5, LEVEL = 3, R0 = 0.03
   const rng = new Rng(hashSeed(bundle.species, bundle.seed, 'supports'))
   const joints: { p: Vector3; r: number; bendW: number; branch: number; node: number }[] = []
   const addJoints = (bi: number) => {
     const br = skel.branches[bi]
     for (let k = 1; k < br.nodes.length; k++) joints.push({ p: br.nodes[k].p, r: br.nodes[k].r, bendW: br.bendW[k], branch: bi, node: k })
   }
-  skel.branches.forEach((br, bi) => { if (br.level > 0 && br.nodes[0].r >= minRadius(preset, br.level, 'mid')) addJoints(bi) })
+  skel.branches.forEach((br, bi) => { if (br.level > 0 && isBuilt(preset, br, 'mid')) addJoints(bi) })
   const nearest = (p: Vector3) => {
     let best = joints[0], bd = Infinity
     for (const j of joints) { const d = j.p.distanceToSquared(p); if (d < bd) { bd = d; best = j } }
@@ -301,14 +325,15 @@ function growSupports(preset: SpeciesPreset, bundle: TreeSkeletonBundle) {
     const end = j.p.clone().addScaledVector(along, length / d)
     // a slight upward bow and kink, so branchlets don't read as straight spokes
     const mid = j.p.clone().lerp(end, 0.5)
-    mid.x += rng.range(-0.12, 0.12) * length
-    mid.z += rng.range(-0.12, 0.12) * length
-    mid.y += rng.range(0.02, 0.14) * length
-    const r0 = Math.max(R0, Math.min(j.r * 0.7, R0 + 0.02 * length))
-    const nodes = [j.p.clone(), mid, end].map((p, k) => ({ p, r: r0 * (1 - 0.28 * k), s: (length * k) / 2 }))
+    mid.x += rng.range(-0.04, 0.04) * length
+    mid.z += rng.range(-0.04, 0.04) * length
+    mid.y += rng.range(0.02, 0.07) * length
+    // never thicker than the wood it grows from, so chains keep tapering
+    const r0 = Math.min(j.r * 0.85, R0)
+    const nodes = [j.p.clone(), mid, end].map((p, k) => ({ p, r: r0 * (1 - 0.3 * k), s: (length * k) / 2 }))
     const tipW = Math.min(1, a.bendW + 0.05)
     skel.branches.push({
-      level: LEVEL, parent: j.branch, attachNode: j.node, nodes, length, startT: 0,
+      level: LEVEL, parent: j.branch, attachNode: j.node, nodes, length, startT: 0, support: true,
       tan: [mid.clone().sub(j.p).normalize(), end.clone().sub(j.p).normalize(), end.clone().sub(mid).normalize()],
       bendW: [j.bendW, (j.bendW + tipW) / 2, tipW],
     })
@@ -334,16 +359,16 @@ function makeClumps(preset: SpeciesPreset, bundle: TreeSkeletonBundle, lod: 'nea
     })
     const grow = Math.sqrt(all.length / picked.length) * 0.97
     // on supported trees the stem stays on its branch; elsewhere the card grows around its centre
-    const slide = preset.broadleaf?.domeShell ? 0 : 0.55
+    const slide = cc.spray ? 0 : 0.55
     return picked.map((k) => ({ ...k, base: k.base.clone().addScaledVector(k.axis, -k.length * slide * (grow - 1)), length: k.length * grow }))
   }
   const { picked: chosen, rng } = pickAnchors(preset, bundle)
-  const supported = !!preset.broadleaf?.domeShell
+  const supported = !!cc.spray
   // wood that is actually built; card stems start on it
   const joints: Vector3[] = []
   for (const br of skel.branches) {
     // supported trees attach only to wood that both LODs build
-    if (br.level === 0 || br.nodes[0].r < minRadius(preset, br.level, supported ? 'mid' : 'near')) continue
+    if (br.level === 0 || !isBuilt(preset, br, supported ? 'mid' : 'near')) continue
     for (let k = 1; k < br.nodes.length; k++) joints.push(br.nodes[k].p)
   }
   const out: Clump[] = []
@@ -388,36 +413,74 @@ function makeClumps(preset: SpeciesPreset, bundle: TreeSkeletonBundle, lod: 'nea
       phase: rng.next() * Math.PI * 2,
     })
   }
+  if (cc.spray?.apex) addApex(out, preset, bundle, cc.spray.apex, rng)
   return out
 }
 
+/** Leaves round the leading shoot: hanging lower down, turning upright at the very tip. */
+function addApex(out: Clump[], preset: SpeciesPreset, bundle: TreeSkeletonBundle, apex: { count: number; span: number }, rng: Rng) {
+  const cc = preset.card
+  const trunk = bundle.skel.branches[0]
+  const end = trunk.nodes[trunk.nodes.length - 1].s
+  for (let i = 0; i < apex.count; i++) {
+    // t: 0 at the tip, 1 at the bottom of the covered stretch
+    const t = i / Math.max(1, apex.count - 1)
+    const s = end - apex.span * t
+    let k = 1
+    while (k < trunk.nodes.length - 1 && trunk.nodes[k].s < s) k++
+    const a = trunk.nodes[k - 1], b = trunk.nodes[k]
+    const f = Math.max(0, Math.min(1, (s - a.s) / Math.max(1e-4, b.s - a.s)))
+    const az = i * 2.39996 + rng.range(-0.3, 0.3)
+    // a card only covers wood ahead of its stem, so the upper ones must point up to hide the shoot
+    const pitch = 2.6 - 3.4 * t + rng.range(-0.15, 0.15)
+    out.push({
+      base: a.p.clone().lerp(b.p, f),
+      axis: new Vector3(Math.cos(az), pitch, Math.sin(az)).normalize(),
+      length: rng.range(cc.size[0], cc.size[1]) * (0.72 + 0.28 * t),
+      cell: cc.cells[0][0],
+      roll: rng.range(-0.5, 0.5),
+      bendW: a.p.y / bundle.skel.height,
+      tint: 1 + cc.tintVar * rng.range(-1, 1),
+      phase: rng.next() * Math.PI * 2,
+      nearOnly: i % 3 === 2,
+    })
+  }
+}
+
 /**
- * A flat fan on one branch end: a card following the branch and two splayed to the sides. Cards stay
- * near horizontal, lifting at the apex and drooping toward the rim; flowers ride above the green.
+ * A fan on one branch end: a card following the branch and two splayed to the sides, aimed by the
+ * species' SprayCfg (flat crowns lift at the apex and droop toward the rim); flowers ride above the green.
  */
 function addSpray(out: Clump[], preset: SpeciesPreset, crown: Crown, a: LeafAnchor, base: Vector3, length: number, flower: boolean, rng: Rng) {
   const cc = preset.card
+  const sp = cc.spray!
   const rim = Math.min(1, Math.hypot(a.p.x - crown.cx, a.p.z - crown.cz) / Math.max(crown.rx, crown.rz))
   const heading = new Vector3(a.p.x - crown.cx, 0, a.p.z - crown.cz).normalize()
   heading.addScaledVector(new Vector3(a.p.x - base.x, 0, a.p.z - base.z), 0.6)
   if (heading.lengthSq() < 1e-4) heading.set(1, 0, 0)
   heading.normalize()
-  const pitch = 0.3 - 0.65 * rim * rim
+  const height = Math.max(-1, Math.min(1, (a.p.y - crown.cy) / crown.ry))
+  // inner shoots of a layered crown stand up; outer ones sag under their own weight
+  const depth = shellDepth(preset, a.p)
+  const inner = depth !== null && depth < 0.68
+  const pitch = inner ? 1.8 : sp.pitch - sp.rimDrop * rim * rim + (sp.wrap ?? 0) * height
   const flip = rng.next() < 0.5 ? -1 : 1
   for (const [fan, size] of [[0, 1], [flip, 0.85], [-flip, 0.85]]) {
     // flowers go on the centre card and one side; the other side stays green and sits lower
     const bloom = flower && fan !== -flip
-    const axis = heading.clone().applyAxisAngle(UP, fan * 0.8 + rng.range(-0.14, 0.14))
+    const axis = heading.clone().applyAxisAngle(UP, fan * sp.yaw + rng.range(-0.14, 0.14))
     axis.y = pitch + (bloom ? 0.14 : fan === 0 ? 0 : -0.12) + rng.range(-0.08, 0.08)
     axis.normalize()
     out.push({
       base: base.clone(), axis, length: length * size * (bloom ? preset.flower!.sizeScale : 1),
       cell: bloom ? preset.flower!.cell : cc.cells[0][0],
-      roll: fan * 0.45 + rng.range(-0.18, 0.18),
+      roll: fan * sp.roll + rng.range(-0.18, 0.18),
       bendW: Math.min(1, a.bendW + 0.05),
       tint: 1 + cc.tintVar * rng.range(-1, 1),
       phase: rng.next() * Math.PI * 2,
       nearOnly: fan === -flip,
+      flip: inner,
+      curl: depth === null ? undefined : inner ? 0 : cc.tipCurl,
     })
   }
 }
@@ -435,24 +498,34 @@ function addClump(buf: MeshBuf, preset: SpeciesPreset, atlas: AtlasMeta, k: Clum
   const face = new Vector3().crossVectors(side, k.axis).normalize()
   if (face.y < 0) face.negate()
   const L = k.length, W = L * cc.aspect
+  // young leaves sit high and toward the outside, old ones low and buried, with plenty of chance on top
+  const mx = k.base.x + k.axis.x * L * 0.6 - crown.cx, mz = k.base.z + k.axis.z * L * 0.6 - crown.cz
+  const up = Math.max(-1, Math.min(1, (k.base.y + k.axis.y * L * 0.6 - crown.cy) / crown.ry))
+  const out = Math.min(1, Math.hypot(mx, mz) / Math.max(crown.rx, crown.rz))
+  const luck = (k.phase * 7.31) % 1
+  const age = Math.max(-1, Math.min(1, (luck - 0.5) * 1.5 + 0.3 * up + 0.5 * (out - 0.6)))
   const c = cell.content
   const p = new Vector3()
   const ids: number[][] = []
+  const curl = k.curl ?? cc.tipCurl
   for (const r of cell.strip) {
     const row: number[] = []
+    // where this strip of the image sits along the card
+    const at = k.flip ? 1 - r.t : r.t
     for (const x of [r.l, 0.5, r.r]) {
       const centre = x === 0.5
       p.copy(k.base)
-        .addScaledVector(k.axis, L * r.t)
+        .addScaledVector(k.axis, L * at)
         .addScaledVector(side, (x - 0.5) * W)
         .addScaledVector(face, centre ? cc.bend * W : 0)
-      p.y -= cc.tipCurl * L * r.t * r.t
+      p.y -= curl * L * at * at
       const sh = crownShade(p.x, p.y, p.z, crown)
       const u = (cell.x + (c.x + x * c.w) * cell.w) / atlas.width
       const v = 1 - (cell.y + (c.y + (1 - r.t) * c.h) * cell.h) / atlas.height
       const sway = Math.pow(Math.max(0, Math.min(1.2, p.y / height)), 1.5)
       row.push(buf.vert(p.x, p.y, p.z, sh.nx, sh.ny, sh.nz, u, v, tint[0] * k.tint, tint[1] * k.tint, tint[2] * k.tint,
-        sway, k.bendW, r.t * (centre ? 0.5 : 1), k.phase))
+        sway, k.bendW, at * (centre ? 0.5 : 1), k.phase))
+      buf.age[row[row.length - 1]] = age
     }
     ids.push(row)
   }
@@ -462,6 +535,10 @@ function addClump(buf: MeshBuf, preset: SpeciesPreset, atlas: AtlasMeta, k: Clum
       buf.idx.push(a0, a1, b1, a0, b1, b0)
     }
   }
+}
+
+function isBuilt(preset: SpeciesPreset, br: Branch, lod: 'near' | 'mid'): boolean {
+  return !!br.support || br.nodes[0].r >= minRadius(preset, br.level, lod)
 }
 
 /** Twigs thinner than this are left out of the mesh: the branch texture already carries them. */
@@ -617,7 +694,7 @@ export function buildLod(preset: SpeciesPreset, bundle: TreeSkeletonBundle, atla
     // ---- bark
     const rngB = new Rng(hashSeed(bundle.species, bundle.seed, 'bark', lod))
     for (const branch of skel.branches) {
-      if (branch.nodes[0].r < minRadius(preset, branch.level, lod)) continue
+      if (!isBuilt(preset, branch, lod)) continue
       const sides = tweak(near ? preset.barkSidesNear : preset.barkSidesMid, branch.level)
       if (sides < 3) continue
       const isTrunk = branch.level === 0

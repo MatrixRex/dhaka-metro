@@ -91,6 +91,8 @@ export interface TreeMaterials {
   barkBroadDepth: T.MeshDepthMaterial
   barkPalm: T.MeshStandardMaterial
   barkPalmDepth: T.MeshDepthMaterial
+  /** strength of the young / old leaf colour variation (0 = off) */
+  uAgeVar: { value: number }
   /** 1 = show the baked vertex AO only */
   uAoView: { value: number }
   /** 1 = opaque flat-shaded faces, no alpha (for wireframe inspection) */
@@ -120,6 +122,7 @@ export function createTreeMaterials(foliageMap: T.Texture, barkBroadTex: T.Textu
   const uAoView = { value: 0 }
   const uSolid = { value: 0 }
   const uNoFade = { value: 0 }
+  const uAgeVar = { value: 1 }
   const solidView = (shader: T.WebGLProgramParametersWithUniforms, rgb: string) => {
     shader.uniforms.uSolid = uSolid
     shader.fragmentShader = shader.fragmentShader
@@ -145,6 +148,30 @@ export function createTreeMaterials(foliageMap: T.Texture, barkBroadTex: T.Textu
     shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uNoFade;')
     aoView(shader)
     solidView(shader, '0.45, 0.62, 0.36')
+    // leaf age: one value per card, broken up into roughly leaf-sized patches across the atlas
+    shader.uniforms.uAgeVar = uAgeVar
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aAge;\nvarying vec2 vLeaf;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLeaf = vec2( aAge, aWind.w );')
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+uniform float uAgeVar;
+varying vec2 vLeaf;
+float leafHash( vec2 p ) { return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453 ); }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+  {
+    // jittered cells about 80 atlas pixels wide, different on every card
+    vec2 q = vMapUv * vec2( textureSize( map, 0 ) ) / 80.0;
+    q += 0.45 * vec2( sin( q.y * 2.3 ), sin( q.x * 2.9 ) );
+    float n = leafHash( floor( q ) + floor( vLeaf.y * 97.0 ) );
+    float age = clamp( vLeaf.x * 0.75 + ( n - 0.5 ) * 0.9, -1.0, 1.0 );
+    vec3 shift = age > 0.0 ? mix( vec3( 1.0 ), vec3( 1.5, 1.28, 0.7 ), age ) : mix( vec3( 1.0 ), vec3( 0.72, 0.7, 0.82 ), -age );
+    // the odd yellowing leaf
+    if ( n > 0.965 && vLeaf.x < 0.1 ) shift = vec3( 2.3, 1.35, 0.45 );
+    // green pixels only, so flowers and stems keep their colour
+    float green = smoothstep( 0.0, 0.03, diffuseColor.g - diffuseColor.r );
+    diffuseColor.rgb *= mix( vec3( 1.0 ), shift, green * clamp( uAgeVar, 0.0, 2.0 ) );
+  }`)
     // cards seen edge-on fade out, so their planes do not read as streaks
     shader.fragmentShader = shader.fragmentShader.replace('#include <alphatest_fragment>', `
   if ( uSolid < 0.5 ) {
@@ -174,7 +201,7 @@ reflectedLight.indirectDiffuse *= 1.3;
 #endif`,
       )
   }
-  foliage.customProgramCacheKey = () => 'tree-foliage-v1'
+  foliage.customProgramCacheKey = () => 'tree-foliage-v2'
 
 
   // ---------------- bark
@@ -219,5 +246,5 @@ reflectedLight.indirectDiffuse *= 1.3;
   }
   foliageDepth.customProgramCacheKey = () => 'tree-foliage-depth-v1'
 
-  return { wind, foliage, foliageDepth, barkBroad: barkBroadMat, barkBroadDepth, barkPalm: barkPalmMat, barkPalmDepth, uAoView, uSolid, uNoFade }
+  return { wind, foliage, foliageDepth, barkBroad: barkBroadMat, barkBroadDepth, barkPalm: barkPalmMat, barkPalmDepth, uAoView, uSolid, uNoFade, uAgeVar }
 }

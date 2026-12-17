@@ -1031,7 +1031,8 @@ function wireUI() {
       // flat leaf fans need the picture seen from above, not from the side
       let base = tpl.replaceAll('\r\n', '\n')
       const a = base.indexOf('COMPOSITION (strict)'), b = base.indexOf('BACKGROUND (strict)')
-      if (PRESETS[state.species].card.spray && topview && a >= 0 && b > a) base = base.slice(0, a) + topview.replaceAll('\r\n', '\n') + '\n\n' + base.slice(b)
+      // standing and hanging cards (mango, debdaru) want the side view
+      if (PRESETS[state.species].card.spray?.view === 'top' && topview && a >= 0 && b > a) base = base.slice(0, a) + topview.replaceAll('\r\n', '\n') + '\n\n' + base.slice(b)
       const out = base.replaceAll('{SPECIES}', v('pSpecies', '{SPECIES}')).replaceAll('{SIZE}', v('pSize', '{SIZE}'))
         .replaceAll('{LEAVES}', v('pLeaves', '{LEAVES}')).replaceAll('{EXTRAS}', v('pExtras', '{EXTRAS}'))
         .replaceAll('{BARK}', v('pBark', '{BARK}'))
@@ -1042,6 +1043,11 @@ function wireUI() {
   // a drop anywhere else must not navigate the page to the image
   window.addEventListener('dragover', (e) => e.preventDefault())
   window.addEventListener('drop', (e) => e.preventDefault())
+  $<HTMLInputElement>('age').addEventListener('input', (e) => {
+    const v = Number((e.target as HTMLInputElement).value)
+    kit.materials.uAgeVar.value = v
+    $('ageOut').textContent = v.toFixed(2)
+  })
   $('lodLoad').addEventListener('click', () => $('lodFile').click())
   $<HTMLInputElement>('lodFile').addEventListener('change', async (e) => {
     const f = (e.target as HTMLInputElement).files?.[0]
