@@ -1,0 +1,85 @@
+// Shared types for the procedural road-vehicle system (models, atlas, instancing).
+export type VehicleType =
+  'city-bus' | 'sedan' | 'microbus' | 'cng' | 'cycle-rickshaw' | 'cycle-van' | 'truck' | 'motorcycle' | 'pickup'
+
+export const VEHICLE_TYPES: VehicleType[] = [
+  'city-bus',
+  'sedan',
+  'microbus',
+  'cng',
+  'cycle-rickshaw',
+  'cycle-van',
+  'truck',
+  'motorcycle',
+  'pickup',
+]
+
+export type Lod = 0 | 1 | 2
+export type WheelElem = 'heavy' | 'alloy' | 'steel' | 'wire' | 'moto'
+
+export interface Dims {
+  /** overall length (m) */
+  L: number
+  /** overall body width without mirrors (m) */
+  W: number
+  /** overall height from road (m) */
+  H: number
+  /** wheelbase, axle to axle (m) */
+  wb: number
+  /** front overhang, nose to front axle (m) */
+  F: number
+  /** wheel outer diameter (m) */
+  wheelD: number
+  /** wheel section width (m) */
+  wheelW: number
+  /** rim diameter (m) */
+  rimD: number
+}
+
+export interface Palette {
+  body: string
+  stripe: string
+  trim: string
+}
+
+export interface VehicleSpec {
+  type: VehicleType
+  label: string
+  dims: Dims
+  frontWheel: WheelElem
+  rearWheel: WheelElem
+  /** rear wheels are dual (twin tyres each side) */
+  dualRear: boolean
+  /** typical maximum damage for this class (slider scales 0..1 into this) */
+  maxDamage: number
+  /** typical dust/grime level for this class */
+  defaultWeather: number
+  palettes: Palette[]
+}
+
+/** per-instance data fed to the instanced shader */
+export interface InstanceData {
+  x: number
+  y: number
+  z: number
+  /** heading, radians about Y; 0 = facing +Z */
+  heading: number
+  body: [number, number, number]
+  stripe: [number, number, number]
+  trim: [number, number, number]
+  weather: number
+  damage: number
+  seed: number
+  lights: number
+}
+
+/** axis-aligned geometry buffers produced for one vehicle + LOD */
+export interface MeshData {
+  position: Float32Array
+  normal: Float32Array
+  uv: Float32Array
+  color: Float32Array
+  cls: Float32Array
+  light: Float32Array
+  index: Uint32Array
+}

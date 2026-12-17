@@ -1,0 +1,153 @@
+import * as T from 'three'
+
+const varying = /* glsl */ `
+varying vec3 localPos, worldPos, worldN, localN, tint;
+varying vec2 texCoord, kind;
+flat varying vec3 bodyPaint, stripePaint, trimPaint;
+flat varying vec4 state;
+`
+const vertexShader = /* glsl */ `
+#include <common>
+#include <shadowmap_pars_vertex>
+attribute vec3 pigment, body, stripe, trim;
+attribute vec2 surface;
+attribute vec4 condition;
+uniform vec2 bounds;
+${varying}
+void main(){
+ bodyPaint=body; stripePaint=stripe; trimPaint=trim;
+ texCoord=uv; kind=surface; tint=pigment; state=condition;
+ localPos=position; localN=normal;
+ // Buckle lower corners on the worst worn heavy vehicles only.
+ float corner=smoothstep(.65,1.,abs(position.z)/bounds.y)*smoothstep(.55,1.,abs(position.x)/bounds.x);
+ float crush=step(3.3,bounds.y)*corner*smoothstep(.68,1.,condition.y)*(1.-smoothstep(.62,1.44,position.y));
+ localPos.x-=sign(position.x)*crush*(.037+.044*sin(position.y*15.+condition.z));
+ localPos.z-=sign(position.z)*crush*.024;
+ vec4 worldPosition=modelMatrix*instanceMatrix*vec4(localPos,1.);
+ worldPos=worldPosition.xyz;
+ worldN=mat3(modelMatrix*instanceMatrix)*normal;
+ vec3 transformedNormal=mat3(viewMatrix)*worldN;
+ gl_Position=projectionMatrix*viewMatrix*worldPosition;
+ #include <shadowmap_vertex>
+}
+`
+const fragmentShader = /* glsl */ `
+#include <common>
+#include <packing>
+#include <shadowmap_pars_fragment>
+uniform bool receiveShadow;
+#include <shadowmask_pars_fragment>
+uniform vec3 sun;
+uniform sampler2D baseMap, segmentMap, filmMap, wearMap, impactMap, letters;
+uniform float height;
+${varying}
+float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+vec3 reflection(vec3 r,float crisp){
+ // Broken skyline, pale clouds and warm pavement reflected in the glass.
+ float az=atan(r.x,r.z);
+ float block=floor(az*20.);
+ float line=.038+.061*hash(vec2(block,1.))+.049*sin(az*4.);
+ float edge=mix(.15,.051,crisp);
+ float sky=smoothstep(line-edge,line+edge,r.y);
+ float band=smoothstep(-.28,.06,r.y);
+ vec3 ground=mix(vec3(.096,.081,.071),vec3(.045,.052,.061),band);
+ ground+=vec3(.038)*hash(vec2(block,3.))*band;
+ vec3 cloud=mix(vec3(.86,.91,.97),vec3(.24,.431,.65),smoothstep(.0,.78,r.y));
+ cloud+=.16*smoothstep(.54,.99,sin(az*6.+r.y*13.)*.35+sin(az*3.-r.y*8.)*.6);
+ return mix(ground,cloud,sky);
+}
+void main(){
+ int k=int(kind.x+.5);
+ bool painted=k==0, glass=k==1, letter=k==7;
+ vec4 texel=texture2D(baseMap,texCoord);
+ vec3 mask=texture2D(segmentMap,texCoord).rgb;
+ vec3 albedo=tint*pow(texel.rgb,vec3(2.2));
+ if(painted){
+  vec3 palette=bodyPaint*mask.r+stripePaint*mask.g+trimPaint*mask.b;
+  albedo=palette*min(1.,texel.r*1.38);
+ }else if(letter){
+  vec4 glyph=texture2D(letters,texCoord);
+  if(glyph.a<.32)discard;
+  albedo=pow(glyph.rgb,vec3(2.2));
+ }else if(texel.a<.26)discard;
+ vec3 V=normalize(cameraPosition-worldPos);
+ vec3 N=normalize(worldN);
+ if(dot(N,V)<0.)N=-N;
+ float wet=state.x, damage=state.y;
+ float seed=state.z;
+ vec3 axis=abs(localN);
+ vec2 p=axis.y>.73?localPos.xz:vec2(axis.x>axis.z?localPos.z:localPos.x,localPos.y);
+ vec2 offset=fract(vec2(seed*.713,seed*.137));
+ vec2 uv1=p*.591+offset;
+ float ground=1.-smoothstep(.05,min(1.4,height*.73),localPos.y);
+ vec3 film=texture2D(filmMap,uv1).rgb;
+ float dirt=wet*(film.r*(.49+ground*.77)+.53*film.g*ground+film.b*(1.-abs(N.y))*.59+.14*max(0.,N.y));
+ float gloss=glass?.61:k==3?.52:painted?.226:k==8?.095:.026;
+ if(painted||letter){
+  vec3 wear=texture2D(wearMap,p*.501+offset).rgb;
+  vec3 impact=texture2D(impactMap,p*.657+offset).rgb;
+  float repaint=step(.45,hash(floor(uv1*1.3)))*impact.b*damage;
+  albedo=mix(albedo,albedo*.76+vec3(.118,.082,.035),repaint*.82);
+  float rust=smoothstep(.46,.78,wear.r+damage*.215)*damage*(.46+.54*ground);
+  float chips=smoothstep(.08,.68,wear.b+wear.g)*damage*(.48+.52*ground);
+  albedo=mix(albedo,vec3(.214,.061,.021)*(.46+film.r),rust*(.55+.45*ground));
+  albedo=mix(albedo,mix(vec3(.52,.49,.432),vec3(.069,.059,.05),wear.b),chips);
+  vec3 tangent=normalize(cross(abs(N.y)>.95?vec3(0.,0.,1.):vec3(0.,1.,0.),N));
+  vec3 bitangent=cross(N,tangent);
+  vec2 dent=(impact.rg-vec2(.502))*1.79*damage*step(.32,hash(floor(p+offset)));
+  N=normalize(N+tangent*dent.x+bitangent*dent.y);
+  gloss*=1.-min(.9,rust+repaint);
+ }
+ dirt=clamp(dirt*(glass?.28:k==6?.08:1.),0.,.91);
+ albedo=mix(albedo,vec3(.182,.133,.091)*(.31+film.g),dirt);
+ float hemi=clamp(.53+.47*N.y,0.,1.);
+ vec3 ambient=mix(vec3(.234,.195,.17),vec3(.574,.66,.793),hemi);
+ float shade=getShadowMask();
+ float nl=max(0.,dot(sun,N));
+ float ao=.54+.46*smoothstep(.02,.53,localPos.y);
+ vec3 color=albedo*(ambient*.86+vec3(.862,.79,.739)*shade*nl)*ao;
+ vec3 R=reflect(-V,N);
+ float fresnel=pow(1.-max(0.,dot(N,V)),4.);
+ float spec=gloss*(1.-dirt*.9);
+ vec3 env=reflection(R,glass?1.:.29);
+ color+=spec*env*((glass?.34:.23)+fresnel*.69)*ao;
+ color+=spec*shade*pow(max(dot(R,sun),0.),glass?255.:89.)*2.65;
+ if(kind.y>.5){
+  vec3 lit=kind.y<1.5?vec3(1.55,1.31,.86):kind.y<2.5?vec3(1.21,.011,.002):vec3(.85,.204,.006);
+  color+=lit*state.w*(.22+texel.r);
+ }
+ // Compress highlights on pale roofs without reducing shadow contrast.
+ color=min(color,vec3(.74))+.26*(1.-exp(-max(vec3(0.),color-.74)*3.85));
+ float fog=smoothstep(23.,228.,distance(cameraPosition,worldPos));
+ gl_FragColor=vec4(mix(color,vec3(.635,.712,.77),fog),1.);
+ #include <colorspace_fragment>
+}
+`
+export function material(
+  base: T.Texture,
+  mask: T.Texture,
+  shared: Record<string, T.Texture>,
+  sun: T.Vector3,
+  width: number,
+  length: number,
+  height: number,
+) {
+  return new T.ShaderMaterial({
+    lights: true,
+    side: T.DoubleSide,
+    vertexShader,
+    fragmentShader,
+    uniforms: {
+      ...T.UniformsUtils.clone(T.UniformsLib.lights),
+      sun: { value: sun },
+      height: { value: height },
+      bounds: { value: new T.Vector2(width / 2, length / 2) },
+      baseMap: { value: base },
+      segmentMap: { value: mask },
+      letters: { value: shared.letters },
+      filmMap: { value: shared.film },
+      wearMap: { value: shared.wear },
+      impactMap: { value: shared.impact },
+    },
+  })
+}
