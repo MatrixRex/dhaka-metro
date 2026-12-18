@@ -373,6 +373,11 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     }
   }
 
+  /** Other lamps that glare, asked every frame to add their own. */
+  type Emitter = (add: (g: Glare) => void, view: PostView, camera: T.PerspectiveCamera) => void
+  const emitters: Emitter[] = []
+  const addGlare = (g: Glare) => glare.add(g)
+
   // ------------------------------------------------------------------- frame
   const travel = new T.Vector3(),
     turned = new T.Matrix3()
@@ -417,6 +422,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
       sunGlare()
       trainGlare(halos, view)
       stationGlare(view)
+      for (const emit of emitters) emit(addGlare, view, camera)
     }
     renderer.autoClear = false
     composer.render(dt)
@@ -459,6 +465,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     dressTrain,
     lamp,
     veil,
+    emitter: (emit: Emitter) => void emitters.push(emit),
     get blur() {
       return blurSetting()
     },

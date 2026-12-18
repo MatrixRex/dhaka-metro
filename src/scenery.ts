@@ -267,6 +267,10 @@ function* station(scene: T.Object3D, index: number) {
   }
   yield* b.finish(scene, true, true)
   yield* fittings.finish(scene, true, true, false)
+  // Passengers and fittings cast into the station's own lights only (lights.ts).
+  scene.userData.station = true
+  for (const o of scene.children)
+    if ((o as T.Mesh).material === solid && !o.castShadow) o.userData.spotCaster = true
 }
 function seedFor(n: number) {
   return Math.imul(n + 601, 2654435761) >>> 0

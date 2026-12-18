@@ -120,6 +120,7 @@ export function createBuildings(
   const root = new T.Group()
   root.name = 'Buildings'
   root.userData.ownShadows = true
+  root.userData.noSpot = true
   scene.add(root)
   const far = new Map<number, Far>(),
     mid = new Map<number, Mid>(),

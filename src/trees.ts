@@ -31,6 +31,7 @@ export function createTrees(scene: T.Object3D, corridor: Corridor, models: TreeM
   const group = new T.Group()
   // The meshes say for themselves what casts and receives.
   group.userData.ownShadows = true
+  group.userData.noSpot = true
   scene.add(group)
 
   function level(

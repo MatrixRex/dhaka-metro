@@ -113,6 +113,23 @@ patchChunk(
 
 // ---------------------------------------------------------------------------------------
 
+/**
+ * A shadow map made the way three.js makes them, and cleared to lit: the reflection probes can
+ * draw before the first shadow pass, and a comparing sampler must not find nothing there.
+ */
+export function emptyMap(renderer: T.WebGLRenderer, size: number) {
+  const map = new T.WebGLRenderTarget(size, size)
+  map.depthTexture = new T.DepthTexture(size, size, T.UnsignedIntType)
+  map.depthTexture.format = T.DepthFormat
+  map.depthTexture.compareFunction = T.LessEqualCompare
+  map.depthTexture.minFilter = map.depthTexture.magFilter = T.LinearFilter
+  const target = renderer.getRenderTarget()
+  renderer.setRenderTarget(map)
+  renderer.clear()
+  renderer.setRenderTarget(target)
+  return map
+}
+
 /** Lower than this the shadows run too long for the maps to hold. */
 const LOWEST = T.MathUtils.degToRad(8)
 const NOTICED = Math.cos(T.MathUtils.degToRad(0.2))
@@ -150,21 +167,6 @@ export function createShadows(renderer: T.WebGLRenderer, scene: T.Scene, sun: T.
     forward = new T.Vector3(),
     centre = new T.Vector3()
 
-  // Made here the way three.js makes them, and cleared to lit: the reflection probes can
-  // draw before the first shadow pass, and a comparing sampler must not find nothing there.
-  function emptyMap(size: number) {
-    const map = new T.WebGLRenderTarget(size, size)
-    map.depthTexture = new T.DepthTexture(size, size, T.UnsignedIntType)
-    map.depthTexture.format = T.DepthFormat
-    map.depthTexture.compareFunction = T.LessEqualCompare
-    map.depthTexture.minFilter = map.depthTexture.magFilter = T.LinearFilter
-    const target = renderer.getRenderTarget()
-    renderer.setRenderTarget(map)
-    renderer.clear()
-    renderer.setRenderTarget(target)
-    return map
-  }
-
   function setQuality(quality: string) {
     level = shadowLevels[quality] ?? balanced
     lights.forEach((light, i) => {
@@ -177,7 +179,7 @@ export function createShadows(renderer: T.WebGLRenderer, scene: T.Scene, sun: T.
       shadow.map = null
       if (!size) return
       shadow.mapSize.setScalar(size)
-      shadow.map = emptyMap(size)
+      shadow.map = emptyMap(renderer, size)
     })
     stale = true
   }

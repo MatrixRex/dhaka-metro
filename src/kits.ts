@@ -1,6 +1,7 @@
 // The procedural models the streamed city is filled with, and the light they are given.
 import * as T from 'three'
 import { night } from './nightlight'
+import { spotless } from './spotless'
 import { stage } from './loading'
 import { Fleet, loadVehicleMaterials } from './vehiclegen/index.ts'
 import { vehicleLight } from './vehiclegen/shader.ts'
@@ -82,6 +83,8 @@ async function loadTrees(renderer: T.WebGLRenderer) {
     // Triangle statistics are only for the preview; the bake writes its own entry there.
     return { ...MODELS[i], near, mid, crown, height, drop, stats: {} } as unknown as TreeAsset
   })
+  // No room left for spot light shadows in these shaders (spotless.ts).
+  for (const m of [kit.materials.foliage, kit.materials.barkBroad, kit.materials.barkPalm]) spotless(m)
   // The billboards are lit once, then dimmed and tinted by this as the day goes.
   const light = { value: new T.Vector3(1, 1, 1) }
   const sun = new T.DirectionalLight(0xffe2bc, 3)
@@ -123,6 +126,10 @@ async function loadBuildings(renderer: T.WebGLRenderer) {
     windows: night.uWindows,
     litFraction: night.uLitFraction,
   })
+  spotless(materials.wall)
+  spotless(materials.cutout)
+  // Nothing near enough to a lamp is drawn as a far box.
+  spotless(materials.far, true)
   return { materials, builders, offset }
 }
 
@@ -143,6 +150,7 @@ export async function loadKits(sun: T.Vector3, renderer: T.WebGLRenderer) {
     loadTrees(renderer),
     loadBuildings(renderer),
   ])
+  for (const m of Object.values(materials)) spotless(m, true)
   // Contact shadows ground the small LOD, which casts none.
   const fleet = new Fleet(materials, POOL, 1)
   const reference = BAKE.sky.clone().add(BAKE.sun)

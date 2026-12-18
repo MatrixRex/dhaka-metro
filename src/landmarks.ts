@@ -903,6 +903,8 @@ const builders: Record<string, (group: T.Group, site: LandmarkSite) => void> = {
 export function createLandmarks(scene: T.Object3D) {
   const root = new T.Group()
   root.name = 'Landmarks'
+  // Too far from the line to throw anything into a lamp's shadow (lights.ts).
+  root.userData.noSpot = true
   for (const site of landmarkSites) {
     const group = new T.Group()
     group.name = site.kind

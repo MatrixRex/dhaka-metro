@@ -10,6 +10,8 @@ export const night = {
   uStationFill: { value: new T.Color(0, 0, 0) },
   /** Render space to the space of each of the two nearest station halls. */
   uStationBox: { value: [new T.Matrix4(), new T.Matrix4()] },
+  /** Where the real station lights hang, in render space, and how far up each one is. */
+  uStationLit: { value: Array.from({ length: 6 }, () => new T.Vector4()) },
 }
 
 // Materials that take the sky environment's light need less of the
@@ -82,7 +84,7 @@ export function patch(material: T.Material, flags: Flags) {
       fill += `fill += uInteriorFill * ${cabin.toFixed(2)}${interior === 'attribute' ? ' * vInterior' : ''};\n`
     }
     if (station) {
-      pars += 'uniform vec3 uStationFill;\nuniform mat4 uStationBox[2];\n'
+      pars += 'uniform vec3 uStationFill;\nuniform mat4 uStationBox[2];\nuniform vec4 uStationLit[6];\n'
       // Lamps hang along both platforms and light what faces up most.
       fill += `
         float lit = 0.0;
@@ -90,6 +92,14 @@ export function patch(material: T.Material, flags: Flags) {
           vec3 q = (uStationBox[i] * vec4(vNightPos, 1.0)).xyz;
           float hall = (1.0 - smoothstep(9.8, 10.7, abs(q.x))) * (1.0 - smoothstep(58.0, 72.0, abs(q.z)));
           lit = max(lit, hall * step(-1.0, q.y) * step(q.y, 10.5));
+        }
+        // Where a real light hangs, it does the work and the faked fill steps back.
+        if (lit > 0.0) {
+          float real = 0.0;
+          for (int i = 0; i < 6; i++)
+            real = max(real, uStationLit[i].w * (1.0 - smoothstep(4.0, 10.0, distance(vNightPos.xz, uStationLit[i].xz)))
+              * step(vNightPos.y, uStationLit[i].y + 0.4));
+          lit *= 1.0 - 0.7 * real;
         }
         float facing = dot(normal, normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz));
         fill += uStationFill * lit * (0.72 + 0.5 * max(facing, 0.0));\n`

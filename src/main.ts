@@ -52,6 +52,15 @@ function savedRoute() {
   } catch {}
   return { from: 0, to: stations.length - 1 }
 }
+const QUALITY_KEY = 'dhaka-metro.quality'
+const levels = ['Auto', 'Low', 'Balanced', 'High']
+function savedQuality() {
+  try {
+    const saved = localStorage.getItem(QUALITY_KEY)
+    if (saved && levels.includes(saved)) return saved
+  } catch {}
+  return 'Auto'
+}
 const TIME_KEY = 'dhaka-metro.time'
 const speeds: [number, string][] = [
   [0, 'Freeze'],
@@ -150,7 +159,7 @@ let view = 0,
   muted = false,
   started = false,
   paused = false,
-  quality = 'Auto',
+  quality = savedQuality(),
   last = 0,
   lastPaint = 0
 let world: Awaited<ReturnType<typeof createWorld>>
@@ -368,7 +377,7 @@ function show(title: string) {
       controls.map(([k, t]) => `<p>${t}<kbd>${k}</kbd></p>`).join('') +
       '</div><p>Stop within 6 m of the marker. Open the doors, wait five seconds, then close them to depart.</p>'
   else if (title === 'Settings')
-    content = `<small>GRAPHICS</small><div class="choices">${['Auto', 'Low', 'Balanced', 'High'].map((q) => '<button class="' + (q === quality ? 'selected' : '') + '" data-level="' + q + '">' + q + '</button>').join('')}</div><p>Auto adjusts resolution and view distance to target 60 FPS.</p><small>MOTION BLUR</small><div class="choices">${(['off', 'low', 'high'] as const).map((b) => '<button class="' + (b === world.blur ? 'selected' : '') + '" data-blur="' + b + '">' + b[0].toUpperCase() + b.slice(1) + '</button>').join('')}</div><small>TIME OF DAY</small><p>Now <b id="now">${timeOfDay(world.clock.hour)}</b> · a run starts at <select id="hour">${Array.from({ length: 48 }, (_, i) => `<option value="${i / 2}"${i / 2 === time.hour ? ' selected' : ''}>${timeOfDay(i / 2)}</option>`).join('')}</select></p><div class="choices">${speeds.map(([v, name]) => '<button class="' + (v === (world.clock.frozen ? 0 : world.clock.speed) ? 'selected' : '') + '" data-speed="' + v + '">' + name + '</button>').join('')}</div><p>The clock runs while you drive. At 1× a whole day takes 24 minutes.</p><small>ACTIVE RENDERER</small><p id="gpu"></p><p>${world.stats()}</p><p>On Windows, set your browser to High performance in System → Display → Graphics and restart it to request the dedicated GPU.</p><small>ABOUT</small><p>Map data © OpenStreetMap contributors, available under the <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">Open Database License</a>.</p>`
+    content = `<small>GRAPHICS</small><div class="choices">${levels.map((q) => '<button class="' + (q === quality ? 'selected' : '') + '" data-level="' + q + '">' + q + '</button>').join('')}</div><p>Auto adjusts resolution and view distance to target 60 FPS. A higher level adds its train and station lights when the game is next loaded.</p><small>MOTION BLUR</small><div class="choices">${(['off', 'low', 'high'] as const).map((b) => '<button class="' + (b === world.blur ? 'selected' : '') + '" data-blur="' + b + '">' + b[0].toUpperCase() + b.slice(1) + '</button>').join('')}</div><small>TIME OF DAY</small><p>Now <b id="now">${timeOfDay(world.clock.hour)}</b> · a run starts at <select id="hour">${Array.from({ length: 48 }, (_, i) => `<option value="${i / 2}"${i / 2 === time.hour ? ' selected' : ''}>${timeOfDay(i / 2)}</option>`).join('')}</select></p><div class="choices">${speeds.map(([v, name]) => '<button class="' + (v === (world.clock.frozen ? 0 : world.clock.speed) ? 'selected' : '') + '" data-speed="' + v + '">' + name + '</button>').join('')}</div><p>The clock runs while you drive. At 1× a whole day takes 24 minutes.</p><small>ACTIVE RENDERER</small><p id="gpu"></p><p>${world.stats()}</p><p>On Windows, set your browser to High performance in System → Display → Graphics and restart it to request the dedicated GPU.</p><small>ABOUT</small><p>Map data © OpenStreetMap contributors, available under the <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">Open Database License</a>.</p>`
   else if (title === 'Route') {
     const options = (first: number, last: number, chosen: number) =>
       stations
@@ -417,6 +426,9 @@ function show(title: string) {
     (el) =>
       (el.onclick = () => {
         quality = el.dataset.level!
+        try {
+          localStorage.setItem(QUALITY_KEY, quality)
+        } catch {}
         world.setQuality(quality)
         show(title)
       }),
@@ -663,7 +675,7 @@ function frame(t: number) {
   requestAnimationFrame(frame)
 }
 async function init() {
-  world = await createWorld(route.from, startTime())
+  world = await createWorld(route.from, startTime(), quality)
   maps = createMapView(world.corridor)
   drawStrip()
   refresh()

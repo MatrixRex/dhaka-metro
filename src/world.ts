@@ -17,8 +17,11 @@ import { loadKits, type View } from './kits'
 import { createShadows } from './shadows'
 import { createShadowScene } from './shadowproxy'
 import { createPost } from './post'
+import { createLights } from './lights'
+import { createStreetLights } from './streetlights'
+import { roadsOf } from './traffic'
 
-export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 1 }) {
+export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 1 }, graphics = 'Auto') {
   // Offline HTML embeds the same static assets as the hosted version.
   const inline = (globalThis as { metroFiles?: Record<string, string> }).metroFiles
   if (inline) T.DefaultLoadingManager.setURLModifier((url) => inline[url] ?? url)
@@ -53,6 +56,9 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   ambient.layers.enable(7)
   scene.add(sun, sun.target, ambient)
   const shadows = createShadows(renderer, scene, sun)
+  // Every real light there will be, made now so that no shader is built again later. It must
+  // come before createShadowScene, which wraps the shadow pass around this one.
+  const lights = createLights(renderer, scene, worldRoot, graphics)
   const fog = (scene.fog = new T.FogExp2(0xd1deeb, 0.0022))
   await stage(12, 'Loading station lettering…', api)
   await document.fonts.load('bold 24px "Noto Sans Bengali"', stations.map((s) => s.bn).join(''))
@@ -76,6 +82,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   manager.onProgress = () => {}
   await vehicles.prebuild(68)
   const casters = createShadowScene(renderer, scene, worldRoot, corridor)
+  const street = createStreetLights(worldRoot, corridor, roadsOf(corridor), post.lamp)
+  post.emitter(street.glare)
   const sky = createSky(renderer, scene)
   await stage(68, 'Building the six-car train…', api)
   const train = createTrain(steel, probes.glass, createSaloon())
@@ -169,6 +177,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       origin.set(Math.round(f.x), 0, Math.round(f.z))
       worldRoot.position.copy(origin).negate()
       vehicles.setOrigin(origin)
+      lights.invalidate()
     }
     train.place(frameAt, p, origin)
     placeHalls(p)
@@ -250,13 +259,15 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   function setQuality(q: string) {
     quality = q
     traffic.setLow(q === 'Low')
+    lights.setQuality(q)
     shadows.setQuality(q)
     post.setQuality(q)
     scale = q === 'Auto' ? autoStart() : q === 'Low' ? 0.67 : q === 'Balanced' ? 0.85 : 1
     age = 0
     resize()
   }
-  resize()
+  if (graphics === 'Auto') resize()
+  else setQuality(graphics)
   addEventListener('resize', resize)
   let drag: number | null = null
   canvas.onpointerdown = (e) => {
@@ -367,7 +378,23 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     const inside = !fly.active && (view === 1 || view === 3)
     probes.update(p, inside, true, reduced)
     present()
-    if (casters.update(p, shadows.range, !active)) shadows.invalidate()
+    street.update(p)
+    if (casters.update(p, shadows.range, !active)) {
+      shadows.invalidate()
+      lights.invalidate()
+    }
+    lights.update(
+      {
+        camera,
+        origin,
+        position: p,
+        car: train.cars[0].matrix,
+        other: oncoming?.group.visible && other ? { car: oncoming.cars[0].matrix, position: other.s } : undefined,
+        lamps: day.state.lamps,
+      },
+      dt,
+    )
+    if (lights.busy) dirty = true
     // A parked game draws single frames, which must not show a map from before.
     shadows.update(camera, origin, !active)
     post.render(

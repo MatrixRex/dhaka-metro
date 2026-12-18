@@ -170,6 +170,7 @@ function warmup() {
 export function createShadowScene(renderer: T.WebGLRenderer, scene: T.Scene, world: T.Object3D, corridor: Corridor) {
   const root = new T.Group()
   root.name = 'Shadow casters'
+  root.userData.noSpot = true
   // Seen only by the shadow passes: hidden while the colour pass gathers what to draw.
   root.visible = false
   world.add(root)

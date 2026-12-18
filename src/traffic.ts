@@ -5,6 +5,7 @@ import * as T from 'three'
 import { GROUND } from './placement.ts'
 import { ROAD, type Corridor } from './corridor'
 import { line6 } from './route'
+import { createBeams } from './beams'
 import { POOL, type View } from './kits'
 import { samplePalette, SPECS, mulberry32 } from './vehiclegen/specs.ts'
 import type { Fleet, FleetItem } from './vehiclegen/index.ts'
@@ -64,7 +65,7 @@ const TRAITS: Record<VehicleType, Traits> = {
 }
 const TYPES = Object.keys(TRAITS) as VehicleType[]
 
-function roadsOf(corridor: Corridor) {
+export function roadsOf(corridor: Corridor) {
   const roads: Road[] = []
   for (let j = 0; j < corridor.count; j++) {
     for (const f of corridor.features(j)) {
@@ -204,7 +205,9 @@ const length = (v: Vehicle) => SPECS[v.item.type].dims.L
 
 export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Fleet) {
   scene.add(fleet)
+  fleet.userData.noSpot = true
   const roads = roadsOf(corridor)
+  const beams = createBeams(scene, POOL)
   const R = mulberry32(7719)
   const vehicles: Vehicle[] = Array.from({ length: POOL }, () => ({
     road: null,
@@ -448,6 +451,7 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Flee
     // Nearest first, so that each shadow cascade can stop early.
     shown.sort((a, b) => a.distance! - b.distance!)
     fleet.update(shown)
+    beams.update(shown)
   }
 
   /** The Low quality setting keeps half as many vehicles. */
