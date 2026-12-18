@@ -36,6 +36,8 @@ The game renders with Three.js WebGL 2 and requests high performance, including 
 
 Use Node 22.13+ and npm. Run `npm ci`, `npm run dev`, `npm test` and `npm run build`. The build writes dist and Dhaka Metro.html. The browser smoke test `node tests/browser.mjs` needs locally installed Chrome and writes preview stills to Docs/Features/drive/previews. Run `node tests/camera.mjs` to measure frame gaps around camera changes in the offline build. Pass a hosted URL as its first argument to measure the web build. After changing train geometry, interior materials or probe positions (day and night interior atlases), run `npm run bake` with Chrome installed before rebuilding. The longer practice playthrough is `node tests/drive-check.mjs`.
 
+How each system works: [Docs/Systems](Docs/Systems/README.md).
+
 ## Scope and credits
 
 The city is built in the browser on mapped OpenStreetMap footprints, roads and trees, with generated buildings, trees and road vehicles; facades, heights and species are inventions, not surveys. The track is an approximation. The train, cab and station architecture are original geometry informed by public references. Timings, braking assistance, controls, 80 km/h speed limit and scoring are game design choices. Platform figures are static. Two exterior cubemaps refresh one face at a time as the train moves, so fast movement can reveal lag. The cab and passenger reflections come from two cubemaps baked from the actual train model. Reflected doors and instruments retain their baked state while the visible models animate. See Docs/Features/drive/refs/SOURCES.md for source links and public/licenses for distributed asset licenses.
