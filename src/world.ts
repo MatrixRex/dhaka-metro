@@ -11,7 +11,9 @@ import { line6 } from './route'
 import { createFlycam } from './flycam'
 import { createDayNight, DEFAULT_HOUR } from './daynight'
 import { createSky } from './sky'
+import { atmosphere, setAtmosphere } from './env/atmosphere'
 import { bend } from './guideway'
+import { fogSky } from './agx'
 import { night, patchTree } from './nightlight'
 import { loadKits, type View } from './kits'
 import { createShadows } from './shadows'
@@ -73,7 +75,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   }
   const day = createDayNight(time.hour, time.speed)
   // The vehicle shaders keep this vector, which the clock moves in place.
-  const { updateScene, steel, corridor, haze, vehicles, traffic, trees, buildings } = await scenery(
+  const { updateScene, steel, corridor, vehicles, traffic, trees, buildings } = await scenery(
     scene,
     worldRoot,
     stations[from].at,
@@ -96,7 +98,6 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   train.cars[5].add(rearCab)
   // The driver works with the cab lights low.
   patchTree(cab.group, { interior: 'always', cabin: 0.3, station: true })
-  post.veil(haze)
   post.dressTrain(train.group, true, steel)
   scene.add(train.group)
   // The headlight halos grow as it darkens, and unlit paint dims with the daylight.
@@ -132,11 +133,13 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     ambient.color.copy(s.sky)
     ambient.groundColor.copy(s.ground)
     ambient.intensity = s.ambient
-    const hazed = post.setLight(s)
-    fog.color.copy(hazed)
-    haze.color.copy(hazed)
+    post.setLight(s)
     renderer.toneMappingExposure = s.exposure
     sky.set(s)
+    setAtmosphere(s, s.exposure)
+    // The fog takes its colour from the sky; this is for the shaders that only tint with it.
+    fog.color.copy(atmosphere.uHorizon.value)
+    fogSky[15] = camera.far
     probes.setNight(s.lamps)
     vehicles.setLight(s)
     for (const { sprite, size } of halos) sprite.scale.setScalar(size * (1 + 0.7 * s.lamps))
@@ -329,6 +332,10 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     applyLight()
     refreshSurroundings()
     locate(p)
+    atmosphere.uTime.value += dt
+    atmosphere.uOrigin.value.copy(origin)
+    fogSky[18] = origin.x
+    fogSky[19] = origin.z
     placeOncoming()
     if (view === 1 || !active || age % 0.25 < dt) cab.update(s)
     updateScene(p, camera.far)

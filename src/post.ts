@@ -14,7 +14,7 @@ import {
   VignetteEffect,
 } from 'postprocessing'
 import { N8AOPostPass } from 'n8ao'
-import { HAZE_CURVE, agxInverse, displayReferred } from './agx'
+import { displayReferred, fogThickness } from './agx'
 import { GlowEffect } from './bloom'
 import { GradeEffect } from './grade'
 import { GlarePass, type Glare } from './glare'
@@ -58,10 +58,6 @@ export type PostLight = {
   elevation: number
   sun: T.Vector3
   sunColour: T.Color
-  fog: T.Color
-  density: number
-  exposure: number
-  panorama: number
   lamps: number
 }
 
@@ -82,9 +78,6 @@ export type PostView = {
 
 const lerp = T.MathUtils.lerp
 const smooth = (x: number, a: number, b: number) => T.MathUtils.smoothstep(x, a, b)
-/** Elevation of the sun as it was photographed into the panorama. */
-const PHOTOGRAPHED = T.MathUtils.degToRad(48)
-
 export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera) {
   // The chain tone maps once, at its end.
   renderer.toneMapping = T.NoToneMapping
@@ -224,22 +217,6 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     })
   }
 
-  /**
-   * A see-through layer of haze is now mixed in linear light too, which makes it far
-   * thicker than it was drawn to be. The same curve as for the fog undoes that.
-   */
-  function veil(material: T.MeshBasicMaterial) {
-    material.onBeforeCompile = (shader) => {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <alphamap_fragment>',
-        `#include <alphamap_fragment>\n  diffuseColor.a = pow(diffuseColor.a, ${HAZE_CURVE.toFixed(2)});`,
-      )
-    }
-    material.customProgramCacheKey = () => 'veil'
-  }
-
-  const fog = new T.Color()
-  /** Hands the fog colour, which the materials mix before tone mapping, its value there. */
   function applyLight() {
     if (!light || !glow) return
     const s = light
@@ -256,11 +233,10 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
       if (quad.material.uniforms.brightFrom) quad.material.uniforms.brightFrom.value = lerp(0.45, 0.25, night)
     }
   }
-  /** Call after the clock has set the fog's colour, with that colour as it should show. */
+  /** Call after the clock has moved. */
   function setLight(s: PostLight) {
     light = s
     applyLight()
-    return agxInverse(s.fog, s.exposure, fog)
   }
 
   // ------------------------------------------------------------------- glare
@@ -272,17 +248,13 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     headlight = new T.Color(1, 0.78, 0.46),
     tube = new T.Color(1, 0.93, 0.8)
 
-  /** How much of a lamp's light gets through the fog. */
-  const through = (distance: number, density: number) => Math.exp(-((density * distance) ** 2) * 0.6)
+  /** How much of a lamp's light gets through the fog, to the camera from a height. */
+  const through = (distance: number, density: number, height: number) =>
+    Math.exp(-((density * fogThickness(camera.position.y, height) * distance) ** 2) * 0.6)
 
   function sunGlare() {
     const s = light!
-    // By day the sun that shows is the photographed one, higher than the clock's.
-    const photo = smooth(s.panorama, 0.45, 0.9)
-    const azimuth = Math.atan2(s.sun.z, s.sun.x),
-      elevation = lerp(Math.asin(T.MathUtils.clamp(s.sun.y, -1, 1)), PHOTOGRAPHED, photo)
-    at.set(Math.cos(azimuth) * Math.cos(elevation), Math.sin(elevation), Math.sin(azimuth) * Math.cos(elevation))
-    at.multiplyScalar(camera.far * 0.9).add(camera.position)
+    at.copy(s.sun).multiplyScalar(camera.far * 0.9).add(camera.position)
     const up = smooth(s.elevation, -1.5, 2.5),
       low = 1 - smooth(s.elevation, 4, 28)
     colour.copy(s.sunColour)
@@ -319,7 +291,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
       if (!facing) continue
       // The main lamps have the larger halo of each pair.
       const main = sprite.scale.x > (red ? 0.35 : 0.8)
-      const power = facing * through(distance, view.fogDensity) * lerp(0.14, red ? 0.5 : 1.3, night) * (main ? 1 : 0.55)
+      const power = facing * through(distance, view.fogDensity, at.y) * lerp(0.14, red ? 0.5 : 1.3, night) * (main ? 1 : 0.55)
       glare.add({
         at,
         colour: red ? tail : headlight,
@@ -365,7 +337,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
       glare.add({
         at,
         colour: tube,
-        power: night * 0.4 * through(distance, view.fogDensity) * (1 - smooth(distance, 180, 260)),
+        power: night * 0.4 * through(distance, view.fogDensity, at.y) * (1 - smooth(distance, 180, 260)),
         size: T.MathUtils.clamp(0.9 / distance, 0.014, 0.05),
         streak: 0.12,
         star: 0.2,
@@ -464,7 +436,6 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     compile,
     dressTrain,
     lamp,
-    veil,
     emitter: (emit: Emitter) => void emitters.push(emit),
     get blur() {
       return blurSetting()

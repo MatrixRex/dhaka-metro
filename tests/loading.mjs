@@ -11,7 +11,7 @@ try {
  await p.route('**/*', async r=>{
    const name=new URL(r.request().url()).pathname.slice('/game/'.length)||'index.html'
    if(name.includes('..'))return r.abort()
-   if(name==='sky.webp'){
+   if(name==='route/corridor.bin.gz'){
      if(missing)return r.abort()
      await pause
    }

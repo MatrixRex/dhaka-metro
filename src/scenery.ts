@@ -352,17 +352,11 @@ function stream(scene: T.Object3D) {
 }
 
 export async function scenery(scene: T.Scene, world: T.Object3D, start: number, fleet: Promise<FleetKit>) {
-  const loader = new T.TextureLoader()
-  const [sky, surfaces, corridor, vehicles] = await Promise.all([
-    loader.loadAsync('./sky.webp'),
+  const [surfaces, corridor, vehicles] = await Promise.all([
     loadSurfaces(),
     loadCorridor(),
     fleet,
   ])
-  sky.mapping = T.EquirectangularReflectionMapping
-  sky.colorSpace = T.SRGBColorSpace
-  scene.background = sky
-  scene.backgroundRotation.y = 0.32
   concrete = surfaces.concrete
   platform = surfaces.platform
   trackBed = surfaces.track
@@ -380,22 +374,6 @@ export async function scenery(scene: T.Scene, world: T.Object3D, start: number, 
   // Drawn after the city, so that hidden stretches of it cost nothing.
   ground.renderOrder = 1
   scene.add(ground)
-  // Fades out above the roofs, so the far city melts into the sky.
-  const fade = canvas(4, 64, (c) => {
-    const g = c.createLinearGradient(0, 0, 0, 64)
-    g.addColorStop(0, '#000')
-    g.addColorStop(0.2, '#fff')
-    c.fillStyle = g
-    c.fillRect(0, 0, 4, 64)
-  })
-  fade.colorSpace = T.NoColorSpace
-  const haze = new T.Mesh(
-    new T.CylinderGeometry(1, 1, 0.34, 48, 1, true),
-    new T.MeshBasicMaterial({ side: T.BackSide, color: 0xd1deeb, alphaMap: fade, transparent: true, depthWrite: false }),
-  )
-  // Before the glazing, which must blend over it.
-  haze.renderOrder = -1
-  scene.add(haze)
   // The building worker gets going at once, alongside the rest of the loading.
   city.buildings.prefetch(start)
   const line = stream(world)
@@ -422,14 +400,11 @@ export async function scenery(scene: T.Scene, world: T.Object3D, start: number, 
     traffic: city.traffic,
     trees: city.trees,
     buildings: city.buildings,
-    haze: haze.material,
     steel: surfaces.steel,
     updateScene: (p: number, far: number, budget = 3) => {
-      // Haze and ground stay under the train, in render space.
+      // The ground stays under the train, in render space.
       const here = bend(0, -p)
-      haze.position.set(here.x + world.position.x, -0.11 * far, here.z + world.position.z)
-      ground.position.set(haze.position.x, base - 0.01, haze.position.z)
-      haze.scale.setScalar(0.89 * far)
+      ground.position.set(here.x + world.position.x, base - 0.01, here.z + world.position.z)
       const began = performance.now()
       line.update(p, budget)
       // The city takes what the viaduct left of the frame's budget.
