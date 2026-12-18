@@ -395,8 +395,8 @@ export class MeshBuilder {
         }
   }
 
-  /** cylinder between two local points; `smooth` shades the side as one curve (caps stay sharp) */
-  cyl(p0: [number, number, number], p1: [number, number, number], r0: number, r1: number, segs: number, s: Style, caps = true, smooth = false): void {
+  /** cylinder between two local points; the side shades as one curve and the caps stay sharp */
+  cyl(p0: [number, number, number], p1: [number, number, number], r0: number, r1: number, segs: number, s: Style, caps = true, smooth = true): void {
     const ax = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]]
     const L = Math.hypot(ax[0], ax[1], ax[2]) || 1
     ax[0] /= L

@@ -79,8 +79,8 @@ function column(kit: Kit, x: number, z: number, top: number, r: number) {
     foot = size + 0.22
   for (let i = 0; i < 3; i++) mb.box(x, band * (i + 0.5), z, foot, band, foot, i % 2 ? paint.white : paint.black, { bottom: false, top: i === 2 })
   const segs = detail === 'near' ? 16 : 8
-  mb.cyl([x, 0.6, z], [x, top, z], r, r, segs, paint.steel, false, true)
-  if (detail === 'near') for (const y of [0.66, top - 0.06]) mb.cyl([x, y - 0.05, z], [x, y + 0.05, z], r + 0.05, r + 0.05, segs, paint.trim, true, true)
+  mb.cyl([x, 0.6, z], [x, top, z], r, r, segs, paint.steel, false)
+  if (detail === 'near') for (const y of [0.66, top - 0.06]) mb.cyl([x, y - 0.05, z], [x, y + 0.05, z], r + 0.05, r + 0.05, segs, paint.trim)
 }
 
 /**
