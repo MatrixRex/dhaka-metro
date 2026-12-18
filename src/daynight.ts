@@ -125,7 +125,6 @@ export function createDayNight(hour = DEFAULT_HOUR, speed = 1) {
     zenith: new T.Color(),
     horizon: new T.Color(),
     glow: 0,
-    panorama: 1,
     stars: 0,
     lamps: 0,
     /** How bright the open surroundings are, against full day. */
@@ -157,7 +156,6 @@ export function createDayNight(hour = DEFAULT_HOUR, speed = 1) {
     state.exposure = lerp(a.exposure, b.exposure, t)
     state.zenith.lerpColors(a.zenith, b.zenith, t)
     state.horizon.lerpColors(a.horizon, b.horizon, t)
-    state.panorama = e >= 4 ? 0.25 + 0.75 * smooth(e, 4, 18) : 0.25 * smooth(e, 0, 4)
     state.glow = smooth(e, -10, -1) * (1 - smooth(e, 6, 24))
     state.stars = 0.8 * smooth(-e, 6, 14)
     const lamps = lerp(a.lamps, b.lamps, t),

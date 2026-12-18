@@ -1,7 +1,7 @@
 // Meshes for the flat layers of the mapped city: roads, water and parks.
 import * as T from 'three'
 import { GREEN, ROAD, WATER, type Corridor, type Feature } from './corridor'
-import { reflect } from './nightlight'
+import { createWaterMaterial } from './water/material'
 
 export const GROUND = -14
 const white = new T.Color('#ffffff'),
@@ -64,15 +64,7 @@ export function cityMeshes(corridor: Corridor, asphalt: T.Material) {
   // cannot fight with each other however far away they are.
   asphalt.depthWrite = false
   const flat = new T.MeshLambertMaterial({ vertexColors: true, depthWrite: false })
-  const water = reflect(
-    new T.MeshStandardMaterial({
-      color: '#5c8288',
-      roughness: 0.15,
-      metalness: 0.15,
-      vertexColors: true,
-      depthWrite: false,
-    }),
-  )
+  const water = createWaterMaterial()
   function group(j: number) {
     const g = new T.Group()
     const [x, z] = corridor.origin(j)
@@ -141,7 +133,8 @@ export function cityMeshes(corridor: Corridor, asphalt: T.Material) {
         if (f.kind === GREEN) green.cap(f.rings, ox, oz, GROUND, park)
         else if (f.kind === WATER) blue.cap(f.rings, ox, oz, GROUND, white)
     green.mesh(g, flat, 2)
-    blue.mesh(g, water, 3)
+    const sheet = blue.mesh(g, water, 3)
+    if (sheet) sheet.receiveShadow = true
     return g
   }
 

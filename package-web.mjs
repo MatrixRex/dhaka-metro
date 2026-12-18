@@ -15,7 +15,6 @@ function data(path) {
   return 'data:' + type + ';base64,' + readFileSync(join('dist', path)).toString('base64')
 }
 const files = [
-  'sky.webp',
   'route/corridor.bin.gz',
   ...['materials', 'vehicles', 'trees', 'buildings'].flatMap((dir) => readdirSync('dist/' + dir).map((f) => dir + '/' + f)),
 ]
