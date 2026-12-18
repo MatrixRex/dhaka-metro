@@ -286,7 +286,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       tilt = T.MathUtils.clamp(tilt - e.movementY * 0.004, -0.77, 0.69)
       return
     }
-    angle -= e.movementX * 0.006
+    angle += e.movementX * 0.006
     elevation = T.MathUtils.clamp(elevation + e.movementY * 0.005, -0.042, 1.12)
   }
   canvas.onwheel = (e) => {
