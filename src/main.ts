@@ -184,6 +184,12 @@ function setAuto(on: boolean) {
   oncoming ??= northbound()
   begin()
 }
+// The train drives itself behind the start menu until the player picks how to play.
+const inMenu = () => !document.body.classList.contains('moving')
+function selfDrive() {
+  setAuto(true)
+  document.body.classList.remove('moving')
+}
 function toggleFly() {
   audio.horn(false)
   $('noclip').classList.toggle('on', world.toggleFly(sim))
@@ -488,7 +494,8 @@ function show(title: string) {
         }
       : title === 'Timetable'
       ? () => {
-          resume()
+          if (started) reset()
+          else resume()
           sim.assisted = false
           begin()
         }
@@ -540,7 +547,10 @@ function drive(key: string) {
   refresh()
 }
 function bind() {
-  $('start').onclick = begin
+  $('start').onclick = () => {
+    if (started) reset()
+    begin()
+  }
   $('challenge').onclick = () => show('Timetable')
   $('route').onclick = () => show('Route')
   $('pause').onclick = () => show('Paused')
@@ -642,6 +652,8 @@ function bind() {
     if (e.key.toLowerCase() === 'h') audio.horn(false)
   })
   addEventListener('blur', () => audio.horn(false))
+  // Browsers keep sound off until the player touches the page.
+  for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => audio.start(), { once: true })
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && started && !paused) show('Paused')
   })
@@ -659,8 +671,10 @@ function frame(t: number) {
       // At the end of the run, wait a moment and start again.
       finished = sim.complete ? finished + delta : 0
       if (finished > 8) {
+        const menu = inMenu()
         reset()
-        setAuto(true)
+        if (menu) selfDrive()
+        else setAuto(true)
       }
     }
     sim.step(delta)
@@ -683,6 +697,7 @@ async function init() {
   bind()
   await stage(100, 'Ready to drive', world.api)
   $('load').remove()
+  selfDrive()
   requestAnimationFrame(frame)
 }
 init().catch((err) => {
