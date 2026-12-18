@@ -24,9 +24,10 @@ export const LAYER = {
   roof: 13,
   panel: 14,
   wear: 15,
+  corrugated: 16,
 } as const
 
-export const LAYER_COUNT = 16
+export const LAYER_COUNT = 17
 
 export interface BuildingTextures {
   /** RGBA array texture, sRGB; alpha carries the grille cutout */
@@ -252,6 +253,15 @@ const SHADERS: Record<keyof typeof LAYER, { ns: number; shade: (x: number, y: nu
       const rustMask = rust > 0.32 ? Math.min(1, (rust - 0.32) * 6) : 0
       const v = shade * (1 - rustMask * 0.35)
       return [h - rustMask * 0.15, v, v * (1 - rustMask * 0.25), v * (1 - rustMask * 0.45)]
+    },
+  },
+  // roofing sheet: round ribs, one every 15 cm, running along v
+  corrugated: {
+    ns: 3,
+    shade: (x, y) => {
+      const rib = Math.sin(x * Math.PI * 2 * 8)
+      const v = 0.82 + rib * 0.07 + (fbm(x, y, 24, 2, 131) - 0.5) * 0.12
+      return [0.5 + rib * 0.5, v, v, v]
     },
   },
   grille: {

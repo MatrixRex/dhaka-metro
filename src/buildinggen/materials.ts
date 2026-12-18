@@ -86,6 +86,7 @@ float bLayer(float p) {
   if (p < 14.5) return ${LAYER.concrete.toFixed(1)};
   if (p == 17.0) return ${LAYER.roof.toFixed(1)};
   if (p == 18.0) return ${LAYER.panel.toFixed(1)};
+  if (p == 19.0) return ${LAYER.corrugated.toFixed(1)};
   return ${LAYER.paint.toFixed(1)};
 }
 `
@@ -235,6 +236,14 @@ vec4 bShade() {
 
     // dust / sun bleach on upward faces
     base = mix(base, base * vec3(1.09, 1.06, 0.99), upf * 0.5);
+    // Dust lies thickest on the crown and thins toward the edges (aExtra.x: 1 crown, 0 edge).
+    if (part == 19.0) {
+      float patchy = bNoise(wp.xz * 0.9) * 0.65 + bNoise(wp.xz * 4.3) * 0.35;
+      float crown = smoothstep(0.0, 1.0, vBExtra.x);
+      float cover = mix(0.08, 0.95, crown) * (0.8 + 0.4 * patchy) * (0.55 + 0.45 * w) * step(0.0, N.y);
+      vec3 dust = mix(vec3(0.23, 0.18, 0.125), vec3(0.4, 0.33, 0.235), patchy) * (0.8 + 0.25 * tex.r);
+      base = mix(base, dust, clamp(cover, 0.0, 0.96));
+    }
     result = vec4(base, tex.a);
   }
   return result;
@@ -243,6 +252,7 @@ vec4 bShade() {
 float bRough() {
   float p = floor(vBPart + 0.5);
   if (p == 16.0) return 0.16;
+  if (p == 19.0) return mix(0.55, 0.97, vBExtra.x);
   float r = 0.9;
   if (p > 0.5 && p < 1.5) r = 0.93;
   else if (p > 1.5 && p < 2.5) r = 0.62;
@@ -277,6 +287,7 @@ float bNStrength() {
   if (p > 2.5 && p < 3.5) return 0.0;
   if (p > 11.5 && p < 13.5) return 0.0;
   if (p == 17.0 || p == 18.0) return 0.4;
+  if (p == 19.0) return 1.0;
   if (p > 13.5) return 0.0;
   if (p > 5.5 && p < 6.5) return 0.25;
   return 0.38;
@@ -467,7 +478,7 @@ export function createBuildingMaterials(renderer?: T.WebGLRenderer, options: Bui
 }`,
         )
     }
-    m.customProgramCacheKey = () => (cutout ? 'bld-wall-cutout-v1' : 'bld-wall-v1')
+    m.customProgramCacheKey = () => (cutout ? 'bld-wall-cutout-v3' : 'bld-wall-v3')
     return m
   }
 

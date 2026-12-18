@@ -25,6 +25,7 @@ export const PART = {
   curtain: 16,
   roof: 17,
   panel: 18,
+  dustyTin: 19, // corrugated sheet under a coat of road dust
 } as const
 
 /** metres per texture repeat for each part */
@@ -45,6 +46,7 @@ const TILE: Record<number, number> = {
   [PART.paint]: 1.6,
   [PART.roof]: 4,
   [PART.panel]: 4.8,
+  [PART.dustyTin]: 0.9,
 }
 
 export interface Style {
@@ -231,17 +233,19 @@ export class MeshBuilder {
   }
 
   /** Emit a convex polygon given in WORLD coordinates. */
-  polyWorld(points: T.Vector3[], normal: T.Vector3, s: Style, uvs?: number[], extraX = 0): void {
+  /** `normal` and `extraX` may be given per point, for smooth shading of curved surfaces. */
+  polyWorld(points: T.Vector3[], normal: T.Vector3 | T.Vector3[], s: Style, uvs?: number[], extraX: number | number[] = 0): void {
     const n = points.length
     if (n < 3) return
     const tile = TILE[s.part] ?? 1
     const base = this.count
-    const dirAO = normal.y < -0.45 ? 0.72 : 1
     for (let i = 0; i < n; i++) {
       const p = points[i]
+      const nv = Array.isArray(normal) ? normal[i] : normal
+      const dirAO = nv.y < -0.45 ? 0.72 : 1
       const u = uvs ? uvs[i * 2] / tile : p.x / tile
       const v = uvs ? uvs[i * 2 + 1] / tile : p.z / tile
-      this.pushVert(p.x, p.y, p.z, normal.x, normal.y, normal.z, u, v, s, extraX, dirAO)
+      this.pushVert(p.x, p.y, p.z, nv.x, nv.y, nv.z, u, v, s, Array.isArray(extraX) ? extraX[i] : extraX, dirAO)
     }
     for (let i = 1; i < n - 1; i++) this.idx.push(base, base + i, base + i + 1)
   }
@@ -391,8 +395,8 @@ export class MeshBuilder {
         }
   }
 
-  /** cylinder between two local points */
-  cyl(p0: [number, number, number], p1: [number, number, number], r0: number, r1: number, segs: number, s: Style, caps = true): void {
+  /** cylinder between two local points; `smooth` shades the side as one curve (caps stay sharp) */
+  cyl(p0: [number, number, number], p1: [number, number, number], r0: number, r1: number, segs: number, s: Style, caps = true, smooth = false): void {
     const ax = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]]
     const L = Math.hypot(ax[0], ax[1], ax[2]) || 1
     ax[0] /= L
@@ -430,7 +434,9 @@ export class MeshBuilder {
         f.toWorld(pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2], tmp1)
         const uu = ((k === 0 || k === 3 ? a0 : a1) * Math.max(r0, r1)) / tile
         const vv = ((k < 2 ? 0 : L)) / tile
-        this.pushVert(tmp1.x, tmp1.y, tmp1.z, wn.x, wn.y, wn.z, uu, vv, s, 0, 1)
+        const own = k === 0 || k === 3 ? n0 : n1
+        const nv = smooth ? f.dir(own[0], own[1], own[2]) : wn
+        this.pushVert(tmp1.x, tmp1.y, tmp1.z, nv.x, nv.y, nv.z, uu, vv, s, 0, 1)
       }
       this.idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
     }

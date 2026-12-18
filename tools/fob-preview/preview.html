@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overbridge Preview — Dhaka Metro</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font: 13px/1.4 "Segoe UI", system-ui, sans-serif; color: #e8ecf1; }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; }
+  #panel { position: fixed; top: 12px; left: 12px; width: 250px; max-height: calc(100% - 48px); overflow: auto; padding: 12px; border-radius: 12px; background: rgba(16, 20, 27, .86); }
+  #panel label { display: grid; grid-template-columns: 96px 1fr 34px; gap: 6px; align-items: center; margin: 5px 0; }
+  #panel select { grid-column: 2 / 4; }
+  #panel input[type=range] { width: 100%; min-width: 0; }
+  button { margin: 6px 3px 0 0; }
+  #hud { position: fixed; bottom: 12px; left: 12px; padding: 6px 10px; border-radius: 8px; background: rgba(16, 20, 27, .86); }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="panel">
+  <label>Shape <select id="shape"><option value="straight">Straight</option><option value="x">X at roundabout</option></select></label>
+  <label>Road width <input id="width" type="range" min="7" max="60" step="0.5"><output id="width-out"></output></label>
+  <label>Median <input id="median" type="range" min="0" max="6" step="0.1"><output id="median-out"></output></label>
+  <label>Footpath <input id="foot" type="range" min="1.5" max="7" step="0.1"><output id="foot-out"></output></label>
+  <label>X stairs <select id="xStairs"><option value="one">One per corner</option><option value="two">Two per corner</option></select></label>
+  <label>X angle <input id="cross" type="range" min="50" max="130" step="1"><output id="cross-out"></output></label>
+  <label>Clearance <input id="clearance" type="range" min="4.5" max="7" step="0.1"><output id="clearance-out"></output></label>
+  <label>Deck width <input id="deck" type="range" min="2" max="4.5" step="0.1"><output id="deck-out"></output></label>
+  <label>Seed <input id="seed" type="range" min="1" max="40" step="1"><output id="seed-out"></output></label>
+  <label>Left stairs <select id="stairsLeft"><option value="both">Both ways</option><option value="forward">Forward</option><option value="back">Back</option><option value="ahead">Straight on</option></select></label>
+  <label>Right stairs <select id="stairsRight"><option value="both">Both ways</option><option value="forward">Forward</option><option value="back">Back</option><option value="ahead">Straight on</option></select></label>
+  <label>Roof <input id="roof" type="checkbox"></label>
+  <label>Banners <input id="banners" type="checkbox"></label>
+  <label>Planters <input id="planters" type="checkbox"></label>
+  <label>LOD <select id="lod"><option value="near">Near</option><option value="mid">Mid</option><option value="far">Far</option></select></label>
+  <label>Weathering <input id="weather" type="range" min="0" max="1" step="0.05"><output id="weather-out"></output></label>
+  <label>Sun height <input id="sun" type="range" min="8" max="80" step="1"><output id="sun-out"></output></label>
+  <label>Night <input id="night" type="checkbox"></label>
+  <button data-view="three">Overview</button><button data-view="street">Street</button><button data-view="stair">Stair</button><button data-view="deck">On deck</button>
+</div>
+<div id="hud"></div>
+<!-- APP_SCRIPT -->
+</body>
+</html>
