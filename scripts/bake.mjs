@@ -19,9 +19,11 @@ try {
   })
   await page.goto('http://bake.test/')
   await page.addScriptTag({ content: bundle[0].output[0].code })
-  const atlas = await page.evaluate(() => interiors.bake())
-  if (!atlas.startsWith('data:image/webp;base64,')) throw new Error('WebP encoding failed')
-  writeFileSync('public/materials/interiors.webp', Buffer.from(atlas.split(',')[1], 'base64'))
+  for (const [name, night] of [['interiors', false], ['interiors-night', true]]) {
+    const atlas = await page.evaluate((night) => interiors.bake(night), night)
+    if (!atlas.startsWith('data:image/webp;base64,')) throw new Error('WebP encoding failed')
+    writeFileSync('public/materials/' + name + '.webp', Buffer.from(atlas.split(',')[1], 'base64'))
+  }
 } finally {
   await browser.close()
 }

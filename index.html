@@ -31,7 +31,7 @@ body{margin:0;background:#0b1922;color:white}
 <div id="meter" role="progressbar" aria-label="Game startup" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="bar"></div></div>
 <p id="detail">MRT Line 6 · Uttara North → Motijheel</p>
 <p class="credit">Map data © OpenStreetMap contributors · ODbL</p>
-<div id="recovery" hidden><a href="" id="reload">Retry</a><a href="?renderer=webgl" id="fallback">Use WebGL 2</a><a id="offline" hidden>Download for offline play</a></div>
+<div id="recovery" hidden><a href="" id="reload">Retry</a><a id="offline" hidden>Download for offline play</a></div>
 <noscript>Enable JavaScript to play Dhaka Metro.</noscript>
 </section></div>
 <script>
@@ -39,7 +39,6 @@ body{margin:0;background:#0b1922;color:white}
  const el=id=>document.getElementById(id), load=el('load')
  const local=location.protocol==='http:' && location.hostname.startsWith('192.168.') && location.pathname.endsWith('/')
  if(local){el('offline').href='./download';el('offline').hidden=false}
- if(!navigator.gpu||location.search.includes('renderer=webgl'))el('fallback').hidden=true
  let since=Date.now(),last=-1
  const showHelp=()=>{el('recovery').hidden=false}
  const timer=setInterval(()=>{

@@ -31,6 +31,7 @@ import { Sim, stations } from './sim'
 import { legTargets } from './timetable'
 import { TrainAudio } from './audio'
 import { createWorld } from './world'
+import { DEFAULT_HOUR } from './daynight'
 import { createMapView } from './mapview'
 import { autopilot, northbound } from './auto'
 
@@ -50,6 +51,43 @@ function savedRoute() {
       return { from: from as number, to: to as number }
   } catch {}
   return { from: 0, to: stations.length - 1 }
+}
+const TIME_KEY = 'dhaka-metro.time'
+const speeds: [number, string][] = [
+  [0, 'Freeze'],
+  [1, '1×'],
+  [4, '4×'],
+  [15, '15×'],
+]
+function savedTime() {
+  let hour = DEFAULT_HOUR,
+    speed = 1
+  try {
+    const saved = JSON.parse(localStorage.getItem(TIME_KEY) ?? '{}')
+    if (typeof saved.hour === 'number' && saved.hour >= 0 && saved.hour < 24) hour = saved.hour
+    if (speeds.some(([v]) => v === saved.speed)) speed = saved.speed
+  } catch {}
+  return { hour, speed }
+}
+let time = savedTime()
+/** The address can start at another hour or speed, without saving it. */
+function startTime() {
+  const query = new URLSearchParams(location.search)
+  const hour = parseFloat(query.get('hour') ?? ''),
+    speed = parseFloat(query.get('timespeed') ?? '')
+  return {
+    hour: hour >= 0 && hour < 24 ? hour : time.hour,
+    speed: speed >= 0 && speed <= 600 ? speed : time.speed,
+  }
+}
+const timeOfDay = (hour: number) => {
+  const minutes = Math.floor(hour * 60 + 1e-6) % 1440
+  return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0')
+}
+function saveTime() {
+  try {
+    localStorage.setItem(TIME_KEY, JSON.stringify(time))
+  } catch {}
 }
 let route = savedRoute()
 let sim = new Sim(route.from, route.to),
@@ -306,6 +344,7 @@ function reset() {
   sim = new Sim(route.from, route.to)
   targets = legTargets(route.from, route.to)
   service = new Service(targets, route.from)
+  world.setTime(startTime().hour)
   world.rebuild(route.from)
   drawStrip()
   started = false
@@ -329,7 +368,7 @@ function show(title: string) {
       controls.map(([k, t]) => `<p>${t}<kbd>${k}</kbd></p>`).join('') +
       '</div><p>Stop within 6 m of the marker. Open the doors, wait five seconds, then close them to depart.</p>'
   else if (title === 'Settings')
-    content = `<small>GRAPHICS</small><div class="choices">${['Auto', 'Low', 'Balanced', 'High'].map((q) => '<button class="' + (q === quality ? 'selected' : '') + '" data-level="' + q + '">' + q + '</button>').join('')}</div><p>Auto adjusts resolution and view distance to target 60 FPS.</p><small>ACTIVE RENDERER</small><p id="gpu"></p><p>${world.stats()}</p><p>On Windows, set your browser to High performance in System → Display → Graphics and restart it to request the dedicated GPU.</p><small>ABOUT</small><p>Map data © OpenStreetMap contributors, available under the <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">Open Database License</a>.</p>`
+    content = `<small>GRAPHICS</small><div class="choices">${['Auto', 'Low', 'Balanced', 'High'].map((q) => '<button class="' + (q === quality ? 'selected' : '') + '" data-level="' + q + '">' + q + '</button>').join('')}</div><p>Auto adjusts resolution and view distance to target 60 FPS.</p><small>TIME OF DAY</small><p>Now <b id="now">${timeOfDay(world.clock.hour)}</b> · a run starts at <select id="hour">${Array.from({ length: 48 }, (_, i) => `<option value="${i / 2}"${i / 2 === time.hour ? ' selected' : ''}>${timeOfDay(i / 2)}</option>`).join('')}</select></p><div class="choices">${speeds.map(([v, name]) => '<button class="' + (v === (world.clock.frozen ? 0 : world.clock.speed) ? 'selected' : '') + '" data-speed="' + v + '">' + name + '</button>').join('')}</div><p>The clock runs while you drive. At 1× a whole day takes 24 minutes.</p><small>ACTIVE RENDERER</small><p id="gpu"></p><p>${world.stats()}</p><p>On Windows, set your browser to High performance in System → Display → Graphics and restart it to request the dedicated GPU.</p><small>ABOUT</small><p>Map data © OpenStreetMap contributors, available under the <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">Open Database License</a>.</p>`
   else if (title === 'Route') {
     const options = (first: number, last: number, chosen: number) =>
       stations
@@ -379,6 +418,24 @@ function show(title: string) {
       (el.onclick = () => {
         quality = el.dataset.level!
         world.setQuality(quality)
+        show(title)
+      }),
+  )
+  const hour = document.getElementById('hour') as HTMLSelectElement | null
+  if (hour)
+    hour.onchange = () => {
+      time = { ...time, hour: +hour.value }
+      saveTime()
+      world.setTime(time.hour)
+      label('now', timeOfDay(time.hour))
+      world.draw(sim, 0, false)
+    }
+  document.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach(
+    (el) =>
+      (el.onclick = () => {
+        time = { ...time, speed: +el.dataset.speed! }
+        saveTime()
+        world.setTime(undefined, time.speed)
         show(title)
       }),
   )
@@ -599,7 +656,7 @@ function frame(t: number) {
   requestAnimationFrame(frame)
 }
 async function init() {
-  world = await createWorld(route.from)
+  world = await createWorld(route.from, startTime())
   maps = createMapView(world.corridor)
   drawStrip()
   refresh()

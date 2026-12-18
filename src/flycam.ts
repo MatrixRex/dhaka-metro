@@ -1,6 +1,6 @@
 // Free no-clip camera for looking around the line. Position is kept in surveyed metres,
 // so it stays valid when the world's origin is moved.
-import * as T from 'three/webgpu'
+import * as T from 'three'
 import { line6 } from './route'
 
 const MOVES: Record<string, [number, number, number]> = {

@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { reflect } from './nightlight'
 
 // Closed, counterclockwise paths. The same openings drive the cut, the
 // elastomer gasket, and the transparent pane to keep their edges registered.
@@ -22,7 +23,7 @@ export function rounded(x: number, y: number, w: number, h: number, r: number) {
 
 export function sideWalls(steel: T.Material, glass: T.Material, root: T.Group, sliding: T.Group[]) {
   const gasket = new T.MeshStandardMaterial({ color: 0x101b20, roughness: 0.64, side: T.DoubleSide })
-  const metal = steel.clone()
+  const metal = reflect(steel.clone() as T.MeshStandardMaterial)
   metal.side = T.DoubleSide
   const liner = new T.MeshStandardMaterial({ color: 0xc7cdc8, roughness: 0.64, side: T.DoubleSide })
   function aperture(
@@ -48,6 +49,7 @@ export function sideWalls(steel: T.Material, glass: T.Material, root: T.Group, s
     g.rotateY(-Math.PI / 2)
     for (const side of [-1, 1]) {
       const m = new T.Mesh(g, material)
+      m.userData.interior = material === liner
       m.position.x = x * side
       m.receiveShadow = m.castShadow = material !== glass
       const parent = side === -1 && slide !== undefined ? sliding[slide] : root

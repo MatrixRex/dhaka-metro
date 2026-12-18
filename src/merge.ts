@@ -1,6 +1,6 @@
 import * as T from 'three'
 
-export type Part = { geometry: T.BufferGeometry; matrix: T.Matrix4; color?: T.Color }
+export type Part = { geometry: T.BufferGeometry; matrix: T.Matrix4; color?: T.Color; interior?: boolean }
 
 const normal = new T.Matrix3(),
   white = new T.Color(1, 1, 1)
@@ -17,12 +17,13 @@ export function* mergeSteps(parts: Part[], every = 250): Generator<undefined, T.
     normals = new Float32Array(vertices * 3),
     uv = new Float32Array(vertices * 2),
     color = new Float32Array(vertices * 3),
-    index = new Uint32Array(count)
+    index = new Uint32Array(count),
+    inside = parts.some((p) => p.interior) ? new Float32Array(vertices) : undefined
   let base = 0,
     at = 0,
     done = 0
   // Written out by hand: this runs for millions of vertices while the line streams in.
-  for (const { geometry, matrix, color: tint = white } of parts) {
+  for (const { geometry, matrix, color: tint = white, interior } of parts) {
     const a = geometry.attributes,
       total = a.position.count,
       p = a.position.array,
@@ -65,6 +66,7 @@ export function* mergeSteps(parts: Part[], every = 250): Generator<undefined, T.
       const k = mirrored && i % 3 ? i + (i % 3 === 1 ? 1 : -1) : i
       index[at++] = base + (source ? source.getX(k) : k)
     }
+    if (interior) inside!.fill(1, base, base + total)
     base += total
     if (++done % every === 0) yield
   }
@@ -73,6 +75,7 @@ export function* mergeSteps(parts: Part[], every = 250): Generator<undefined, T.
   merged.setAttribute('normal', new T.BufferAttribute(normals, 3))
   merged.setAttribute('uv', new T.BufferAttribute(uv, 2))
   merged.setAttribute('color', new T.BufferAttribute(color, 3))
+  if (inside) merged.setAttribute('interior', new T.BufferAttribute(inside, 1))
   merged.setIndex(new T.BufferAttribute(index, 1))
   return merged
 }

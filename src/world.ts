@@ -1,39 +1,27 @@
-import { createLegacy } from './legacy'
+import { createRenderer } from './renderer'
 import { createPerf } from './perf'
 import { stage } from './loading'
-import * as T from 'three/webgpu'
+import * as T from 'three'
 import { scenery } from './scenery'
-import { glazing } from './glazing'
 import { createCab } from './cab'
 import { createSaloon } from './saloon'
 import { createTrain } from './train'
 import { type Sim, stations } from './sim'
 import { line6 } from './route'
 import { createFlycam } from './flycam'
+import { createDayNight, DEFAULT_HOUR } from './daynight'
+import { createSky } from './sky'
+import { bend } from './guideway'
+import { night, patchTree } from './nightlight'
 
-export async function createWorld(from = 0) {
+export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 1 }) {
   // Offline HTML embeds the same static assets as the hosted version.
   const inline = (globalThis as { metroFiles?: Record<string, string> }).metroFiles
   if (inline) T.DefaultLoadingManager.setURLModifier((url) => inline[url] ?? url)
   const scene = new T.Scene()
   const camera = new T.PerspectiveCamera(46, 1, 0.08, 1000)
-  const forceWebGL = new URLSearchParams(location.search).get('renderer') === 'webgl'
-  await stage(6, 'Starting graphics…', forceWebGL || !navigator.gpu ? 'WebGL 2' : 'WebGPU')
-  let modern: T.WebGPURenderer | undefined
-  if (!forceWebGL && navigator.gpu) {
-    try {
-      const gpuRenderer = new T.WebGPURenderer({
-        antialias: true,
-        alpha: false,
-        powerPreference: 'high-performance',
-      })
-      await gpuRenderer.init()
-      if ('device' in gpuRenderer.backend) modern = gpuRenderer
-      else gpuRenderer.dispose()
-    } catch (e) {
-      console.warn('WebGPU initialization failed', e)
-    }
-  }
+  const api = 'WebGL 2'
+  await stage(6, 'Starting graphics…', api)
   // The line is kept in surveyed metres. Everything is drawn relative to an origin that
   // follows the train, because positions far from zero shake in 32-bit floats.
   const worldRoot = new T.Group()
@@ -41,16 +29,16 @@ export async function createWorld(from = 0) {
   const origin = new T.Vector3()
   const rig = { car: new T.Matrix4(), origin }
   const frameAt = (s: number) => line6.frame(s)
-  const legacy = modern ? undefined : createLegacy(scene, rig)
-  const renderer = modern ?? legacy!.renderer
-  const info = (modern?.backend as { device?: GPUDevice } | undefined)?.device?.adapterInfo
-  const gl = legacy?.renderer.getContext()
-  const api = modern ? 'WebGPU' : 'WebGL 2'
-  let gpu = info?.description || [info?.vendor?.toUpperCase(), info?.architecture].filter(Boolean).join(' · ')
-  const debug = gl?.getExtension('WEBGL_debug_renderer_info')
-  if (debug && gl) gpu = gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)
-  gpu ||= 'Adapter details unavailable'
-  const perf = createPerf(renderer, !!modern)
+  const probes = createRenderer(scene, rig)
+  const renderer = probes.renderer
+  const gl = renderer.getContext()
+  const debug = gl.getExtension('WEBGL_debug_renderer_info')
+  const gpu: string = (debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)) || 'Adapter details unavailable'
+  const perf = createPerf(renderer, () => {
+    let lights = 0
+    scene.traverse((o) => (lights += +!!(o as T.Light).isLight))
+    return lights
+  })
   const canvas = renderer.domElement
   document.body.prepend(canvas)
   renderer.shadowMap.enabled = true
@@ -58,13 +46,12 @@ export async function createWorld(from = 0) {
   renderer.toneMapping = T.AgXToneMapping
   const sun = new T.DirectionalLight(0xffe2bc, 3.0)
   sun.castShadow = true
-  sun.shadow.mapSize.setScalar(gl ? 1024 : 1536)
+  sun.shadow.mapSize.setScalar(1024)
   Object.assign(sun.shadow.camera, { left: -31, right: 31, top: 31, bottom: -31, near: 1, far: 160 })
-  sun.shadow.normalBias = gl ? 0.038 : 0.018
-  sun.shadow.bias = gl ? -0.00072 : -0.00021
+  sun.shadow.normalBias = 0.038
+  sun.shadow.bias = -0.00072
   sun.shadow.radius = 1.8
-  const ambient = new T.HemisphereLight(0xe0efff, 0xb8b2a9, 1.75)
-  const ambientLegacy = 2.33
+  const ambient = new T.HemisphereLight(0xe0efff, 0xb8b2a9, 2.33)
   sun.layers.enable(7)
   ambient.layers.enable(7)
   scene.add(sun, sun.target, ambient)
@@ -80,15 +67,11 @@ export async function createWorld(from = 0) {
       done + ' of ' + total + ' images',
     )
   }
-  const { updateScene, steel, corridor } = await scenery(scene, worldRoot, stations[from].at)
+  const { updateScene, steel, corridor, haze } = await scenery(scene, worldRoot, stations[from].at)
   manager.onProgress = () => {}
-  // Avoid the extra PMREM pipelines on the legacy backend. Glazing still uses scene captures.
-  if (gl) {
-    scene.environment = null
-    ambient.intensity = ambientLegacy
-  }
+  const sky = createSky(renderer, scene)
+  const day = createDayNight(time.hour, time.speed)
   await stage(68, 'Building the six-car train…', api)
-  const probes = legacy ?? glazing(modern!, scene, sun.shadow, rig)
   const train = createTrain(steel, probes.glass, createSaloon())
   await stage(76, 'Fitting the cab and passenger cars…', api)
   const cab = createCab()
@@ -97,13 +80,97 @@ export async function createWorld(from = 0) {
   rearCab.position.z = 120
   train.cars[0].add(cab.group)
   train.cars[5].add(rearCab)
+  // The driver works with the cab lights low.
+  patchTree(cab.group, { interior: 'always', cabin: 0.3, station: true })
   scene.add(train.group)
+  // The headlight halos grow as it darkens, and unlit paint dims with the daylight.
+  const halos: { sprite: T.Sprite; size: number }[] = []
+  const paints = new Set<T.MeshBasicMaterial>()
+  function collect(root: T.Object3D) {
+    root.traverse((o) => {
+      if (o instanceof T.Sprite) halos.push({ sprite: o, size: o.scale.x })
+      const m = (o as T.Mesh).material as T.MeshBasicMaterial | undefined
+      if (m && !Array.isArray(m) && m.userData.paint) paints.add(m)
+    })
+  }
+  collect(train.group)
   camera.rotation.order = 'YXZ'
   const target = new T.Vector3()
   // Sun direction and the basis of its shadow map, used to move the map by whole texels.
-  const sunFrom = new T.Vector3(-46, 53, -50),
-    across = new T.Vector3(0, 1, 0).cross(sunFrom).normalize(),
-    along = sunFrom.clone().normalize().cross(across)
+  const sunFrom = new T.Vector3(),
+    across = new T.Vector3(),
+    along = new T.Vector3()
+  const shadowFrom = new T.Vector3(),
+    wanted = new T.Vector3()
+  const lowest = T.MathUtils.degToRad(8),
+    noticed = Math.cos(T.MathUtils.degToRad(0.2)),
+    usual = Math.sin(T.MathUtils.degToRad(38))
+  function aimShadows() {
+    wanted.copy(day.state.light)
+    // Lower than this the shadows run too long for one map to hold.
+    const elevation = Math.max(lowest, Math.asin(wanted.y)),
+      flat = Math.hypot(wanted.x, wanted.z) || 1
+    wanted.x *= Math.cos(elevation) / flat
+    wanted.z *= Math.cos(elevation) / flat
+    wanted.y = Math.sin(elevation)
+    if (shadowFrom.dot(wanted) > noticed) return
+    shadowFrom.copy(wanted)
+    sunFrom.copy(wanted).multiplyScalar(86)
+    across.set(0, 1, 0).cross(wanted).normalize()
+    along.copy(wanted).cross(across)
+    // A low sun sees further along the ground, and grazes what it lights.
+    const far = Math.max(160, 106 + 31 / Math.tan(elevation))
+    const slack = Math.min(2.5, Math.max(1, usual / wanted.y))
+    sun.shadow.camera.far = far
+    sun.shadow.camera.updateProjectionMatrix()
+    sun.shadow.normalBias = 0.038 * slack
+    sun.shadow.bias = (-0.00072 * slack * 160) / far
+  }
+
+  let refreshed = -Infinity,
+    refreshedAt = day.clock.hour
+  /** Reflections and environment light follow the sky, a few times a minute at most. */
+  function refreshSurroundings(force = false) {
+    const now = performance.now(),
+      every = Math.abs(day.state.elevation) < 15 ? 2000 : 10000
+    if (!force && (now - refreshed < every || day.clock.hour === refreshedAt)) return
+    refreshed = now
+    refreshedAt = day.clock.hour
+    sky.refresh()
+    probes.invalidate()
+  }
+  /** Hands the state of the clock to the lights, fog, sky and everything that glows. */
+  function applyLight() {
+    const s = day.state
+    sun.color.copy(s.sunColour)
+    sun.intensity = s.sunPower
+    ambient.color.copy(s.sky)
+    ambient.groundColor.copy(s.ground)
+    ambient.intensity = s.ambient
+    fog.color.copy(s.fog)
+    haze.color.copy(s.fog)
+    renderer.toneMappingExposure = s.exposure
+    sky.set(s)
+    probes.setNight(s.lamps)
+    for (const { sprite, size } of halos) sprite.scale.setScalar(size * (1 + 0.7 * s.lamps))
+    for (const m of paints) m.color.setScalar(s.level)
+    aimShadows()
+  }
+  // The hall of each of the two nearest stations, for the lamp light.
+  const hall = new T.Matrix4(),
+    up = new T.Vector3(0, 1, 0),
+    one = new T.Vector3(1, 1, 1),
+    centre = new T.Vector3(),
+    turned = new T.Quaternion()
+  function placeHalls(p: number) {
+    const near = [...stations].sort((a, b) => Math.abs(p - a.at + 60) - Math.abs(p - b.at + 60))
+    for (let i = 0; i < 2; i++) {
+      const f = bend(2.15, 60 - near[i].at)
+      centre.set(f.x, 0, f.z).sub(origin)
+      hall.compose(centre, turned.setFromAxisAngle(up, f.heading), one)
+      night.uStationBox.value[i].copy(hall).invert()
+    }
+  }
   const fly = createFlycam()
   function locate(p: number) {
     const f = frameAt(p)
@@ -112,6 +179,7 @@ export async function createWorld(from = 0) {
       worldRoot.position.copy(origin).negate()
     }
     train.place(frameAt, p, origin)
+    placeHalls(p)
     rig.car.copy(train.cars[0].matrix)
     sun.target.position.set(0, 0, 10).applyMatrix4(rig.car).add(origin)
     const texel = 62 / sun.shadow.mapSize.x
@@ -150,6 +218,8 @@ export async function createWorld(from = 0) {
     if (!next || oncoming || building) return
     building = true
     const extra = createTrain(steel, probes.glass, createSaloon())
+    collect(extra.group)
+    applyLight()
     // Build its shaders off screen, so that adding it does not freeze the game.
     extra.place(northFrame, line6.length - next.s, origin)
     renderer
@@ -190,7 +260,7 @@ export async function createWorld(from = 0) {
   }
   function setQuality(q: string) {
     quality = q
-    sun.shadow.mapSize.setScalar(gl || q === 'Low' || q === 'Balanced' ? 1024 : 1536)
+    sun.shadow.mapSize.setScalar(1024)
     // Soft PCF filtering only on the explicit High setting; other levels keep the fast lookup.
     const shadows = q === 'High' ? T.PCFShadowMap : T.BasicShadowMap
     if (renderer.shadowMap.type !== shadows) {
@@ -261,8 +331,11 @@ export async function createWorld(from = 0) {
     const reduced = scale < 0.8
     if (fly.active) fly.update(dt)
     camera.far = reduced ? 700 : 1000
-    fog.density = reduced ? 0.0032 : 0.0022
+    fog.density = (reduced ? 0.0032 : 0.0022) * day.state.density
     train.setDoors(s.doors)
+    if (active) day.advance(dt)
+    applyLight()
+    refreshSurroundings()
     locate(p)
     placeOncoming()
     if (view === 1 || !active || age % 0.25 < dt) cab.update(s)
@@ -311,8 +384,7 @@ export async function createWorld(from = 0) {
     }
     camera.updateProjectionMatrix()
     const inside = !fly.active && (view === 1 || view === 3)
-    if (legacy) legacy.update(p, inside, true, reduced)
-    else probes.update(p, inside, reduced)
+    probes.update(p, inside, true, reduced)
     renderer.render(scene, camera)
     perf.end(scale)
   }
@@ -329,6 +401,8 @@ export async function createWorld(from = 0) {
     const p = stations[from].at
     locate(p)
     updateScene(p, camera.far, Infinity)
+    applyLight()
+    refreshSurroundings(true)
     probes.prepareExterior(p)
     dirty = true
   }
@@ -339,6 +413,9 @@ export async function createWorld(from = 0) {
     locate(s.position)
     updateScene(s.position, camera.far)
     cab.update(s)
+    // The environment must exist before the shaders that sample it are compiled.
+    applyLight()
+    refreshSurroundings(true)
     probes.prepareExterior(s.position)
     await stage(91, 'Compiling graphics…', api + ' · The first run may take longer')
     camera.position.set(-7, 2.6, -6).applyMatrix4(rig.car)
@@ -358,8 +435,20 @@ export async function createWorld(from = 0) {
     switchView(0)
     draw(s, 0, false)
   }
+  /** Sets the clock. A speed of zero freezes it. */
+  function setTime(hour = day.clock.hour, speed?: number) {
+    const moved = hour !== day.clock.hour
+    day.set(hour, speed)
+    if (moved) {
+      applyLight()
+      refreshSurroundings(true)
+    }
+    dirty = true
+  }
   return {
     prepare,
+    setTime,
+    clock: day.clock,
     rebuild,
     draw,
     switchView,

@@ -1,6 +1,7 @@
 // Meshes for the mapped city: buildings, roads, water, parks and trees.
 import * as T from 'three'
 import { BUILDING, GREEN, ROAD, WATER, type Corridor, type Feature } from './corridor'
+import { patch, reflect } from './nightlight'
 
 export const GROUND = -14
 const BAY = 3.2,
@@ -364,6 +365,60 @@ function facadeTexture(style: number, plaster: T.MeshStandardMaterial) {
     }
   })
 }
+/** The facade's window panes alone, white on black, for the light they give after dark.
+ *  It follows facadeTexture's layout at a quarter of the size and must not use rand(). */
+function glowTexture(style: number) {
+  return canvas(128, 192, (c) => {
+    c.fillStyle = '#000'
+    c.fillRect(0, 0, 128, 192)
+    c.scale(0.25, 0.25)
+    const pane = (x: number, y: number, w: number, h: number) => {
+      c.fillStyle = '#fff'
+      c.fillRect(x, y, w, h)
+    }
+    const dim = (x: number, y: number, w: number, h: number, a = 0.6) => {
+      c.fillStyle = 'rgba(0,0,0,' + a + ')'
+      c.fillRect(x, y, w, h)
+    }
+    for (let j = 0; j < 6; j++)
+      for (let i = 0; i < 4; i++) {
+        const x = i * 128,
+          y = j * 128
+        if (style === 4) {
+          pane(x + 6, y + 10, 116, 108)
+          dim(x + 62, y + 6, 4, 116, 1)
+          dim(x, y + 52, 128, 5, 0.8)
+        } else if (style === 5) {
+          pane(x + 30, y + 21, 68, 73)
+          dim(x + 62, y + 16, 4, 78, 1)
+          dim(x + 30, y + 53, 68, 4, 1)
+        } else if (style === 3) {
+          pane(x + 28, y + 18, 26, 78)
+          pane(x + 72, y + 18, 26, 78)
+          dim(x + 28, y + 57, 70, 3, 1)
+        } else if (style === 6) {
+          pane(x + 17, y + 20, 94, 66)
+          for (let k = 1; k < 4; k++) dim(x + 17 + (94 * k) / 4 - 1, y + 20, 3, 66, 1)
+        } else {
+          const balcony = (style === 1 && i % 2 === 0) || (style === 2 && i % 2 === 1)
+          const w = balcony ? 112 : style === 0 ? 78 : 86,
+            h = balcony ? 96 : 72,
+            x0 = x + (128 - w) / 2,
+            y0 = y + (balcony ? 16 : 22)
+          pane(x0, y0, w, h)
+          // A curtain to one side, then frames and railings against the light.
+          dim((i + j) % 2 ? x0 : x0 + w * 0.6, y0, w * (0.2 + ((i * 3 + j) % 3) * 0.1), h, 0.45)
+          dim(x0 + w * 0.5 - 2, y0, 4, h, 1)
+          dim(x0, y0 + h * 0.52, w, 4, 1)
+          if (balcony) {
+            dim(x0, y0 + 50, w, 46, 0.55)
+            for (let q = x0 + 2; q < x0 + w; q += 9) dim(q, y0 + 52, 3, 28, 1)
+          } else if (style === 2) for (let q = x0 + 4; q < x0 + w - 2; q += 9) dim(q, y0, 2, h, 0.8)
+        }
+      }
+  })
+}
+
 /** Ground floor: shutters and blank signboards, four bays wide. */
 function shopTexture() {
   return canvas(512, 128, (c) => {
@@ -402,11 +457,15 @@ class Soup {
   uv: number[] = []
   color: number[] = []
   index: number[] = []
+  /** Given to every vertex added from now on, to vary which windows of a building are lit. */
+  seed = 0
+  glowSeed: number[] = []
   vertex(x: number, y: number, z: number, nx: number, ny: number, nz: number, u: number, v: number, c: T.Color) {
     this.position.push(x, y, z)
     this.normal.push(nx, ny, nz)
     this.uv.push(u, v)
     this.color.push(c.r, c.g, c.b)
+    this.glowSeed.push(this.seed)
     return this.position.length / 3 - 1
   }
   /** An upright face from a to b, facing left of that direction seen from above. */
@@ -472,6 +531,7 @@ class Soup {
     g.setAttribute('normal', new T.Float32BufferAttribute(this.normal, 3))
     g.setAttribute('uv', new T.Float32BufferAttribute(this.uv, 2))
     g.setAttribute('color', new T.Float32BufferAttribute(this.color, 3))
+    g.setAttribute('glowSeed', new T.Float32BufferAttribute(this.glowSeed, 1))
     g.setIndex(
       this.position.length / 3 > 65535
         ? new T.Uint32BufferAttribute(this.index, 1)
@@ -489,9 +549,20 @@ export function cityMeshes(corridor: Corridor, plaster: T.MeshStandardMaterial, 
   // Styles 0-2 residential plaster, 3 and 6 concrete, 4 glass curtain wall, 5 red brick.
   const facades = [0, 1, 2, 3, 4, 5, 6].map((type) => {
     const map = facadeTexture(type, plaster)
-    if (type === 4) return new T.MeshStandardMaterial({ map, metalness: 0.32, roughness: 0.27, vertexColors: true })
+    const glow = { emissive: 0xffffff, emissiveMap: glowTexture(type) }
+    if (type === 4)
+      return reflect(new T.MeshStandardMaterial({
+        map,
+        ...glow,
+        // Whole walls of panes would outshine everything else at full strength.
+        emissiveIntensity: 0.3,
+        metalness: 0.32,
+        roughness: 0.27,
+        vertexColors: true,
+      }))
     return new T.MeshStandardMaterial({
       map,
+      ...glow,
       normalMap: type === 5 ? null : plaster.normalMap,
       normalScale: plaster.normalScale,
       roughnessMap: type === 5 ? null : plaster.roughnessMap,
@@ -506,19 +577,23 @@ export function cityMeshes(corridor: Corridor, plaster: T.MeshStandardMaterial, 
     flat.roughness = 0.9
     return flat
   })
+  for (const m of [...facades, ...distant]) patch(m, { windows: 'map' })
   const shop = new T.MeshLambertMaterial({ map: shopTexture(), vertexColors: true })
   const solid = new T.MeshLambertMaterial({ vertexColors: true })
+  const farSolid = patch(solid.clone(), { windows: 'grid' })
   // Flat layers are drawn in order over the ground and leave the depth alone, so they
   // cannot fight with each other however far away they are.
   asphalt.depthWrite = false
   const flat = new T.MeshLambertMaterial({ vertexColors: true, depthWrite: false })
-  const water = new T.MeshStandardMaterial({
-    color: '#5c8288',
-    roughness: 0.15,
-    metalness: 0.15,
-    vertexColors: true,
-    depthWrite: false,
-  })
+  const water = reflect(
+    new T.MeshStandardMaterial({
+      color: '#5c8288',
+      roughness: 0.15,
+      metalness: 0.15,
+      vertexColors: true,
+      depthWrite: false,
+    }),
+  )
   const box = new T.BoxGeometry(),
     cylinder = new T.CylinderGeometry(0.5, 0.5, 1, 8)
 
@@ -621,6 +696,7 @@ export function cityMeshes(corridor: Corridor, plaster: T.MeshStandardMaterial, 
             az = ring[i * 2 + 1] - oz,
             bx = ring[k * 2] - ox,
             bz = ring[k * 2 + 1] - oz
+          walls[style].seed = shops.seed = r
           const length = Math.hypot(bx - ax, bz - az)
           const bays = length < 2 ? length / BAY : Math.round(length / BAY)
           const u0 = offset,
@@ -679,6 +755,7 @@ export function cityMeshes(corridor: Corridor, plaster: T.MeshStandardMaterial, 
         roof = GROUND + f.height + 0.4
       color.copy(shade[style])
       if (style !== 4) color.multiply(tints[(f.param >> 3) % tints.length])
+      blocks.seed = hash(f.rings[0][0], f.rings[0][1])
       for (const ring of f.rings) {
         const n = ring.length / 2
         for (let i = 0; i < n; i++) {
@@ -690,7 +767,7 @@ export function cityMeshes(corridor: Corridor, plaster: T.MeshStandardMaterial, 
       if (++done % 40 === 0) yield
     }
     yield
-    const mesh = blocks.mesh(g, solid)
+    const mesh = blocks.mesh(g, farSolid)
     const flats = new T.Group()
     roads(flats, features, ox, oz, 1)
     g.add(flats)

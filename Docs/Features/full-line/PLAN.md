@@ -8,7 +8,7 @@ Line numbers refer to the pre-change code. Every phase leaves the game playable 
 `npm test`, `npx tsc --noEmit`, `npm run build`, `node tests/browser.mjs`, `node tests/camera.mjs`, `node tests/perf.mjs` (compare with `perf.json`), `node tests/drive-check.mjs`. Look at the preview stills.
 
 ## Constraints
-- Every renderer feature works on WebGPU (TSL) and native WebGL (`legacy.ts`). Prefer stock materials; custom shaders change both `glazing.ts` and `legacy.ts`.
+- ~~Every renderer feature works on WebGPU (TSL) and native WebGL (`legacy.ts`). Prefer stock materials; custom shaders change both `glazing.ts` and `legacy.ts`.~~ Superseded 2026-12-18: WebGL 2 only (`src/renderer.ts`), see Docs/Features/daynight/PLAN.md.
 - After train geometry, lighting or probe offset changes: `npm run bake`. Unplaced cars default to the straight layout.
 - Sim stays free of DOM and Three (node --experimental-strip-types tests). Generated route module is plain TS, no JSON import.
 - Probe layer 7: only LOD1 city meshes and stations.

@@ -1,4 +1,4 @@
-type Counts = { drawCalls?: number; calls: number; triangles: number }
+type Counts = { calls: number; triangles: number }
 type Info = { autoReset: boolean; reset(): void; render: object }
 
 export type PerfSample = {
@@ -12,6 +12,10 @@ export type PerfSample = {
   triangles: number
   trianglesMax: number
   scale: number
+  frameMax: number
+  /** Shader programs and lights, which must not change during play. */
+  programs: number
+  lights: number
 }
 
 declare global {
@@ -22,7 +26,7 @@ declare global {
 
 const size = 1200
 
-export function createPerf(renderer: { info: Info }, isWebGPU: boolean) {
+export function createPerf(renderer: { info: Info & { programs: unknown[] | null } }, lights: () => number) {
   const gaps: number[] = [],
     cpu: number[] = [],
     draws: number[] = [],
@@ -51,7 +55,7 @@ export function createPerf(renderer: { info: Info }, isWebGPU: boolean) {
   function end(renderScale: number) {
     const counts = renderer.info.render as Counts
     push(cpu, performance.now() - start)
-    push(draws, isWebGPU ? counts.drawCalls! : counts.calls)
+    push(draws, counts.calls)
     push(triangles, counts.triangles)
     scale = renderScale
   }
@@ -67,6 +71,9 @@ export function createPerf(renderer: { info: Info }, isWebGPU: boolean) {
       triangles: at(triangles, 0.5),
       trianglesMax: at(triangles, 1),
       scale: Math.round(scale * 100) / 100,
+      frameMax: at(gaps, 1),
+      programs: renderer.info.programs?.length ?? 0,
+      lights: lights(),
     }
     if (clear) gaps.length = cpu.length = draws.length = triangles.length = 0
     return result

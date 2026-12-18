@@ -14,7 +14,6 @@ function data(path) {
 }
 const files = [
   'sky.webp',
-  'lighting.jpg',
   'route/corridor.bin.gz',
   ...readdirSync('dist/materials').map((f) => 'materials/' + f),
 ]

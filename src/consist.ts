@@ -94,10 +94,13 @@ function pieces(root: T.Object3D, sliding: T.Object3D[]) {
         }
       }
       centre.copy(middle).applyMatrix4(matrix)
+      let interior = false
+      for (let o: T.Object3D | null = node; o; o = o.parent) interior ||= !!o.userData.interior
       const slide = sliding.indexOf(node.parent!)
       const signature = [
         material.uuid,
         slide,
+        interior,
         color?.getHex(),
         points.count,
         ...[...box.min.toArray(), ...box.max.toArray(), ...centre.toArray()].map((n) =>
@@ -105,7 +108,7 @@ function pieces(root: T.Object3D, sliding: T.Object3D[]) {
         ),
       ].join()
       const { castShadow: cast, receiveShadow: receive } = node
-      list.push({ geometry, matrix, color, material, slide, car, signature, cast, receive })
+      list.push({ geometry, matrix, color, material, slide, car, signature, cast, receive, interior })
     }
   })
   return { list, sprites }

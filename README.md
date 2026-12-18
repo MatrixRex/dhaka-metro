@@ -24,15 +24,17 @@ You enter the southbound service in motion, 500 m beyond Uttara North. The two p
 | F2 | Toggle interface |
 | Esc / ? | Pause / controls |
 
+The sun follows Dhaka's sky in late April or August, rising about 05:42 and setting about 18:18. A day takes 24 minutes while you drive. Settings has the start hour (15:30 by default) and the speed: freeze, 1×, 4× or 15×. Restarting a run returns to the start hour. The address can override both without saving: `?hour=21.5&timespeed=0` (speed 0 to 600).
+
 ## Static deployment
 
 Upload the **contents of dist** to the root or a subdirectory of an HTTPS static host. The supplied **Dhaka Metro Web.zip** contains these files with index.html at the archive root, also suitable for itch.io HTML5 uploads. The game uses relative paths and has no backend. The standalone HTML can also be hosted by itself.
 
-The game requests high performance with Three.js WebGPU and uses the native Three.js WebGL 2 renderer when WebGPU is unavailable, including on a local Wi-Fi HTTP link. To test the fallback, append `?renderer=webgl`. Check Settings to see the available adapter details. Windows and the browser choose the adapter. Auto adjusts rendering resolution, fog range and probe cadence. Choose Low, Balanced or High for manual control.
+The game renders with Three.js WebGL 2 and requests high performance, including on a local Wi-Fi HTTP link. Check Settings to see the available adapter details. Windows and the browser choose the adapter. Auto adjusts rendering resolution, fog range and probe cadence. Choose Low, Balanced or High for manual control.
 
 ## Development
 
-Use Node 22.13+ and npm. Run `npm ci`, `npm run dev`, `npm test` and `npm run build`. The build writes dist and Dhaka Metro.html. The browser smoke test `node tests/browser.mjs` needs locally installed Chrome and writes preview stills to Docs/Features/drive/previews. Run `node tests/camera.mjs` to measure frame gaps around camera changes in the offline build. Pass a hosted URL as its first argument to measure the web build. After changing train geometry, interior materials or probe positions, run `npm run bake` with Chrome installed before rebuilding. The longer practice playthrough is `node tests/drive-check.mjs`.
+Use Node 22.13+ and npm. Run `npm ci`, `npm run dev`, `npm test` and `npm run build`. The build writes dist and Dhaka Metro.html. The browser smoke test `node tests/browser.mjs` needs locally installed Chrome and writes preview stills to Docs/Features/drive/previews. Run `node tests/camera.mjs` to measure frame gaps around camera changes in the offline build. Pass a hosted URL as its first argument to measure the web build. After changing train geometry, interior materials or probe positions (day and night interior atlases), run `npm run bake` with Chrome installed before rebuilding. The longer practice playthrough is `node tests/drive-check.mjs`.
 
 ## Scope and credits
 

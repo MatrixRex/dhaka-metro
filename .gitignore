@@ -9,3 +9,12 @@ Dhaka Metro Web.zip
 Tree Preview.html
 Building Preview.html
 Vehicle Preview.html
+
+# local preview stills and debug scripts
+Docs/Features/*/previews/
+Docs/Features/trees/texture-prompt/codex-debdaru/defringed.png
+Docs/Features/trees/texture-prompt/codex-debdaru/raw*.png
+tools/**/_debug.mjs
+tools/**/.analyze.mjs
+tools/**/.dbg*
+tools/tree-textures/inspect*.mjs

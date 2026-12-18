@@ -2,53 +2,8 @@ import { createProbes, type Rig } from './probes'
 import * as T from 'three'
 import { WebGLRenderer } from 'three'
 
-// Sampling the existing panorama directly avoids baking six 2048px faces on
-// first use. Recenter the background in the vertex shader for every camera.
-function directSky(scene: T.Scene) {
-  const panorama = scene.background
-  if (!panorama || !('isTexture' in panorama) || panorama.mapping !== T.EquirectangularReflectionMapping)
-    return
-  const material = new T.ShaderMaterial({
-    side: T.BackSide,
-    depthWrite: false,
-    uniforms: {
-      panorama: { value: panorama },
-      rotation: {
-        value: new T.Matrix3().setFromMatrix4(new T.Matrix4().makeRotationY(-scene.backgroundRotation.y)),
-      },
-    },
-    vertexShader: `
-      varying vec3 ray;
-      void main() {
-        ray = position;
-        vec4 clip = projectionMatrix * vec4(mat3(viewMatrix) * ray, 1.0);
-        gl_Position = clip.xyww;
-      }
-    `,
-    fragmentShader: `
-      #include <common>
-      varying vec3 ray;
-      uniform mat3 rotation;
-      uniform sampler2D panorama;
-      void main() {
-        gl_FragColor = texture2D(panorama, equirectUv(rotation * normalize(ray)));
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
-  })
-  const sky = new T.Mesh(new T.BoxGeometry(2, 2, 2), material)
-  sky.frustumCulled = false
-  sky.renderOrder = 1000
-  sky.layers.enable(7)
-  scene.background = null
-  scene.add(sky)
-}
-
-// Plain HTTP pages on a LAN generally cannot request a WebGPU adapter.
-// The native WebGL renderer shares shader programs across the instanced
-// meshes and avoids generating node shaders for every material variation.
-export function createLegacy(scene: T.Scene, rig: Rig) {
+// The native WebGL renderer shares shader programs across the instanced meshes.
+export function createRenderer(scene: T.Scene, rig: Rig) {
   const renderer = new WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
   renderer.toneMapping = T.AgXToneMapping
   const probes = createProbes(renderer, scene, renderer.shadowMap, rig)
@@ -59,6 +14,10 @@ export function createLegacy(scene: T.Scene, rig: Rig) {
     probe1: { value: new T.Vector3() },
     axis: { value: new T.Vector3(0, 0, 1) },
     onboard: { value: false },
+    frontNight: { value: probes.exterior[0].texture as T.CubeTexture },
+    middleNight: { value: probes.exterior[1].texture as T.CubeTexture },
+    night: { value: 0 },
+    cabin: { value: 0 },
   }
   const glass = new T.ShaderMaterial({
     uniforms,
@@ -80,7 +39,8 @@ export function createLegacy(scene: T.Scene, rig: Rig) {
     `,
     fragmentShader: `
       varying vec3 surfacePosition, surfaceNormal;
-      uniform samplerCube front, middle;
+      uniform samplerCube front, middle, frontNight, middleNight;
+      uniform float night, cabin;
       uniform vec3 probe0, probe1, axis;
       uniform bool onboard;
       // The interior maps were baked looking down the car, the exterior ones along world axes.
@@ -106,8 +66,16 @@ export function createLegacy(scene: T.Scene, rig: Rig) {
         vec3 east = textureCube(front, parallax(ray, probe0)).rgb;
         vec3 west = textureCube(middle, parallax(ray, probe1)).rgb;
         vec3 env = mix(east, west, clamp(weight, 0.0, 1.0));
+        if (onboard && night > 0.0) {
+          vec3 lamplit = mix(
+            textureCube(frontNight, parallax(ray, probe0)).rgb,
+            textureCube(middleNight, parallax(ray, probe1)).rgb,
+            clamp(weight, 0.0, 1.0));
+          env = mix(env, lamplit, night);
+        }
         float grazing = pow(max(0.0, 1.0 - abs(dot(normalDir, incident))), 3.0);
-        float alpha = onboard ? 0.083 + grazing * 0.17 : 0.666 + grazing * 0.31;
+        // After dark a lit cabin mirrors itself in the glass, and shows through it from outside.
+        float alpha = onboard ? mix(0.083, 0.3, night) + grazing * 0.17 : mix(0.666, 0.35, cabin) + grazing * 0.31;
         vec3 color = mix(vec3(0.008, 0.024, 0.043), env * vec3(0.57, 0.78, 1.0), 0.56 + 0.4 * grazing);
         gl_FragColor = vec4(color, alpha);
         #include <tonemapping_fragment>
@@ -117,9 +85,9 @@ export function createLegacy(scene: T.Scene, rig: Rig) {
   })
   glass.forceSinglePass = true
   glass.name = 'Laminated reflective safety glass'
-  function prepareExterior(p: number) {
-    directSky(scene)
-    probes.prepareExterior(p)
+  /** How lit the cabins are, from 0 by day to 1 at night. */
+  function setNight(level: number) {
+    uniforms.night.value = uniforms.cabin.value = level
   }
   function update(p: number, inside: boolean, low: boolean, freeze = false) {
     probes.aim(inside, uniforms.probe0.value, uniforms.probe1.value, uniforms.axis.value)
@@ -127,7 +95,11 @@ export function createLegacy(scene: T.Scene, rig: Rig) {
     const pair = inside ? probes.interior : probes.exterior
     uniforms.front.value = pair[0].texture
     uniforms.middle.value = pair[1].texture
+    const after = inside ? probes.interiorNight : probes.exterior
+    uniforms.frontNight.value = after[0].texture
+    uniforms.middleNight.value = after[1].texture
     probes.advance(p, low, freeze)
   }
-  return { renderer, glass, update, prepareExterior, loadInterior: probes.loadInterior }
+  const { prepareExterior, loadInterior, invalidate } = probes
+  return { renderer, glass, update, setNight, prepareExterior, loadInterior, invalidate }
 }

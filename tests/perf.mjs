@@ -1,5 +1,6 @@
 // Frame-time and draw-count benchmark of the built game. Run `npm run build` first.
 // node tests/perf.mjs [output.json] [stills prefix]
+// PERF_HOUR sets the time of day (default 15.5), with the clock frozen.
 // PERF_DIST measures another build; PERF_FROM starts at that station index (11 is Karwan Bazar).
 import { chromium } from 'playwright'
 import { join, dirname } from 'node:path'
@@ -8,10 +9,10 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 const [out = 'Docs/Features/full-line/perf.json', stills] = process.argv.slice(2)
 const dist = process.env.PERF_DIST || join(process.cwd(), 'dist')
 const from = process.env.PERF_FROM
+const hour = process.env.PERF_HOUR || '15.5'
 const viewport = { width: 1920, height: 1080 }
 const modes = [
   { name: 'default', query: '', args: [] },
-  { name: 'webgl', query: '?renderer=webgl', args: [] },
   { name: 'high-performance', query: '', args: ['--force-high-performance-gpu'] },
 ]
 // vsync is what a player sees; uncapped shows the real cost of a frame.
@@ -48,7 +49,7 @@ async function open(browser, mode) {
       +from,
     )
   const start = Date.now()
-  await page.goto('http://localhost:4107/game/' + mode.query)
+  await page.goto('http://localhost:4107/game/?hour=' + hour + '&timespeed=0' + mode.query)
   await page.waitForSelector('#load', { state: 'detached', timeout: 120000 })
   const loadMs = Date.now() - start
   await page.locator('#settings').click()
@@ -111,7 +112,7 @@ for (const pacing of pacings)
           ]) {
             await page.keyboard.press(key)
             await page.waitForTimeout(700)
-            const path = stills + '-' + (mode.name === 'webgl' ? 'webgl-' : '') + name + '.jpg'
+            const path = stills + '-' + name + '.jpg'
             mkdirSync(dirname(path), { recursive: true })
             await page.screenshot({ path, quality: 92 })
           }
@@ -138,6 +139,6 @@ for (const pacing of pacings)
   }
 
 mkdirSync(dirname(out), { recursive: true })
-writeFileSync(out, JSON.stringify({ viewport, headless, runs }, null, 2) + '\n')
+writeFileSync(out, JSON.stringify({ viewport, headless, hour: +hour, runs }, null, 2) + '\n')
 console.log('errors', errors)
 if (errors.length) process.exitCode = 1

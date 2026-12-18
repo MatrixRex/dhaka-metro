@@ -6,6 +6,7 @@ import { mergeSteps, type Part } from './merge'
 import { stations } from './sim'
 import { loadCorridor } from './corridor'
 import { cityStream } from './stream'
+import { patch } from './nightlight'
 
 let seed = 601
 function rand() {
@@ -149,6 +150,7 @@ function* station(scene: T.Object3D, index: number) {
   )
   banner.userData.own = true
   banner.vertexColors = true
+  patch(banner, { station: true })
   yield
   const glass = '#71959e',
     trim = '#b9bfbe'
@@ -346,19 +348,14 @@ function stream(scene: T.Object3D) {
 
 export async function scenery(scene: T.Scene, world: T.Object3D, start: number) {
   const loader = new T.TextureLoader()
-  const [sky, lightMap, surfaces, corridor] = await Promise.all([
+  const [sky, surfaces, corridor] = await Promise.all([
     loader.loadAsync('./sky.webp'),
-    loader.loadAsync('./lighting.jpg'),
     loadSurfaces(),
     loadCorridor(),
   ])
   sky.mapping = T.EquirectangularReflectionMapping
   sky.colorSpace = T.SRGBColorSpace
-  lightMap.mapping = T.EquirectangularReflectionMapping
-  lightMap.colorSpace = T.SRGBColorSpace
   scene.background = sky
-  scene.environment = lightMap
-  scene.environmentIntensity = 0.58
   scene.backgroundRotation.y = 0.32
   concrete = surfaces.concrete
   platform = surfaces.platform
@@ -368,6 +365,7 @@ export async function scenery(scene: T.Scene, world: T.Object3D, start: number) 
   // Merged chunks carry their tints per vertex.
   for (const m of [solid, bulbs, concrete, platform, trackBed, surfaces.asphalt])
     (m as T.MeshLambertMaterial).vertexColors = true
+  for (const m of [solid, concrete, platform, trackBed]) patch(m, { station: true })
   const ground = new T.Mesh(
     new T.PlaneGeometry(2400, 2400).rotateX(-Math.PI / 2),
     // Pushed back in depth so the roads and parks lying on it always win.
@@ -412,6 +410,7 @@ export async function scenery(scene: T.Scene, world: T.Object3D, start: number) 
   }
   return {
     corridor,
+    haze: haze.material,
     steel: surfaces.steel,
     updateScene: (p: number, far: number, budget = 3) => {
       // Haze and ground stay under the train, in render space.

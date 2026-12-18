@@ -20,7 +20,7 @@ try {
   })
   p.setDefaultTimeout(120000)
   const start = Date.now()
-  await p.goto('http://localhost:4107/game/' + (mode === 'gl' ? '?renderer=webgl' : ''))
+  await p.goto('http://localhost:4107/game/?hour=15.5&timespeed=0')
   await p.waitForSelector('#load', { state: 'detached', timeout: 90000 }).catch(() => {})
   console.log('ready', Date.now() - start)
   await p.waitForTimeout(700)

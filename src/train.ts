@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { rounded, sideWalls } from './shell'
 import { articulate } from './consist'
+import { patchTree, reflect } from './nightlight'
 
 type Vec = [number, number, number]
 const PI = Math.PI
@@ -54,7 +55,10 @@ function emblem() {
     c.textAlign = 'center'
     c.fillText('MRT', 138, 163)
   })
-  return new T.MeshBasicMaterial({ map, alphaTest: 0.45 })
+  const material = new T.MeshBasicMaterial({ map, alphaTest: 0.45 })
+  // Unlit paint, which has to be dimmed with the daylight.
+  material.userData.paint = true
+  return material
 }
 
 function display() {
@@ -385,9 +389,11 @@ function cab(kit: Kit) {
     c.fillStyle = '#ffffff'
     c.fillText('006', 3, 53)
   })
+  const plate = new T.MeshBasicMaterial({ map: number, alphaTest: 0.5 })
+  plate.userData.paint = true
   part(
     square,
-    new T.MeshBasicMaterial({ map: number, alphaTest: 0.5 }),
+    plate,
     0xffffff,
     [-1.025, 3.008, faceZ(-1.025, 3.008) - 0.04],
     [0.25, 0.125, 1],
@@ -625,7 +631,7 @@ export function createTrain(steel: T.Material, glass: T.Material, ...fittings: T
     }
   })
   group.add(head.group, rear)
-  const roof = new T.MeshStandardMaterial({ color: 0xb7bfc3, metalness: 0.29, roughness: 0.48 })
+  const roof = reflect(new T.MeshStandardMaterial({ color: 0xb7bfc3, metalness: 0.29, roughness: 0.48 }))
   for (let car = 0; car < 6; car++) {
     carriage(assembly, car, roof)
     machinery(assembly, car)
@@ -633,5 +639,7 @@ export function createTrain(steel: T.Material, glass: T.Material, ...fittings: T
   assembly.flush()
   sideWalls(steel, glass, group, sliding)
   if (fittings.length) group.add(...fittings)
-  return articulate(group, sliding)
+  const train = articulate(group, sliding)
+  patchTree(train.group, { interior: 'attribute', station: true })
+  return train
 }

@@ -2,6 +2,7 @@
 // one mapped building; position, footprint size, orientation and facing come from the
 // OSM footprint through src/landmarks.data.ts. All textures are painted in code.
 import * as T from 'three'
+import { reflect } from './nightlight'
 import { GROUND } from './city'
 import { landmarkSites, type LandmarkSite } from './landmarks.data'
 
@@ -545,8 +546,8 @@ function kit(group: T.Group) {
 }
 
 const matteMaterial = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0.02 })
-const metalMaterial = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.72 })
-const glassMaterial = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.16, metalness: 0.55 })
+const metalMaterial = reflect(new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.72 }))
+const glassMaterial = reflect(new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.16, metalness: 0.55 }))
 
 /** Shaheed Suhrawardi Indoor Stadium (Mirpur): ribbed metal dome over a panelled hall. */
 function stadium(group: T.Group, site: LandmarkSite) {

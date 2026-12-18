@@ -179,6 +179,7 @@ function floorFinish() {
 export function createSaloon(): T.Group {
   const group = new T.Group()
   group.name = 'Line 6 • Passenger fittings'
+  group.userData.interior = true
   const shell = seatShell(),
     strap = handle()
   const cube = new T.BoxGeometry(),

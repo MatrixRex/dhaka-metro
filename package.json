@@ -2,7 +2,7 @@
   "name": "dhaka-metro",
   "version": "1.0.0",
   "scripts": {
-    "test": "node --experimental-strip-types --test src/sim.test.ts src/route.test.ts src/corridor.test.ts src/auto.test.ts",
+    "test": "node --experimental-strip-types --test src/sim.test.ts src/route.test.ts src/corridor.test.ts src/auto.test.ts src/sun.test.ts",
     "dev": "vite",
     "build": "tsc --noEmit && vite build && node package-web.mjs",
     "bake": "node scripts/bake.mjs",

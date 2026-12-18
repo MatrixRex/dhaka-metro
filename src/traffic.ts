@@ -5,6 +5,7 @@ import * as T from 'three'
 import { GROUND, } from './city'
 import { ROAD, type Corridor } from './corridor'
 import { line6 } from './route'
+import { patch } from './nightlight'
 
 const POOL = 300
 const RANGE = 232 // metres from the train; vehicles beyond this are recycled
@@ -51,7 +52,10 @@ class Geo {
   nrm: number[] = []
   col: number[] = []
   idx: number[] = []
+  /** 1 on headlamps, 2 on tail lamps. */
+  lamp: number[] = []
   add(geo: T.BufferGeometry, m: T.Matrix4, color: T.ColorRepresentation) {
+    const lamp = color === HEAD ? 1 : color === TAIL ? 2 : 0
     const c = color instanceof T.Color ? color : new T.Color(color)
     const p = geo.attributes.position,
       n = geo.attributes.normal,
@@ -64,6 +68,7 @@ class Geo {
       v.fromBufferAttribute(n, i).applyMatrix3(nm).normalize()
       this.nrm.push(v.x, v.y, v.z)
       this.col.push(c.r, c.g, c.b)
+      this.lamp.push(lamp)
     }
     const index = geo.index
     if (index) for (let i = 0; i < index.count; i++) this.idx.push(base + index.getX(i))
@@ -74,6 +79,7 @@ class Geo {
     g.setAttribute('position', new T.Float32BufferAttribute(this.pos, 3))
     g.setAttribute('normal', new T.Float32BufferAttribute(this.nrm, 3))
     g.setAttribute('color', new T.Float32BufferAttribute(this.col, 3))
+    g.setAttribute('lamp', new T.Float32BufferAttribute(this.lamp, 1))
     g.setIndex(this.idx)
     g.computeBoundingSphere()
     return g
@@ -272,7 +278,7 @@ function makeInstanced(scene: T.Object3D, geometry: T.BufferGeometry, material: 
 }
 
 export function createTraffic(scene: T.Object3D, corridor: Corridor) {
-  const material = new T.MeshLambertMaterial({ vertexColors: true })
+  const material = patch(new T.MeshLambertMaterial({ vertexColors: true }), { lamps: true })
   const meshes = TYPE_GEOMS.map((make, t) => makeInstanced(scene, make(), material, TYPE_CAPS[t]))
 
   // --- Roads -------------------------------------------------------------------------
