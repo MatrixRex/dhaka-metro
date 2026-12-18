@@ -1,10 +1,12 @@
-// Keeps the mapped city around the train: full detail close by, plain blocks beyond.
+// Keeps the mapped city around the train: its roads and ground, buildings, trees and traffic.
 import * as T from 'three'
 import { cityMeshes } from './city'
 import type { Corridor } from './corridor'
 import { createLandmarks } from './landmarks'
+import { createBuildings } from './buildings'
 import { createTraffic } from './traffic'
 import { createTrees } from './trees'
+import type { FleetKit, View } from './kits'
 
 // Chainage behind and ahead of the train, and how far past that a chunk is kept.
 const NEAR = [300, 700, 100],
@@ -14,14 +16,20 @@ const NEAR = [300, 700, 100],
 type Chunk = {
   s: number
   near?: T.Group
-  far?: { group: T.Group; blocks?: T.Mesh; roads: T.Group }
+  far?: T.Group
 }
 
-export function cityStream(scene: T.Object3D, corridor: Corridor, plaster: T.MeshStandardMaterial, asphalt: T.Material) {
-  const build = cityMeshes(corridor, plaster, asphalt)
+export function cityStream(
+  scene: T.Object3D,
+  corridor: Corridor,
+  asphalt: T.Material,
+  vehicles: FleetKit,
+) {
+  const build = cityMeshes(corridor, asphalt)
+  const buildings = createBuildings(scene, corridor, vehicles.buildings, vehicles.builders)
   createLandmarks(scene)
-  const trees = createTrees(scene, corridor)
-  const traffic = createTraffic(scene, corridor)
+  const trees = createTrees(scene, corridor, vehicles.trees)
+  const traffic = createTraffic(scene, corridor, vehicles.fleet)
   const chunks: Chunk[] = Array.from({ length: corridor.count }, (_, j) => ({ s: corridor.middle(j) }))
   const blocks = Array.from({ length: Math.ceil(corridor.count / BLOCK) }, (_, i) => {
     const from = i * BLOCK,
@@ -42,7 +50,7 @@ export function cityStream(scene: T.Object3D, corridor: Corridor, plaster: T.Mes
   type Job = { chunk: Chunk; far: boolean; work: Generator<unknown, unknown> }
   let job: Job | undefined
 
-  /** The nearest missing piece, plain blocks before detail at the same distance. */
+  /** The nearest missing piece, main roads before all roads at the same distance. */
   function next(at: number): Job | undefined {
     let best: { chunk: Chunk; far: boolean; j: number } | undefined,
       gap = Infinity
@@ -72,13 +80,10 @@ export function cityStream(scene: T.Object3D, corridor: Corridor, plaster: T.Mes
       if (!job) return
       const result = job.work.next()
       if (result.done) {
-        if (job.far) {
-          job.chunk.far = result.value as Chunk['far']
-          scene.add(job.chunk.far!.group)
-        } else {
-          job.chunk.near = result.value as T.Group
-          scene.add(job.chunk.near)
-        }
+        const group = result.value as T.Group
+        if (job.far) job.chunk.far = group
+        else job.chunk.near = group
+        scene.add(group)
         job = undefined
       }
     } while (performance.now() - start < budget)
@@ -91,32 +96,36 @@ export function cityStream(scene: T.Object3D, corridor: Corridor, plaster: T.Mes
         c.near = undefined
       }
       if (c.far && !within(c, at, FAR, FAR[2])) {
-        dispose(c.far.group)
+        dispose(c.far)
         c.far = undefined
       }
     }
     step(at, budget)
     for (const c of chunks) {
       const visible = Math.abs(c.s - at) < view + 150
-      if (c.near) {
-        c.near.visible = visible
-        build.detail(c.near, Math.abs(c.s - at) < 250)
-      }
-      if (c.far) {
-        c.far.group.visible = visible
-        // With the detail present, the blocks only serve the reflection probes.
-        if (c.far.blocks) {
-          c.far.blocks.layers.set(7)
-          if (!c.near) c.far.blocks.layers.enable(0)
-        }
-        c.far.roads.visible = !c.near
-      }
+      if (c.near) c.near.visible = visible
+      // The main roads alone, where the chunk has nothing fuller.
+      if (c.far) c.far.visible = visible && !c.near
     }
     // A lake can reach well beyond the chunk that holds it.
     for (const b of blocks) b.group.visible = Math.abs(b.s - at) < view + 1500
+    buildings.update(at, view)
     trees.update(at, view)
     traffic.update(at)
   }
 
-  return { update, pending }
+  // Everything that moves or changes detail picks what to draw once the camera is set.
+  const moving = {
+    present(view: View) {
+      traffic.present(view)
+      trees.present(view)
+    },
+    setLow(low: boolean) {
+      traffic.setLow(low)
+      trees.setLow(low)
+      buildings.setLow(low)
+    },
+  }
+
+  return { update, pending, buildings, trees, traffic: moving }
 }

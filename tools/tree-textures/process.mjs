@@ -1,5 +1,5 @@
 // Processes raw tree textures (Docs/Features/trees/textures-raw) into runtime assets in public/trees:
-//   foliage-atlas.png  2048x1024 RGBA atlas (4 leaf-cluster cells 512x512 + coconut frond 1024x512)
+//   foliage-atlas.webp (lossless, needs Python with Pillow) 2048x2560 RGBA atlas (4 leaf-cluster cells 512x512 + coconut frond 1024x512)
 //   bark-broadleaf.webp / bark-broadleaf-normal.webp
 //   bark-palm.webp / bark-palm-normal.webp
 //   atlas.json         cell rects, cut-out outlines, frond profile, stats
@@ -8,6 +8,7 @@
 import { chromium } from 'playwright'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 
 const RAW = 'Docs/Features/trees/textures-raw'
 const OUT = 'public/trees'
@@ -333,7 +334,9 @@ const result = await page.evaluate(async ({ present, ATLAS_W, ATLAS_H }) => {
 await browser.close()
 
 const b64 = (u) => Buffer.from(u.split(',')[1], 'base64')
-writeFileSync(join(OUT, 'foliage-atlas.png'), b64(result.atlasPNG))
+const atlasSource = 'Docs/Features/trees/textures-baked/foliage-atlas.png'
+writeFileSync(atlasSource, b64(result.atlasPNG))
+execFileSync('python', ['tools/tree-textures/webp.py', atlasSource, join(OUT, 'foliage-atlas.webp')])
 writeFileSync(join(OUT, 'bark-broadleaf.webp'), b64(result.barkOut.broad.color))
 writeFileSync(join(OUT, 'bark-broadleaf-normal.webp'), b64(result.barkOut.broad.normal))
 writeFileSync(join(OUT, 'bark-palm.webp'), b64(result.barkOut.palm.color))
@@ -342,4 +345,4 @@ writeFileSync(join(OUT, 'atlas.json'), JSON.stringify(result.meta, null, 1))
 for (const [k, v] of Object.entries(result.meta.cells)) {
   console.log(k, JSON.stringify({ content: v.content, coverage: v.coverage, outlineArea: v.outlineArea, killed: v.killed, fringeSolid: v.fringeSolid, placeholder: v.placeholder || false }))
 }
-console.log('files:', ['foliage-atlas.png', 'bark-broadleaf.webp', 'bark-broadleaf-normal.webp', 'bark-palm.webp', 'bark-palm-normal.webp'].map((f) => f + ' ' + Math.round(readFileSync(join(OUT, f)).length / 1024) + 'KB').join(', '))
+console.log('files:', ['foliage-atlas.webp', 'bark-broadleaf.webp', 'bark-broadleaf-normal.webp', 'bark-palm.webp', 'bark-palm-normal.webp'].map((f) => f + ' ' + Math.round(readFileSync(join(OUT, f)).length / 1024) + 'KB').join(', '))

@@ -12,7 +12,7 @@ export const SPECIES_LABEL: Record<SpeciesId, string> = {
   debdaru: 'Debdaru (False ashoka)',
 }
 
-/** One packed cell of public/trees/foliage-atlas.png, written by tools/tree-textures/process.mjs. */
+/** One packed cell of public/trees/foliage-atlas.webp, written by tools/tree-textures/process.mjs. */
 export interface AtlasCell {
   x: number
   y: number

@@ -13,6 +13,8 @@ export interface ImpostorOptions {
   cell?: number
   elevationDeg?: number
   padding?: number
+  /** how much of the bake's light there is now, per channel; a host shares one and follows its clock */
+  light?: { value: T.Vector3 }
 }
 
 export interface BakedImpostor {
@@ -38,7 +40,7 @@ export function impostorQuad(): T.BufferGeometry {
   return g
 }
 
-export function impostorMaterial(rt: T.Texture, span: T.Vector2, centerY: number, offsetXZ: T.Vector2): T.ShaderMaterial {
+export function impostorMaterial(rt: T.Texture, span: T.Vector2, centerY: number, offsetXZ: T.Vector2, light = { value: new T.Vector3(1, 1, 1) }): T.ShaderMaterial {
   const uniforms = T.UniformsUtils.merge([
     T.UniformsLib.fog,
     {
@@ -49,6 +51,7 @@ export function impostorMaterial(rt: T.Texture, span: T.Vector2, centerY: number
     },
   ])
   uniforms.uAtlas.value = rt
+  uniforms.uLight = light
   const mat = new T.ShaderMaterial({
     uniforms,
     fog: true,
@@ -98,6 +101,7 @@ export function impostorMaterial(rt: T.Texture, span: T.Vector2, centerY: number
     `,
     fragmentShader: /* glsl */ `
       uniform sampler2D uAtlas;
+      uniform vec3 uLight;
       varying vec2 vUv;
       varying vec2 vUvNext;
       varying float vMix;
@@ -113,7 +117,7 @@ export function impostorMaterial(rt: T.Texture, span: T.Vector2, centerY: number
         float n = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
         if ( ( vFade > 0.0 && n < vFade ) || ( vFade < 0.0 && n >= -vFade ) ) discard;
         // the bake target stores colour already multiplied by coverage
-        vec3 col = t.rgb / max( t.a, 0.0001 );
+        vec3 col = t.rgb / max( t.a, 0.0001 ) * uLight;
         gl_FragColor = vec4( col, 1.0 );
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -259,6 +263,6 @@ export function bakeImpostor(renderer: T.WebGLRenderer, lod: { foliage: T.Buffer
 
   const spanV2 = new T.Vector2(span, span)
   const offsetXZ = new T.Vector2(cx, cz)
-  const material = impostorMaterial(rt.texture, spanV2, centerY, offsetXZ)
+  const material = impostorMaterial(rt.texture, spanV2, centerY, offsetXZ, opts.light)
   return { material, texture: rt, geometry: impostorQuad(), span: spanV2, centerY, offsetXZ }
 }

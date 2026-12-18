@@ -6,6 +6,8 @@ function data(path) {
   const type = {
     '.jpg': 'image/jpeg',
     '.webp': 'image/webp',
+    '.png': 'image/png',
+    '.json': 'application/json',
     '.woff2': 'font/woff2',
     '.woff': 'font/woff',
     '.gz': 'application/octet-stream',
@@ -15,7 +17,7 @@ function data(path) {
 const files = [
   'sky.webp',
   'route/corridor.bin.gz',
-  ...readdirSync('dist/materials').map((f) => 'materials/' + f),
+  ...['materials', 'vehicles', 'trees', 'buildings'].flatMap((dir) => readdirSync('dist/' + dir).map((f) => dir + '/' + f)),
 ]
 const images = Object.fromEntries(files.map((f) => ['./' + f, data(f)]))
 const credits = readdirSync('dist/licenses')

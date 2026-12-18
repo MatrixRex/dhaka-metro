@@ -8,6 +8,7 @@ flat varying vec4 state;
 `
 const vertexShader = /* glsl */ `
 #include <common>
+#include <fog_pars_vertex>
 #include <shadowmap_pars_vertex>
 attribute vec3 pigment, body, stripe, trim;
 attribute vec2 surface;
@@ -27,7 +28,9 @@ void main(){
  worldPos=worldPosition.xyz;
  worldN=mat3(modelMatrix*instanceMatrix)*normal;
  vec3 transformedNormal=mat3(viewMatrix)*worldN;
- gl_Position=projectionMatrix*viewMatrix*worldPosition;
+ vec4 mvPosition=viewMatrix*worldPosition;
+ gl_Position=projectionMatrix*mvPosition;
+ #include <fog_vertex>
  #include <shadowmap_vertex>
 }
 `
@@ -37,7 +40,9 @@ const fragmentShader = /* glsl */ `
 #include <shadowmap_pars_fragment>
 uniform bool receiveShadow;
 #include <shadowmask_pars_fragment>
-uniform vec3 sun;
+#include <fog_pars_fragment>
+uniform vec3 sun, sunColour, skyColour, groundColour;
+uniform float reflections, lamps, lampBoost, amber;
 uniform sampler2D baseMap, segmentMap, filmMap, wearMap, impactMap, letters;
 uniform float height;
 ${varying}
@@ -101,28 +106,49 @@ void main(){
  dirt=clamp(dirt*(glass?.28:k==6?.08:1.),0.,.91);
  albedo=mix(albedo,vec3(.182,.133,.091)*(.31+film.g),dirt);
  float hemi=clamp(.53+.47*N.y,0.,1.);
- vec3 ambient=mix(vec3(.234,.195,.17),vec3(.574,.66,.793),hemi);
+ vec3 ambient=mix(groundColour,skyColour,hemi);
  float shade=getShadowMask();
  float nl=max(0.,dot(sun,N));
  float ao=.54+.46*smoothstep(.02,.53,localPos.y);
- vec3 color=albedo*(ambient*.86+vec3(.862,.79,.739)*shade*nl)*ao;
+ vec3 color=albedo*(ambient*.86+sunColour*shade*nl)*ao;
  vec3 R=reflect(-V,N);
  float fresnel=pow(1.-max(0.,dot(N,V)),4.);
  float spec=gloss*(1.-dirt*.9);
- vec3 env=reflection(R,glass?1.:.29);
+ vec3 env=reflection(R,glass?1.:.29)*reflections;
  color+=spec*env*((glass?.34:.23)+fresnel*.69)*ao;
- color+=spec*shade*pow(max(dot(R,sun),0.),glass?255.:89.)*2.65;
+ float sunLevel=dot(sunColour,vec3(.2126,.7152,.0722))/.8;
+ color+=spec*shade*pow(max(dot(R,sun),0.),glass?255.:89.)*2.65*sunLevel;
+ vec3 glow=vec3(0.);
  if(kind.y>.5){
-  vec3 lit=kind.y<1.5?vec3(1.55,1.31,.86):kind.y<2.5?vec3(1.21,.011,.002):vec3(.85,.204,.006);
-  color+=lit*state.w*(.22+texel.r);
+  vec3 lit=kind.y<1.5?vec3(1.55,1.31,.86):kind.y<2.5?vec3(1.21,.011,.002):vec3(.85,.204,.006)*amber;
+  glow=lit*state.w*(.22+texel.r)*lamps;
+  color+=glow;
  }
  // Compress highlights on pale roofs without reducing shadow contrast.
  color=min(color,vec3(.74))+.26*(1.-exp(-max(vec3(0.),color-.74)*3.85));
- float fog=smoothstep(23.,228.,distance(cameraPosition,worldPos));
- gl_FragColor=vec4(mix(color,vec3(.635,.712,.77),fog),1.);
+ gl_FragColor=vec4(color+glow*lampBoost,1.);
+ #include <tonemapping_fragment>
  #include <colorspace_fragment>
+ #include <fog_fragment>
 }
 `
+/** Light on the vehicles. A host shares these objects and updates their values. */
+export function vehicleLight() {
+  return {
+    sunColour: { value: new T.Color().setRGB(0.862, 0.79, 0.739) },
+    skyColour: { value: new T.Color().setRGB(0.574, 0.66, 0.793) },
+    groundColour: { value: new T.Color().setRGB(0.234, 0.195, 0.17) },
+    /** Strength of the painted sky in glass and paint. */
+    reflections: { value: 1 },
+    /** Multiplies each instance's lamp state. */
+    lamps: { value: 1 },
+    /** Extra lamp brightness past the highlight compression. */
+    lampBoost: { value: 0 },
+    amber: { value: 1 },
+  }
+}
+export type VehicleLight = ReturnType<typeof vehicleLight>
+
 export function material(
   base: T.Texture,
   mask: T.Texture,
@@ -131,14 +157,18 @@ export function material(
   width: number,
   length: number,
   height: number,
+  light: VehicleLight = vehicleLight(),
 ) {
   return new T.ShaderMaterial({
     lights: true,
+    fog: true,
     side: T.DoubleSide,
     vertexShader,
     fragmentShader,
     uniforms: {
       ...T.UniformsUtils.clone(T.UniformsLib.lights),
+      ...T.UniformsUtils.clone(T.UniformsLib.fog),
+      ...light,
       sun: { value: sun },
       height: { value: height },
       bounds: { value: new T.Vector2(width / 2, length / 2) },

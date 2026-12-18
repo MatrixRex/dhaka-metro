@@ -6,6 +6,14 @@ import { night } from './nightlight'
 export const DEFAULT_HOUR = 15.5
 /** Speed 1 runs this many game seconds in a real second: a day in 24 minutes. */
 const RATE = 60
+/**
+ * Shadow contrast by day: the sky's fill is turned down and the sun up to match. Both ease
+ * in from the horizon, so dusk and night keep the table's values. 1 and 1 switch it off.
+ */
+const DAY_FILL = 0.68,
+  DAY_SUN = 1.2,
+  /** Share of the sky fill taken away that goes back to surfaces inside the train. */
+  INDOOR = 0.8
 
 const colour = (hex: number) => new T.Color(hex)
 
@@ -72,6 +80,7 @@ const rows: Row[] = (
 }))
 
 const moonColour = colour(0x9fb4ff)
+const dayFill = new T.Color()
 const interiorWarm = colour(0xffedd2),
   stationWarm = colour(0xffe8c4)
 
@@ -154,11 +163,17 @@ export function createDayNight(hour = DEFAULT_HOUR, speed = 1) {
     const lamps = lerp(a.lamps, b.lamps, t),
       cabin = lerp(a.cabin, b.cabin, t)
     state.lamps = lamps
-    state.level = Math.max(0.16, Math.min(1, state.ambient / 2.33))
+    // Surfaces that light themselves, and reflections, follow the untouched values.
+    const open = state.ambient
+    state.level = Math.max(0.16, Math.min(1, open / 2.33))
+    const day = smooth(e, 0, 14)
+    state.ambient *= lerp(1, DAY_FILL, day)
+    state.sunPower *= lerp(1, DAY_SUN, day)
     night.uLamps.value = lamps
     night.uWindows.value = lerp(a.windows, b.windows, t)
     night.uLitFraction.value = litAt(clock.hour)
-    night.uInteriorFill.value.copy(interiorWarm).multiplyScalar(1.35 * cabin * (1 - state.ambient / 2.33))
+    night.uInteriorFill.value.copy(interiorWarm).multiplyScalar(1.35 * cabin * (1 - open / 2.33))
+    night.uInteriorFill.value.add(dayFill.copy(state.sky).multiplyScalar(open - state.ambient).multiplyScalar(INDOOR))
     night.uStationFill.value.copy(stationWarm).multiplyScalar(0.85 * lamps)
   }
 

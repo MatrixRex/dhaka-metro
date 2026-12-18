@@ -7,3 +7,4 @@ https://polyhaven.com/a/terrazzo_tiles
 https://polyhaven.com/a/white_plaster_02
 https://ambientcg.com/view?id=Metal009
 Textures converted to WebP or JPEG for this web build.
+The building, tree and vehicle textures were made for this project.

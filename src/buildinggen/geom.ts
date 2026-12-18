@@ -80,6 +80,9 @@ export class Frame {
     this.n = n
   }
 
+  /** Presses projections beyond 0.1 m flat against the wall, keeping their order in depth. */
+  squash = false
+
   static identity(): Frame {
     return new Frame(new T.Vector3(), new T.Vector3(1, 0, 0), new T.Vector3(0, 1, 0), new T.Vector3(0, 0, 1))
   }
@@ -104,6 +107,7 @@ export class Frame {
   }
 
   toWorld(u: number, v: number, w: number, out = new T.Vector3()): T.Vector3 {
+    if (this.squash && w > 0.1) w = 0.1 + (w - 0.1) * 0.08
     return out.set(this.o.x + this.right.x * u + this.up.x * v + this.n.x * w, this.o.y + this.right.y * u + this.up.y * v + this.n.y * w, this.o.z + this.right.z * u + this.up.z * v + this.n.z * w)
   }
 

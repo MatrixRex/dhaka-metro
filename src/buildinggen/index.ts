@@ -73,7 +73,7 @@ export class BuildingKit {
   }
 }
 
-function farParapet(type: FamilyId): number {
+export function farParapet(type: FamilyId): number {
   switch (type) {
     case 'shop-strip':
       return 0.3

@@ -4,8 +4,8 @@ import { WebGLRenderer } from 'three'
 
 // The native WebGL renderer shares shader programs across the instanced meshes.
 export function createRenderer(scene: T.Scene, rig: Rig) {
-  const renderer = new WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
-  renderer.toneMapping = T.AgXToneMapping
+  // The scene is antialiased in its own buffer (post.ts), so the canvas needs no samples.
+  const renderer = new WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' })
   const probes = createProbes(renderer, scene, renderer.shadowMap, rig)
   const uniforms = {
     front: { value: probes.exterior[0].texture },
@@ -77,6 +77,10 @@ export function createRenderer(scene: T.Scene, rig: Rig) {
         // After dark a lit cabin mirrors itself in the glass, and shows through it from outside.
         float alpha = onboard ? mix(0.083, 0.3, night) + grazing * 0.17 : mix(0.666, 0.35, cabin) + grazing * 0.31;
         vec3 color = mix(vec3(0.008, 0.024, 0.043), env * vec3(0.57, 0.78, 1.0), 0.56 + 0.4 * grazing);
+        // The strengths were set for glass blended on screen. Blended in linear light, the
+        // same figures turn a faint reflection over a dark view into a milky pane.
+        float dim = 1.0 - smoothstep(0.02, 0.35, dot(color, vec3(0.2126, 0.7152, 0.0722)));
+        alpha = mix(alpha, pow(alpha, 1.5), dim);
         gl_FragColor = vec4(color, alpha);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

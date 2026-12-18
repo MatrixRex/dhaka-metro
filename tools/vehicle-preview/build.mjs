@@ -34,15 +34,15 @@ if (!process.argv.includes('--reuse-atlases')) {
     await page.addScriptTag({ content: await bundle('atlas') })
     const maps = await page.evaluate((files) => window.VehiclePreview.generate(files), files)
     for (const [name, url] of Object.entries(maps))
-      writeFileSync(output + '/' + name + '.png', Buffer.from(url.split(',')[1], 'base64'))
+      writeFileSync(output + '/' + name + '.webp', Buffer.from(url.split(',')[1], 'base64'))
     console.log('Wrote', Object.keys(maps).length, 'vehicle textures.')
   } finally {
     await browser.close()
   }
 }
 const assets = {}
-for (const file of readdirSync(output).filter((f) => f.endsWith('.png')))
-  assets[basename(file, '.png')] = data(output + '/' + file)
+for (const file of readdirSync(output).filter((f) => f.endsWith('.webp')))
+  assets[basename(file, '.webp')] = data(output + '/' + file, 'image/webp')
 assets.font = data(
   'node_modules/@fontsource/noto-sans-bengali/files/noto-sans-bengali-bengali-700-normal.woff2',
   'font/woff2',

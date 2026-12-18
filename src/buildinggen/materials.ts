@@ -15,6 +15,17 @@ export interface BuildingLook {
   sunDir: { value: T.Vector3 }
 }
 
+/** What a host scene drives. Left out, the windows stay dark and world space is the building's own. */
+export interface BuildingOptions {
+  /** brightness of lit windows at night */
+  windows?: { value: number }
+  /** share of windows with a light on */
+  litFraction?: { value: number }
+  /** added to render positions to give metres above the street on fixed ground */
+  offset?: { value: T.Vector3 }
+  textures?: BuildingTextures
+}
+
 export interface BuildingMaterials {
   wall: T.MeshStandardMaterial
   cutout: T.MeshStandardMaterial
@@ -34,6 +45,8 @@ uniform sampler2DArray uAlbedo;
 uniform sampler2DArray uNormal;
 uniform float uWeather;
 uniform vec3 uSky;
+uniform vec3 uOffset;
+uniform float uWindows, uLitFraction;
 varying vec3 vBWorld;
 varying vec3 vBWNormal;
 varying vec2 vBUv;
@@ -165,7 +178,22 @@ vec3 bInterior(vec2 uv, vec3 wp, vec3 wn, float aspect, float seed, float isFlat
   return col;
 }
 
+// Lights left on: whole panes, warm or cool, with more of them in the shops at street level.
+vec3 bGlow(vec3 albedo) {
+  if (uWindows <= 0.0) return vec3(0.0);
+  float part = floor(vBPart + 0.5);
+  if (part != 3.0 && part != 12.0 && part != 14.0 && part != 16.0) return vec3(0.0);
+  float shop = part == 14.0 || (part == 16.0 && vBWorld.y + uOffset.y < 3.6) ? 1.6 : 1.0;
+  if (bHash(vBSeed * 9.13 + 2.7) > uLitFraction * shop) return vec3(0.0);
+  float h = bHash(vBSeed * 4.71 + 0.9);
+  vec3 tint = h < 0.55 ? vec3(1.0, 0.52, 0.18) : h < 0.82 ? vec3(1.0, 0.74, 0.42) : vec3(0.62, 0.8, 1.0);
+  // The room behind shows through, so a lit pane is not a flat card.
+  float room = 0.55 + 1.3 * dot(albedo, vec3(0.33));
+  return tint * (0.45 + 0.65 * bHash(vBSeed * 2.31 + 0.4)) * room * uWindows * 0.75;
+}
+
 vec4 bShade() {
+  vec3 wp = vBWorld + uOffset;
   float part = floor(vBPart + 0.5);
   vec4 result = vec4(vBColor.rgb * 0.65, 1.0);
   if (part == 3.0 || part == 12.0 || part == 16.0) {
@@ -188,15 +216,15 @@ vec4 bShade() {
     base *= mix(1.0, ao, 0.9) * mix(vec3(1.0), vec3(1.05, 1.0, 0.92), occl * 0.6);
 
     // Project masks along the wall tangent. Height is in metres above the building base.
-    float along = dot(vBWorld.xz, vec2(N.z, -N.x));
-    vec2 p = mix(vec2(along, vBWorld.y), vBWorld.xz, abs(N.y));
+    float along = dot(wp.xz, vec2(N.z, -N.x));
+    vec2 p = mix(vec2(along, wp.y), wp.xz, abs(N.y));
     vec2 offset = vec2(fract(vBSeed * 0.713), fract(vBSeed * 0.371));
     vec3 stains = texture(uAlbedo, vec3(p / vec2(6.5, 5.2) + offset, ${LAYER.wear.toFixed(1)})).rgb;
     vec3 rain = texture(uAlbedo, vec3(p / vec2(3.2, 7.5) + 0.41 + offset, ${LAYER.wear.toFixed(1)})).rgb;
     float blotch = stains.g * 0.74 + rain.g * 0.32;
     float vertical = 1.0 - abs(N.y);
     float run = (rain.r + stains.r * 0.45) * vertical * (0.55 + 2.6 * vBExtra.y + 1.5 * occl);
-    float feet = (1.0 - smoothstep(0.05, 1.25 + blotch, vBWorld.y)) * (0.32 + 2.5 * stains.b);
+    float feet = (1.0 - smoothstep(0.05, 1.25 + blotch, wp.y)) * (0.32 + 2.5 * stains.b);
     float grime = clamp(blotch * (0.58 + occl) + run + feet + stains.b, 0.0, 0.85);
     base *= 1.0 - w * grime * vec3(0.87, 0.92, 0.96);
     if (part == 0.0 || part == 2.0 || part == 15.0) {
@@ -229,7 +257,8 @@ float bRough() {
   else if (p > 10.5 && p < 11.5) r = 0.55;
   else if (p > 11.5 && p < 12.5) r = 0.08;
   else if (p > 12.5 && p < 13.5) r = 0.5;
-  float g = bNoise(vBWorld.xz * 1.3 + vBWorld.y * 0.7);
+  vec3 wp = vBWorld + uOffset;
+  float g = bNoise(wp.xz * 1.3 + wp.y * 0.7);
   return clamp(r + (g - 0.5) * 0.2 * uWeather, 0.04, 1.0);
 }
 
@@ -301,6 +330,8 @@ function injectVertex(shader: T.WebGLProgramParametersWithUniforms) {
 const GLSL_FAR = /* glsl */ `
 uniform sampler2DArray uAlbedo;
 uniform float uWeather;
+uniform vec3 uOffset;
+uniform float uWindows, uLitFraction;
 varying vec3 vBWorld;
 varying vec3 vBWNormal;
 varying vec2 vBUv;
@@ -322,7 +353,7 @@ vec4 fShade() {
   vec3 N = normalize(vBWNormal);
   float tex = pow(texture(uAlbedo, vec3(vBUv, ${LAYER.paint.toFixed(1)})).rgb.r, 2.2) * 0.78;
   vec3 base = vBColor * tex;
-  float y = vBWorld.y;
+  float y = vBWorld.y + uOffset.y;
   float height = vBExtra.y;
   if (N.y > 0.6) {
     // roof: dust-grey, slightly darker than walls
@@ -364,10 +395,31 @@ vec4 fShade() {
   }
   return vec4(base, 1.0);
 }
+
+// The lit share of the same window grid; once a pane is under a pixel, its average.
+vec3 fGlow() {
+  float y = vBWorld.y + uOffset.y;
+  if (uWindows <= 0.0 || abs(vBWNormal.y) > 0.6 || y < vBPart || y > vBExtra.y - 0.3) return vec3(0.0);
+  vec2 at = vec2(vBUv.x * 1.6 / 3.3, (y - vBPart) / vBExtra.x);
+  vec2 cell = floor(at), f = fract(at);
+  float win = step(0.27, f.x) * step(f.x, 0.73) * step(0.3, f.y) * step(f.y, 0.78);
+  float key = fHash(cell.x * 17.3 + cell.y * 31.7 + vBSeed * 101.0);
+  float on = step(fHash(key * 57.0), uLitFraction * 0.85);
+  float remote = smoothstep(0.3, 0.9, max(fwidth(at.x), fwidth(at.y)));
+  float amount = mix(win * on, uLitFraction * 0.19, remote);
+  float h = fHash(key * 23.0 + 0.5);
+  vec3 tint = h < 0.55 ? vec3(1.0, 0.52, 0.18) : h < 0.82 ? vec3(1.0, 0.74, 0.42) : vec3(0.62, 0.8, 1.0);
+  return mix(tint, vec3(1.0, 0.7, 0.4), remote) * amount * uWindows * 0.8;
+}
 `
 
-export function createBuildingMaterials(renderer?: T.WebGLRenderer): BuildingMaterials {
-  const textures = createBuildingTextures()
+export function createBuildingMaterials(renderer?: T.WebGLRenderer, options: BuildingOptions = {}): BuildingMaterials {
+  const textures = options.textures ?? createBuildingTextures()
+  const night = {
+    uWindows: options.windows ?? { value: 0 },
+    uLitFraction: options.litFraction ?? { value: 0.35 },
+    uOffset: options.offset ?? { value: new T.Vector3() },
+  }
   if (renderer) {
     const gl = renderer.getContext()
     const maxAniso = renderer.capabilities.getMaxAnisotropy()
@@ -394,10 +446,12 @@ export function createBuildingMaterials(renderer?: T.WebGLRenderer): BuildingMat
       shader.uniforms.uNormal = { value: textures.normal }
       shader.uniforms.uWeather = look.weather
       shader.uniforms.uSky = look.sky
+      Object.assign(shader.uniforms, night)
       injectVertex(shader)
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>\n' + GLSL_COMMON + GLSL_SHADE)
         .replace('#include <color_fragment>', 'diffuseColor = bShade();')
+        .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += bGlow(diffuseColor.rgb);')
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = bRough();')
         .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = bMetal();')
         .replace(
@@ -436,10 +490,12 @@ export function createBuildingMaterials(renderer?: T.WebGLRenderer): BuildingMat
   far.onBeforeCompile = (shader) => {
     shader.uniforms.uAlbedo = { value: textures.albedo }
     shader.uniforms.uWeather = look.weather
+    Object.assign(shader.uniforms, night)
     injectVertex(shader)
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + GLSL_FAR)
       .replace('#include <color_fragment>', 'diffuseColor = fShade();')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += fGlow();')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = 0.0;')
   }
   far.customProgramCacheKey = () => 'bld-far-v1'

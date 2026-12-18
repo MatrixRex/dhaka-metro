@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { castByDetail } from './casters.ts'
 import { merge, type Part } from './merge'
 
 const CARS = 6,
@@ -29,8 +30,9 @@ function finishes() {
     const m = source as T.MeshStandardMaterial
     const lit = m.type === 'MeshStandardMaterial' || m.type === 'MeshLambertMaterial'
     if (m.map || !m.visible || m.transparent || (!lit && m.type !== 'MeshBasicMaterial')) return { material: source, tinted: false }
+    const glow = m.userData.glow as string | undefined
     const [name, roughness, metalness] = !lit
-      ? ['unlit', 0, 0]
+      ? [glow ? 'unlit ' + glow : 'unlit', 0, 0]
       : m.metalness > 0.5
         ? ['chrome', 0.26, 0.65]
         : m.metalness >= 0.25
@@ -44,6 +46,7 @@ function finishes() {
         ? new T.MeshStandardMaterial({ roughness: roughness as number, metalness: metalness as number })
         : new T.MeshBasicMaterial({ toneMapped: false })
       material.side = m.side
+      if (glow) material.userData.glow = glow
       material.vertexColors = true
       material.name = name as string
       cache.set(key, material)
@@ -233,7 +236,20 @@ export function articulate(source: T.Object3D, sliding: T.Object3D[]) {
     group.add(mesh)
     return { mesh, cars: b.cars, slide: b.slide }
   })
+  // Far from the camera the shell of each car casts as one box: the many parts would be a
+  // draw each, for a shadow too coarse to show them. It never draws in the colour pass.
+  const hulls = new T.InstancedMesh(
+    new T.BoxGeometry(2.6, 2.7, LENGTH - 0.6).translate(0, 2.3, LENGTH / 2),
+    new T.MeshBasicMaterial(),
+    CARS,
+  )
+  hulls.castShadow = true
+  hulls.count = 0
+  castByDetail(hulls, 'coarse')
+  for (const { mesh } of meshes) if (mesh.castShadow) castByDetail(mesh, 'fine')
+  group.add(hulls)
   const bellows = gangways(cars)
+  castByDetail(bellows.mesh, 'fine')
   group.add(bellows.mesh)
 
   const matrix = new T.Matrix4(),
@@ -249,6 +265,14 @@ export function articulate(source: T.Object3D, sliding: T.Object3D[]) {
       mesh.instanceMatrix.needsUpdate = true
       mesh.computeBoundingSphere()
     }
+    if (moving) return
+    for (let car = 0; car < CARS; car++)
+      hulls.setMatrixAt(car, matrix.copy(cars[car].matrix).multiply(local.makeTranslation(0, 0, car * LENGTH)))
+    hulls.instanceMatrix.needsUpdate = true
+    // The bounds are taken over the instances drawn, which outside the shadow passes is none.
+    hulls.count = CARS
+    hulls.computeBoundingSphere()
+    hulls.count = 0
   }
   pose()
   function setDoors(fraction: number) {

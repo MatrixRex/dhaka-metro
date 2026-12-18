@@ -139,6 +139,8 @@ export interface BuildingSpec {
   streetDir?: { x: number; z: number }
   /** optional OSM id: if an iconic hand-modelled building is registered for it, it replaces the generic one */
   osmId?: string
+  /** keep everything within 0.2 m of the walls, for buildings hard against a structure */
+  compact?: boolean
 }
 
 export interface LodGeometry {

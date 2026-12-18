@@ -128,7 +128,7 @@ function paint(spec: VehicleSpec) {
   paste('pair', 'lamps-trim', 0.018, 0.017, 0.359, 0.268)
   paste('round', 'lamps-trim', 0.805, 0.012, 0.19, 0.29)
   paste('grille', 'lamps-trim', 0.011, 0.533, 0.48, 0.175)
-  return { base: base.canvas.toDataURL(), segments: map.canvas.toDataURL() }
+  return { base: base.canvas.toDataURL('image/webp', 1), segments: map.canvas.toDataURL('image/webp', 1) }
 }
 
 export async function generate(urls: Record<string, string>) {
@@ -160,7 +160,7 @@ export async function generate(urls: Record<string, string>) {
         pixels.data[i + k] = src.data[i + (name === 'dents-normal' ? k : 0)]
     })
     ctx.putImageData(pixels, 0, 0)
-    output[key] = ctx.canvas.toDataURL()
+    output[key] = ctx.canvas.toDataURL('image/webp', 1)
   }
   return output
 }

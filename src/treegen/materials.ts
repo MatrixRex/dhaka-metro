@@ -187,7 +187,13 @@ float leafHash( vec2 p ) { return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) *
   if ( uSolid < 0.5 ) {
     vec3 cardN = normalize( cross( dFdx( vViewPosition ), dFdy( vViewPosition ) ) );
     diffuseColor.a *= mix( smoothstep( 0.03, 0.28, abs( dot( cardN, normalize( vViewPosition ) ) ) ), 1.0, uNoFade );
+    #ifdef ALPHA_TO_COVERAGE
+    // With MSAA the leaf's edge covers part of the pixel's samples, and needs no noise.
+    diffuseColor.a = clamp( ( diffuseColor.a - alphaTest ) / max( fwidth( diffuseColor.a ), 0.001 ) + 0.5, 0.0, 1.0 );
+    if ( diffuseColor.a <= 0.0 ) discard;
+    #else
     if ( diffuseColor.a < alphaTest + ( treeNoise( gl_FragCoord.xy + vec2( 47.0, 17.0 ) ) - 0.5 ) * 0.45 * ( 1.0 - uNoFade ) ) discard;
+    #endif
   } else diffuseColor.a = 1.0;`)
     shader.uniforms.uTranslucency = uTranslucency
     shader.fragmentShader = shader.fragmentShader

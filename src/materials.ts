@@ -35,15 +35,14 @@ async function surface(
   return material
 }
 export async function loadSurfaces() {
-  const [concrete, track, platform, asphalt, steel, plaster] = await Promise.all([
+  const [concrete, track, platform, asphalt, steel] = await Promise.all([
     surface('concrete', 3.5, 1, 0.94, 1.58),
     surface('track', 3, 0.83, 1, 1.23),
     surface('platform', 3, 0.88, 0.76, 1.9),
     surface('asphalt', 5, 0.82, 1, 0.94),
     surface('steel', 2.45, 0.38, 0.8, 2.33, 0.57),
-    surface('plaster', 0.38, 0.48, 1, 1),
   ])
-  return { concrete, track, platform, asphalt, steel, plaster }
+  return { concrete, track, platform, asphalt, steel }
 }
 
 // The geometry stays unit-sized for instancing. UVs are in metres on all six faces.

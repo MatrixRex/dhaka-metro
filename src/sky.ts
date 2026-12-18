@@ -2,6 +2,7 @@
 // environment light taken from whichever is showing.
 import * as T from 'three'
 import { setEnvironment } from './nightlight'
+import { AGX_GLSL } from './agx'
 
 // Where the sun sits in the panorama, as an azimuth of atan2(z, x).
 const BAKED_AZIMUTH = (0.6 - 0.5) * 2 * Math.PI
@@ -38,6 +39,8 @@ export function createSky(renderer: T.WebGLRenderer, scene: T.Scene) {
     moonlight: { value: 0 },
     panoWeight: { value: 1 },
     stars: { value: 0 },
+    /** 1 for the sky on screen, 0 while the environment light is taken from it. */
+    screen: { value: 1 },
   }
   const material = new T.ShaderMaterial({
     side: T.BackSide,
@@ -58,21 +61,27 @@ export function createSky(renderer: T.WebGLRenderer, scene: T.Scene) {
       uniform sampler2D panorama;
       uniform vec2 rotation;
       uniform vec3 sunDir, moonDir, sunColor, zenith, horizon, ground, haze;
-      uniform float glow, disc, moonlight, panoWeight, stars;
+      uniform float glow, disc, moonlight, panoWeight, stars, screen;
+      ${AGX_GLSL}
+      uniform float toneMappingExposure;
       float hash3(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
       void main() {
         vec3 dir = normalize(ray);
         vec3 turned = vec3(rotation.x * dir.x - rotation.y * dir.z, dir.y, rotation.y * dir.x + rotation.x * dir.z);
         vec3 photo = texture2D(panorama, equirectUv(turned)).rgb;
-        #ifdef TONE_MAPPING
-          photo = toneMapping(photo);
-        #endif
+        // By day the photograph is all there is to show, and tone mapping it is the whole job.
+        if (panoWeight >= 1.0 && glow <= 0.0) {
+          gl_FragColor = vec4(photo, 1.0);
+          #include <colorspace_fragment>
+          return;
+        }
+        // Otherwise it is mixed as it looks on screen, and turned back into light at the end.
+        if (screen > 0.5) photo = agxForward(photo * toneMappingExposure);
         // The photograph was taken with the sun high; warm it as the sun gets low.
         photo *= mix(vec3(1.0), vec3(1.1, 0.93, 0.76), glow * (0.45 + 0.55 * (1.0 - smoothstep(0.0, 0.5, dir.y))));
 
-        // By day the photograph is all there is to show.
         if (panoWeight >= 1.0) {
-          gl_FragColor = vec4(photo, 1.0);
+          gl_FragColor = vec4(screen > 0.5 ? agxInverse(photo) / toneMappingExposure : photo, 1.0);
           #include <colorspace_fragment>
           return;
         }
@@ -102,7 +111,14 @@ export function createSky(renderer: T.WebGLRenderer, scene: T.Scene) {
         color = mix(color, haze, 1.0 - smoothstep(0.0, 0.09, dir.y));
         color = mix(color, ground, smoothstep(0.0, -0.12, dir.y));
 
-        gl_FragColor = vec4(mix(color, photo, panoWeight), 1.0);
+        color = mix(color, photo, panoWeight);
+        if (screen > 0.5) {
+          color = agxInverse(color) / toneMappingExposure;
+          // The disc and the moon are far brighter than white, so that they glow.
+          color += sunColor * disc * smoothstep(0.99983, 0.99991, facing) * 8.0 * (1.0 - panoWeight);
+          color += moonlight * face * vec3(0.5, 0.55, 0.65) * (1.0 - panoWeight);
+        }
+        gl_FragColor = vec4(color, 1.0);
         #include <colorspace_fragment>
       }
     `,
@@ -126,7 +142,9 @@ export function createSky(renderer: T.WebGLRenderer, scene: T.Scene) {
   let environment: T.WebGLRenderTarget | undefined
 
   function refresh() {
+    uniforms.screen.value = 0
     cube.update(renderer, around)
+    uniforms.screen.value = 1
     environment = pmrem.fromCubemap(cube.renderTarget.texture, environment)
     setEnvironment(environment.texture)
     renderer.setRenderTarget(null)

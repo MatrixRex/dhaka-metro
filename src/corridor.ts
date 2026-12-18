@@ -1,4 +1,5 @@
 // The baked OpenStreetMap corridor (scripts/osm/corridor.mjs describes the layout).
+import { assetUrl } from './assets.ts'
 
 export const BUILDING = 0,
   ROAD = 1,
@@ -17,8 +18,7 @@ export type Corridor = {
 }
 
 export async function loadCorridor(url = './route/corridor.bin.gz'): Promise<Corridor> {
-  const inline = (globalThis as { metroFiles?: Record<string, string> }).metroFiles
-  const response = await fetch(inline?.[url] ?? url)
+  const response = await fetch(assetUrl(url))
   if (!response.ok) throw new Error('The map data could not be loaded. Please retry.')
   let bytes = await response.arrayBuffer()
   // Some servers label .gz files so the browser has already unpacked them.

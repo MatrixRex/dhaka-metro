@@ -964,6 +964,7 @@ export function buildLodGeometry(spec: BuildingSpec, detail: Detail): LodGeometr
   for (let i = 0; i < n; i++) {
     const e = edges[i]
     const f = Frame.edge(e.a.x, e.a.z, e.b.x, e.b.z, 0)
+    f.squash = !!spec.compact
     K.setFrame(kit, f)
     const er = new Rng(hashSeed(seed, 'edge', i, Math.round(e.L * 10)))
     kit.rng = er

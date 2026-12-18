@@ -2,7 +2,7 @@
   "name": "dhaka-metro",
   "version": "1.0.0",
   "scripts": {
-    "test": "node --experimental-strip-types --test src/sim.test.ts src/route.test.ts src/corridor.test.ts src/auto.test.ts src/sun.test.ts",
+    "test": "node --experimental-strip-types --test src/sim.test.ts src/route.test.ts src/corridor.test.ts src/auto.test.ts src/sun.test.ts src/placement.test.ts src/scenery.test.ts",
     "dev": "vite",
     "build": "tsc --noEmit && vite build && node package-web.mjs",
     "bake": "node scripts/bake.mjs",
@@ -14,6 +14,8 @@
     "@fontsource-variable/inter": "^5.3.2",
     "@fontsource/noto-sans-bengali": "^5.3.1",
     "lucide": "^1.92.0",
+    "n8ao": "2.1.2",
+    "postprocessing": "6.39.6",
     "three": "^0.182.0"
   },
   "devDependencies": {

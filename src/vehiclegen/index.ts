@@ -1,9 +1,10 @@
 import * as T from 'three'
 import { Parts } from './parts.ts'
+import { cullCasters } from '../casters.ts'
 import { closed } from './closed.ts'
 import { cycle, cng, motorcycle } from './open.ts'
 import { SPECS } from './specs.ts'
-import { material } from './shader.ts'
+import { material, type VehicleLight } from './shader.ts'
 import { VEHICLE_TYPES, type InstanceData, type Lod, type VehicleType } from './types.ts'
 
 export function buildVehicle(type: VehicleType, lod: Lod) {
@@ -26,9 +27,15 @@ export function buildVehicle(type: VehicleType, lod: Lod) {
   return g
 }
 
-async function lettering(fontUrl: string) {
-  const font = await new FontFace('VehicleBangla', 'url(' + fontUrl + ')', { weight: '700' }).load()
-  document.fonts.add(font)
+/** A font file to load, or a family the page has already declared. */
+export type LetteringFont = string | { family: string }
+
+async function lettering(source: LetteringFont) {
+  let family = 'VehicleBangla'
+  if (typeof source === 'string') {
+    const font = await new FontFace(family, 'url(' + source + ')', { weight: '700' }).load()
+    document.fonts.add(font)
+  } else family = '"' + source.family + '"'
   const c = document.createElement('canvas')
   c.width = 1024
   c.height = 2048
@@ -48,11 +55,12 @@ async function lettering(fontUrl: string) {
     'ভাড়ায় চালিত',
     'CNG',
   ]
+  await document.fonts.load('700 94px ' + family, lines.join(''))
   const aspect = [8.54, 5.04, 12.89, 8.9, 6.48, 3.57, 3.61, 8.56, 8.1, 4.15, 3.3]
   lines.forEach((text, k) => {
     ctx.save()
     ctx.translate(512, 128 * k + 65)
-    ctx.font = '700 94px VehicleBangla, Arial'
+    ctx.font = '700 94px ' + family + ', Arial'
     ctx.scale(Math.min(987 / ctx.measureText(text).width, 8 / aspect[k]), 1)
     ctx.fillStyle = [1, 3, 6].includes(k) ? '#142939' : k === 2 ? '#ac2816' : k === 5 ? '#bd1811' : '#fff4ce'
     ctx.strokeStyle = k === 1 ? '#fff5db' : '#26292a'
@@ -68,8 +76,9 @@ async function lettering(fontUrl: string) {
 
 export async function loadVehicleMaterials(
   sun: T.Vector3,
-  fontUrl: string,
-  url: (name: string) => string = (n) => '/vehicles/' + n + '.png',
+  font: LetteringFont,
+  url: (name: string) => string = (n) => '/vehicles/' + n + '.webp',
+  light?: VehicleLight,
 ) {
   const loader = new T.TextureLoader()
   const textures: Record<string, T.Texture> = {}
@@ -83,24 +92,38 @@ export async function loadVehicleMaterials(
       textures[name] = t
     }),
   )
-  textures.letters = await lettering(fontUrl)
+  textures.letters = await lettering(font)
   return Object.fromEntries(
     VEHICLE_TYPES.map((type) => {
       const { W, L, H } = SPECS[type].dims
-      return [type, material(textures[type], textures[type + '-segments'], textures, sun, W, L, H)]
+      return [type, material(textures[type], textures[type + '-segments'], textures, sun, W, L, H, light)]
     }),
   ) as Record<VehicleType, T.ShaderMaterial>
 }
 
-export type FleetItem = InstanceData & { type: VehicleType; lod: Lod }
+/** `distance` is from the camera; items given nearest first are culled per shadow cascade. */
+export type FleetItem = InstanceData & { type: VehicleType; lod: Lod; distance?: number }
 const contactMaterial = () =>
   new T.ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    vertexShader: `varying vec2 v;void main(){v=uv*2.-1.;gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);}`,
-    fragmentShader: `varying vec2 v;void main(){
+    fog: true,
+    uniforms: { ...T.UniformsUtils.clone(T.UniformsLib.fog), daylight: { value: 0 } },
+    vertexShader: `#include <fog_pars_vertex>
+ attribute float casts;varying float vCasts;
+ varying vec2 v;void main(){v=uv*2.-1.;vCasts=casts;vec4 mvPosition=modelViewMatrix*instanceMatrix*vec4(position,1.);gl_Position=projectionMatrix*mvPosition;
+ #include <fog_vertex>
+ }`,
+    // The shadow fades out into the fog instead of taking its colour.
+    fragmentShader: `#include <fog_pars_fragment>
+ uniform float daylight;varying float vCasts;
+ varying vec2 v;void main(){
  vec2 d=abs(v);float a=1.-smoothstep(.58,1.,max(d.x,d.y)+.035*dot(d,d));
- gl_FragColor=vec4(.035,.026,.021,.67*a);}`,
+ #ifdef FOG_EXP2
+ a*=exp(-fogDensity*fogDensity*vFogDepth*vFogDepth);
+ #endif
+ // Under a real shadow only the darkness right beneath the body is left to add.
+ gl_FragColor=vec4(.035,.026,.021,.67*a*(1.-.65*vCasts*daylight));}`,
   })
 
 // A fleet owns its geometry and instance buffers. Materials can be shared
@@ -110,19 +133,27 @@ export class Fleet extends T.Group {
   contacts: T.InstancedMesh<T.PlaneGeometry, T.ShaderMaterial>
   materials: Record<VehicleType, T.ShaderMaterial>
   matrixScratch = new T.Matrix4()
-  constructor(materials: Record<VehicleType, T.ShaderMaterial>, capacity: number) {
+  /** The least detailed LOD that still casts a shadow. */
+  shadowLod: Lod
+  private warming = false
+  constructor(materials: Record<VehicleType, T.ShaderMaterial>, capacity: number, shadowLod: Lod = 2) {
     super()
     this.materials = materials
+    this.shadowLod = shadowLod
     this.contacts = new T.InstancedMesh(new T.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), contactMaterial(), capacity)
     this.contacts.frustumCulled = false
     this.contacts.count = 0
+    this.contacts.geometry.setAttribute(
+      'casts',
+      new T.InstancedBufferAttribute(new Float32Array(capacity), 1).setUsage(T.DynamicDrawUsage),
+    )
     this.add(this.contacts)
   }
-  batch(type: VehicleType, lod: Lod) {
+  batch(type: VehicleType, lod: Lod, geometry?: T.BufferGeometry) {
     const key = type + lod,
       old = this.batches.get(key)
     if (old) return old
-    const g = buildVehicle(type, lod),
+    const g = geometry ?? buildVehicle(type, lod),
       n = this.contacts.instanceMatrix.count
     for (const name of ['body', 'stripe', 'trim', 'condition']) {
       const size = name === 'condition' ? 4 : 3
@@ -132,7 +163,8 @@ export class Fleet extends T.Group {
       )
     }
     const batch = new T.InstancedMesh(g, this.materials[type], n)
-    batch.castShadow = batch.receiveShadow = true
+    batch.receiveShadow = true
+    batch.castShadow = lod <= this.shadowLod
     // Exclude the transparent areas of the floating type from shadow casting.
     batch.customDepthMaterial = new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking })
     batch.customDepthMaterial.onBeforeCompile = (shader) => {
@@ -144,15 +176,32 @@ export class Fleet extends T.Group {
         )
     }
     batch.frustumCulled = false
+    batch.userData.distances = []
+    if (batch.castShadow) cullCasters(batch, batch.userData.distances, () => this.warming)
     batch.count = 0
     batch.visible = false
     this.add(batch)
     this.batches.set(key, batch)
     return batch
   }
+  /** Builds every type and LOD now, so that none is built in the middle of play. */
+  prebuild() {
+    for (const type of VEHICLE_TYPES) for (const lod of [0, 1, 2] as Lod[]) this.batch(type, lod)
+  }
+  /** While warming, every batch draws, so that a host can compile and upload them all. */
+  set warm(on: boolean) {
+    this.warming = on
+    if (on) this.keepWarm()
+  }
+  private keepWarm() {
+    for (const b of this.batches.values()) {
+      b.count = Math.max(1, b.count)
+      b.visible = true
+    }
+  }
   update(items: FleetItem[]) {
     if (items.length > this.contacts.instanceMatrix.count) throw new RangeError('Fleet capacity exceeded')
-    for (const batch of this.batches.values()) batch.count = 0
+    for (const batch of this.batches.values()) batch.count = batch.userData.distances.length = 0
     this.contacts.count = items.length
     const m = this.matrixScratch
     items.forEach((v, i) => {
@@ -161,6 +210,8 @@ export class Fleet extends T.Group {
         g = batch.geometry
       m.makeRotationY(v.heading).setPosition(v.x, v.y, v.z)
       batch.setMatrixAt(k, m)
+      batch.userData.distances[k] = v.distance ?? 0
+      this.contacts.geometry.attributes.casts.setX(i, +batch.castShadow)
       g.attributes.body.setXYZ(k, ...v.body)
       g.attributes.stripe.setXYZ(k, ...v.stripe)
       g.attributes.trim.setXYZ(k, ...v.trim)
@@ -169,13 +220,16 @@ export class Fleet extends T.Group {
       m.scale(scale.set(W * 1.38, 1, L * 1.19)).setPosition(v.x, v.y + 0.009, v.z)
       this.contacts.setMatrixAt(i, m)
     })
-    this.contacts.instanceMatrix.needsUpdate = true
+    upload(this.contacts.instanceMatrix, items.length)
+    upload(this.contacts.geometry.attributes.casts as T.BufferAttribute, items.length)
     for (const b of this.batches.values()) {
       b.visible = b.count > 0
       if (!b.visible) continue
-      b.instanceMatrix.needsUpdate = true
-      for (const name of ['body', 'stripe', 'trim', 'condition']) b.geometry.attributes[name].needsUpdate = true
+      upload(b.instanceMatrix, b.count)
+      for (const name of ['body', 'stripe', 'trim', 'condition'])
+        upload(b.geometry.attributes[name] as T.BufferAttribute, b.count)
     }
+    if (this.warming) this.keepWarm()
   }
   dispose() {
     for (const mesh of [...this.batches.values(), this.contacts]) {
@@ -189,3 +243,11 @@ export class Fleet extends T.Group {
   }
 }
 const scale = new T.Vector3()
+
+/** Sends only the instances in use to the GPU. */
+function upload(attribute: T.BufferAttribute, count: number) {
+  attribute.clearUpdateRanges()
+  if (!count) return
+  attribute.addUpdateRange(0, count * attribute.itemSize)
+  attribute.needsUpdate = true
+}

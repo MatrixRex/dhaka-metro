@@ -11,7 +11,7 @@ const OUT = resolve(ROOT, 'Tree Preview.html')
 const ASSETS = resolve(ROOT, 'public/trees')
 
 const FILE_NAMES = {
-  foliage: 'foliage-atlas.png',
+  foliage: 'foliage-atlas.webp',
   barkBroad: 'bark-broadleaf.webp',
   barkBroadNormal: 'bark-broadleaf-normal.webp',
   barkPalm: 'bark-palm.webp',

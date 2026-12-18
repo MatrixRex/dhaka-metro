@@ -1,287 +1,70 @@
-// Moving traffic on the main roads beside the line: buses, cars, CNG auto-rickshaws
-// and cycle rickshaws. Four InstancedMeshes are created once up front for the whole
-// pool of 300 vehicles; only the ones on roads near the train are drawn and simulated.
+// Moving traffic on the main roads beside the line. A pool of vehicles keeps to its lane,
+// queues behind the one ahead and carries on into the next stretch of road. Only the
+// vehicles the camera can see are handed to the fleet, at a level of detail to suit.
 import * as T from 'three'
-import { GROUND, } from './city'
+import { GROUND } from './placement.ts'
 import { ROAD, type Corridor } from './corridor'
 import { line6 } from './route'
-import { patch } from './nightlight'
+import { POOL, type View } from './kits'
+import { samplePalette, SPECS, mulberry32 } from './vehiclegen/specs.ts'
+import type { Fleet, FleetItem } from './vehiclegen/index.ts'
+import type { Lod, VehicleType } from './vehiclegen/types.ts'
 
-const POOL = 300
-const RANGE = 232 // metres from the train; vehicles beyond this are recycled
+const LOW_POOL = 150
+const RANGE = 232 // metres from the train; unseen vehicles beyond this are recycled
 const SPACING = 15 // metres of active main road per vehicle
+const LANE = 3.2
+const SURFACE = GROUND + 0.01
+/** Projected length in pixels above which LOD 0, then LOD 1, is used. */
+const DETAIL = [300, 90]
 
 type Road = {
+  id: number
   x: Float32Array
   z: Float32Array
   cum: Float32Array
   len: number
   width: number
   param: number
+  lanes: number
   sRef: number
   dRef: number
+  /** Where a vehicle goes on to from the far end and from the near end. */
+  next: [Link?, Link?]
 }
+/** at: how far along that road, in the direction of travel, the vehicle joins it. */
+type Link = { road: Road; dir: number; at: number }
 
 type Vehicle = {
-  type: number
   road: Road | null
   s: number
   dir: number
-  speed: number
   lane: number
-  scale: number
-  mesh: T.InstancedMesh
-  index: number
+  jitter: number
+  speed: number
+  desired: number
+  /** Seconds spent waiting where the road runs out. */
+  held: number
+  item: FleetItem
 }
 
-function rng(seed: number) {
-  let s = seed >>> 0
-  return () => {
-    s = (Math.imul(1664525, s) + 1013904223) >>> 0
-    return s / 4294967296
-  }
+type Traits = { main: number; side: number; speed: [number, number]; lane: 'kerb' | 'through' | 'any' }
+// Shares of the mix on trunk and primary roads, and on secondary ones.
+const SCALE = 70 / 80
+const TRAITS: Record<VehicleType, Traits> = {
+  'city-bus': { main: 12, side: 5, speed: [5.6, 8.2], lane: 'kerb' },
+  sedan: { main: 22, side: 22 * SCALE, speed: [6.2, 10], lane: 'through' },
+  microbus: { main: 10, side: 10 * SCALE, speed: [6, 9.4], lane: 'through' },
+  cng: { main: 18, side: 18 * SCALE, speed: [4.4, 6.6], lane: 'kerb' },
+  motorcycle: { main: 18, side: 18 * SCALE, speed: [6.5, 10.5], lane: 'any' },
+  pickup: { main: 6, side: 6 * SCALE, speed: [5.8, 8.8], lane: 'through' },
+  truck: { main: 4, side: 4 * SCALE, speed: [5, 7], lane: 'through' },
+  'cycle-rickshaw': { main: 8, side: 25, speed: [2.7, 4.1], lane: 'kerb' },
+  'cycle-van': { main: 2, side: 2 * SCALE, speed: [2.2, 3.4], lane: 'kerb' },
 }
+const TYPES = Object.keys(TRAITS) as VehicleType[]
 
-function hash(x: number, z: number) {
-  const n = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453
-  return n - Math.floor(n)
-}
-
-class Geo {
-  pos: number[] = []
-  nrm: number[] = []
-  col: number[] = []
-  idx: number[] = []
-  /** 1 on headlamps, 2 on tail lamps. */
-  lamp: number[] = []
-  add(geo: T.BufferGeometry, m: T.Matrix4, color: T.ColorRepresentation) {
-    const lamp = color === HEAD ? 1 : color === TAIL ? 2 : 0
-    const c = color instanceof T.Color ? color : new T.Color(color)
-    const p = geo.attributes.position,
-      n = geo.attributes.normal,
-      nm = new T.Matrix3().getNormalMatrix(m)
-    const base = this.pos.length / 3
-    const v = new T.Vector3()
-    for (let i = 0; i < p.count; i++) {
-      v.fromBufferAttribute(p, i).applyMatrix4(m)
-      this.pos.push(v.x, v.y, v.z)
-      v.fromBufferAttribute(n, i).applyMatrix3(nm).normalize()
-      this.nrm.push(v.x, v.y, v.z)
-      this.col.push(c.r, c.g, c.b)
-      this.lamp.push(lamp)
-    }
-    const index = geo.index
-    if (index) for (let i = 0; i < index.count; i++) this.idx.push(base + index.getX(i))
-    else for (let i = 0; i < p.count; i++) this.idx.push(base + i)
-  }
-  mesh() {
-    const g = new T.BufferGeometry()
-    g.setAttribute('position', new T.Float32BufferAttribute(this.pos, 3))
-    g.setAttribute('normal', new T.Float32BufferAttribute(this.nrm, 3))
-    g.setAttribute('color', new T.Float32BufferAttribute(this.col, 3))
-    g.setAttribute('lamp', new T.Float32BufferAttribute(this.lamp, 1))
-    g.setIndex(this.idx)
-    g.computeBoundingSphere()
-    return g
-  }
-}
-
-const UNIT_BOX = new T.BoxGeometry(1, 1, 1)
-
-function builder() {
-  const g = new Geo()
-  const m = new T.Matrix4(),
-    p = new T.Vector3(),
-    s = new T.Vector3(),
-    q = new T.Quaternion(),
-    e = new T.Euler()
-  return {
-    box(w: number, h: number, d: number, x: number, y: number, z: number, color: T.ColorRepresentation, ry = 0, rx = 0) {
-      e.set(rx, ry, 0, 'YXZ')
-      q.setFromEuler(e)
-      m.compose(p.set(x, y, z), q, s.set(w, h, d))
-      g.add(UNIT_BOX, m, color)
-    },
-    cyl(r: number, len: number, seg: number, x: number, y: number, z: number, color: T.ColorRepresentation, axis: 'x' | 'y' = 'x') {
-      const c = new T.CylinderGeometry(r, r, len, seg)
-      e.set(0, 0, axis === 'x' ? Math.PI / 2 : 0)
-      q.setFromEuler(e)
-      m.compose(p.set(x, y, z), q, s.set(1, 1, 1))
-      g.add(c, m, color)
-      c.dispose()
-    },
-    done() {
-      return g.mesh()
-    },
-  }
-}
-
-// Vertex colours are mostly white or neutral so the per-instance colour supplies the paint.
-const GLASS = '#1b2830',
-  GLASS_LIGHT = '#2a3c46',
-  TYRE = '#101214',
-  TRIM = '#2b2f33',
-  WHITE = '#ffffff',
-  HEAD = '#fff2c8',
-  TAIL = '#a51e18'
-
-function busGeometry() {
-  const b = builder(),
-    L = 11,
-    W = 2.5,
-    H = 3.05
-  // Body, skirt and roof.
-  b.box(W, 2.2, L, 0, 0.42 + 1.1, 0, WHITE)
-  b.box(W + 0.03, 0.38, L + 0.02, 0, 0.56, 0, '#a8a8a8')
-  b.box(W - 0.14, 0.16, L - 0.5, 0, 0.42 + 2.2 + 0.06, 0, '#d2d2d2')
-  b.box(1.5, 0.2, 3.0, 0, H - 0.02, -1.2, '#8b9296')
-  // Side windows split by pillars.
-  for (let i = 0; i < 7; i++) {
-    const z = -4.25 + i * 1.42
-    for (const sx of [-1, 1]) b.box(0.05, 0.74, 1.08, sx * (W / 2 + 0.006), 2.06, z, GLASS)
-  }
-  // Windscreen, destination board, rear window.
-  b.box(W - 0.34, 1.02, 0.06, 0, 2.0, L / 2 + 0.02, GLASS_LIGHT)
-  b.box(1.35, 0.3, 0.06, 0, 2.68, L / 2 + 0.03, '#e8c35a')
-  b.box(W - 0.5, 0.78, 0.06, 0, 2.12, -L / 2 - 0.02, GLASS)
-  // Bumpers, lights.
-  b.box(W, 0.3, 0.16, 0, 0.52, L / 2 + 0.06, TRIM)
-  b.box(W, 0.3, 0.16, 0, 0.52, -L / 2 - 0.06, TRIM)
-  for (const sx of [-1, 1]) {
-    b.box(0.38, 0.2, 0.06, sx * 0.86, 0.84, L / 2 + 0.1, HEAD)
-    b.box(0.3, 0.24, 0.06, sx * 0.9, 0.9, -L / 2 - 0.12, TAIL)
-  }
-  // Air intake on the sides, and wheels.
-  for (const sx of [-1, 1]) b.box(0.05, 0.5, 1.4, sx * (W / 2 + 0.01), 0.95, -3.6, '#5d6468')
-  for (const z of [-3.6, 3.5]) for (const sx of [-1, 1]) b.cyl(0.49, 0.3, 6, sx * (W / 2 - 0.12), 0.49, z, TYRE)
-  return b.done()
-}
-
-function carGeometry() {
-  const b = builder(),
-    W = 1.78,
-    L = 4.35
-  b.box(W, 0.54, L, 0, 0.62, 0, WHITE)
-  b.box(W - 0.04, 0.2, L - 0.3, 0, 0.4, 0, '#b4b4b4')
-  // Cabin and glazing.
-  b.box(W - 0.2, 0.5, 2.25, 0, 1.12, -0.22, '#f0f0f0')
-  b.box(W - 0.36, 0.36, 0.06, 0, 1.12, 0.92, GLASS_LIGHT, 0, -0.32)
-  b.box(W - 0.38, 0.34, 0.06, 0, 1.12, -1.36, GLASS, 0, 0.3)
-  for (const sx of [-1, 1]) {
-    b.box(0.05, 0.33, 1.72, sx * (W / 2 - 0.085), 1.12, -0.22, GLASS)
-    // Wing mirrors.
-    b.box(0.16, 0.1, 0.1, sx * (W / 2 + 0.06), 1.04, 0.72, WHITE)
-  }
-  // Bumpers, grille and lights.
-  b.box(W + 0.02, 0.22, 0.14, 0, 0.44, L / 2 + 0.04, TRIM)
-  b.box(W + 0.02, 0.2, 0.14, 0, 0.44, -L / 2 - 0.04, TRIM)
-  b.box(0.8, 0.16, 0.06, 0, 0.68, L / 2 + 0.08, TRIM)
-  for (const sx of [-1, 1]) {
-    b.box(0.36, 0.14, 0.06, sx * 0.58, 0.7, L / 2 + 0.1, HEAD)
-    b.box(0.34, 0.14, 0.06, sx * 0.6, 0.72, -L / 2 - 0.1, TAIL)
-  }
-  for (const z of [-1.36, 1.35]) for (const sx of [-1, 1]) b.cyl(0.31, 0.2, 6, sx * (W / 2 - 0.06), 0.31, z, TYRE)
-  return b.done()
-}
-
-function cngGeometry() {
-  const b = builder(),
-    GREEN = '#2c6b3f',
-    GREEN_D = '#1e4c2f',
-    CANOPY = '#d9b23a',
-    FRAME = '#15191a'
-  // Chassis, green nose and rear body.
-  b.box(1.2, 0.34, 2.3, 0, 0.46, 0, GREEN_D)
-  b.box(0.82, 0.52, 0.62, 0, 0.78, 0.92, GREEN)
-  b.box(1.3, 0.72, 1.58, 0, 0.98, -0.34, GREEN)
-  // Yellow canopy with dark underside and cage bars.
-  b.box(1.34, 0.14, 1.96, 0, 1.86, -0.28, CANOPY)
-  b.box(1.26, 0.08, 1.84, 0, 1.76, -0.28, FRAME)
-  for (const sx of [-1, 1]) {
-    for (const z of [-1.16, 0.42]) b.box(0.07, 0.78, 0.07, sx * 0.6, 1.36, z, FRAME)
-    b.box(0.05, 0.56, 1.5, sx * 0.655, 1.16, -0.34, '#0f1a12')
-    b.box(0.07, 0.08, 1.64, sx * 0.6, 1.0, -0.34, FRAME)
-  }
-  // Windscreen and rear opening.
-  b.box(1.08, 0.62, 0.06, 0, 1.36, 0.5, GLASS_LIGHT, 0, -0.16)
-  b.box(1.06, 0.56, 0.05, 0, 1.32, -1.14, '#111a15')
-  // Single headlamp, bumper and wheels (one front, two rear).
-  b.box(0.26, 0.14, 0.06, 0, 0.84, 1.24, HEAD)
-  b.box(1.22, 0.14, 0.12, 0, 0.42, 1.15, TRIM)
-  b.cyl(0.25, 0.14, 6, 0, 0.25, 0.98, TYRE)
-  for (const sx of [-1, 1]) b.cyl(0.27, 0.16, 6, sx * 0.58, 0.27, -0.76, TYRE)
-  return b.done()
-}
-
-function rickshawGeometry() {
-  const b = builder(),
-    FRAME = '#16191b',
-    SEAT = '#5a2a24'
-  // Frame, footboard and passenger seat.
-  b.box(0.92, 0.14, 1.95, 0, 0.64, 0.06, FRAME)
-  b.box(1.02, 0.16, 0.86, 0.04, 0.98, -0.32, SEAT)
-  b.box(1.22, 0.5, 0.12, 0, 1.24, -1.02, '#d8d8d8')
-  // Hood: top, rear drop and side curtains (white base, tinted by the instance colour).
-  b.box(1.28, 0.14, 1.56, 0, 1.9, -0.22, WHITE)
-  b.box(1.28, 0.62, 0.1, 0, 1.55, -1.1, '#e4e4e4')
-  for (const sx of [-1, 1]) {
-    b.box(0.06, 0.56, 1.42, sx * 0.61, 1.56, -0.22, '#dcdcdc')
-    b.box(0.05, 0.1, 1.52, sx * 0.61, 1.84, -0.22, '#bdbdbd')
-  }
-  // Rear reflector, driver seat, handlebar and fork.
-  b.box(0.5, 0.14, 0.05, 0, 1.02, -1.16, '#d8d8d8')
-  b.box(0.5, 0.12, 0.46, 0, 0.94, 0.66, SEAT)
-  b.cyl(0.032, 0.62, 5, 0, 1.3, 0.9, FRAME, 'x')
-  b.box(0.07, 0.62, 0.07, 0, 0.96, 0.9, FRAME, 0, 0.16)
-  // Two rear wheels and the front wheel.
-  for (const sx of [-1, 1]) b.cyl(0.42, 0.07, 8, sx * 0.56, 0.42, -0.56, TYRE)
-  b.cyl(0.4, 0.07, 8, 0, 0.4, 0.96, TYRE)
-  return b.done()
-}
-
-const TYPE_GEOMS = [busGeometry, carGeometry, cngGeometry, rickshawGeometry]
-const TYPE_CAPS = [30, 124, 76, 76]
-
-// One pattern slot per pool member: 0 bus, 1 car, 2 CNG, 3 rickshaw.
-function slotTypes() {
-  const R = rng(2026)
-  const types: number[] = []
-  for (let i = 0; i < 29; i++) types.push(0)
-  for (let i = 0; i < 122; i++) types.push(1)
-  for (let i = 0; i < 74; i++) types.push(2)
-  for (let i = 0; i < 75; i++) types.push(3)
-  for (let i = types.length - 1; i > 0; i--) {
-    const j = Math.floor(R() * (i + 1))
-    ;[types[i], types[j]] = [types[j], types[i]]
-  }
-  return types
-}
-
-const BUS_PAINT = ['#2f7d4d', '#2f7d4d', '#b23c30', '#b23c30', '#2d5f9e', '#c79a2e', '#d7d3c8', '#1f6f5c']
-const CAR_PAINT = [
-  '#d9dad6', '#d9dad6', '#bfc4c8', '#2b2f36', '#7f8a96', '#8f2f2a', '#24466e',
-  '#c9c4b6', '#4b5157', '#6e3f48', '#d7d0c2', '#394c5e', '#a9a49a',
-]
-const CNG_PAINT = ['#ffffff', '#eaf2e7', '#dbe8de', '#f4f1e6', '#e3ecd0']
-const RICKSHAW_PAINT = ['#c8352f', '#2c6cb0', '#d08a24', '#8f3aa0', '#2e8a57', '#c9457e', '#e0b63a', '#3b8ea5']
-const PAINTS = [BUS_PAINT, CAR_PAINT, CNG_PAINT, RICKSHAW_PAINT]
-
-function makeInstanced(scene: T.Object3D, geometry: T.BufferGeometry, material: T.Material, cap: number) {
-  const mesh = new T.InstancedMesh(geometry, material, cap)
-  mesh.count = 0
-  mesh.visible = false
-  mesh.frustumCulled = false
-  mesh.matrixAutoUpdate = false
-  mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
-  scene.add(mesh)
-  return mesh
-}
-
-export function createTraffic(scene: T.Object3D, corridor: Corridor) {
-  const material = patch(new T.MeshLambertMaterial({ vertexColors: true }), { lamps: true })
-  const meshes = TYPE_GEOMS.map((make, t) => makeInstanced(scene, make(), material, TYPE_CAPS[t]))
-
-  // --- Roads -------------------------------------------------------------------------
+function roadsOf(corridor: Corridor) {
   const roads: Road[] = []
   for (let j = 0; j < corridor.count; j++) {
     for (const f of corridor.features(j)) {
@@ -292,91 +75,176 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor) {
       const cum = new Float32Array(n)
       for (let i = 1; i < n; i++)
         cum[i] = cum[i - 1] + Math.hypot(ring[i * 2] - ring[i * 2 - 2], ring[i * 2 + 1] - ring[i * 2 - 1])
-      if (cum[n - 1] < 20) continue
+      // Short stretches still join the longer ones into a route.
+      if (cum[n - 1] < 4) continue
       roads.push({
+        id: roads.length,
         x: Float32Array.from({ length: n }, (_, i) => ring[i * 2]),
         z: Float32Array.from({ length: n }, (_, i) => ring[i * 2 + 1]),
         cum,
         len: cum[n - 1],
         width: f.height,
         param: f.param,
+        lanes: Math.max(1, Math.floor(f.height / 2 / LANE)),
         sRef: 0,
         dRef: 0,
+        next: [],
       })
     }
   }
-  // Nearest surveyed track sample for the middle of each road (for culling by chainage).
+  locate(roads)
+  connect(roads)
+  return roads
+}
+
+/** Nearest surveyed track sample for each road, to pick the roads around the train. */
+function locate(roads: Road[]) {
   const track: { s: number; x: number; z: number }[] = []
   for (let s = 0; s <= line6.length + 20; s += 20) {
     const f = line6.frame(s)
     track.push({ s, x: f.x, z: f.z })
   }
+  const at = { x: 0, z: 0, tx: 0, tz: 0 }
   for (const r of roads) {
-    const n = r.x.length
-    let best = Infinity,
-      bs = 0,
-      bd = 0
+    let best = Infinity
     for (const k of [0.2, 0.5, 0.8]) {
-      const u = k * r.len
-      let i = 1
-      while (i < n - 1 && r.cum[i] < u) i++
-      const span = r.cum[i] - r.cum[i - 1] || 1,
-        f = (u - r.cum[i - 1]) / span
-      const x = r.x[i - 1] + (r.x[i] - r.x[i - 1]) * f,
-        z = r.z[i - 1] + (r.z[i] - r.z[i - 1]) * f
+      sample(r, k * r.len, at)
       for (const p of track) {
-        const dx = p.x - x,
-          dz = p.z - z,
-          d = dx * dx + dz * dz
+        const d = (p.x - at.x) ** 2 + (p.z - at.z) ** 2
         if (d < best) {
           best = d
-          bs = p.s
-          bd = Math.sqrt(d)
+          r.sRef = p.s
+          r.dRef = Math.sqrt(d)
         }
       }
     }
-    r.sRef = bs
-    r.dRef = bd
   }
+}
 
-  // --- Pool --------------------------------------------------------------------------
-  const types = slotTypes()
-  const vehicle: Vehicle[] = []
-  const countByType = [0, 0, 0, 0]
-  const R = rng(7719)
-  for (let i = 0; i < POOL; i++) {
-    const t = types[i],
-      mesh = meshes[t]
-    const index = countByType[t]++
-    const paint = PAINTS[t][Math.floor(R() * PAINTS[t].length)]
-    mesh.setColorAt(index, new T.Color(paint))
-    vehicle.push({
-      type: t,
-      road: null,
-      s: 0,
-      dir: 1,
-      speed: 0,
-      lane: 0,
-      scale: 0.94 + R() * 0.12,
-      mesh,
-      index,
-    })
+/**
+ * The road carried on into from each end: preferably another end within 4 m and a turn under
+ * 60 degrees, else a sharper turn within 8 m, else a road passing by that can be joined.
+ */
+function connect(roads: Road[]) {
+  const CELL = 8
+  type Seg = { road: Road; from: number; x: number; z: number; tx: number; tz: number; len: number }
+  const grid = new Map<string, Seg[]>()
+  const key = (a: number, b: number) => a + ',' + b
+  for (const road of roads)
+    for (let i = 1; i < road.x.length; i++) {
+      const x = road.x[i - 1],
+        z = road.z[i - 1],
+        len = road.cum[i] - road.cum[i - 1]
+      if (!len) continue
+      const seg = { road, from: road.cum[i - 1], x, z, tx: (road.x[i] - x) / len, tz: (road.z[i] - z) / len, len }
+      for (let k = 0; k <= Math.ceil(len / CELL); k++) {
+        const t = Math.min(len, k * CELL)
+        const cell = key(Math.floor((x + seg.tx * t) / CELL), Math.floor((z + seg.tz * t) / CELL))
+        const list = grid.get(cell)
+        if (!list) grid.set(cell, [seg])
+        else if (list[list.length - 1] !== seg) list.push(seg)
+      }
+    }
+  const end = { x: 0, z: 0, tx: 0, tz: 0 }
+  for (const road of roads) {
+    for (const dir of [1, -1]) {
+      sample(road, dir > 0 ? road.len : 0, end)
+      const tx = end.tx * dir,
+        tz = end.tz * dir
+      let best = Infinity,
+        link: Link | undefined
+      for (let a = -1; a <= 1; a++)
+        for (let b = -1; b <= 1; b++)
+          for (const g of grid.get(key(Math.floor(end.x / CELL) + a, Math.floor(end.z / CELL) + b)) ?? []) {
+            if (g.road === road) continue
+            const t = T.MathUtils.clamp((end.x - g.x) * g.tx + (end.z - g.z) * g.tz, 0, g.len)
+            const gap = Math.hypot(g.x + g.tx * t - end.x, g.z + g.tz * t - end.z)
+            if (gap > 8) continue
+            const along = g.from + t
+            for (const way of [1, -1]) {
+              const turn = (tx * g.tx + tz * g.tz) * way
+              const at = way > 0 ? along : g.road.len - along
+              // Nothing left of that road to drive along.
+              if (turn < -0.5 || g.road.len - at < 2) continue
+              const atEnd = at < 5
+              const rank = atEnd && gap < 4 && turn > 0.5 ? 0 : atEnd ? 1 : 2
+              const score = rank * 100 + (1 - turn) * 10 + gap
+              if (score < best) {
+                best = score
+                link = { road: g.road, dir: way, at }
+              }
+            }
+          }
+      road.next[dir > 0 ? 0 : 1] = link
+    }
   }
-  for (const m of meshes) if (m.instanceColor) m.instanceColor.needsUpdate = true
+}
 
-  function setSpeed(v: Vehicle) {
-    if (v.type === 0) v.speed = 5.6 + R() * 2.6
-    else if (v.type === 1) v.speed = 6.2 + R() * 3.8
-    else if (v.type === 2) v.speed = 4.4 + R() * 2.2
-    else v.speed = 2.7 + R() * 1.4
-  }
+/** Position and tangent at a chainage along the road. */
+function sample(r: Road, s: number, out: { x: number; z: number; tx: number; tz: number }) {
+  const n = r.x.length
+  let i = 1
+  while (i < n - 1 && r.cum[i] < s) i++
+  const span = r.cum[i] - r.cum[i - 1] || 1,
+    f = (s - r.cum[i - 1]) / span
+  const dx = r.x[i] - r.x[i - 1],
+    dz = r.z[i] - r.z[i - 1],
+    l = Math.hypot(dx, dz) || 1
+  out.x = r.x[i - 1] + dx * f
+  out.z = r.z[i - 1] + dz * f
+  out.tx = dx / l
+  out.tz = dz / l
+  return out
+}
 
-  let active: Road[] = [],
+/** Distance already covered along the road in the direction of travel. */
+const covered = (v: Vehicle) => (v.dir > 0 ? v.s : v.road!.len - v.s)
+const queue = (road: Road, dir: number, lane: number) => road.id * 16 + (dir > 0 ? 8 : 0) + Math.min(lane, 7)
+const length = (v: Vehicle) => SPECS[v.item.type].dims.L
+
+export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Fleet) {
+  scene.add(fleet)
+  const roads = roadsOf(corridor)
+  const R = mulberry32(7719)
+  const vehicles: Vehicle[] = Array.from({ length: POOL }, () => ({
+    road: null,
+    s: 0,
+    dir: 1,
+    lane: 0,
+    jitter: 0,
+    speed: 0,
+    desired: 0,
+    held: 0,
+    item: {
+      type: 'sedan',
+      lod: 2,
+      x: 0,
+      y: SURFACE,
+      z: 0,
+      heading: 0,
+      body: [1, 1, 1],
+      stripe: [1, 1, 1],
+      trim: [1, 1, 1],
+      weather: 0,
+      damage: 0,
+      seed: 0,
+      lights: 1,
+    },
+  }))
+  const queues = new Map<number, Vehicle[]>()
+  const shown: FleetItem[] = []
+  const sphere = new T.Sphere(),
+    colour = new T.Color()
+  const at2 = { x: 0, z: 0, tx: 0, tz: 0 }
+
+  let cap = POOL,
+    active: Road[] = [],
     activeLen = 0,
     activeAt = Infinity,
-    activeTarget = 0,
     activeCount = 0,
-    lastTime = 0
+    lastAt = Infinity,
+    lastTime = 0,
+    view: View | undefined
 
   function refreshActive(at: number) {
     activeAt = at
@@ -384,150 +252,211 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor) {
     active = []
     activeLen = 0
     for (const r of roads) {
-      if (Math.abs(r.sRef - at) > 330 || r.dRef > 285) continue
+      if (Math.abs(r.sRef - at) > 330 || r.dRef > 285 || r.len < 20) continue
       // Perpendicular reach can be off on long curved roads; test the nearest sample.
       const dm = Math.hypot((r.x[0] + r.x[r.x.length - 1]) / 2 - f.x, (r.z[0] + r.z[r.z.length - 1]) / 2 - f.z)
       if (dm > 300 && r.dRef > 260) continue
       active.push(r)
       activeLen += r.len
     }
-    activeTarget = Math.max(12, Math.min(POOL, Math.round(activeLen / SPACING)))
-    if (activeTarget < activeCount) {
-      for (let i = activeTarget; i < activeCount; i++) vehicle[i].road = null
-    }
-    activeCount = activeTarget
-    for (const m of meshes) m.count = 0
-    // Each type draws its active instances in index order.
-    const seen = [0, 0, 0, 0]
-    for (let i = 0; i < activeCount; i++) seen[vehicle[i].type]++
-    for (let t = 0; t < 4; t++) {
-      meshes[t].count = seen[t]
-      meshes[t].visible = seen[t] > 0
+    const target = Math.max(12, Math.min(cap, Math.round(activeLen / SPACING)))
+    for (let i = target; i < activeCount; i++) vehicles[i].road = null
+    activeCount = target
+  }
+
+  /** Whether a change to this vehicle would go unnoticed. */
+  function unseen(x: number, z: number) {
+    if (!view) return true
+    if ((x - view.eye.x) ** 2 + (z - view.eye.z) ** 2 > 150 * 150) return true
+    sphere.center.set(x, SURFACE + 1.5, z)
+    sphere.radius = 7
+    return !view.frustum.intersectsSphere(sphere)
+  }
+
+  const farFrom = (v: Vehicle, d: number) => !view || Math.hypot(v.item.x - view.eye.x, v.item.z - view.eye.z) > d
+
+  function pickType(road: Road) {
+    const share = road.param === 0 ? 'main' : 'side'
+    let roll = R() * TYPES.reduce((n, t) => n + TRAITS[t][share], 0)
+    return TYPES.find((t) => (roll -= TRAITS[t][share]) < 0) ?? 'sedan'
+  }
+
+  /** Gives the vehicle a type and a paint job; only done out of sight. */
+  function dress(v: Vehicle, type: VehicleType) {
+    const spec = SPECS[type],
+      item = v.item,
+      seed = Math.floor(R() * 100000)
+    const paint = samplePalette(spec, seed)
+    item.type = type
+    item.lod = 2
+    for (const part of ['body', 'stripe', 'trim'] as const) colour.set(paint[part]).toArray(item[part])
+    item.weather = Math.min(1, spec.defaultWeather * (0.5 + R()))
+    item.damage = spec.maxDamage * R()
+    item.seed = seed % 997
+    const [slow, fast] = TRAITS[type].speed
+    v.desired = slow + R() * (fast - slow)
+  }
+
+  function join(v: Vehicle) {
+    const key = queue(v.road!, v.dir, v.lane)
+    const list = queues.get(key)
+    if (list) list.push(v)
+    else queues.set(key, [v])
+  }
+
+  function spawn(v: Vehicle, fx: number, fz: number, filling: boolean) {
+    for (let attempt = 0; attempt < 8 && active.length; attempt++) {
+      const road = active[Math.floor(R() * active.length)]
+      const s = 1 + R() * (road.len - 2),
+        dir = R() < 0.5 ? 1 : -1
+      sample(road, s, at2)
+      const dist = Math.hypot(at2.x - fx, at2.z - fz)
+      if (dist > RANGE - 4 || (!filling && !unseen(at2.x, at2.z))) continue
+      const type = pickType(road),
+        rule = TRAITS[type].lane
+      // Lane 0 is beside the centre of the road, the last one along the kerb.
+      const lane =
+        rule === 'kerb'
+          ? road.lanes - 1
+          : Math.floor(R() * (rule === 'through' ? Math.max(1, road.lanes - 1) : road.lanes))
+      const u = dir > 0 ? s : road.len - s,
+        half = SPECS[type].dims.L / 2
+      const taken = queues
+        .get(queue(road, dir, lane))
+        ?.some((o) => o.road === road && Math.abs(covered(o) - u) < half + length(o) / 2 + 3)
+      if (taken) continue
+      dress(v, type)
+      v.road = road
+      v.s = s
+      v.dir = dir
+      v.lane = lane
+      v.jitter = (R() - 0.5) * (rule === 'any' ? 1.2 : 0.4)
+      v.speed = v.desired
+      v.held = 0
+      join(v)
+      place(v)
+      return
     }
   }
 
-  function spawn(v: Vehicle, fx: number, fz: number) {
-    // Buses only use the widest roads, CNG and rickshaws prefer the narrower ones.
-    let fallback: { r: Road; s: number; d: number; x: number; z: number } | null = null
-    for (let attempt = 0; attempt < 8; attempt++) {
-      if (active.length) {
-        const r = active[Math.floor(R() * active.length)]
-        if (v.type === 0 && r.param > 0) {
-          if (attempt < 7) continue
+  /** How fast each vehicle may go, given the one ahead of it. */
+  function follow(dt: number) {
+    for (const list of queues.values()) {
+      if (!list.length) continue
+      list.sort((a, b) => covered(a) - covered(b))
+      const last = list[list.length - 1]
+      const link = last.road!.next[last.dir > 0 ? 0 : 1]
+      let beyond: Vehicle | undefined
+      if (link)
+        for (const o of queues.get(queue(link.road, link.dir, Math.min(last.lane, link.road.lanes - 1))) ?? [])
+          if (covered(o) >= link.at && (!beyond || covered(o) < covered(beyond))) beyond = o
+      for (let i = 0; i < list.length; i++) {
+        const v = list[i],
+          ahead = list[i + 1] ?? beyond
+        let target = v.desired
+        if (ahead) {
+          const lead = covered(ahead) + (list[i + 1] ? 0 : v.road!.len - link!.at)
+          const gap = lead - covered(v) - (length(v) + length(ahead)) / 2 - 2
+          target = Math.min(target, Math.max(0, gap) / 1.5)
         }
-        const s = 1 + R() * (r.len - 2),
-          d = R() < 0.5 ? 1 : -1
-        const n = r.x.length
-        let i = 1
-        while (i < n - 1 && r.cum[i] < s) i++
-        const span = r.cum[i] - r.cum[i - 1] || 1,
-          f = (s - r.cum[i - 1]) / span
-        const x = r.x[i - 1] + (r.x[i] - r.x[i - 1]) * f,
-          z = r.z[i - 1] + (r.z[i] - r.z[i - 1]) * f
-        const dist = Math.hypot(x - fx, z - fz)
-        fallback = { r, s, d, x, z }
-        if (dist < RANGE - 4 && dist > 22) break
+        v.speed = Math.min(target, v.speed + 1.5 * dt)
       }
     }
-    if (!fallback) return
-    const r = fallback.r
-    if (v.type === 0) v.lane = r.width * 0.23
-    else if (v.type === 1) v.lane = r.width * (0.2 + R() * 0.08)
-    else if (v.type === 2) v.lane = r.width * 0.31
-    else v.lane = r.width * 0.35
-    v.road = r
-    v.s = fallback.s
-    v.dir = fallback.d
-    v.scale = 0.93 + R() * 0.13
-    setSpeed(v)
   }
 
   function place(v: Vehicle) {
     const r = v.road!
-    const n = r.x.length
-    let i = 1
-    while (i < n - 1 && r.cum[i] < v.s) i++
-    const span = r.cum[i] - r.cum[i - 1] || 1,
-      f = (v.s - r.cum[i - 1]) / span
-    const x = r.x[i - 1] + (r.x[i] - r.x[i - 1]) * f,
-      z = r.z[i - 1] + (r.z[i] - r.z[i - 1]) * f
-    let tx = r.x[i] - r.x[i - 1],
-      tz = r.z[i] - r.z[i - 1]
-    const tl = Math.hypot(tx, tz) || 1
-    tx /= tl
-    tz /= tl
+    sample(r, v.s, at2)
+    const half = r.width / 2
+    const offset = Math.min(half - 0.6, ((v.lane + 0.5) * half) / r.lanes + v.jitter)
     // Bangladesh drives on the left: left of the heading is (tz, -tx).
     const side = v.dir > 0 ? 1 : -1
-    const ox = tz * v.lane * side,
-      oz = -tx * v.lane * side
-    const dx = tx * v.dir,
-      dz = tz * v.dir
-    const c = dx / (Math.hypot(dx, dz) || 1),
-      s = dz / (Math.hypot(dx, dz) || 1)
-    const arr = v.mesh.instanceMatrix.array as Float32Array,
-      o = v.index * 16,
-      k = v.scale
-    // Rotation about Y with the nose (+Z) pointing along (c, s) = (dx, dz).
-    arr[o] = s * k
-    arr[o + 1] = 0
-    arr[o + 2] = -c * k
-    arr[o + 3] = 0
-    arr[o + 4] = 0
-    arr[o + 5] = k
-    arr[o + 6] = 0
-    arr[o + 7] = 0
-    arr[o + 8] = c * k
-    arr[o + 9] = 0
-    arr[o + 10] = s * k
-    arr[o + 11] = 0
-    arr[o + 12] = x + ox
-    arr[o + 13] = GROUND + 0.04
-    arr[o + 14] = z + oz
-    arr[o + 15] = 1
+    v.item.x = at2.x + at2.tz * offset * side
+    v.item.z = at2.z - at2.tx * offset * side
+    v.item.heading = Math.atan2(at2.tx * side, at2.tz * side)
   }
 
+  function move(v: Vehicle, dt: number) {
+    v.s += v.speed * v.dir * dt
+    const road = v.road!
+    if (v.s >= 0 && v.s <= road.len) return
+    const link = road.next[v.dir > 0 ? 0 : 1]
+    if (link) {
+      const over = v.dir > 0 ? v.s - road.len : -v.s
+      const kerb = v.lane === road.lanes - 1
+      v.road = link.road
+      v.dir = link.dir
+      v.lane = kerb ? link.road.lanes - 1 : Math.min(v.lane, link.road.lanes - 1)
+      const on = Math.min(link.road.len, link.at + over)
+      v.s = v.dir > 0 ? on : link.road.len - on
+    } else if (unseen(v.item.x, v.item.z) || (v.held > 10 && farFrom(v, 45))) v.road = null
+    else {
+      v.held += dt
+      // Nowhere to go and in plain view: wait, as at the back of a jam.
+      v.s = T.MathUtils.clamp(v.s, 0, road.len)
+      v.speed = 0
+    }
+  }
+
+  /** Advances the simulation around the train at this chainage. */
   function update(at: number) {
     const now = performance.now()
     const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000))
     lastTime = now
-    if (Math.abs(at - activeAt) > 12 || !active.length) refreshActive(at)
+    // A new starting point: everything is rebuilt around it at once.
+    const filling = Math.abs(at - lastAt) > 100
+    lastAt = at
+    if (filling) for (const v of vehicles) v.road = null
+    if (filling || Math.abs(at - activeAt) > 12 || !active.length) refreshActive(at)
     const f = line6.frame(at)
-    const fx = f.x,
-      fz = f.z,
-      range2 = RANGE * RANGE
-    if (dt > 0) {
-      for (let i = 0; i < activeCount; i++) {
-        const v = vehicle[i]
-        if (!v.road) {
-          spawn(v, fx, fz)
-          if (!v.road) continue
-        }
-        const r = v.road
-        v.s += v.speed * v.dir * dt
-        if (v.s < 1 || v.s > r.len - 1) {
-          spawn(v, fx, fz)
-          if (!v.road) continue
-        } else {
-          // Recycle once a vehicle drifts out of the train's neighbourhood.
-          const n = r.x.length
-          let k = 1
-          while (k < n - 1 && r.cum[k] < v.s) k++
-          const span = r.cum[k] - r.cum[k - 1] || 1,
-            t = (v.s - r.cum[k - 1]) / span
-          const px = r.x[k - 1] + (r.x[k] - r.x[k - 1]) * t,
-            pz = r.z[k - 1] + (r.z[k] - r.z[k - 1]) * t
-          const dx = px - fx,
-            dz = pz - fz
-          if (dx * dx + dz * dz > range2) {
-            spawn(v, fx, fz)
-            if (!v.road) continue
-          }
-        }
-        place(v)
-      }
+    queues.clear()
+    for (let i = 0; i < activeCount; i++) if (vehicles[i].road) join(vehicles[i])
+    follow(dt)
+    for (let i = 0; i < activeCount; i++) {
+      const v = vehicles[i]
+      if (!v.road) continue
+      move(v, dt)
+      if (!v.road) continue
+      place(v)
+      if ((v.item.x - f.x) ** 2 + (v.item.z - f.z) ** 2 > RANGE * RANGE && unseen(v.item.x, v.item.z)) v.road = null
     }
-    for (const m of meshes) m.instanceMatrix.needsUpdate = true
+    for (let i = 0; i < activeCount; i++) if (!vehicles[i].road) spawn(vehicles[i], f.x, f.z, filling)
   }
 
-  return { update }
+  /** Hands the vehicles the camera can see to the fleet. Call once the camera is set. */
+  function present(next: View) {
+    view = next
+    shown.length = 0
+    for (let i = 0; i < activeCount; i++) {
+      const v = vehicles[i]
+      if (!v.road) continue
+      const item = v.item,
+        { L, H } = SPECS[item.type].dims
+      sphere.center.set(item.x, SURFACE + H / 2, item.z)
+      sphere.radius = L * 0.6 + 1
+      const d = sphere.center.distanceTo(next.eye)
+      // Close ones stay even when off screen, for their shadows.
+      if (d > 45 && !next.frustum.intersectsSphere(sphere)) continue
+      const px = (L * next.projScale) / Math.max(1, d)
+      let lod: number = item.lod
+      while (lod > 0 && px > DETAIL[lod - 1] * 1.1) lod--
+      while (lod < 2 && px < DETAIL[lod] * 0.9) lod++
+      item.lod = lod as Lod
+      item.distance = d
+      shown.push(item)
+    }
+    // Nearest first, so that each shadow cascade can stop early.
+    shown.sort((a, b) => a.distance! - b.distance!)
+    fleet.update(shown)
+  }
+
+  /** The Low quality setting keeps half as many vehicles. */
+  function setLow(low: boolean) {
+    const next = low ? LOW_POOL : POOL
+    if (next === cap) return
+    cap = next
+    if (Number.isFinite(lastAt)) refreshActive(lastAt)
+  }
+
+  return { update, present, setLow }
 }

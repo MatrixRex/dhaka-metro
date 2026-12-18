@@ -48,9 +48,6 @@ export type Flags = {
   /** Scales the cabin light, for the dimmer driving cab. */
   cabin?: number
   station?: boolean
-  /** Building windows from an emissive map ('map') or drawn on plain far blocks ('grid'). */
-  windows?: 'map' | 'grid'
-  lamps?: boolean
 }
 
 const patched = new WeakSet<T.Material>()
@@ -58,11 +55,11 @@ const patched = new WeakSet<T.Material>()
 export function patch(material: T.Material, flags: Flags) {
   if (patched.has(material)) return material
   patched.add(material)
-  const { interior = 'none', cabin = 1, station = false, windows, lamps = false } = flags
+  const { interior = 'none', cabin = 1, station = false } = flags
   const compile = material.onBeforeCompile
   const own = Object.prototype.hasOwnProperty.call(material, 'customProgramCacheKey')
   const key = own ? material.customProgramCacheKey() : compile.toString()
-  material.customProgramCacheKey = () => [key, 'night', interior, cabin, station, windows, lamps].join()
+  material.customProgramCacheKey = () => [key, 'night', interior, cabin, station].join()
   material.onBeforeCompile = (shader, renderer) => {
     compile.call(material, shader, renderer)
     Object.assign(shader.uniforms, night)
@@ -74,8 +71,7 @@ export function patch(material: T.Material, flags: Flags) {
         #endif
         vNightPos = (modelMatrix * nightPos).xyz;`
     let pars = 'varying vec3 vNightPos;\n',
-      fill = '',
-      glow = ''
+      fill = ''
     if (interior === 'attribute') {
       head += 'attribute float interior;\nvarying float vInterior;\n'
       vertex += '\nvInterior = interior;'
@@ -98,55 +94,11 @@ export function patch(material: T.Material, flags: Flags) {
         float facing = dot(normal, normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz));
         fill += uStationFill * lit * (0.72 + 0.5 * max(facing, 0.0));\n`
     }
-    if (windows) {
-      head += 'attribute float glowSeed;\nvarying float vGlowSeed;\n'
-      vertex += '\nvGlowSeed = glowSeed;'
-      pars += `uniform float uWindows, uLitFraction;
-        varying float vGlowSeed;
-        float nightHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-        vec3 windowTint(float h) {
-          return h < 0.55 ? vec3(1.0, 0.52, 0.18) : h < 0.82 ? vec3(1.0, 0.74, 0.42) : vec3(0.62, 0.8, 1.0);
-        }\n`
-    }
-    if (windows === 'map')
-      glow += `
-        if (uWindows > 0.0) {
-        vec2 cell = floor(vEmissiveMapUv * vec2(4.0, 6.0)) + floor(vGlowSeed * 91.0 + 0.5);
-        float on = step(nightHash(cell), uLitFraction);
-        float shade = nightHash(cell + 17.3);
-        totalEmissiveRadiance *= on * windowTint(shade) * (0.45 + 0.65 * nightHash(cell + 5.1)) * uWindows * 0.95;
-        } else totalEmissiveRadiance = vec3(0.0);\n`
-    if (windows === 'grid') {
-      // Along the wall and up it, in metres of the chunk's own space.
-      head += 'varying vec3 vWall;\n'
-      vertex += `
-        vWall = vec3(dot(position.xz, vec2(normal.z, -normal.x)), position.y + 14.0, step(abs(normal.y), 0.1));`
-      pars += 'varying vec3 vWall;\n'
-      glow += `
-        if (uWindows > 0.0) {
-        vec2 at = vWall.xy / vec2(3.2, 3.1);
-        vec2 cell = floor(at) + floor(vGlowSeed * 91.0 + 0.5), part = fract(at);
-        float pane = step(0.25, part.x) * step(part.x, 0.75) * step(0.3, part.y) * step(part.y, 0.75);
-        float on = step(nightHash(cell), uLitFraction * 0.85);
-        // Far off, windows are smaller than a pixel: fade to their average.
-        float remote = smoothstep(0.3, 0.9, max(fwidth(at.x), fwidth(at.y)));
-        float amount = mix(pane * on, uLitFraction * 0.19, remote);
-        totalEmissiveRadiance += vWall.z * amount * mix(windowTint(nightHash(cell + 17.3)), vec3(1.0, 0.7, 0.4), remote) * uWindows * 0.8;
-        }\n`
-    }
-    if (lamps) {
-      head += 'attribute float lamp;\nvarying float vLamp;\n'
-      vertex += '\nvLamp = lamp;'
-      pars += 'uniform float uLamps;\nvarying float vLamp;\n'
-      glow += `
-        if (vLamp > 0.5) totalEmissiveRadiance += (vLamp < 1.5 ? vec3(1.0, 0.89, 0.58) * 5.0 : vec3(1.0, 0.023, 0.01) * 3.0) * uLamps;\n`
-    }
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\n' + head)
       .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n' + vertex)
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + pars)
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n{' + glow + '}')
       .replace(
         '#include <lights_fragment_end>',
         '#include <lights_fragment_end>\n' +

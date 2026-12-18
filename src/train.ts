@@ -116,6 +116,8 @@ function factory(glass: T.Material) {
   const alloy = new T.MeshStandardMaterial({ metalness: 0.32, roughness: 0.4 })
   const dark = new T.MeshStandardMaterial({ roughness: 0.7 })
   const light = new T.MeshBasicMaterial({ toneMapped: false })
+  // Lamps outside the train, which shine far brighter than the lit strips inside (post.ts).
+  light.userData.glow = 'lamp'
   const badge = emblem(),
     sign = display()
   const cube = new T.BoxGeometry(),

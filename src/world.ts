@@ -2,7 +2,7 @@ import { createRenderer } from './renderer'
 import { createPerf } from './perf'
 import { stage } from './loading'
 import * as T from 'three'
-import { scenery } from './scenery'
+import { bulbs, scenery } from './scenery'
 import { createCab } from './cab'
 import { createSaloon } from './saloon'
 import { createTrain } from './train'
@@ -13,6 +13,10 @@ import { createDayNight, DEFAULT_HOUR } from './daynight'
 import { createSky } from './sky'
 import { bend } from './guideway'
 import { night, patchTree } from './nightlight'
+import { loadKits, type View } from './kits'
+import { createShadows } from './shadows'
+import { createShadowScene } from './shadowproxy'
+import { createPost } from './post'
 
 export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 1 }) {
   // Offline HTML embeds the same static assets as the hosted version.
@@ -41,20 +45,14 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   })
   const canvas = renderer.domElement
   document.body.prepend(canvas)
-  renderer.shadowMap.enabled = true
-  renderer.shadowMap.type = T.BasicShadowMap
-  renderer.toneMapping = T.AgXToneMapping
+  const post = createPost(renderer, scene, camera)
+  post.lamp(bulbs, 1.5, 4.5)
   const sun = new T.DirectionalLight(0xffe2bc, 3.0)
-  sun.castShadow = true
-  sun.shadow.mapSize.setScalar(1024)
-  Object.assign(sun.shadow.camera, { left: -31, right: 31, top: 31, bottom: -31, near: 1, far: 160 })
-  sun.shadow.normalBias = 0.038
-  sun.shadow.bias = -0.00072
-  sun.shadow.radius = 1.8
   const ambient = new T.HemisphereLight(0xe0efff, 0xb8b2a9, 2.33)
   sun.layers.enable(7)
   ambient.layers.enable(7)
   scene.add(sun, sun.target, ambient)
+  const shadows = createShadows(renderer, scene, sun)
   const fog = (scene.fog = new T.FogExp2(0xd1deeb, 0.0022))
   await stage(12, 'Loading station lettering…', api)
   await document.fonts.load('bold 24px "Noto Sans Bengali"', stations.map((s) => s.bn).join(''))
@@ -67,10 +65,18 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       done + ' of ' + total + ' images',
     )
   }
-  const { updateScene, steel, corridor, haze } = await scenery(scene, worldRoot, stations[from].at)
-  manager.onProgress = () => {}
-  const sky = createSky(renderer, scene)
   const day = createDayNight(time.hour, time.speed)
+  // The vehicle shaders keep this vector, which the clock moves in place.
+  const { updateScene, steel, corridor, haze, vehicles, traffic, trees, buildings } = await scenery(
+    scene,
+    worldRoot,
+    stations[from].at,
+    loadKits(day.state.light, renderer),
+  )
+  manager.onProgress = () => {}
+  await vehicles.prebuild(68)
+  const casters = createShadowScene(renderer, scene, worldRoot, corridor)
+  const sky = createSky(renderer, scene)
   await stage(68, 'Building the six-car train…', api)
   const train = createTrain(steel, probes.glass, createSaloon())
   await stage(76, 'Fitting the cab and passenger cars…', api)
@@ -82,6 +88,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   train.cars[5].add(rearCab)
   // The driver works with the cab lights low.
   patchTree(cab.group, { interior: 'always', cabin: 0.3, station: true })
+  post.veil(haze)
+  post.dressTrain(train.group, true, steel)
   scene.add(train.group)
   // The headlight halos grow as it darkens, and unlit paint dims with the daylight.
   const halos: { sprite: T.Sprite; size: number }[] = []
@@ -96,37 +104,6 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   collect(train.group)
   camera.rotation.order = 'YXZ'
   const target = new T.Vector3()
-  // Sun direction and the basis of its shadow map, used to move the map by whole texels.
-  const sunFrom = new T.Vector3(),
-    across = new T.Vector3(),
-    along = new T.Vector3()
-  const shadowFrom = new T.Vector3(),
-    wanted = new T.Vector3()
-  const lowest = T.MathUtils.degToRad(8),
-    noticed = Math.cos(T.MathUtils.degToRad(0.2)),
-    usual = Math.sin(T.MathUtils.degToRad(38))
-  function aimShadows() {
-    wanted.copy(day.state.light)
-    // Lower than this the shadows run too long for one map to hold.
-    const elevation = Math.max(lowest, Math.asin(wanted.y)),
-      flat = Math.hypot(wanted.x, wanted.z) || 1
-    wanted.x *= Math.cos(elevation) / flat
-    wanted.z *= Math.cos(elevation) / flat
-    wanted.y = Math.sin(elevation)
-    if (shadowFrom.dot(wanted) > noticed) return
-    shadowFrom.copy(wanted)
-    sunFrom.copy(wanted).multiplyScalar(86)
-    across.set(0, 1, 0).cross(wanted).normalize()
-    along.copy(wanted).cross(across)
-    // A low sun sees further along the ground, and grazes what it lights.
-    const far = Math.max(160, 106 + 31 / Math.tan(elevation))
-    const slack = Math.min(2.5, Math.max(1, usual / wanted.y))
-    sun.shadow.camera.far = far
-    sun.shadow.camera.updateProjectionMatrix()
-    sun.shadow.normalBias = 0.038 * slack
-    sun.shadow.bias = (-0.00072 * slack * 160) / far
-  }
-
   let refreshed = -Infinity,
     refreshedAt = day.clock.hour
   /** Reflections and environment light follow the sky, a few times a minute at most. */
@@ -147,14 +124,16 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     ambient.color.copy(s.sky)
     ambient.groundColor.copy(s.ground)
     ambient.intensity = s.ambient
-    fog.color.copy(s.fog)
-    haze.color.copy(s.fog)
+    const hazed = post.setLight(s)
+    fog.color.copy(hazed)
+    haze.color.copy(hazed)
     renderer.toneMappingExposure = s.exposure
     sky.set(s)
     probes.setNight(s.lamps)
+    vehicles.setLight(s)
     for (const { sprite, size } of halos) sprite.scale.setScalar(size * (1 + 0.7 * s.lamps))
     for (const m of paints) m.color.setScalar(s.level)
-    aimShadows()
+    shadows.aim(s.light)
   }
   // The hall of each of the two nearest stations, for the lamp light.
   const hall = new T.Matrix4(),
@@ -172,23 +151,28 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     }
   }
   const fly = createFlycam()
+  const seen: View = { eye: new T.Vector3(), frustum: new T.Frustum(), projScale: 1 }
+  const clip = new T.Matrix4(),
+    shift = new T.Matrix4()
+  /** Picks what to draw of the moving things, once the camera is where it will be. */
+  function present() {
+    camera.updateMatrixWorld()
+    seen.eye.copy(camera.position).add(origin)
+    clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    seen.frustum.setFromProjectionMatrix(clip.multiply(shift.makeTranslation(-origin.x, 0, -origin.z)))
+    seen.projScale = canvas.height / (2 * Math.tan(T.MathUtils.degToRad(camera.fov) / 2))
+    traffic.present(seen)
+  }
   function locate(p: number) {
     const f = frameAt(p)
     if (Math.hypot(f.x - origin.x, f.z - origin.z) > 1000) {
       origin.set(Math.round(f.x), 0, Math.round(f.z))
       worldRoot.position.copy(origin).negate()
+      vehicles.setOrigin(origin)
     }
     train.place(frameAt, p, origin)
     placeHalls(p)
     rig.car.copy(train.cars[0].matrix)
-    sun.target.position.set(0, 0, 10).applyMatrix4(rig.car).add(origin)
-    const texel = 62 / sun.shadow.mapSize.x
-    for (const axis of [across, along]) {
-      const offset = sun.target.position.dot(axis)
-      sun.target.position.addScaledVector(axis, Math.round(offset / texel) * texel - offset)
-    }
-    sun.target.position.sub(origin)
-    sun.position.copy(sun.target.position).add(sunFrom)
   }
   // The other track runs 4.3 m to the right of the surveyed one. A northbound train is a second
   // train placed along it, with chainage counted from the far end so that its cars trail it.
@@ -219,11 +203,12 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     building = true
     const extra = createTrain(steel, probes.glass, createSaloon())
     collect(extra.group)
+    post.dressTrain(extra.group, false)
     applyLight()
     // Build its shaders off screen, so that adding it does not freeze the game.
     extra.place(northFrame, line6.length - next.s, origin)
-    renderer
-      .compileAsync(extra.group, camera, scene)
+    post
+      .compile(() => renderer.compileAsync(extra.group, camera, scene))
       .catch((e) => console.warn('Could not prepare the second train', e))
       .then(() => {
         oncoming = extra
@@ -246,31 +231,27 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       ),
     )
   scale = autoStart()
+  const heading = new T.Vector3()
   let dirty = true,
     pan = 0,
     tilt = 0
+  // A building that arrives while the game is parked still has to be drawn.
+  buildings.onReady(() => (dirty = true))
   function resize() {
     dirty = true
     const dpr = Math.min(devicePixelRatio, quality === 'Low' ? 1.25 : 1.65),
       ratio = Math.min(dpr, Math.sqrt(3100000 / (innerWidth * innerHeight))) * scale
     renderer.setPixelRatio(ratio)
     renderer.setSize(innerWidth, innerHeight)
+    post.setSize()
     camera.aspect = innerWidth / innerHeight
     camera.updateProjectionMatrix()
   }
   function setQuality(q: string) {
     quality = q
-    sun.shadow.mapSize.setScalar(1024)
-    // Soft PCF filtering only on the explicit High setting; other levels keep the fast lookup.
-    const shadows = q === 'High' ? T.PCFShadowMap : T.BasicShadowMap
-    if (renderer.shadowMap.type !== shadows) {
-      renderer.shadowMap.type = shadows
-      scene.traverse((o) => {
-        const m = (o as T.Mesh).material
-        if (Array.isArray(m)) m.forEach((x) => (x.needsUpdate = true))
-        else if (m) m.needsUpdate = true
-      })
-    }
+    traffic.setLow(q === 'Low')
+    shadows.setQuality(q)
+    post.setQuality(q)
     scale = q === 'Auto' ? autoStart() : q === 'Low' ? 0.67 : q === 'Balanced' ? 0.85 : 1
     age = 0
     resize()
@@ -385,7 +366,23 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     camera.updateProjectionMatrix()
     const inside = !fly.active && (view === 1 || view === 3)
     probes.update(p, inside, true, reduced)
-    renderer.render(scene, camera)
+    present()
+    if (casters.update(p, shadows.range, !active)) shadows.invalidate()
+    // A parked game draws single frames, which must not show a map from before.
+    shadows.update(camera, origin, !active)
+    post.render(
+      dt,
+      {
+        riding: !fly.active,
+        inside,
+        speed: s.speed,
+        forward: heading.setFromMatrixColumn(rig.car, 2).multiplyScalar(s.reverser < 0 ? 1 : -1).normalize(),
+        position: p,
+        origin,
+        fogDensity: fog.density,
+      },
+      halos,
+    )
     perf.end(scale)
   }
   /** Switches the free camera on or off, and reports which it now is. */
@@ -401,6 +398,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     const p = stations[from].at
     locate(p)
     updateScene(p, camera.far, Infinity)
+    casters.update(p, shadows.range, true)
     applyLight()
     refreshSurroundings(true)
     probes.prepareExterior(p)
@@ -412,6 +410,11 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     await stage(86, 'Preparing exterior reflections…', api)
     locate(s.position)
     updateScene(s.position, camera.far)
+    const blocks = buildings.pending(s.position)
+    await buildings.load(s.position, camera.far, (left) =>
+      stage(88, 'Putting up the buildings…', Math.max(1, blocks - left) + ' of ' + blocks + ' blocks'),
+    )
+    casters.update(s.position, shadows.range, true)
     cab.update(s)
     // The environment must exist before the shaders that sample it are compiled.
     applyLight()
@@ -420,7 +423,9 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     await stage(91, 'Compiling graphics…', api + ' · The first run may take longer')
     camera.position.set(-7, 2.6, -6).applyMatrix4(rig.car)
     camera.lookAt(target.set(0, 2.22, 6.25).applyMatrix4(rig.car))
-    await renderer.compileAsync(scene, camera)
+    // Every vehicle and tree batch draws while loading, so none is compiled or uploaded during play.
+    vehicles.fleet.warm = trees.warm = true
+    await post.compile(() => renderer.compileAsync(scene, camera))
     // Compilation alone misses resources only visible from inside the train.
     // Draw each view behind the loading screen using the real canvas pipeline.
     await stage(94, 'Preparing the driver’s view…', api)
@@ -432,6 +437,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       draw(s, 0, false)
     }
     await stage(98, 'Rendering the first frame…', api)
+    vehicles.fleet.warm = trees.warm = false
     switchView(0)
     draw(s, 0, false)
   }
@@ -458,6 +464,14 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       return fly.active
     },
     setQuality,
+    /** Motion blur: off, low or high. */
+    get blur() {
+      return post.blur
+    },
+    set blur(value) {
+      post.blur = value
+      dirty = true
+    },
     corridor,
     api,
     gpu,

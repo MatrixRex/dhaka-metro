@@ -7,6 +7,7 @@ import { stations } from './sim'
 import { loadCorridor } from './corridor'
 import { cityStream } from './stream'
 import { patch } from './nightlight'
+import type { FleetKit } from './kits'
 
 let seed = 601
 function rand() {
@@ -19,7 +20,7 @@ function pick<T>(a: T[]) {
 const box = new T.BoxGeometry(),
   cyl = new T.CylinderGeometry(0.5, 0.5, 1, 12)
 const solid = new T.MeshLambertMaterial()
-const bulbs = new T.MeshBasicMaterial()
+export const bulbs = new T.MeshBasicMaterial()
 const head = new T.SphereGeometry(0.5, 8, 6)
 let concrete: T.Material, trackBed: T.Material, platform: T.Material
 const mat = (map: T.Texture) => new T.MeshLambertMaterial({ map })
@@ -346,12 +347,13 @@ function stream(scene: T.Object3D) {
   return { built, update, pending }
 }
 
-export async function scenery(scene: T.Scene, world: T.Object3D, start: number) {
+export async function scenery(scene: T.Scene, world: T.Object3D, start: number, fleet: Promise<FleetKit>) {
   const loader = new T.TextureLoader()
-  const [sky, surfaces, corridor] = await Promise.all([
+  const [sky, surfaces, corridor, vehicles] = await Promise.all([
     loader.loadAsync('./sky.webp'),
     loadSurfaces(),
     loadCorridor(),
+    fleet,
   ])
   sky.mapping = T.EquirectangularReflectionMapping
   sky.colorSpace = T.SRGBColorSpace
@@ -361,7 +363,7 @@ export async function scenery(scene: T.Scene, world: T.Object3D, start: number) 
   platform = surfaces.platform
   trackBed = surfaces.track
   await stage(45, 'Building city scenery…', 'Map data © OpenStreetMap contributors')
-  const city = cityStream(world, corridor, surfaces.plaster, surfaces.asphalt)
+  const city = cityStream(world, corridor, surfaces.asphalt, vehicles)
   // Merged chunks carry their tints per vertex.
   for (const m of [solid, bulbs, concrete, platform, trackBed, surfaces.asphalt])
     (m as T.MeshLambertMaterial).vertexColors = true
@@ -390,6 +392,8 @@ export async function scenery(scene: T.Scene, world: T.Object3D, start: number) 
   // Before the glazing, which must blend over it.
   haze.renderOrder = -1
   scene.add(haze)
+  // The building worker gets going at once, alongside the rest of the loading.
+  city.buildings.prefetch(start)
   const line = stream(world)
   const total = line.pending(start)
   for (let done = 0; line.pending(start); done++) {
@@ -410,6 +414,10 @@ export async function scenery(scene: T.Scene, world: T.Object3D, start: number) 
   }
   return {
     corridor,
+    vehicles,
+    traffic: city.traffic,
+    trees: city.trees,
+    buildings: city.buildings,
     haze: haze.material,
     steel: surfaces.steel,
     updateScene: (p: number, far: number, budget = 3) => {
