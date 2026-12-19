@@ -20,6 +20,7 @@ Keys and buttons call `Sim` methods → `sim.step(dt)` → `service.step` reads 
 - The northbound track is offset 4.3 m and runs reversed.
 - Manual input switches the autopilot off. Under manual control the sim pauses while the free camera is open.
 - Views: 0 exterior, 1 cab (fov 64), 2 roof, 3 passenger (fov 73).
+- Speed feel (`src/ridefeel.ts`): shake and rail-joint thumps from position and speed, matching the joint knock in `audio.ts`; the exterior view also widens its lens (46 to 62) with speed. Off under reduced motion.
 
 ## Tune
 Constants at the top of `sim.ts`; scoring in `service.ts`; speed limits come with the route data.
