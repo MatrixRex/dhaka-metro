@@ -2,6 +2,7 @@
 // with its cascaded shadows. Run `npx vite --port 5202` and open /tools/water-preview/.
 import * as T from 'three'
 import { createWaterMaterial } from '../../src/water/material'
+import { buildShore } from '../../src/water/shore'
 import { ATMOSPHERE_GLSL, atmosphere, setAtmosphere } from '../../src/env/atmosphere'
 import { createDayNight } from '../../src/daynight'
 import { createShadows } from '../../src/shadows'
@@ -52,7 +53,22 @@ for (let i = 0; i < 48; i++) {
     r = 1 + 0.12 * Math.sin(a * 5) + 0.07 * Math.sin(a * 11 + 1)
   shore[i ? 'lineTo' : 'moveTo'](Math.cos(a) * 250 * r, Math.sin(a) * 350 * r)
 }
-const water = createWaterMaterial()
+const ring = new Float32Array(shore.getPoints().flatMap((p) => [p.x, -p.y]))
+const banks = buildShore([[ring]])!
+const water = createWaterMaterial({ shore: banks })
+sheet(
+  banks.bank(7),
+  new T.MeshLambertMaterial({
+    vertexColors: true,
+    depthWrite: false,
+    blending: T.CustomBlending,
+    blendSrc: T.SrcAlphaFactor,
+    blendDst: T.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: T.ZeroFactor,
+    blendDstAlpha: T.OneFactor,
+  }),
+  3.5,
+)
 sheet(new T.ShapeGeometry(shore).rotateX(-Math.PI / 2), water, 3)
 
 // Things for scale and to cast shadows: piers in the water, buildings round the shore.
