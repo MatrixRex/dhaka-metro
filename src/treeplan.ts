@@ -1,6 +1,7 @@
 // Which tree stands at each mapped point, and how big, so that no crown reaches into the viaduct.
 // Pure, so that tests can load it.
-import { DECK_HALF, DECK_UNDERSIDE, STATION_HALF, inStation, nearestOnViaduct } from './placement.ts'
+import { DECK_HALF, DECK_UNDERSIDE, nearestOnViaduct } from './placement.ts'
+import { stationHeadroom } from './stationsite.ts'
 import { line6 } from './route.ts'
 import type { SpeciesId } from './treegen/types.ts'
 
@@ -41,7 +42,7 @@ export function treeFits(lateral: number, s: number, radius: number, top: number
   const gap = lateral - radius
   if (gap <= PIER) return false
   if (gap <= DECK_HALF + 0.5 && top >= DECK_UNDERSIDE - 0.5) return false
-  return !(inStation(s) && gap <= STATION_HALF + 0.5 && top >= 4)
+  return top < stationHeadroom(s, gap)
 }
 
 /** The tree for the point (x, z) near chainage `hint`, or nothing where none fits. */

@@ -4,6 +4,8 @@ import * as T from 'three'
 import { line6 } from './route'
 import { tiledBox } from './materials'
 import { stations } from './sim'
+import { stationSpan } from './stationsite'
+import { frameAt, mitred } from './stationbend'
 
 const identity = new T.Matrix4()
 const box = new T.BoxGeometry(),
@@ -21,11 +23,9 @@ function ribbon(from: number, to: number, u0: number, u1: number, y0: number, y1
   stops.push(to)
   // Mitre the joints between the surveyed chords.
   const frames = stops.map((s) => {
-    const a = line6.frame(s - 0.01),
-      b = line6.frame(s + 0.01)
-    const length = Math.hypot(a.dirX + b.dirX, a.dirZ + b.dirZ)
-    const f = line6.frame(s)
-    return { s, x: f.x - origin.x, z: f.z - origin.z, dx: (a.dirX + b.dirX) / length, dz: (a.dirZ + b.dirZ) / length }
+    // An end between two samples takes their frames, as the stations' geometry does.
+    const f = s % line6.step ? frameAt(s) : mitred(s)
+    return { s, x: f.x - origin.x, z: f.z - origin.z, dx: f.dx, dz: f.dz }
   })
   const section = [
     [u0, y1],
@@ -109,11 +109,11 @@ export function* guideway(
   ) => b.push(m, ribbon(a, z, u0, u1, y0, y1, b.origin), identity, color)
   const centred = (u: number, y: number, w: number, h: number, color: string, m = paint, a = from, z = to) =>
     sweep(u - w / 2, u + w / 2, y - h / 2, y + h / 2, color, m, a, z)
-  // Stations bring their own platform edges, so the parapet stops short of them.
+  // Stations bring their own deck, track and wires, so the line's stop short of them.
+  const spans = stations.map(({ at }) => stationSpan(at))
+  const covered = (s: number) => spans.some(([a, z]) => s > a && s < z)
   let open = [[from, to]]
-  for (const { at } of stations) {
-    const a = at - 134,
-      z = at + 14
+  for (const [a, z] of spans) {
     open = open.flatMap(([p, q]) =>
       [
         [p, Math.min(q, a)],
@@ -121,8 +121,10 @@ export function* guideway(
       ].filter(([p, q]) => q - p > 0.1),
     )
   }
-  centred(2.15, -1.06, 10.25, 1.04, cement, concrete)
-  centred(2.15, -2, 7.9, 0.99, '#b6b5ad', concrete)
+  for (const [p, q] of open) {
+    centred(2.15, -1.06, 10.25, 1.04, cement, concrete, p, q)
+    centred(2.15, -2, 7.9, 0.99, '#b6b5ad', concrete, p, q)
+  }
   for (const s of [-1, 1]) {
     const u = 2.15 + s * 4.92
     for (const [p, q] of open) {
@@ -132,20 +134,21 @@ export function* guideway(
     }
   }
   yield
-  for (const x of [0, 4.3]) {
-    centred(x, -0.41, 2.72, 0.31, '#dfdfdf', trackBed)
-    for (const s of [-1, 1]) {
-      const u = x + s * 0.7175
-      centred(u, -0.102, 0.082, 0.16, '#724936')
-      centred(u, -0.168, 0.153, 0.028, '#704d3c')
-      centred(u, -0.025, 0.078, 0.05, '#b7b5ab')
+  for (const x of [0, 4.3])
+    for (const [p, q] of open) {
+      centred(x, -0.41, 2.72, 0.31, '#dfdfdf', trackBed, p, q)
+      for (const s of [-1, 1]) {
+        const u = x + s * 0.7175
+        centred(u, -0.102, 0.082, 0.16, '#724936', paint, p, q)
+        centred(u, -0.168, 0.153, 0.028, '#704d3c', paint, p, q)
+        centred(u, -0.025, 0.078, 0.05, '#b7b5ab', paint, p, q)
+      }
+      centred(x, 5.25, 0.024, 0.024, '#443d33', paint, p, q)
+      centred(x, 5.87, 0.019, 0.023, '#383738', paint, p, q)
     }
-    centred(x, 5.25, 0.024, 0.024, '#443d33')
-    centred(x, 5.87, 0.019, 0.023, '#383738')
-  }
   yield
   for (let s = from; s < to; s += 0.75) {
-    for (const x of [0, 4.3])
+    if (!covered(s)) for (const x of [0, 4.3])
       for (const side of [-1, 1]) {
         const u = x + side * 0.7175
         b.add(u, -0.232, -s, 0.57, 0.106, 0.28, '#746c60')
@@ -154,8 +157,9 @@ export function* guideway(
     if (s % 24 === 0) yield
   }
   for (let s = Math.ceil(from / 6) * 6; s < to; s += 6)
-    for (const x of [0, 4.3]) b.add(x, 5.56, -s, 0.018, 0.62, 0.014, '#413c35')
+    if (!covered(s)) for (const x of [0, 4.3]) b.add(x, 5.56, -s, 0.018, 0.62, 0.014, '#413c35')
   for (let s = Math.ceil(from / 30) * 30; s < to; s += 30) {
+    if (covered(s)) continue
     b.add(2.15, -8.9, -s, 2.5, 12, 2.2, cement, concrete, tiledBox(2.5, 12, 2.2))
     b.add(2.15, -2.93, -s, 7.25, 0.9, 2.8, cement, concrete, tiledBox(7.25, 0.9, 2.8))
     for (const side of [-1, 1])
@@ -163,6 +167,7 @@ export function* guideway(
   }
   // A centre mast leaves the train flank visible from the tracking camera.
   for (let s = Math.ceil(from / 48) * 48; s < to; s += 48) {
+    if (covered(s)) continue
     const z = -s
     b.add(2.15, 2.91, z, 0.2, 7, 0.22, metal)
     b.add(2.15, -0.1, z, 0.54, 0.88, 0.51, cement, concrete, tiledBox(0.54, 0.88, 0.51))

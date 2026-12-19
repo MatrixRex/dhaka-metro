@@ -22,14 +22,15 @@ import { MotionBlurPass, markTrain } from './motionblur'
 import { ScenePass } from './scenepass'
 import { bend } from './guideway'
 import { stations } from './sim'
+import { glareSpots } from './stationsite'
 
 export type BlurSetting = 'off' | 'low' | 'high'
 const BLUR_KEY = 'dhaka-metro.blur'
-/** Shutter in seconds, extra smear at the screen's edges, and the longest smear allowed. */
+/** Shutter in seconds, how much longer it is at the screen's edges, and the longest smear allowed. */
 const blurs = {
-  off: { shutter: 0, radial: 0, longest: 0 },
-  low: { shutter: 1 / 34, radial: 0.028, longest: 0.065 },
-  high: { shutter: 1 / 18, radial: 0.052, longest: 0.11 },
+  off: { shutter: 0, rush: 0, longest: 0 },
+  low: { shutter: 1 / 26, rush: 0.6, longest: 0.08 },
+  high: { shutter: 1 / 18, rush: 0.9, longest: 0.11 },
 }
 
 type Level = {
@@ -78,6 +79,7 @@ export type PostView = {
 
 const lerp = T.MathUtils.lerp
 const smooth = (x: number, a: number, b: number) => T.MathUtils.smoothstep(x, a, b)
+
 export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera) {
   // The chain tone maps once, at its end.
   renderer.toneMapping = T.NoToneMapping
@@ -305,7 +307,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
 
   // Where the fittings hang along the platforms of the two nearest stations.
   let hung = '',
-    fittings: { x: number; z: number }[] = []
+    fittings: { x: number; y: number; z: number }[] = []
   function hang(position: number) {
     const near = stations
       .map((s, i) => ({ i, gap: Math.abs(position - s.at + 60) }))
@@ -316,14 +318,10 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     hung = key
     fittings = near.flatMap(({ i }) => {
       const z = 60 - stations[i].at
-      return [-1, 1].flatMap((side) =>
-        [-1, 1].flatMap((row) =>
-          Array.from({ length: 14 }, (_, k) => {
-            const p = bend(2.15 + side * 6.94 + row * 1.48, z - 67 + k * 10)
-            return { x: p.x, z: p.z }
-          }),
-        ),
-      )
+      return glareSpots().map((g) => {
+        const p = bend(2.15 + g.x, z + g.z)
+        return { x: p.x, y: g.y, z: p.z }
+      })
     })
   }
   function stationGlare(view: PostView) {
@@ -331,7 +329,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     if (night < 0.05) return
     hang(view.position)
     for (const f of fittings) {
-      at.set(f.x - view.origin.x, 5.3, f.z - view.origin.z)
+      at.set(f.x - view.origin.x, f.y, f.z - view.origin.z)
       const distance = at.distanceTo(camera.position)
       if (distance > 260) continue
       glare.add({
@@ -355,7 +353,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     turned = new T.Matrix3()
 
   function moveBlur(view: PostView) {
-    const { shutter, radial, longest } = blurs[blurSetting()]
+    const { shutter, rush, longest } = blurs[blurSetting()]
     // Nothing at a walking pace, then more than in proportion to the speed.
     const pace = smooth(view.speed, 6, 70)
     blur.enabled = view.riding && shutter > 0 && pace > 0
@@ -364,7 +362,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     travel.copy(view.forward).multiplyScalar((view.speed / 3.6) * shutter * pace)
     travel.applyMatrix3(turned.setFromMatrix4(camera.matrixWorldInverse))
     u.travel.value.copy(travel)
-    u.radial.value = radial * pace * pace
+    u.rush.value = rush * pace
     u.longest.value = longest
     u.aspect.value = camera.aspect
     u.projection.value.copy(camera.projectionMatrix)

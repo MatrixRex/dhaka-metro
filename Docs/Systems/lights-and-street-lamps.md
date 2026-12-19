@@ -21,7 +21,7 @@ The full account, including shadow casting into spot lights and shader limits, i
 - All lights are also on layer 7.
 - Never more than 4 spot shadows. New scenery groups need `userData.noSpot`; station fittings use `userData.station` and `spotCaster`.
 - A station light moves only while faded out (0.4 s).
-- `stationLightSpots(at)` is the only place that knows where station lights hang. `nightlight.ts` dims the painted station fill near real ones (`uStationLit`).
+- `lightSpots()` in [stationsite.ts](../../src/stationsite.ts) is the only place that knows where station lights hang; `stationLightSpots(at)` places it at a station. `nightlight.ts` dims the painted station fill near real ones (`uStationLit`).
 
 ## Street lamps
 Every 35 m on trunk and primary roads, 45 m on secondary, 0.5 m outside one kerb, within 260 m of the deck. None under the deck, in stations, in footprints or on another road. Warm on main roads, sodium on secondary. Their lenses feed bloom (`post.lamp`) and glare (`post.emitter`).

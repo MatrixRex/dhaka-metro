@@ -1,0 +1,149 @@
+// Station description: dimensions (game metres) and the layout a station is composed from.
+//
+// Layout space, shared with src/scenery.ts and src/guideway.ts:
+//   y = 0 is the rail top, the street is at y = -14 (scenery `base`), platforms at +1.09.
+//   x runs across the line; the game's tracks sit at x = 0 and x = 4.3 about the centre 2.15.
+//   z runs along the line, z = -chainage; the stopped train's front is at z = -60 (local).
+// The kit works in station-local x' = x - 2.15 (symmetric about the centre line) and local z
+// (0 = middle of the platform); the scene group is placed at x = 2.15.
+
+export interface StationNames {
+  en: string
+  bn: string
+  north: { en: string; bn: string }
+  south: { en: string; bn: string }
+}
+
+export interface StationDims {
+  /** roof length along the line (satellite measurement: Agargaon 186 m, Shewrapara 183 m) */
+  length: number
+  /** frame spacing along the line (length / 24: Farmgate side elevation, 24 equal bays) */
+  bay: number
+  /** frame lines (0 = the -z end) carrying expansion joints: a double pier, 6 + 12 + 6 bays */
+  joints: number[]
+  /** outer face of the long facades from the centre line */
+  half: number
+  /** roof eave line from the centre line (satellite: 28 m island, 25.4 m side, overall) */
+  eave: number
+  yGround: number
+  /** concourse finished floor */
+  yConcourse: number
+  /** underside of the concourse slab */
+  ySoffit: number
+  /** concourse false ceiling */
+  yCeiling: number
+  /** top of the platform-level deck (under the track) */
+  yDeck: number
+  /** underside of the deck */
+  yDeckBottom: number
+  /** platform finished floor */
+  yPlatform: number
+  yEave: number
+  yCrest: number
+  /** platform edge from track centre (scenery.ts: 1.59) */
+  edge: number
+  /** public platform half length (the six-car train is 120 m) */
+  platformHalf: number
+}
+
+/** Agargaon, the island layout. */
+export const DIMS: StationDims = {
+  length: 186,
+  bay: 186 / 24,
+  joints: [6, 18],
+  half: 11,
+  eave: 14,
+  yGround: -14,
+  yConcourse: -7.2,
+  ySoffit: -8.0,
+  yCeiling: -2.9,
+  yDeck: -0.54,
+  yDeckBottom: -1.6,
+  yPlatform: 1.09,
+  yEave: 8.6,
+  yCrest: 11.0,
+  edge: 1.59,
+  platformHalf: 63,
+}
+
+/** A typical side-platform station (Shewrapara): shorter and narrower roof, box narrowed to suit. */
+export const DIMS_SIDE: StationDims = {
+  ...DIMS,
+  length: 183,
+  bay: 183 / 24,
+  half: 10.2,
+  eave: 12.7,
+}
+
+export function dimsFor(kind: PlatformKind): StationDims {
+  return kind === 'island' ? DIMS : DIMS_SIDE
+}
+
+export type PlatformKind = 'island' | 'side'
+
+/** One set of stairs and escalators between concourse and platform. */
+export interface Circulation {
+  /** centre of the set across the line (x') */
+  x: number
+  /** z of the bottom (concourse) end */
+  z: number
+  /** +1 rises towards +z */
+  dir: 1 | -1
+  stairWidth: number
+  escalators: number
+  /** running direction of each escalator, in build order (stair side first): 1 up, -1 down */
+  running?: (1 | -1)[]
+  /** which side the stair sits on within the set (-1: stair at lower x') */
+  stairSide: -1 | 1
+}
+
+export interface Entrance {
+  /** -1 west, +1 east */
+  side: -1 | 1
+  /** z of the footbridge into the concourse */
+  z: number
+  /** +1: the street stair rises towards +z */
+  dir: 1 | -1
+  lifts: number
+  /** exit letter on the entrance sign (A, B, C, D) */
+  letter: string
+  /** stair centre from the line centre (default 19.6; further out to clear a wide road) */
+  x?: number
+}
+
+/**
+ * Roof over the platforms: 'vault', the shallow green vault with a raised ridge cap (Agargaon,
+ * Farmgate), or 'shells', the tall vault of alternating green and red shells with glazed
+ * triangles between them (roof-type2-vaults-streetview.png).
+ */
+export type RoofType = 'vault' | 'shells'
+
+/** Colour of the roof edge (fascia and gable band). */
+export type RoofEdge = 'red' | 'green'
+
+export interface StationSpec {
+  kind: PlatformKind
+  names: StationNames
+  dims: StationDims
+  /** track centres (x') */
+  tracks: number[]
+  /** platform slabs across the line (x' ranges) */
+  platforms: { x0: number; x1: number; /** which edge faces a track */ edges: (-1 | 1)[] }[]
+  circulation: Circulation[]
+  /** lifts concourse → platform (x', z) */
+  platformLifts: { x: number; z: number }[]
+  entrances: Entrance[]
+  /**
+   * Roof edge: 'red' all round (Farmgate, the side stations) or 'green' with short red pieces at
+   * the four corners (Agargaon street views).
+   */
+  roofEdge: RoofEdge
+  /** roof type, 'vault' by default (types.ts RoofType) */
+  roofType: RoofType
+  /** glazed band between the platform parapet and the roof (Farmgate); off: open sides (Agargaon) */
+  platformGlazing: boolean
+  /** the train in the preview stops on this track (index into tracks) */
+  trainTrack: number
+  /** x' of the inner column rows under the concourse (default [-4.5, 4.5]; moved off a road) */
+  columns?: number[]
+}
