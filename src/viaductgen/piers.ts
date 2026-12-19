@@ -3,13 +3,14 @@
 // reaching over to the bearings), heavy piers of the bridge-like unit (grooved, with a drain pipe),
 // portal frames (2 or more fluted legs, rounded haunches, a crossbeam as deep as the span needs),
 // bearing pedestals and pads. No street dressing: the road system owns the ground.
+import * as T from 'three'
 import type { Ctx, Style } from '../stationgen/geom'
 import { v3 } from '../stationgen/geom'
 import { DIM, V } from './kit'
 import type { Path } from './path'
 import { PIER, planSupport, type HeavyPlan, type PierPlan, type PortalPlan, type SupportPlan } from './road'
 import { portalOutline } from './sections'
-import { atFrame, roundedRect, sweep, upMapper, zMapper, type Profile } from './sweep'
+import { atFrame, roundedRect, sweep, tint, upMapper, zMapper, type P2, type Profile } from './sweep'
 import type { RoadSection, Support, SupportChoice } from './types'
 import { lodOf } from './lod'
 
@@ -31,8 +32,102 @@ function bearings(ctx: Ctx, sup: Support, top: number) {
   }
 }
 
-function ribs(ctx: Ctx, xs: number[], faceZ: number, dir: 1 | -1, y0: number, y1: number, s: Style, w = 0.09, depth = 0.05) {
-  for (const x of xs) ctx.box(x - w / 2, x + w / 2, y0, y1, faceZ, faceZ + dir * depth, s, dir > 0 ? 'ny nz' : 'ny pz')
+// Flutes are grooves cut into the concrete. roundedRect's flat faces are runs 1 (+x), 3 (+z),
+// 5 (-x) and 7 (-z).
+interface Notch {
+  run: number
+  /** groove centres: x on the z faces, z on the x faces */
+  at: number[]
+  w: number
+  depth: number
+}
+
+/** Positions that fit on a face from lo to hi without the grooves touching. */
+function fit(at: number[], w: number, lo: number, hi: number) {
+  let last = -Infinity
+  return at.filter((x) => {
+    const ok = x - w / 2 > lo + 0.01 && x + w / 2 < hi - 0.01 && x - w / 2 > last + 0.02
+    if (ok) last = x + w / 2
+    return ok
+  })
+}
+
+/**
+ * A shaft section with grooves in its flat faces, from height y0 to y1: the notched sweep and the
+ * two flat ends of every groove. The texture runs on as on the plain shaft above and below.
+ */
+function groovedShaft(ctx: Ctx, base: Profile, notches: Notch[], y0: number, y1: number, style: Style) {
+  const prof: Profile = []
+  const us: number[][] = []
+  const inner = new Set<number>()
+  const ends: P2[][] = []
+  let len = 0
+  base.forEach((run, r) => {
+    const a = run[0],
+      b = run[run.length - 1]
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1])
+    const n = notches.find((q) => q.run === r)
+    if (!n) {
+      let l = len
+      prof.push(run)
+      us.push(run.map((p, j) => (l += j ? Math.hypot(p[0] - run[j - 1][0], p[1] - run[j - 1][1]) : 0)))
+      len = l
+      return
+    }
+    const dx = (b[0] - a[0]) / L,
+      dy = (b[1] - a[1]) / L
+    const k = Math.abs(dx) > Math.abs(dy) ? 0 : 1
+    const sign = k ? dy : dx
+    const lo = Math.min(a[k], b[k]),
+      hi = Math.max(a[k], b[k])
+    // distances along the run of the groove centres, in travel order
+    const ts = fit([...n.at].sort((p, q) => p - q), n.w, lo, hi)
+      .map((x) => (x - a[k]) * sign)
+      .sort((p, q) => p - q)
+    // the outline runs counter-clockwise, so into the concrete is to the left
+    const pt = (t: number, d: number): P2 => [a[0] + dx * t - dy * d, a[1] + dy * t + dx * d]
+    let from = 0
+    const push = (t0: number, d0: number, t1: number, d1: number, u0: number, u1: number) => {
+      prof.push([pt(t0, d0), pt(t1, d1)])
+      us.push([len + u0, len + u1])
+    }
+    for (const t of ts) {
+      const p = t - n.w / 2,
+        q = t + n.w / 2
+      push(from, 0, p, 0, from, p)
+      inner.add(prof.length).add(prof.length + 1).add(prof.length + 2)
+      push(p, 0, p, n.depth, p - n.depth, p)
+      push(p, n.depth, q, n.depth, p, q)
+      push(q, n.depth, q, 0, q, q + n.depth)
+      ends.push([pt(p, 0), pt(q, 0), pt(q, n.depth), pt(p, n.depth)])
+      from = q
+    }
+    push(from, 0, L, 0, from, L)
+    len += L
+  })
+  const dark = tint(style, 0.82)
+  sweep(ctx, upMapper(ctx), () => prof, [y0, y1], { style, u: us, caps: [false, false], runStyle: (r) => (inner.has(r) ? dark : undefined) })
+  for (const q of ends)
+    for (const [y, up] of [[y0, true], [y1, false]] as const) {
+      const pts = q.map(([x, z]) => v3(x, y, z))
+      const ny = new T.Vector3().subVectors(pts[1], pts[0]).cross(new T.Vector3().subVectors(pts[2], pts[0])).y
+      ctx.poly(ny > 0 === up ? pts : pts.reverse(), dark)
+    }
+}
+
+/** The inside of a groove cut into a face at z = faceZ that looks towards `dir`. */
+function recess(ctx: Ctx, x0: number, x1: number, y0: number, y1: number, faceZ: number, dir: 1 | -1, depth: number, s: Style) {
+  const zb = faceZ - dir * depth
+  const q = (...p: [number, number, number][]) => {
+    const pts = p.map(([x, y, z]) => v3(x, y, z))
+    ctx.poly(dir > 0 ? pts : pts.reverse(), s)
+  }
+  const [l, r] = dir > 0 ? [x0, x1] : [x1, x0]
+  q([x0, y0, zb], [x1, y0, zb], [x1, y1, zb], [x0, y1, zb]) // floor
+  q([l, y0, faceZ], [l, y0, zb], [l, y1, zb], [l, y1, faceZ])
+  q([r, y0, zb], [r, y0, faceZ], [r, y1, faceZ], [r, y1, zb])
+  q([x0, y0, faceZ], [x1, y0, faceZ], [x1, y0, zb], [x0, y0, zb]) // sill
+  q([x0, y1, zb], [x1, y1, zb], [x1, y1, faceZ], [x0, y1, faceZ]) // head
 }
 
 function linspace(a: number, b: number, n: number) {
@@ -80,17 +175,20 @@ function singlePier(ctx: Ctx, sup: Support, plan: PierPlan, ground: number, top:
   const n0 = street ? 10 + Math.ceil(Math.abs(off) * 2) : 2 + Math.ceil(Math.abs(off) * 2)
   const n = lod ? Math.max(2, Math.ceil(n0 * (lod === 1 ? 0.6 : 0.35))) : n0
   for (let i = 1; i <= n; i++) st0.push(flareBot + B * (street ? Math.sin(((i / n) * Math.PI) / 2) : i / n))
+  // flutes on the faces seen along the road, a few on the narrow faces (far: none)
+  const g0 = ground + 0.9,
+    g1 = flareBot - 0.3
+  if (street && lod < 2 && g1 > g0 + 0.2) {
+    const broad = linspace(plan.x - 0.85, plan.x + 0.85, 8),
+      narrow = linspace(-0.55, 0.55, 4)
+    const flute = { w: 0.09, depth: 0.05 }
+    const base = prof(g0)
+    sweep(ctx, map, prof, [ground - 0.3, g0], { style: V.pier, caps: [false, false] })
+    groovedShaft(ctx, base, [{ run: 1, at: narrow, ...flute }, { run: 3, at: broad, ...flute }, { run: 5, at: narrow, ...flute }, { run: 7, at: broad, ...flute }], g0, g1, V.pier)
+    st0.splice(0, 1, g1)
+  }
   sweep(ctx, map, prof, st0, { style: V.pier, caps: [false, false] })
   sweep(ctx, map, () => shiftX(roundedRect(headX, headZ, 0.14, rn), headC), [flareTop, top], { style: V.pier, caps: [false, true] })
-  if (street && lod < 2) {
-    // flutes on the faces seen along the road, a few on the narrow faces
-    for (const dir of [-1, 1] as const) ribs(ctx, linspace(plan.x - 0.85, plan.x + 0.85, 8), dir * shaftZ, dir, ground + 0.9, flareBot - 0.3, V.pier)
-    for (const dir of [-1, 1] as const)
-      for (const z of linspace(-0.55, 0.55, 4)) {
-        const x = plan.x + dir * shaftX
-        ctx.box(Math.min(x, x + dir * 0.05), Math.max(x, x + dir * 0.05), ground + 0.9, flareBot - 0.3, z - 0.045, z + 0.045, V.pier, dir > 0 ? 'nynx' : 'nypx')
-      }
-  }
 }
 
 /** Heavy rectangular pier of the bridge-like unit (bridge-curved-roundabout). */
@@ -99,13 +197,18 @@ function heavyPier(ctx: Ctx, plan: HeavyPlan, ground: number, top: number) {
   const hx = (plan.x1 - plan.x0) / 2,
     cx = (plan.x0 + plan.x1) / 2,
     hz = 1.7
-  sweep(ctx, upMapper(ctx), () => shiftX(roundedRect(hx, hz, 0.1, lod ? 1 : 2), cx), [ground - 0.3, top], { style: V.pier, caps: [false, true] })
-  // shallow grooves in two bands (cast ribs), stopping short of the top
-  if (lod < 2)
-    for (const dir of [-1, 1] as const) {
-      ribs(ctx, linspace(plan.x0 + 0.35, plan.x0 + 1.55, 7), dir * hz, dir, ground + 0.5, top - 0.9, V.pierDark, 0.07, 0.035)
-      ribs(ctx, linspace(plan.x1 - 1.15, plan.x1 - 0.35, 5), dir * hz, dir, ground + 0.5, top - 0.9, V.pierDark, 0.07, 0.035)
-    }
+  const shaft = shiftX(roundedRect(hx, hz, 0.1, lod ? 1 : 2), cx)
+  const map = upMapper(ctx)
+  const g0 = ground + 0.5,
+    g1 = top - 0.9
+  // shallow grooves in two bands, stopping short of the top
+  if (lod < 2 && g1 > g0 + 0.2) {
+    const at = [...linspace(plan.x0 + 0.35, plan.x0 + 1.55, 7), ...linspace(plan.x1 - 1.15, plan.x1 - 0.35, 5)]
+    const groove = { at, w: 0.07, depth: 0.035 }
+    sweep(ctx, map, () => shaft, [ground - 0.3, g0], { style: V.pier, caps: [false, false] })
+    groovedShaft(ctx, shaft, [{ run: 3, ...groove }, { run: 7, ...groove }], g0, g1, V.pier)
+    sweep(ctx, map, () => shaft, [g1, top], { style: V.pier, caps: [false, true] })
+  } else sweep(ctx, map, () => shaft, [ground - 0.3, top], { style: V.pier, caps: [false, true] })
   // drain pipe down the face from the deck to a pit at the foot
   drainPipe(ctx, plan.x1 - 0.25, hz + 0.12, top + 0.25, ground, 1)
 }
@@ -125,12 +228,14 @@ function portalFrame(ctx: Ctx, plan: PortalPlan, ground: number, top: number) {
   const yBot = top - depth
   const lod = lodOf(ctx)
   const outline = portalOutline(legs, a, ground - 0.3, yBot, top, R, [6, 4, 3][lod])
-  sweep(ctx, zMapper(ctx), () => outline, [-half, half], { style: V.pier, caps: [true, true] })
-  // flutes on the legs' broad faces
+  // flutes on the legs' broad faces, cut out of both end caps
   const fl = Math.min(0.62, a - 0.33)
-  if (lod < 2)
-    for (const x of legs)
-      for (const dir of [-1, 1] as const) ribs(ctx, linspace(x - fl, x + fl, 5), dir * half, dir, ground + 0.9, yBot - R - 0.4, V.pier)
+  const g0 = ground + 0.9,
+    g1 = yBot - R - 0.4
+  const xs = lod < 2 && g1 > g0 + 0.2 ? legs.flatMap((x) => fit(linspace(x - fl, x + fl, 5), 0.09, x - a, x + a)) : []
+  const holes = xs.map((x): P2[] => [[x - 0.045, g0], [x + 0.045, g0], [x + 0.045, g1], [x - 0.045, g1]])
+  sweep(ctx, zMapper(ctx), () => outline, [-half, half], { style: V.pier, caps: [true, true], holes })
+  for (const x of xs) for (const dir of [-1, 1] as const) recess(ctx, x - 0.045, x + 0.045, g0, g1, dir * half, dir, 0.05, tint(V.pier, 0.82))
   const xr = legs[legs.length - 1]
   drainPipe(ctx, xr + a + 0.12, 0.55, yBot + 0.4, ground, 1)
 }
