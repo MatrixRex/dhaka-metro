@@ -16,7 +16,8 @@ Not in scope: one-way traffic, flyovers (splines store height so they can be add
 - Widths go in one data file, per road and chainage range, with defaults per road type.
 
 ## Mirpur 10 (from `refs/NOTES.md`)
-- Main road 25 m including median, footpath 5 m each side (to confirm): 35 m overall.
+- Measured on a road without metro piers: 25 m including a 3 m median.
+- Under the line: **26 m including a 4 m median**, so that a single centre pier (3.7 m with clearance) stands in it. Carriageways and footpaths are unchanged; the road grows outward. Footpath 5 m each side (to confirm): 36 m overall.
 - Medians: metro railing type (under the line), concrete wall type.
 - Edges: black and white kerb, two-step kerb with drain intakes, yellow guard rail.
 - Side roads: the footpath and kerb turn the corner; no median or markings.

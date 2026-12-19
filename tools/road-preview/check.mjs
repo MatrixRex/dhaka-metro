@@ -51,7 +51,9 @@ for (const e of net.edges) {
     const t = end ? [-d[0], -d[1]] : d,
       left = [t[1], -t[0]]
     const side = (s) => [at[0] + left[0] * s, at[1] + left[1] * s]
-    const half = [e.profile.median / 2 + e.profile.left, -(e.profile.median / 2 + e.profile.right)]
+    // An easing edge has other widths at its last point.
+    const w = end ? (e.profile.end ?? e.profile) : e.profile
+    const half = [w.median / 2 + w.left, -(w.median / 2 + w.right)]
     const item = { e, at, d, half, side, foot: [e.footLeft[i], e.footRight[i]], length: n }
     ends.push(item)
     if (!joints.has(key(at))) joints.set(key(at), [])

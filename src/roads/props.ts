@@ -5,10 +5,12 @@
 // is one triangle list (vertex colour, texture layer, UVs), drawn with the one material of
 // createPropMaterial() (./props-material.ts).
 import * as T from 'three'
-import { BLOCK, KERB, MEDIAN, SLIM, STEP, TREAD, medianRun, type RoadPart } from './mesh.ts'
+import type { Island } from './islands.ts'
+import { BLOCK, ISLAND, KERB, MEDIAN, SLIM, STEP, TREAD, medianRun, type RoadPart } from './mesh.ts'
 import { PropMesh, hash01, shade, type PropGeometry, type Rgb } from './props-kit.ts'
 import {
   GUARD,
+  LAMP,
   POLE,
   PRINTS,
   RAILING,
@@ -25,7 +27,7 @@ import {
   wire,
   type PropLod,
 } from './props-models.ts'
-import type { RoadEdge, RoadNetwork } from './types.ts'
+import { type RoadEdge, type RoadNetwork, widthsAlong, widthsAt } from './types.ts'
 
 export type { PropGeometry } from './props-kit.ts'
 
@@ -43,6 +45,12 @@ export type Obstacle = {
 
 export type PropOptions = {
   obstacles?: Obstacle[]
+  /** The pillar islands (./islands.ts): nothing stands on them, and their railings are drawn. */
+  islands?: Island[]
+  /** Crossbeams (./islands.ts crossbeams): no pole, lamp or wire stands or hangs there. */
+  beams?: Obstacle[]
+  /** Where the line runs overhead: lamps and pole arms are kept off the carriageway. */
+  underLine?: (x: number, z: number) => boolean
   /** Lamp posts; the game has its own (src/streetlights.ts). */
   lamps?: boolean
   /** Changes every random choice. */
@@ -77,6 +85,8 @@ type Piece = {
   seg: number
   /** Index into network.junctions, or -1. */
   junction: number
+  /** Index into the islands, for their railings. */
+  island?: number
   lods: number
   /** One bay of a rail: the feet of its two posts, in surveyed x, z. */
   run?: { from: T.Vector3; to: T.Vector3 }
@@ -145,7 +155,14 @@ function frame(x: number, y: number, z: number, fx: number, fz: number, scale = 
 
 type Seg = { e: number; ax: number; az: number; bx: number; bz: number; inner: number; left: number; right: number }
 
-function clearance(network: RoadNetwork, obstacles: Obstacle[]) {
+/** Whether x, z is within `margin` of an obstacle's rectangle. */
+function onRect(o: Obstacle, x: number, z: number, margin: number) {
+  const rx = x - o.x,
+    rz = z - o.z
+  return Math.abs(rx * o.dx + rz * o.dz) < o.half + margin && Math.abs(rx * o.dz - rz * o.dx) < o.halfWidth + margin
+}
+
+function clearance(network: RoadNetwork, obstacles: Obstacle[], islands: Island[]) {
   const CELL = 40
   const cells = new Map<number, Seg[]>()
   const key = (i: number, j: number) => i * 100003 + j
@@ -159,13 +176,18 @@ function clearance(network: RoadNetwork, obstacles: Obstacle[]) {
   }
   network.edges.forEach((edge, e) => {
     if (edge.rank > 3) return
-    const pr = edge.profile,
-      hm = pr.median / 2,
-      inner = pr.median > 0 && pr.medianType !== 'none' ? hm : 0
-    const p = edge.points
-    const reach = hm + Math.max(pr.left, pr.right) + 1
+    const p = edge.points,
+      widths = widthsAlong(edge),
+      raised = edge.profile.medianType !== 'none'
     for (let i = 0; i < p.length / 2 - 1; i++) {
-      const s: Seg = { e, ax: p[i * 2], az: p[i * 2 + 1], bx: p[i * 2 + 2], bz: p[i * 2 + 3], inner, left: hm + pr.left, right: hm + pr.right }
+      // Of an edge that eases between widths, the widest of the segment's two ends.
+      const a = widths[i],
+        b = widths[i + 1]
+      const left = Math.max(a.median / 2 + a.left, b.median / 2 + b.left),
+        right = Math.max(a.median / 2 + a.right, b.median / 2 + b.right),
+        inner = raised ? Math.min(a.median, b.median) / 2 : 0,
+        reach = Math.max(left, right) + 1
+      const s: Seg = { e, ax: p[i * 2], az: p[i * 2 + 1], bx: p[i * 2 + 2], bz: p[i * 2 + 3], inner, left, right }
       add(Math.min(s.ax, s.bx) - reach, Math.min(s.az, s.bz) - reach, Math.max(s.ax, s.bx) + reach, Math.max(s.az, s.bz) + reach, s)
     }
   })
@@ -175,14 +197,26 @@ function clearance(network: RoadNetwork, obstacles: Obstacle[]) {
     return { ring: j.outline, box: box.expandByScalar(2) }
   })
   const at = new T.Vector2()
+  // Obstacles and islands by cell, so that thousands of pillars cost nothing.
+  const things = new Map<number, ((x: number, z: number, margin: number) => boolean)[]>()
+  const file = (x: number, z: number, reach: number, hit: (x: number, z: number, margin: number) => boolean) => {
+    for (let i = Math.floor((x - reach) / CELL); i <= Math.floor((x + reach) / CELL); i++)
+      for (let j = Math.floor((z - reach) / CELL); j <= Math.floor((z + reach) / CELL); j++) {
+        const list = things.get(key(i, j))
+        if (list) list.push(hit)
+        else things.set(key(i, j), [hit])
+      }
+  }
+  for (const o of obstacles) file(o.x, o.z, o.half + o.halfWidth + 3, (x, z, margin) => onRect(o, x, z, margin))
+  for (const { ring } of islands) {
+    let reach = 0
+    for (let i = 0; i < ring.length; i += 2) reach = Math.max(reach, Math.hypot(ring[i] - ring[0], ring[i + 1] - ring[1]))
+    file(ring[0], ring[1], reach + 3, (x, z, margin) => inside(x, z, ring) || distanceToRing(x, z, ring) < margin)
+  }
 
   /** Whether a prop of the given radius at x, z stays off carriageways (but edge `self`'s), junctions and obstacles. */
   return function clear(x: number, z: number, margin: number, self = -1) {
-    for (const o of obstacles) {
-      const rx = x - o.x,
-        rz = z - o.z
-      if (Math.abs(rx * o.dx + rz * o.dz) < o.half + margin && Math.abs(rx * o.dz - rz * o.dx) < o.halfWidth + margin) return false
-    }
+    for (const hit of things.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) if (hit(x, z, margin)) return false
     at.set(x, z)
     for (const o of outlines) {
       if (!o.box.containsPoint(at)) continue
@@ -238,17 +272,22 @@ export function distanceToRing(x: number, z: number, ring: Float32Array) {
 
 const KIND = { pole: 1, lamp: 2, grate: 3, guard: 4, rail: 5, sapling: 6, shrub: 7, board: 8, bollard: 9 }
 
+const ids = new WeakMap<object, number>()
+let nextId = 1
+const idOf = (o: object | undefined) => (o ? (ids.get(o) ?? (ids.set(o, nextId), nextId++)) : 0)
+
 /** Every piece of the network, worked out once per network and set of options. */
 export function placeProps(network: RoadNetwork, options: PropOptions = {}): Piece[] {
-  const { obstacles = [], lamps = true, seed = 1 } = options
-  const tag = `${lamps}:${seed}:${obstacles.length}`
+  const { obstacles = [], islands = [], beams = [], underLine, lamps = true, seed = 1 } = options
+  const tag = `${lamps}:${seed}:${obstacles.length}:${idOf(options.obstacles)}:${idOf(options.islands)}:${idOf(options.beams)}:${idOf(underLine)}`
+  const beamed = (x: number, z: number) => beams.some((o) => onRect(o, x, z, 0.3))
   let byOptions = placed.get(network)
   if (!byOptions) placed.set(network, (byOptions = new Map()))
   const known = byOptions.get(tag)
   if (known) return known
 
   const pieces: Piece[] = []
-  const clear = clearance(network, obstacles)
+  const clear = clearance(network, obstacles, islands)
   const rand = (...keys: number[]) => hash01(seed, ...keys)
   const jitter = (c: Rgb, k: number, amount = 0.08) => shade(c, 1 - amount / 2 + amount * k)
   const atJunction = (x: number, z: number) =>
@@ -265,8 +304,9 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
     const chain = chainOf(edge),
       length = chain[n - 1]
     const ends = [atJunction(p[0], p[1]), atJunction(p[n * 2 - 2], p[n * 2 - 1])]
-    const pr = edge.profile,
-      hm = pr.median / 2
+    const pr = edge.profile
+    /** The widths at chainage c, and from them where the kerbs are. */
+    const at = (c: number) => widthsAt(pr, c, length)
     /** Chainages on a grid of the whole spline, so that spacing runs on across joints. */
     function* grid(step: number, phase = 0, keep = 0) {
       const first = Math.ceil((edge.along - phase * step) / step)
@@ -311,7 +351,10 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
 
     // ------------------------------------------------ footpath sides
     for (const side of [1, -1] as const) {
-      const half = hm + (side > 0 ? pr.left : pr.right)
+      const halfAt = (c: number) => {
+        const w = at(c)
+        return w.median / 2 + (side > 0 ? w.left : w.right)
+      }
       const footOf = (a: Sample) => (side > 0 ? a.footL : a.footR)
       const sideKey = side > 0 ? 1 : 2
       const taken: number[] = []
@@ -320,11 +363,19 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
       if (lamps && edge.rank <= 1)
         for (const { k, c } of grid(SPACING.lamp, side > 0 ? 0 : 0.5, 1)) {
           if (rand(KIND.lamp, k, sideKey) > 0.92) continue
-          const a = sampleAt(edge, chain, c)
+          const a = sampleAt(edge, chain, c),
+            half = halfAt(c)
           if (footOf(a) < 1.2) continue
-          const d = TREAD + BLOCK + 0.3
+          let d = TREAD + BLOCK + 0.3
+          const near = lateral(a, side * (half + d))
+          // Under the line the post stands back, so that its 9 m head stays over the footpath.
+          if (underLine?.(near.x, near.z)) {
+            d = TREAD + LAMP.reach + 0.45
+            if (footOf(a) < d + 0.25) continue
+          }
           const q = lateral(a, side * (half + d))
-          if (!clear(q.x, q.z, 0.3, e)) continue
+          // Under the line the road's own inside bends count too: a wide road folds over itself there.
+          if (!clear(q.x, q.z, 0.3, underLine?.(q.x, q.z) ? -1 : e) || beamed(q.x, q.z)) continue
           taken.push(c)
           const m = frame(q.x, a.y + KERB, q.z, -side * a.tz, side * a.tx)
           instance('lamp-near', () => lampPost('near'), NEAR | MID, a.seg, m, [1, 1, 1], ['lamp-mid', () => lampPost('mid')])
@@ -339,14 +390,23 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
       for (const { k, c: c0 } of lane && side !== more ? [] : grid(poleStep, side > 0 ? 0.25 : 0.75, 1)) {
         if (rand(KIND.pole, k, sideKey) > 0.9) continue
         const c = T.MathUtils.clamp(c0 + (rand(KIND.pole, k, sideKey, 1) - 0.5) * 6, 0, length)
-        const a = sampleAt(edge, chain, c)
+        const a = sampleAt(edge, chain, c),
+          half = halfAt(c)
         const foot = footOf(a)
         if (foot < 0.6) continue
-        const d = foot >= 2.4 ? foot - 0.35 : Math.min(foot - 0.25, TREAD + BLOCK + 0.25)
+        let d = foot >= 2.4 ? foot - 0.35 : Math.min(foot - 0.25, TREAD + BLOCK + 0.25)
+        const kerbside = lateral(a, side * (half + d))
+        // Under the line the cross arm (0.95 m towards the road) stays behind the kerb.
+        if (d < 1.2 && underLine?.(kerbside.x, kerbside.z)) {
+          d = Math.min(foot - 0.2, 1.2)
+          if (d < 1.15) continue
+        }
         if (d >= 2 && taken.some((t) => Math.abs(t - c) < 1.5)) continue
         if (d < 2 && taken.some((t) => Math.abs(t - c) < 2)) continue
         const q = lateral(a, side * (half + d))
-        if (!clear(q.x, q.z, 0.3, e)) continue
+        if (!clear(q.x, q.z, 0.3, underLine?.(q.x, q.z) ? -1 : e) || beamed(q.x, q.z)) continue
+        // Nor may the arm's ends reach over another road under the line.
+        if (underLine?.(q.x, q.z) && [-0.95, 0.75].some((reach) => { const tip = lateral(a, side * (half + d + reach)); return !clear(tip.x, tip.z, 0, e) })) continue
         const rise = Math.min(1, foot / SLIM)
         const m = frame(q.x, a.y + KERB * rise, q.z, -side * a.tz, side * a.tx)
         const r = rand(KIND.pole, k, sideKey, 2)
@@ -369,6 +429,16 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
           bz = b.m.elements[14]
         const span = Math.hypot(bx - ax, bz - az)
         if (span > 55) continue
+        // No wire runs through a crossbeam, or across another road under the line.
+        const crosses = [-0.6, 0, 0.8].some((across) => {
+          // The outermost wires and the middle, in the frames of the two poles.
+          const from = new T.Vector3(across, 0, 0).applyMatrix4(a.m),
+            to = new T.Vector3(across, 0, 0).applyMatrix4(b.m)
+          return Array.from({ length: Math.ceil(span) + 1 }, (_, k) => from.clone().lerp(to, k / Math.ceil(span))).some(
+            (q) => beamed(q.x, q.z) || (!!underLine?.(q.x, q.z) && !clear(q.x, q.z, 0.05, e)),
+          )
+        })
+        if (crosses) continue
         const seg = sampleAt(edge, chain, a.c).seg
         const loose = 0.7 + rand(KIND.pole, Math.round(a.c), sideKey, 5) * 0.6
         push(seg, NEAR, (out, _lod, ox, oz) => {
@@ -392,7 +462,7 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
           const c = T.MathUtils.clamp(c0 + (rand(KIND.grate, k, sideKey, 1) - 0.5) * 8, 0, length)
           const a = sampleAt(edge, chain, c)
           if (footOf(a) < SLIM) continue
-          const q = lateral(a, side * (half + TREAD))
+          const q = lateral(a, side * (halfAt(c) + TREAD))
           if (!clear(q.x, q.z, 0.1, e)) continue
           const m = frame(q.x, a.y + STEP, q.z, -side * a.tz, side * a.tx)
           instance('grate', drainGrate, NEAR, a.seg, m, [1, 1, 1])
@@ -410,6 +480,7 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
           for (let b = 0; b <= bays; b++) {
             const c = start + b * GUARD.bay
             const a = c < (ends[0] ? 3 : 0.5) || c > length - (ends[1] ? 3 : 0.5) ? undefined : sampleAt(edge, chain, c)
+            const half = halfAt(c)
             const ok = a && footOf(a) >= d + 0.6 && clear(lateral(a, side * (half + d)).x, lateral(a, side * (half + d)).z, 0.1, e)
             if (!a || !ok) {
               posts.push(undefined)
@@ -438,16 +509,18 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
     const posts = () => [...grid(RAILING.bay, 0, 0.6)].filter(({ c }) => onMedian(c, 0.1))
     if (pr.median > 0 && pr.medianType === 'metro-rail') {
       const { width, soil } = MEDIAN['metro-rail']
-      const off = hm - width - 0.1
+      /** How far from the middle the railing stands at chainage c. */
+      const offAt = (c: number) => at(c).median / 2 - width - 0.1
+      const widest = Math.max(offAt(0), offAt(length))
       const bed = pr.median >= width * 2 + 0.1
-      if (bed && off > 0.3) {
+      if (bed && widest > 0.3) {
         // Stainless railing inside each kerb, posts every two metres; broken where a pier is.
         for (const side of [1, -1]) {
           let last: { q: T.Vector3; seg: number } | undefined
           const list = posts()
           list.forEach(({ c }, i) => {
             const a = sampleAt(edge, chain, c)
-            const l = lateral(a, side * off)
+            const l = lateral(a, side * offAt(c))
             if (!clear(l.x, l.z, 0.04, e)) {
               last = undefined
               return
@@ -455,7 +528,7 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
             const q = new T.Vector3(l.x, a.y + soil, l.z)
             if (last) {
               const next = list[i + 1]
-              const b = next && lateral(sampleAt(edge, chain, next.c), side * off)
+              const b = next && lateral(sampleAt(edge, chain, next.c), side * offAt(next.c))
               const onward = b && clear(b.x, b.z, 0.04, e)
               bay(last.seg, last.q, q, onward ? a.seg : undefined, (out, from, to, lod, post) => railingBay(out, from, to, lod, post))
             }
@@ -469,8 +542,8 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
           const c = end ? list[list.length - 1]?.c : list[0]?.c
           if (c === undefined) continue
           const a = sampleAt(edge, chain, c)
-          const l = lateral(a, off),
-            r = lateral(a, -off)
+          const l = lateral(a, offAt(c)),
+            r = lateral(a, -offAt(c))
           if (!clear(l.x, l.z, 0.04, e) || !clear(r.x, r.z, 0.04, e) || !clear(a.x, a.z, 0.04, e)) continue
           const from = new T.Vector3(l.x, a.y + soil, l.z),
             to = new T.Vector3(r.x, a.y + soil, r.z)
@@ -482,7 +555,7 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
           const c = c0 + (rand(KIND.sapling, k, 1) - 0.5) * 1.2
           if (!onMedian(c, 0.4)) continue
           const a = sampleAt(edge, chain, c)
-          const s = (rand(KIND.sapling, k, 2) - 0.5) * 2 * Math.max(0, off - 0.3)
+          const s = (rand(KIND.sapling, k, 2) - 0.5) * 2 * Math.max(0, offAt(c) - 0.3)
           const l = lateral(a, s)
           if (!clear(l.x, l.z, 0.35, e)) continue
           const variant = Math.floor(rand(KIND.sapling, k, 3) * 6),
@@ -519,7 +592,7 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
           const c = c0 + (rand(KIND.shrub, k, 1) - 0.5) * 2
           if (!onMedian(c, 1)) continue
           const a = sampleAt(edge, chain, c)
-          const room = Math.max(0, hm - width - 0.3)
+          const room = Math.max(0, at(c).median / 2 - width - 0.3)
           const s = (rand(KIND.shrub, k, 2) - 0.5) * room
           const l = lateral(a, s)
           if (!clear(l.x, l.z, 0.3, e)) continue
@@ -531,6 +604,38 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
           const m = frame(l.x, a.y + soil, l.z, Math.cos(turn), Math.sin(turn), Math.max(0.5, scale))
           instance(`shrub-${variant}-${size}`, () => shrub(variant, size / 2), NEAR, a.seg, m, jitter([1, 1, 1], rand(KIND.shrub, k, 6), 0.2))
         }
+    }
+  })
+
+  // ------------------------------------------------ railings round the pillar islands
+  islands.forEach((island, index) => {
+    const y = heightNear(network, island.x, island.z) + ISLAND
+    for (const line of island.rails) {
+      const points = Array.from({ length: line.length / 2 }, (_, i) => new T.Vector3(line[i * 2], y, line[i * 2 + 1]))
+      // Posts at every corner, and about two metres apart between them.
+      const posts: T.Vector3[] = points.slice(0, 1)
+      let from = points[0]
+      for (let i = 1; i < points.length; i++) {
+        if (from.distanceTo(points[i]) < 0.6 && i < points.length - 1) continue
+        const bays = Math.max(1, Math.round(from.distanceTo(points[i]) / RAILING.bay))
+        for (let k = 1; k <= bays; k++) posts.push(from.clone().lerp(points[i], k / bays))
+        from = points[i]
+      }
+      for (let i = 1; i < posts.length; i++) {
+        const a = posts[i - 1],
+          b = posts[i]
+        pieces.push({
+          edge: -1,
+          seg: -1,
+          junction: -1,
+          island: index,
+          lods: NEAR | MID,
+          emit(out, lod, ox, oz) {
+            const shift = new T.Vector3(ox, 0, oz)
+            railingBay(out, a.clone().sub(shift), b.clone().sub(shift), lod, i === posts.length - 1)
+          },
+        })
+      }
     }
   })
 
@@ -617,9 +722,10 @@ export function buildPropGeometry(network: RoadNetwork, lod: PropLod | 'far', op
       if (list) list.push([s.from, s.to])
       else spans.set(s.edge, [[s.from, s.to]])
     }
-    const junctions = new Set(part.junctions)
+    const junctions = new Set(part.junctions),
+      islands = new Set(part.islands)
     here = (p, seg) => !!spans.get(p.edge)?.some(([from, to]) => seg >= from && seg < to)
-    pick = (p) => (p.junction >= 0 ? junctions.has(p.junction) : here(p, p.seg))
+    pick = (p) => (p.island !== undefined ? islands.has(p.island) : p.junction >= 0 ? junctions.has(p.junction) : here(p, p.seg))
   }
   for (const p of pieces) if (p.lods & mask && pick(p)) p.emit(out, lod, origin[0], origin[1], (seg) => here(p, seg))
   if (y) for (let i = 1; i < out.position.length; i += 3) out.position[i] += y

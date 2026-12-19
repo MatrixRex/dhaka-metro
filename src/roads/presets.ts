@@ -31,10 +31,14 @@ export const PRESETS: Record<string, Preset> = {
 }
 export const LINK_WIDTH = 5.5
 
-/** The road on the metro piers: whole width including the median. */
+/**
+ * The road on the metro piers: whole width including the median. Its carriageways are those of the
+ * measured 25 m road (which has no piers, and a 3 m median); the median is widened so that a single
+ * centre pier stands in it, and the road is that much wider.
+ */
 export const METRO = {
-  total: 25,
-  median: 3,
+  total: 26,
+  median: 4,
   foot: 4,
   /** A road this close to the pier line and running with it is the one on the piers. */
   reach: 22,
@@ -70,8 +74,9 @@ export type Override = {
 }
 
 export const OVERRIDES: Override[] = [
-  // Measured by the user (Docs/Features/roads/refs/NOTES.md); footpath side to be confirmed.
-  { note: 'Mirpur 10', from: 6400, to: 7400, maxRank: 0, metro: true, total: 25, median: 3, foot: 5 },
+  // Measured by the user (Docs/Features/roads/refs/NOTES.md), widened for the piers like the rest;
+  // footpath side to be confirmed.
+  { note: 'Mirpur 10', from: 6400, to: 7400, maxRank: 0, metro: true, total: 26, median: 4, foot: 5 },
 ]
 
 export type JunctionOverride = {

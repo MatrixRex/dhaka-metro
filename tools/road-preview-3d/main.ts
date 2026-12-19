@@ -9,7 +9,9 @@ import { DECK_HALF, DECK_UNDERSIDE, STATION_HALF } from '../../src/placement'
 import { line6 } from '../../src/route'
 import { DECAL_NAMES, placeDecals, type Decal } from '../../src/roads/decals'
 import { createRoadMaterial } from '../../src/roads/material'
+import { alongLine, crossbeams, pillarIslands, type Island, type PillarFootprint } from '../../src/roads/islands'
 import { loadRoads } from '../../src/roads/network'
+import { createRoadSections } from '../../src/roads/section'
 import { buildRoadGeometry, splitRoads, toBufferGeometry, type Lod } from '../../src/roads/mesh'
 import { buildPropGeometry, createPropMaterial, toPropBufferGeometry, type Obstacle } from '../../src/roads/props'
 import type { MedianType, Profile, RoadEdge, RoadNetwork } from '../../src/roads/types'
@@ -136,12 +138,21 @@ scene.add(ground)
 const roads = createRoadMaterial({ url: (file) => window.assets[file] ?? 'data:,' })
 const props = createPropMaterial({ url: (file) => window.assets['props/' + file] ?? 'data:,' })
 const propMaterial = props.material
-/** Piers the props keep out of: surveyed x, z. */
+/** The test network's piers, which the props keep out of: surveyed x, z. */
 const piers: Obstacle[] = []
+/** Mirpur 10: example pillar footprints, as the viaduct would give them, and their islands. */
+const pillars: PillarFootprint[] = []
+let islands: Island[] = []
+let beams: Obstacle[] = []
+let underLine: ((x: number, z: number) => boolean) | undefined
 
 // ---------------------------------------------------------------- Mirpur 10
-/** Chainage of the middle of the area shown, and how far round it. */
-const MIDDLE = 6920,
+/**
+ * Chainage of the middle of the area shown (Mirpur 10; `?s=17412` shows any other place, with the
+ * views `here` and `here-top`), and how far round it.
+ */
+const MIRPUR = 6920,
+  MIDDLE = Number(new URLSearchParams(location.search).get('s')) || MIRPUR,
   RADIUS = 320
 /** The pier line, metres right of the mapped track, as the bake has it. */
 const VIADUCT = 2.15
@@ -188,17 +199,20 @@ const propLevels = {} as Record<Lod, T.Group>
 const chunks: Record<string, Record<string, number>> = {}
 const propChunks: Record<string, Record<string, number>> = {}
 function buildRoads() {
-  const parts = splitRoads(network, chunkOf)
+  const parts = splitRoads(network, chunkOf, islands)
+  const originOf = (part: ReturnType<typeof splitRoads> extends Map<number, infer P> ? P : never): [number, number] => {
+    const first = part.spans[0]
+    if (!first && !part.junctions.length) return [Math.round(islands[part.islands![0]].x), Math.round(islands[part.islands![0]].z)]
+    const points = first ? network.edges[first.edge].points : network.junctions[part.junctions[0]].outline
+    const at = first ? first.from : 0
+    return [Math.round(points[at * 2]), Math.round(points[at * 2 + 1])]
+  }
   for (const lod of LODS) {
-    const group = new T.Group(),
-      props = new T.Group()
+    const props = new T.Group()
     const start = performance.now()
     for (const [key, part] of parts) {
-      const first = part.spans[0]
-      const points = first ? network.edges[first.edge].points : network.junctions[part.junctions[0]].outline
-      const at = first ? first.from : 0
-      const origin: [number, number] = [Math.round(points[at * 2]), Math.round(points[at * 2 + 1])]
-      const data = buildPropGeometry(network, lod, { origin, part, obstacles: piers })
+      const origin = originOf(part)
+      const data = buildPropGeometry(network, lod, { origin, part, obstacles: piers, islands, beams, underLine })
       if (!data.index.length) continue
       const mesh = new T.Mesh(toPropBufferGeometry(data), propMaterial)
       mesh.position.set(origin[0] - centre.x, 0, origin[1] - centre.z)
@@ -217,11 +231,8 @@ function buildRoads() {
     const group = new T.Group()
     const start = performance.now()
     for (const [key, part] of parts) {
-      const first = part.spans[0]
-      const points = first ? network.edges[first.edge].points : network.junctions[part.junctions[0]].outline
-      const at = first ? first.from : 0
-      const origin: [number, number] = [Math.round(points[at * 2]), Math.round(points[at * 2 + 1])]
-      const data = buildRoadGeometry(network, lod, { origin, part })
+      const origin = originOf(part)
+      const data = buildRoadGeometry(network, lod, { origin, part, islands })
       if (!data.index.length) continue
       const mesh = new T.Mesh(toBufferGeometry(data), roads.material)
       mesh.position.set(origin[0] - centre.x, 0, origin[1] - centre.z)
@@ -240,8 +251,9 @@ function buildRoads() {
 
 /** Buildings, piers, deck and station as plain boxes: orientation only. */
 const city = new T.Group(),
-  metro = new T.Group()
-scene.add(city, metro)
+  metro = new T.Group(),
+  deck = new T.Group()
+scene.add(city, metro, deck)
 function solid(geometry: T.BufferGeometry, colour: number, into: T.Group) {
   const mesh = new T.Mesh(geometry, new T.MeshStandardMaterial({ color: colour, roughness: 0.9 }))
   mesh.castShadow = mesh.receiveShadow = true
@@ -271,17 +283,22 @@ async function buildSurroundings() {
     g.translate((a.x + b.x) / 2, y + height / 2, (a.z + b.z) / 2)
     boxes.push(g)
   }
-  for (let s = MIDDLE - RADIUS; s < MIDDLE + RADIUS; s += 5) span(s, s + 5, 0, DECK_HALF * 2, DECK_UNDERSIDE, 2.2)
-  for (let s = MIDDLE - RADIUS; s < MIDDLE + RADIUS; s += 30) {
-    span(s - 1, s + 1, 0, 2, 0, DECK_UNDERSIDE)
-    const f = line6.frame(s),
-      p = onPiers(s)
-    piers.push({ x: p.x, z: p.z, dx: f.dirX, dz: f.dirZ, half: 1, halfWidth: 1 })
+  // Each pillar, and for a portal frame its crossbeam.
+  for (const p of pillars) span(p.s - p.length / 2, p.s + p.length / 2, p.u, p.width, 0, DECK_UNDERSIDE)
+  for (const s of new Set(pillars.map((p) => p.s))) {
+    const legs = pillars.filter((p) => p.s === s)
+    if (legs.length < 2) continue
+    const lo = Math.min(...legs.map((p) => p.u)),
+      hi = Math.max(...legs.map((p) => p.u))
+    span(s - 0.9, s + 0.9, (lo + hi) / 2, hi - lo + 1.9, DECK_UNDERSIDE - 2.2, 2.2)
   }
-  const at = line6.stations.find((s) => Math.abs(s.at - MIDDLE) < 200)!.at
-  for (let s = at - 132; s < at + 12; s += 6)
-    span(s, s + 6, 0, STATION_HALF * 2, DECK_UNDERSIDE + 2.2, 5)
-  solid(mergeGeometries(boxes), 0xb4b2ac, metro)
+  solid(mergeGeometries(boxes.splice(0)), 0xb4b2ac, metro)
+  for (let s = MIDDLE - RADIUS; s < MIDDLE + RADIUS; s += 5) span(s, s + 5, 0, DECK_HALF * 2, DECK_UNDERSIDE, 2.2)
+  const at = line6.stations.find((s) => Math.abs(s.at - MIDDLE) < 200)?.at
+  if (at !== undefined)
+    for (let s = at - 132; s < at + 12; s += 6)
+      span(s, s + 6, 0, STATION_HALF * 2, DECK_UNDERSIDE + 2.2, 5)
+  solid(mergeGeometries(boxes), 0xb4b2ac, deck)
 }
 
 /** The baked network near Mirpur 10. */
@@ -291,6 +308,40 @@ async function loadArea() {
     edges: all.edges.filter((e) => anyInArea(e.points)),
     junctions: all.junctions.filter((j) => anyInArea(j.outline)),
   }
+  const sections = createRoadSections(network)
+  examplePillars(sections)
+  islands = pillarIslands(network, sections, pillars)
+  beams = crossbeams(pillars)
+  underLine = alongLine(MIDDLE - RADIUS, MIDDLE + RADIUS)
+}
+
+/**
+ * A run of the kit's single centre piers (2.7 m shaft) on the widened median, and at Mirpur 10
+ * footprints showing each case: portal legs on the footpaths, the station's outer piers in the
+ * carriageway, single and heavy piers on the median, one leg in the road and one past the path.
+ */
+function examplePillars(sections: ReturnType<typeof createRoadSections>) {
+  const add = (s: number, u: number, width: number, length = width) => pillars.push({ s, u, width, length })
+  /** Every 30 m where no junction is under the deck and the median holds a pier on the line centre. */
+  const centred = (from: number, to: number) => {
+    for (let s = from; s <= to; s += 30) {
+      const r = sections.roadSectionAt(s)
+      if (r && r.median >= 3.7 && Math.abs(r.offset + r.medianOffset) < 0.6 && !sections.junctionRanges.some((j) => s > j.from - 3 && s < j.to + 3))
+        add(s, 0, 2.7)
+    }
+  }
+  if (MIDDLE !== MIRPUR) return centred(MIDDLE - 150, MIDDLE + 150)
+  centred(7085, 7235)
+  const station = line6.stations.find((s) => Math.abs(s.at - MIDDLE) < 200)!.at - 60
+  for (let s = 6615; s <= 6705; s += 30) for (const u of [-14.4, 14.4]) add(s, u, 1.9)
+  for (let s = station - 76; s <= station + 80; s += 30.5) for (const u of [-10, 10]) add(s, u, 1.2)
+  add(6905, 0, 2.7)
+  add(6935, 0, 2.7)
+  add(6935, -7, 1.9) // in the carriageway
+  add(6965, 0, 4.6, 3.4) // heavy pier
+  add(6965, -19.5, 1.9) // past the footpath
+  add(7048, -14.4, 1.9)
+  add(7048, 14.4, 1.9)
 }
 
 // Scale only: a person of 1.7 m and a car-sized box.
@@ -314,6 +365,8 @@ let hour = 15.5
 let fogScale = 1
 /** Views with the metro taken away, to see the road under it. */
 const OPEN = ['train-open', 'junction', 'top']
+/** Views that keep the piers and take only the deck away. */
+const NO_DECK = ['pillar-top', 'widened', 'mirpur-junction', 'mirpur-kerb', 'here', 'here-top']
 function applyLight() {
   day.set(hour, 0)
   const s = day.state
@@ -393,6 +446,13 @@ function at(eye: [number, number, number], target: [number, number, number], fov
   return [place(eye), place(target), fov]
 }
 const AREA_VIEWS: () => Record<string, Pose> = () => ({
+  // Without the deck: a stretch of the widened road with its centre piers, and the two places at
+  // Mirpur 10 where the kerbs used to bow into it.
+  widened: at([7090, -5, 13], [7160, 0, 0], 55),
+  'mirpur-junction': at([6829, 0, 85], [6830, 0, 0], 55),
+  'mirpur-kerb': at([6795, -8, 9], [6835, -10, 0], 60),
+  here: at([MIDDLE - 55, -14, 22], [MIDDLE + 5, 0, 0], 55),
+  'here-top': at([MIDDLE - 1, 0, 85], [MIDDLE, 0, 0], 50),
   // A passenger's eye at the window side of the deck, looking down the road.
   train: at([6885, -6.5, 15.5], [6975, -13, 0], 60),
   street: at([6968, -7, 2.6], [6900, -4, 1], 62),
@@ -407,6 +467,13 @@ const AREA_VIEWS: () => Record<string, Pose> = () => ({
   asphalt: at([6960, -9, 6], [6978, -7, 0], 50),
   'footpath-low': at([6650, 11, 1.7], [6690, 14.5, 0.8], 60),
   top: [[0, 200, 89], [0, 0, 88], 60],
+  // The islands round the example pillars.
+  'pillar-median': at([6888, -6, 5], [6906, 0, 0.3], 50),
+  'pillar-road': at([6920, -13, 6], [6936, -5, 0], 55),
+  'pillar-footpath': at([6630, 7, 4], [6645, 14.4, 0.3], 50),
+  'pillar-open': at([6950, -10, 7], [6966, -19, 0], 55),
+  'pillar-station': at([6760, -2, 7], [6795, -10, 0], 60),
+  'pillar-top': at([6950, -7, 46], [6950.5, -7, 0], 62),
 })
 let VIEWS: Record<string, Pose> = {}
 /** Close views of one decal of each kind: the one nearest the middle of the area. */
@@ -467,6 +534,7 @@ function setView(name: string) {
   camera.fov = fov
   camera.updateProjectionMatrix()
   metro.visible = !OPEN.includes(name)
+  deck.visible = !OPEN.includes(name) && !NO_DECK.includes(name)
   // Haze would hide the plan from high up.
   fogScale = eye[1] > 40 ? 0.2 : 1
   applyLight()
@@ -522,7 +590,7 @@ function render(still = false) {
 }
 /** Draw calls and triangles of the road meshes alone, without shadow passes. */
 function roadCounts() {
-  const hidden = [ground, scale, city, metro, ...LODS.map((l) => propLevels[l])].filter((o) => o.visible)
+  const hidden = [ground, scale, city, metro, deck, ...LODS.map((l) => propLevels[l])].filter((o) => o.visible)
   for (const o of hidden) o.visible = false
   renderer.shadowMap.autoUpdate = false
   renderer.shadowMap.needsUpdate = false
@@ -534,7 +602,7 @@ function roadCounts() {
 }
 /** The same for the props alone. */
 function propCounts() {
-  const hidden = [ground, scale, city, metro, ...LODS.map((l) => levels[l])].filter((o) => o.visible)
+  const hidden = [ground, scale, city, metro, deck, ...LODS.map((l) => levels[l])].filter((o) => o.visible)
   for (const o of hidden) o.visible = false
   renderer.shadowMap.autoUpdate = false
   renderer.shadowMap.needsUpdate = false
@@ -580,7 +648,7 @@ const api = {
   test: TEST,
   views: [] as string[],
   surroundings(on: boolean) {
-    city.visible = metro.visible = on
+    city.visible = metro.visible = deck.visible = on
     shadows.invalidate()
   },
   setView,
@@ -628,6 +696,13 @@ const api = {
     decals: decalStats,
     edges: network.edges.length,
     junctions: network.junctions.length,
+    pillars: pillars.length,
+    islands: Object.fromEntries(
+      (['near', 'mid'] as Lod[]).map((lod) => [
+        lod,
+        buildRoadGeometry({ edges: [], junctions: [] }, lod, { islands }).index.length / 3,
+      ]),
+    ),
     chunks,
     network: Object.fromEntries(
       LODS.map((l) => [
@@ -670,12 +745,25 @@ async function start() {
       const x = (r[0] + r[2*k-2]) / 2 - centre.x, z = (r[1] + r[2*k-1]) / 2 - centre.z
       VIEWS['paving-join'] = [[x, 15, z + 3], [x, 0, z], 58]
     }
+    // Baked local turn, broad Mirpur sweep and asymmetric five-to-two-and-a-half metre path.
+    for (const [name, x, z, h] of [
+      ['small-corner', -1533.2, -2924.7, 9],
+      ['small-crossing', -1647.41, -2611.45, 8],
+      ['large-corner', -1493.6, -2763.9, 18],
+      ['tangent-cuts', -1483.3, -2659.3, 12],
+    ] as const) {
+      const c = bends.find(({ring}) => Math.hypot(ring[0] - x, ring[1] - z) < 0.4)
+      if (!c) continue
+      const p = c.ring, k = 2 * c.kerb
+      const cx = (p[0] + p[k - 2]) / 2 - centre.x, cz = (p[1] + p[k - 1]) / 2 - centre.z
+      VIEWS[name] = [[cx, h, cz + 0.1], [cx, 0, cz], 56]
+    }
     cornerView('corner', 7005, -30)
     cornerView('side-road', 6660, 14)
   }
   buildRoads()
   const started = performance.now()
-  const decals = placeDecals(network)
+  const decals = placeDecals(network, { islands })
   const dropped = roads.setDecals(decals)
   if (!TEST) closeViews(decals)
   decalStats = { placed: decals.length, dropped, ms: performance.now() - started }

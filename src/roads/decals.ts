@@ -2,10 +2,11 @@
 // cracks, repairs, potholes, manholes, drain covers, leaves and litter. Seeded and deterministic.
 // The road material draws them (./material.ts setDecals), so they cost no draw calls, and each
 // is kept wholly on the surface it belongs to.
+import type { Island } from './islands.ts'
 import { BLOCK, MEDIAN, TREAD, type RoadPart } from './mesh.ts'
 import { hash01 } from './props-kit.ts'
 import { chainOf, distanceToRing, inside, lateral, sampleAt } from './props.ts'
-import type { RoadEdge, RoadNetwork } from './types.ts'
+import { type RoadEdge, type RoadNetwork, widthsAt } from './types.ts'
 
 /** The atlas cells in their order (4 a row), as tools/road-textures/process.mjs packs them. */
 export const DECAL_NAMES = [
@@ -36,9 +37,36 @@ export function decalOrder(type: number) {
   return name.startsWith('crack') ? 0 : name.startsWith('patch') ? 1 : name.startsWith('pothole') ? 2 : name === 'manhole' || name === 'drain' ? 3 : 4
 }
 
-export type DecalOptions = { seed?: number; part?: RoadPart }
+export type DecalOptions = {
+  seed?: number
+  part?: RoadPart
+  /** The pillar islands (./islands.ts): no decal lies on one. */
+  islands?: Island[]
+}
 
 const LANE = 3.5
+
+/** Drops the decals that would show on a pillar island. */
+function keepOff(decals: Decal[], islands: Island[]) {
+  const CELL = 16
+  const cells = new Map<string, Island[]>()
+  for (const island of islands) {
+    const k = Math.floor(island.x / CELL) + ',' + Math.floor(island.z / CELL)
+    const list = cells.get(k)
+    if (list) list.push(island)
+    else cells.set(k, [island])
+  }
+  return decals.filter((d) => {
+    const i = Math.floor(d.x / CELL),
+      j = Math.floor(d.z / CELL),
+      reach = Math.min(d.halfU, d.halfV)
+    for (let a = i - 1; a <= i + 1; a++)
+      for (let b = j - 1; b <= j + 1; b++)
+        for (const { ring } of cells.get(a + ',' + b) ?? [])
+          if (inside(d.x, d.z, ring) || distanceToRing(d.x, d.z, ring) < reach) return false
+    return true
+  })
+}
 
 export function placeDecals(network: RoadNetwork, options: DecalOptions = {}): Decal[] {
   const { seed = 1, part } = options
@@ -80,8 +108,20 @@ export function placeDecals(network: RoadNetwork, options: DecalOptions = {}): D
     const chain = chainOf(edge),
       length = chain[chain.length - 1]
     const pr = edge.profile,
-      hm = pr.median / 2,
       split = pr.median > 0 && pr.medianType !== 'none'
+    /** Half the median and the carriageways, at chainage c. */
+    const widthsHere = (c: number) => widthsAt(pr, c, length)
+    /** The carriageways there, each from its right kerb to its left. */
+    const waysAt = (c: number): [number, number][] => {
+      const w = widthsHere(c),
+        hm = w.median / 2
+      return split
+        ? [
+            [hm, hm + w.left],
+            [-(hm + w.right), -hm],
+          ]
+        : [[-(hm + w.right), hm + w.left]]
+    }
     // Seeds come from where the edge is, not from its index, so a re-bake moves little.
     const who = Math.round(edge.points[0] * 3) * 7 + Math.round(edge.points[1] * 3) * 13 + Math.round(edge.along)
 
@@ -98,22 +138,23 @@ export function placeDecals(network: RoadNetwork, options: DecalOptions = {}): D
       }
     }
 
-    const ways: [number, number][] = split
-      ? [
-          [hm, hm + pr.left],
-          [-(hm + pr.right), -hm],
-        ]
-      : [[-(hm + pr.right), hm + pr.left]]
+    // On an edge that eases between widths, places are chosen across the narrower end and carried
+    // over to the width where they fall.
+    const narrow = waysAt(0).map((way, w) => (way[1] - way[0] <= waysAt(length)[w][1] - waysAt(length)[w][0] ? way : waysAt(length)[w]))
 
-    ways.forEach(([low, high], w) => {
+    narrow.forEach(([low, high], w) => {
       const width = high - low
       const lanes = Math.max(1, Math.round(width / LANE)),
         lane = width / lanes
       const main = edge.rank <= 1
       /** A point of this carriageway, kept `r` clear of both kerbs, or nothing. */
-      const at = (a: Parameters<typeof lateral>[0], s: number, r: number) => {
+      const carried = (c: number, s: number) => {
+        const [a, b] = waysAt(c)[w]
+        return a + ((s - low) * (b - a)) / (width || 1)
+      }
+      const at = (a: Parameters<typeof lateral>[0], c: number, s: number, r: number) => {
         if (width < r * 2 + 0.1) return
-        return lateral(a, Math.min(high - r - 0.05, Math.max(low + r + 0.05, s)))
+        return lateral(a, carried(c, Math.min(high - r - 0.05, Math.max(low + r + 0.05, s))))
       }
 
       // In the lanes: cracks, repairs, holes and manholes. Buses stop in the kerb lane short of
@@ -126,32 +167,32 @@ export function placeDecals(network: RoadNetwork, options: DecalOptions = {}): D
         const id = w * 16 + l
 
         if (main || edge.rank === 2)
-          for (const { a, rand, end } of every(36, 1, id)) {
+          for (const { a, c, rand, end } of every(36, 1, id)) {
             if (rand(2) > 0.55) continue
-            const q = at(a, middle + (rand(3) - 0.5) * 0.7, 0.55)
+            const q = at(a, c, middle + (rand(3) - 0.5) * 0.7, 0.55)
             if (q && end > 1 && free(q.x, q.z, 0.6)) add('manhole', q.x, q.z, rand(4) * 6.283, 0.9 + rand(5) * 0.2)
           }
-        for (const { a, rand, end } of every(30, 2, id)) {
+        for (const { a, c, rand, end } of every(30, 2, id)) {
           if (rand(2) > (rough(end) ? 0.4 : 0.11)) continue
           const size = 0.7 + rand(5) * 0.6
-          const q = at(a, middle + (rand(3) - 0.5) * (lane - size - 0.3), size / 2)
+          const q = at(a, c, middle + (rand(3) - 0.5) * (lane - size - 0.3), size / 2)
           if (q && end > size && free(q.x, q.z, size / 2)) add(rand(6) < 0.6 ? 'pothole-a' : 'pothole-b', q.x, q.z, rand(4) * 6.283, size)
         }
-        for (const { a, rand, end, along } of every(19, 3, id)) {
+        for (const { a, c, rand, end, along } of every(19, 3, id)) {
           if (rand(2) > (rough(end) ? 0.55 : 0.24)) continue
           const pale = rand(6) < 0.45
           const across = Math.min(lane - 0.35, 1.1 + rand(5) * 1.5),
             long = across * (pale ? 0.9 + rand(7) * 0.5 : 0.8 + rand(7) * 1.7)
-          const q = at(a, middle + (rand(3) - 0.5) * Math.max(0, lane - across - 0.3), across / 2)
+          const q = at(a, c, middle + (rand(3) - 0.5) * Math.max(0, lane - across - 0.3), across / 2)
           if (!q || end < long / 2 + 0.2 || !free(q.x, q.z, Math.max(long, across) * 0.4)) continue
           if (pale) add('patch-b', q.x, q.z, along + (rand(4) < 0.5 ? 0 : Math.PI) + (rand(8) - 0.5) * 0.3, long, across)
           else add('patch-a', q.x, q.z, along + (rand(4) < 0.5 ? 0 : Math.PI), long, across)
         }
-        for (const { a, rand, end, along } of every(9, 4, id)) {
+        for (const { a, c, rand, end, along } of every(9, 4, id)) {
           if (rand(2) > (rough(end) ? 0.55 : 0.27)) continue
           const kind = rand(6)
           const size = 1.6 + rand(5) * 1.3
-          const q = at(a, middle + (rand(3) - 0.5) * lane, size * 0.42)
+          const q = at(a, c, middle + (rand(3) - 0.5) * lane, size * 0.42)
           if (!q || end < size / 2) continue
           const name = kind < 0.4 ? 'crack-a' : kind < 0.75 ? 'crack-b' : 'crack-c'
           // The long crack runs on its image's diagonal: turned to lie along or across the road.
@@ -168,22 +209,22 @@ export function placeDecals(network: RoadNetwork, options: DecalOptions = {}): D
         const id = w * 16 + g
         const flip = inward > 0 ? Math.PI : 0
         if (edge.rank <= 2)
-          for (const { a, rand, end, along } of every(24, 5, id)) {
+          for (const { a, c, rand, end, along } of every(24, 5, id)) {
             if (rand(2) > 0.6) continue
-            const q = lateral(a, edgeAt + inward * 0.42)
+            const q = lateral(a, carried(c, edgeAt) + inward * 0.42)
             if (end > 1 && width > 2 && free(q.x, q.z, 0.45)) add('drain', q.x, q.z, along, 0.7)
           }
         for (const { a, c, rand, end, along } of every(4.6, 6, id)) {
           const busy = hash01(seed, 61, id, who, Math.floor((edge.along + c) / 16))
           if (end < 0.6 || rand(2) > 0.12 + 0.74 * busy + (end < 14 ? 0.26 : 0)) continue
-          const q = lateral(a, edgeAt)
+          const q = lateral(a, carried(c, edgeAt))
           drift(q.x, q.z, along + flip, Math.min(2 * end, 4 + rand(5) * 4), Math.min(width * 0.55, 1.7 + rand(3) * 0.55), rand(6), 0)
         }
         // A stray scrap further out.
-        for (const { a, rand, end } of every(17, 7, id)) {
+        for (const { a, c, rand, end } of every(17, 7, id)) {
           if (rand(2) > 0.16) continue
           const size = 0.18 + rand(5) * 0.26
-          const q = at(a, edgeAt + inward * (1 + rand(3) * 2.5), size / 2)
+          const q = at(a, c, edgeAt + inward * (1 + rand(3) * 2.5), size / 2)
           if (q && end > size) add('litter-a', q.x, q.z, rand(4) * 6.283, size)
         }
       }
@@ -191,8 +232,9 @@ export function placeDecals(network: RoadNetwork, options: DecalOptions = {}): D
 
     // Footpaths.
     for (const side of [1, -1]) {
-      const half = hm + (side > 0 ? pr.left : pr.right)
-      for (const { a, rand, end, along } of every(8, 8, side + 1)) {
+      for (const { a, c, rand, end, along } of every(8, 8, side + 1)) {
+        const w = widthsHere(c),
+          half = w.median / 2 + (side > 0 ? w.left : w.right)
         const foot = side > 0 ? a.footL : a.footR
         if (rand(2) > 0.46 || foot < 1.4 || end < 1) continue
         const back = rand(3) > 0.5
@@ -203,9 +245,11 @@ export function placeDecals(network: RoadNetwork, options: DecalOptions = {}): D
     }
 
     if (split) {
-      const bed = hm - MEDIAN[pr.medianType === 'wall' ? 'wall' : 'metro-rail'].width
-      if (bed > 0.25)
-        for (const { a, rand, end, along } of every(5, 9, 0)) {
+      const bedAt = (c: number) => widthsHere(c).median / 2 - MEDIAN[pr.medianType === 'wall' ? 'wall' : 'metro-rail'].width
+      if (Math.max(bedAt(0), bedAt(length)) > 0.25)
+        for (const { a, c, rand, end, along } of every(5, 9, 0)) {
+          const bed = bedAt(c)
+          if (bed <= 0.25) continue
           if (rand(2) > 0.68 || end < 1.5) continue
           const side = rand(3) < 0.5 ? -1 : 1
           const q = lateral(a, side * bed)
@@ -280,5 +324,5 @@ export function placeDecals(network: RoadNetwork, options: DecalOptions = {}): D
       }
     })
   }
-  return out
+  return options.islands?.length ? keepOff(out, options.islands) : out
 }
