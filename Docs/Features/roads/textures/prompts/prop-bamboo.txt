@@ -1,0 +1,3 @@
+This is a single direct image generation step.
+Input image(s) (style reference only): H:/web2/16-DhakaMetro/Docs/Features/roads/refs/median-metro-railing.png
+Seamless tileable albedo texture, material scan, covering 0.5 x 0.5 metres: several vertical bamboo stems side by side with nodes, dry and dusty. Flat front-on orthographic view, sharp everywhere, perfectly flat even diffuse light: no cast shadows, no highlights, no gradient, no vignetting, no objects, no text, no border. Left edge continues into right and top into bottom with no visible seam, uniform density.
