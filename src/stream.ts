@@ -6,12 +6,24 @@ import { createLandmarks } from './landmarks'
 import { createBuildings } from './buildings'
 import { createTraffic } from './traffic'
 import { createTrees } from './trees'
+import { createTreeline } from './treeline'
 import type { FleetKit, View } from './kits'
+import { registerLiveHandler } from './editor/live'
+import lodSettings from './lod-settings.json' with { type: 'json' }
 
 // Chainage behind and ahead of the train, and how far past that a chunk is kept.
-const NEAR = [300, 700, 100],
-  FAR = [600, 1500, 200],
+const NEAR = [...lodSettings.roads.near],
+  FAR = [...lodSettings.roads.far],
   BLOCK = 5
+
+registerLiveHandler('worldLod', (p) => {
+  NEAR[0] = p.roads.near[0]
+  NEAR[1] = p.roads.near[1]
+  NEAR[2] = p.roads.near[2]
+  FAR[0] = p.roads.far[0]
+  FAR[1] = p.roads.far[1]
+  FAR[2] = p.roads.far[2]
+})
 
 type Chunk = {
   s: number
@@ -26,9 +38,11 @@ export function cityStream(
   vehicles: FleetKit,
 ) {
   const build = cityMeshes(corridor, asphalt)
+  if (build.banks) scene.add(build.banks)
   const buildings = createBuildings(scene, corridor, vehicles.buildings, vehicles.builders)
   createLandmarks(scene)
   const trees = createTrees(scene, corridor, vehicles.trees)
+  const treeline = createTreeline(scene, corridor, vehicles.trees)
   const traffic = createTraffic(scene, corridor, vehicles.fleet)
   const chunks: Chunk[] = Array.from({ length: corridor.count }, (_, j) => ({ s: corridor.middle(j) }))
   const blocks = Array.from({ length: Math.ceil(corridor.count / BLOCK) }, (_, i) => {
@@ -111,6 +125,7 @@ export function cityStream(
     for (const b of blocks) b.group.visible = Math.abs(b.s - at) < view + 1500
     buildings.update(at, view)
     trees.update(at, view)
+    treeline.update(at, view)
     traffic.update(at)
   }
 
