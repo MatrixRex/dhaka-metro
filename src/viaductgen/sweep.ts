@@ -65,6 +65,10 @@ export interface SweepOpts {
   caps?: [boolean, boolean]
   /** profile is open (no caps, no orientation fix) */
   open?: boolean
+  /** texture u per run and point, instead of the length along the profile (notched shafts) */
+  u?: number[][]
+  /** rectangles or other loops cut out of both end caps */
+  holes?: P2[][]
   /** flip the sides for an open profile */
   flip?: boolean
   /** per-run override (run index after orientation fix, strip index) */
@@ -121,7 +125,7 @@ export function sweep(ctx: Ctx, map: Mapper, prof: (s: number) => Profile, given
         for (let j = 0; j < run.length; j++) {
           const [u, y] = run[j]
           if (j > 0) len += Math.hypot(u - run[j - 1][0], y - run[j - 1][1])
-          uv.push(len)
+          uv.push(opts.u?.[r][j] ?? len)
           pos.push(map(s, u, y, new T.Vector3()))
           // across: within the run
           const j0 = Math.max(0, j - 1),
@@ -182,10 +186,12 @@ export function sweep(ctx: Ctx, map: Mapper, prof: (s: number) => Profile, given
     const st = styleOf(end ? rings.length - 2 : 0)
     anchorAt(R.s + (end ? -1e-3 : 1e-3))
     const pts = outline(R.p)
+    const holes = opts.holes ?? []
     const tris = T.ShapeUtils.triangulateShape(
       pts.map(([u, y]) => new T.Vector2(u, y)),
-      [],
+      holes.map((h) => h.map(([u, y]) => new T.Vector2(u, y))),
     )
+    pts.push(...holes.flat())
     // facing away from the swept body
     map(R.s + 0.05, 0, 0, tA)
     map(R.s - 0.05, 0, 0, tB)
