@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Dhaka Metro · Viaduct Preview</title>
+    <style>
+      :root {
+        font: 13px 'Segoe UI', sans-serif;
+        color: #182b33;
+        --green: #087766;
+        background: #c9d3d6;
+        accent-color: var(--green);
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; overflow: hidden; }
+      canvas { display: block; width: 100%; height: 100%; outline: 0; }
+      main { position: fixed; inset: 0 300px 0 0; }
+      aside {
+        position: fixed; right: 0; top: 0; bottom: 0; width: 300px; overflow: auto;
+        padding: 18px 20px; background: #fcfdfc; border-left: 1px solid #c2cecd;
+      }
+      body.bare main { inset: 0; }
+      body.bare aside, body.bare #hud, body.bare #hint { display: none; }
+      h1 { font-size: 20px; font-weight: 650; letter-spacing: -0.5px; margin: 0 0 2px; }
+      .sub { color: #567074; margin-bottom: 8px; }
+      h2 { text-transform: uppercase; letter-spacing: 1.2px; font-size: 11px; font-weight: 700; color: #567074; margin: 16px 0 6px; }
+      select, button { font: inherit; width: 100%; padding: 5px 6px; border: 1px solid #c2cecd; border-radius: 5px; background: #fff; }
+      button { cursor: pointer; }
+      .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+      .grid button.on, .seg button.on { background: var(--green); color: #fff; border-color: var(--green); }
+      .seg { display: flex; gap: 5px; }
+      label { display: flex; align-items: center; gap: 7px; margin: 3px 0; }
+      input[type='range'] { width: 100%; }
+      label.sl { display: block; margin: 4px 0; }
+      label.sl span { float: right; color: #567074; font-variant-numeric: tabular-nums; }
+      #hud {
+        position: fixed; left: 10px; top: 10px; padding: 7px 10px; border-radius: 6px;
+        background: #0e1f26cc; color: #e8f2f0; font: 12px Consolas, monospace; white-space: pre; pointer-events: none;
+      }
+      #hint { position: fixed; left: 10px; bottom: 10px; color: #0e1f26; font-size: 12px; background: #ffffffb0; padding: 5px 8px; border-radius: 5px; }
+      .note { color: #567074; font-size: 12px; line-height: 1.45; margin-top: 14px; }
+      table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+      td { padding: 1px 2px; border-bottom: 1px solid #e3eae9; }
+      td.n { text-align: right; font-variant-numeric: tabular-nums; }
+    </style>
+  </head>
+  <body>
+    <main id="view"></main>
+    <aside>
+      <h1>Viaduct kit</h1>
+      <div class="sub">MRT Line 6 elevated line, modular pieces</div>
+      <h2>Show</h2>
+      <select id="module"></select>
+      <h2>Station at the start (composed line)</h2>
+      <div class="seg" id="station">
+        <button data-st="side">Side</button><button data-st="island">Island</button><button data-st="none">None</button>
+      </div>
+      <h2>Path</h2>
+      <div class="seg" id="path">
+        <button data-path="designed">Straight + curve</button><button data-path="straight">Straight</button><button data-path="route">Survey</button>
+      </div>
+      <h2>Road under the line</h2>
+      <label class="sl">Width <span id="widthText"></span><input type="range" id="width" min="0" max="60" step="0.5" /></label>
+      <label class="sl">Centre offset <span id="offsetText"></span><input type="range" id="offset" min="-25" max="25" step="0.5" /></label>
+      <label class="sl">Median <span id="medianText"></span><input type="range" id="median" min="0" max="14" step="0.25" /></label>
+      <label class="sl">Median offset <span id="medianOffsetText"></span><input type="range" id="medianOffset" min="-10" max="10" step="0.25" /></label>
+      <label><input type="checkbox" id="vary" /> Width swings along the line (±45%)</label>
+      <div class="note" id="supports"></div>
+      <h2>Warnings</h2>
+      <div class="note" id="warnings" style="white-space: pre-wrap; margin-top: 0"></div>
+      <h2>Crossover points</h2>
+      <div class="grid" id="points"></div>
+      <div class="seg" id="pointPresets" style="margin-top: 5px">
+        <button data-preset="none">All straight</button><button data-preset="right">Right</button><button data-preset="left">Left</button><button data-preset="all">Both</button>
+      </div>
+      <button id="runTrain" style="margin-top: 5px"></button>
+      <div class="note" id="routeNote" style="margin-top: 4px"></div>
+      <h2>Views (reference photos)</h2>
+      <div class="grid" id="views"></div>
+      <h2>Camera</h2>
+      <div class="seg" id="mode">
+        <button data-mode="orbit">Orbit</button>
+        <button data-mode="fly">Walk / fly</button>
+      </div>
+      <h2>Show</h2>
+      <div id="toggles"></div>
+      <h2>Level of detail</h2>
+      <div class="seg" id="lodForce">
+        <button data-lod="auto">Auto</button><button data-lod="0">Near</button><button data-lod="1">Mid</button><button data-lod="2">Far</button>
+      </div>
+      <label class="sl">Near → mid <span id="lodNearText"></span><input type="range" id="lodNear" min="20" max="200" step="5" /></label>
+      <label class="sl">Mid → far <span id="lodFarText"></span><input type="range" id="lodFar" min="80" max="800" step="10" /></label>
+      <label><input type="checkbox" id="lodDebug" /> Colour chunks by level (green near, yellow mid, red far)</label>
+      <h2>Time of day <span id="hourText"></span></h2>
+      <input type="range" id="hour" min="0" max="24" step="0.25" />
+      <h2>Pieces (triangles)</h2>
+      <table id="pieces"></table>
+      <div class="note">
+        Orbit: drag to turn, right-drag to pan, wheel to zoom.<br />
+        Walk / fly: drag to look, W A S D to move, Q / E down / up, Shift faster. Key 1 puts you on the street,
+        2 on the deck.<br />
+        H hides the panels.
+      </div>
+    </aside>
+    <div id="hud"></div>
+    <div id="hint"></div>
+    <!--BUNDLE-->
+  </body>
+</html>
