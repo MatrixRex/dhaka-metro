@@ -8,6 +8,9 @@ import { resolve } from 'node:path'
 const OUT = resolve('Docs/Features/water/shots')
 mkdirSync(OUT, { recursive: true })
 const SHOTS = {
+  'shore-near': { eye: 5, at: [190, 40], yaw: -1.2, pitch: -0.2, hour: 15.5 },
+  'shore-across': { eye: 12, at: [-275, 0], yaw: -1.57, pitch: -0.08, hour: 15.5 },
+  'shore-high': { eye: 60, at: [230, 420], yaw: 0.7, pitch: -0.42, hour: 11 },
   near: { eye: 4, at: [0, 140], yaw: 0.25, pitch: -0.14, hour: 15.5 },
   'near-noon-shadow': { eye: 9, at: [-6, 62], yaw: -0.55, pitch: -0.28, hour: 10.5 },
   'far-grazing': { eye: 16, at: [-60, 330], yaw: -0.15, pitch: -0.05, hour: 15.5 },

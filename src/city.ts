@@ -2,6 +2,7 @@
 import * as T from 'three'
 import { GREEN, ROAD, WATER, type Corridor, type Feature } from './corridor'
 import { createWaterMaterial } from './water/material'
+import { buildShore, type Polygon } from './water/shore'
 
 export const GROUND = -14
 const white = new T.Color('#ffffff'),
@@ -64,7 +65,39 @@ export function cityMeshes(corridor: Corridor, asphalt: T.Material) {
   // cannot fight with each other however far away they are.
   asphalt.depthWrite = false
   const flat = new T.MeshLambertMaterial({ vertexColors: true, depthWrite: false })
-  const water = createWaterMaterial()
+  let bankMesh: T.Mesh | undefined
+  const lakes: Polygon[] = []
+  for (let j = 0; j < corridor.count; j++)
+    for (const f of corridor.features(j)) if (f.kind === WATER) lakes.push(f.rings)
+  const shore = buildShore(lakes)
+  const water = createWaterMaterial({ shore })
+  // Blends while staying among the flat layers, which are drawn in order.
+  const earth = new T.MeshLambertMaterial({
+    vertexColors: true,
+    depthWrite: false,
+    blending: T.CustomBlending,
+    blendSrc: T.SrcAlphaFactor,
+    blendDst: T.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: T.ZeroFactor,
+    blendDstAlpha: T.OneFactor,
+  })
+  if (shore) banks(shore.bank(7))
+
+  /** The strip of earth round every lake, one mesh for the whole map. */
+  function banks(g: T.BufferGeometry) {
+    // Kept near its own middle: far coordinates lose precision.
+    g.computeBoundingBox()
+    const middle = g.boundingBox!.getCenter(new T.Vector3())
+    g.translate(-middle.x, -middle.y, -middle.z)
+    const mesh = new T.Mesh(g, earth)
+    mesh.name = 'banks'
+    mesh.position.set(middle.x, GROUND, middle.z)
+    mesh.renderOrder = 4
+    mesh.receiveShadow = true
+    mesh.matrixAutoUpdate = false
+    mesh.updateMatrix()
+    bankMesh = mesh
+  }
   function group(j: number) {
     const g = new T.Group()
     const [x, z] = corridor.origin(j)
@@ -154,5 +187,5 @@ export function cityMeshes(corridor: Corridor, asphalt: T.Material) {
     return g
   }
 
-  return { areas, near, far }
+  return { areas, near, far, banks: bankMesh }
 }
