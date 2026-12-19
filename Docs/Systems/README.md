@@ -28,4 +28,4 @@ History and reasons are in the notes under [Docs/Features](../Features). Some of
 
 ## Not covered
 
-Kits that have a preview but are not placed in the game (roads, viaduct and station kits, [foot overbridges](../Features/overbridge/NOTES.md)) are left out.
+Kits that have a preview but are not placed in the game (roads and viaduct kits, [foot overbridges](../Features/overbridge/NOTES.md)) are left out.

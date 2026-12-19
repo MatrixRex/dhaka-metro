@@ -11,7 +11,7 @@ import { line6 } from './route'
 import { createFlycam } from './flycam'
 import { createDayNight, DEFAULT_HOUR } from './daynight'
 import { createSky } from './sky'
-import { atmosphere, setAtmosphere } from './env/atmosphere'
+import { atmosphere, envTuning, setAtmosphere } from './env/atmosphere'
 import { bend } from './guideway'
 import { fogSky } from './agx'
 import { night, patchTree } from './nightlight'
@@ -19,6 +19,7 @@ import { loadKits, type View } from './kits'
 import { createShadows } from './shadows'
 import { createShadowScene } from './shadowproxy'
 import { createPost } from './post'
+import { rideFeel } from './ridefeel'
 import { createLights } from './lights'
 import { createStreetLights } from './streetlights'
 import { roadsOf } from './traffic'
@@ -80,6 +81,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     worldRoot,
     stations[from].at,
     loadKits(day.state.light, renderer),
+    day.clock,
   )
   manager.onProgress = () => {}
   await vehicles.prebuild(68)
@@ -162,6 +164,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     }
   }
   const fly = createFlycam()
+  let devFocus: number | null = null
   const seen: View = { eye: new T.Vector3(), frustum: new T.Frustum(), projScale: 1 }
   const clip = new T.Matrix4(),
     shift = new T.Matrix4()
@@ -244,6 +247,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     )
   scale = autoStart()
   const heading = new T.Vector3()
+  const calm = matchMedia('(prefers-reduced-motion: reduce)')
   let dirty = true,
     pan = 0,
     tilt = 0
@@ -325,36 +329,48 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     const p = s.position
     const reduced = scale < 0.8
     if (fly.active) fly.update(dt)
+    const streamAt = fly.active && devFocus !== null ? devFocus : p
     camera.far = reduced ? 700 : 1000
-    fog.density = (reduced ? 0.0032 : 0.0022) * day.state.density
+    fog.density = (reduced ? envTuning.fogDensityReduced : envTuning.fogDensity) * day.state.density
     train.setDoors(s.doors)
     if (active) day.advance(dt)
     applyLight()
     refreshSurroundings()
-    locate(p)
+    locate(streamAt)
     atmosphere.uTime.value += dt
     atmosphere.uOrigin.value.copy(origin)
     fogSky[18] = origin.x
     fogSky[19] = origin.z
     placeOncoming()
     if (view === 1 || !active || age % 0.25 < dt) cab.update(s)
-    updateScene(p, camera.far)
-    const shake = Math.sin(p * 1.9) * 0.00024 * s.speed
+    updateScene(streamAt, camera.far)
+    const ride = rideFeel(p, s.speed, s.reverser < 0 ? -1 : 1)
+    if (calm.matches) ride.rush = ride.x = ride.y = ride.pitch = ride.yaw = ride.roll = 0
+    const shake = ride.y * 0.5
     const gap = Math.min(...stations.map(({ at }) => Math.abs(p - (at - 60))))
     const blend = 1 - T.MathUtils.smoothstep(gap, 81, 113)
 
     const mix = (a: number, b: number) => T.MathUtils.lerp(a, b, blend)
     camera.fov = 46
     if (view === 0) {
-      const r = 14.6 * zoom * Math.max(1, Math.pow(1.48 / camera.aspect, 0.53))
+      // The lens widens with speed and the camera closes in, so the train stays nearly the
+      // same size while everything around it sweeps past faster.
+      camera.fov = 46 + 16 * ride.rush
+      const closer = Math.pow(Math.tan(T.MathUtils.degToRad(23)) / Math.tan(T.MathUtils.degToRad(camera.fov / 2)), 0.75)
+      const r = 14.6 * zoom * closer * Math.max(1, Math.pow(1.48 / camera.aspect, 0.53))
       const az = angle * Math.min(1, camera.aspect / 0.85)
       const z = 6.25
+      const reach = T.MathUtils.lerp(r, 1.9, Math.min(1, blend * 3))
       camera.position.set(
-        mix(Math.sin(az) * Math.cos(elevation) * r, -4.36),
+        // At a platform the pose is in the track's opening of the station's end wall, and the
+        // orbit keeps inside it on the way in.
+        T.MathUtils.clamp(mix(Math.sin(az) * Math.cos(elevation) * r, -1.8), -reach, reach),
         mix(1.85 + Math.sin(elevation) * r, 4.65),
         z - mix(Math.cos(az) * Math.cos(elevation) * r, 13.6),
       )
-      target.set(0, mix(2.22, 1.68) + shake, z)
+      target.set(0, mix(2.22, 1.68), z)
+      camera.position.x += ride.x
+      camera.position.y += ride.y
       if (camera.aspect < 1) camera.fov += blend * (1 - camera.aspect) * 48
     } else if (view === 1) {
       camera.position.set(-0.355, 2.585 + shake, 1.565)
@@ -372,6 +388,11 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     // Camera positions above are in the leading car.
     camera.position.applyMatrix4(rig.car)
     camera.lookAt(target.applyMatrix4(rig.car))
+    if (view === 0) {
+      camera.rotateX(ride.pitch)
+      camera.rotateY(ride.yaw)
+      camera.rotateZ(ride.roll)
+    }
     if (view === 1 || view === 3) {
       camera.rotation.y += pan
       camera.rotation.x += tilt
@@ -383,10 +404,10 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     }
     camera.updateProjectionMatrix()
     const inside = !fly.active && (view === 1 || view === 3)
-    probes.update(p, inside, true, reduced)
+    probes.update(streamAt, inside, true, reduced)
     present()
-    street.update(p)
-    if (casters.update(p, shadows.range, !active)) {
+    street.update(streamAt)
+    if (casters.update(streamAt, shadows.range, !active)) {
       shadows.invalidate()
       lights.invalidate()
     }
@@ -423,9 +444,21 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   function toggleFly(s: Sim) {
     if (fly.active) {
       fly.exit()
+      devFocus = null
     } else fly.enter(camera.position.clone().add(origin), camera.quaternion)
     dirty = true
     return fly.active
+  }
+  function focus(chainage: number | null) {
+    devFocus = chainage
+    if (chainage !== null) {
+      locate(chainage)
+      updateScene(chainage, camera.far, Infinity)
+      casters.update(chainage, shadows.range, true)
+      refreshSurroundings(true)
+      probes.prepareExterior(chainage)
+    }
+    dirty = true
   }
   // Build everything around a new starting point before the next frame.
   function rebuild(from: number) {
@@ -493,6 +526,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     draw,
     switchView,
     toggleFly,
+    focus,
+    fly,
     setOncoming,
     get flying() {
       return fly.active

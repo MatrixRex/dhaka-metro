@@ -1,6 +1,6 @@
 // Racing-game motion blur. While the camera rides the train, the surroundings are blurred
-// by how far they move past it in a shutter's time (near things most), plus a little more
-// towards the edges of the screen. The train writes a mark into the alpha of the frame as it
+// by how far they move past it in a shutter's time (near things most), stretched a little
+// towards the edges of the screen. Every smear runs the way its point really moves. The train writes a mark into the alpha of the frame as it
 // is drawn, and those pixels stay sharp.
 //
 // Only the train's own travel counts: looking around, orbiting and zooming never smear.
@@ -47,7 +47,8 @@ const blur = (samples: number) =>
       unprojection: { value: new T.Matrix4() },
       /** How far the camera travels in the shutter's time, in view space. */
       travel: { value: new T.Vector3() },
-      radial: { value: 0 },
+      /** How much longer the smear gets at the screen's edges. */
+      rush: { value: 0 },
       longest: { value: 0.07 },
       aspect: { value: 1 },
     },
@@ -56,7 +57,7 @@ const blur = (samples: number) =>
       uniform sampler2D inputBuffer, depthBuffer;
       uniform mat4 projection, unprojection;
       uniform vec3 travel;
-      uniform float radial, longest, aspect;
+      uniform float rush, longest, aspect;
       varying vec2 vUv;
       void main() {
         vec4 here = texture2D(inputBuffer, vUv);
@@ -75,8 +76,7 @@ const blur = (samples: number) =>
 
         vec2 out_ = vUv - 0.5;
         float edge = smoothstep(0.22, 0.95, length(out_ * vec2(aspect, 1.0)) / length(vec2(aspect, 1.0) * 0.5));
-        float nearness = 1.0 - 0.7 * smoothstep(40.0, 400.0, -view.z);
-        velocity += out_ * edge * radial * (depth >= 0.99999 ? 0.25 : nearness);
+        velocity *= 1.0 + rush * edge;
 
         float length_ = length(velocity * vec2(aspect, 1.0));
         velocity *= min(1.0, longest / max(length_, 1e-5));
