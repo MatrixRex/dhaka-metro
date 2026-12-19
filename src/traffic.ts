@@ -10,14 +10,22 @@ import { POOL, type View } from './kits'
 import { samplePalette, SPECS, mulberry32 } from './vehiclegen/specs.ts'
 import type { Fleet, FleetItem } from './vehiclegen/index.ts'
 import type { Lod, VehicleType } from './vehiclegen/types.ts'
+import { registerLiveHandler } from './editor/live'
+import lodSettings from './lod-settings.json' with { type: 'json' }
 
 const LOW_POOL = 150
-const RANGE = 232 // metres from the train; unseen vehicles beyond this are recycled
+const VEHICLE_LOD = { range: lodSettings.vehicles.range } // metres from the train; unseen vehicles beyond this are recycled
 const SPACING = 15 // metres of active main road per vehicle
 const LANE = 3.2
 const SURFACE = GROUND + 0.01
 /** Projected length in pixels above which LOD 0, then LOD 1, is used. */
-const DETAIL = [300, 90]
+const DETAIL = [...lodSettings.vehicles.detailPx]
+
+registerLiveHandler('worldLod', (p) => {
+  VEHICLE_LOD.range = p.vehicles.range
+  DETAIL[0] = p.vehicles.detailPx[0]
+  DETAIL[1] = p.vehicles.detailPx[1]
+})
 
 type Road = {
   id: number
@@ -314,7 +322,7 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Flee
         dir = R() < 0.5 ? 1 : -1
       sample(road, s, at2)
       const dist = Math.hypot(at2.x - fx, at2.z - fz)
-      if (dist > RANGE - 4 || (!filling && !unseen(at2.x, at2.z))) continue
+      if (dist > VEHICLE_LOD.range - 4 || (!filling && !unseen(at2.x, at2.z))) continue
       const type = pickType(road),
         rule = TRAITS[type].lane
       // Lane 0 is beside the centre of the road, the last one along the kerb.
@@ -421,7 +429,7 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Flee
       move(v, dt)
       if (!v.road) continue
       place(v)
-      if ((v.item.x - f.x) ** 2 + (v.item.z - f.z) ** 2 > RANGE * RANGE && unseen(v.item.x, v.item.z)) v.road = null
+      if ((v.item.x - f.x) ** 2 + (v.item.z - f.z) ** 2 > VEHICLE_LOD.range * VEHICLE_LOD.range && unseen(v.item.x, v.item.z)) v.road = null
     }
     for (let i = 0; i < activeCount; i++) if (!vehicles[i].road) spawn(vehicles[i], f.x, f.z, filling)
   }

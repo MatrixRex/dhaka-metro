@@ -1,0 +1,5 @@
+{
+  "near": 60,
+  "far": 250,
+  "hysteresis": 0.1
+}

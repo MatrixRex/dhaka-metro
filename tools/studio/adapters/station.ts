@@ -1,0 +1,431 @@
+import '@fontsource/noto-sans-bengali/bengali-700.css'
+import * as T from 'three'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import type { FolderApi } from 'tweakpane'
+import {
+  buildStation,
+  CENTRE_X,
+  createSignAtlas,
+  createStationMaterials,
+  DIMS,
+  GROUPS,
+  stationSpec,
+  type BuiltStation,
+  type PlatformKind,
+  type RoofEdge,
+  type RoofType,
+  type SignAtlas,
+  type StationGroup,
+  type StationSpec,
+} from '../../../src/stationgen/index'
+import { stations } from '../../../src/sim'
+import { createTrain } from '../../../src/train'
+import { createSaloon } from '../../../src/saloon'
+import { night } from '../../../src/nightlight'
+import type { CameraPreset, MountedAdapter, StudioAdapter, StudioStage } from './types'
+
+type ExtraGroup = StationGroup | 'train' | 'people'
+
+const TOGGLE_LABELS: Record<ExtraGroup, string> = {
+  roof: 'Roof & canopy',
+  platform: 'Platform & track',
+  circulation: 'Stairs, escalators, lifts',
+  concourse: 'Concourse',
+  facade: 'Facade walls',
+  structure: 'Piers, beams, slabs',
+  entrances: 'Street entrances',
+  ground: 'Road & ground',
+  train: 'Train (6-car)',
+  people: 'People (1.7 m scale)',
+}
+
+const CLOTHES = [0x2f4f7f, 0x8a3b2e, 0x3d6b45, 0xd9c7a1, 0x5a5a62, 0xb5523b, 0x1f2a33, 0x6e4f8a]
+
+function makeSteelMaterial(): { material: T.MeshStandardMaterial; textures: T.Texture[] } {
+  const loader = new T.TextureLoader()
+  const textures = [0, 1, 2].map((i) => loader.load(`/materials/steel-${i}.webp`))
+  const [map, normalMap, roughnessMap] = textures
+  for (const t of textures) {
+    t.wrapS = t.wrapT = T.RepeatWrapping
+    t.repeat.setScalar(1 / 2.45)
+    t.anisotropy = 4
+  }
+  map.colorSpace = T.SRGBColorSpace
+  // Same values as loadSurfaces() in src/materials.ts and tools/station-preview/main.ts.
+  const material = new T.MeshStandardMaterial({
+    map,
+    normalMap,
+    roughnessMap,
+    roughness: 0.8,
+    metalness: 0.57,
+    normalScale: new T.Vector2(0.38, 0.38),
+  })
+  material.color.setScalar(2.33)
+  material.userData.metric = true
+  return { material, textures }
+}
+
+function makePersonGeometry(): T.BufferGeometry {
+  const part = (g: T.BufferGeometry, x: number, y: number, z: number) => g.translate(x, y, z)
+  const parts = [
+    part(new T.SphereGeometry(0.105, 12, 8), 0, 1.595, 0),
+    part(new T.CylinderGeometry(0.05, 0.055, 0.1, 8), 0, 1.45, 0),
+    part(new T.BoxGeometry(0.38, 0.56, 0.22), 0, 1.13, 0),
+    part(new T.BoxGeometry(0.15, 0.86, 0.17), -0.1, 0.43, 0),
+    part(new T.BoxGeometry(0.15, 0.86, 0.17), 0.1, 0.43, 0),
+    part(new T.BoxGeometry(0.09, 0.62, 0.11), -0.245, 1.1, 0),
+    part(new T.BoxGeometry(0.09, 0.62, 0.11), 0.245, 1.1, 0),
+  ]
+  for (const g of parts) {
+    for (const k of Object.keys(g.attributes)) {
+      if (k !== 'position' && k !== 'normal') g.deleteAttribute(k)
+    }
+  }
+  const merged = mergeGeometries(parts.map((g) => (g.index ? g.toNonIndexed() : g)))!
+  for (const g of parts) g.dispose()
+  merged.computeBoundingSphere()
+  return merged
+}
+
+function stationNames(index: number) {
+  const s = stations[index] ?? stations[0]
+  const n = stations[0]
+  const z = stations[stations.length - 1]
+  return {
+    en: s.en,
+    bn: s.bn,
+    north: { en: n.en, bn: n.bn },
+    south: { en: z.en, bn: z.bn },
+  }
+}
+
+function L(x: number, y: number, z: number): [number, number, number] {
+  return [x + CENTRE_X, y, z]
+}
+
+function buildPresets(spec: StationSpec): CameraPreset[] {
+  const d = spec.dims
+  const yG = d.yGround + 1.65
+  const yP = d.yPlatform + 1.65
+  const trainX = spec.tracks[spec.trainTrack]
+  // Doors open on the -X side of the train (src/train.ts), so the platform faces that way.
+  const edgeX = trainX - (d.edge + 1.4)
+
+  return [
+    { label: 'Aerial', eye: L(-120, 62, 150), target: L(0, -6, 5), fov: 55 },
+    { label: 'Side elevation, 120 m', eye: L(-120, yG, 0), target: L(0, yG, 0), fov: 55 },
+    { label: 'End elevation', eye: L(-9, yG + 0.4, -128), target: L(0, -5.5, -90), fov: 55 },
+    { label: 'Street, side', eye: L(-24, yG, 78), target: L(-4, -5, 8), fov: 55 },
+    { label: 'Under the station', eye: L(-7.5, yG, 42), target: L(2, -9.5, -10), fov: 55 },
+    { label: 'Street entrance', eye: L(-36, yG + 1, -68), target: L(-19, -10, -42), fov: 55 },
+    { label: 'Entrance stair foot', eye: L(-13.2, yG + 0.3, -12.5), target: L(-18.5, -10.6, -40), fov: 62 },
+    { label: 'Platform, along train', eye: L(edgeX, yP, 62), target: L(trainX - 0.6, yP - 0.4, 0), fov: 62 },
+    { label: 'Platform end', eye: L(edgeX - 2.5, yP + 0.5, -58), target: L(edgeX - 1.5, yP, 20), fov: 62 },
+    { label: 'Road side, oblique (roof photo)', eye: L(-42, yG, -98), target: L(-8, 5, -50), fov: 58 },
+  ]
+}
+
+function clockText(t: number): string {
+  const s = Math.floor(((t % 86400) + 86400) % 86400)
+  return [s / 3600, (s / 60) % 60, s % 60].map((v) => String(Math.floor(v)).padStart(2, '0')).join(':')
+}
+
+export const adapter: StudioAdapter = {
+  id: 'station',
+  label: 'Stations',
+  group: 'World & Infra',
+  summary: 'Agargaon/side layouts, roofs, clocks & train',
+  cameraMode: 'orbit',
+  hideGround: false,
+
+  async mount(stage: StudioStage, panel: FolderApi): Promise<MountedAdapter> {
+    // Ensure the bundled Bengali font is loaded before painting station signs to canvas.
+    if (typeof document !== 'undefined' && document.fonts) {
+      await document.fonts.ready
+      try {
+        await document.fonts.load('700 48px "Noto Sans Bengali"')
+      } catch {
+        // Continue with whatever font faces are available.
+      }
+    }
+
+    // Save stage state to restore cleanly on dispose.
+    const prevEnv = stage.scene.environment
+    const prevEnvIntensity = stage.scene.environmentIntensity
+    const prevGroundY = stage.ground.position.y
+    const prevMaxDist = stage.controls.maxDistance
+    const prevShadowRange = Math.abs(stage.sun.shadow.camera.right) || 80
+    const prevSunTarget = stage.sun.target.position.clone()
+    const prevStationBox0 = night.uStationBox.value[0].clone()
+    const prevStationBox1 = night.uStationBox.value[1].clone()
+
+    const pmrem = new T.PMREMGenerator(stage.renderer)
+    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04)
+    stage.scene.environment = envTarget.texture
+
+    stage.setGroundY(DIMS.yGround - 0.03)
+    stage.controls.maxDistance = 900
+    stage.setShadowRange(120)
+
+    // Station lighting box for the game's night fill shader on the train.
+    night.uStationBox.value[0].makeTranslation(CENTRE_X, 0, 0).invert()
+    night.uStationBox.value[1].makeTranslation(1e6, 0, 0)
+
+    // Train
+    const { material: steelMat, textures: steelTextures } = makeSteelMaterial()
+    const trainGlass = new T.MeshStandardMaterial({
+      color: 0x223036,
+      roughness: 0.08,
+      metalness: 0.6,
+      transparent: true,
+      opacity: 0.55,
+    })
+    const train = createTrain(steelMat, trainGlass, createSaloon())
+    stage.adapterRoot.add(train.group)
+
+    // Scale people (1.7 m figures for inspection)
+    const personGeo = makePersonGeometry()
+    const personMat = new T.MeshStandardMaterial({ roughness: 0.85 })
+    const people = new T.InstancedMesh(personGeo, personMat, 64)
+    people.name = 'station-scale-people'
+    people.castShadow = people.receiveShadow = true
+    people.frustumCulled = false
+    stage.adapterRoot.add(people)
+
+    const initialStation = Math.max(0, stations.findIndex((s) => s.en === 'Agargaon'))
+    const state: {
+      station: number
+      kind: PlatformKind
+      lifts: number
+      roof: RoofType
+      edge: 'auto' | RoofEdge
+      show: Record<ExtraGroup, boolean>
+    } = {
+      station: initialStation,
+      kind: stations[initialStation]?.en === 'Agargaon' ? 'island' : 'side',
+      lifts: 1,
+      roof: 'vault',
+      edge: 'auto',
+      show: Object.fromEntries([...GROUPS, 'train', 'people'].map((g) => [g, true])) as Record<ExtraGroup, boolean>,
+    }
+
+    const materials = createStationMaterials()
+    let atlas: SignAtlas | null = null
+    let built: BuiltStation | null = null
+    let spec: StationSpec = stationSpec(state.kind, stationNames(state.station), undefined, state.lifts)
+    let lastElapsed = 0
+    const presets: CameraPreset[] = []
+
+    const m4 = new T.Matrix4()
+    const q = new T.Quaternion()
+    const col = new T.Color()
+    const up = new T.Vector3(0, 1, 0)
+    const pos = new T.Vector3()
+    const scaleOne = new T.Vector3(1, 1, 1)
+
+    function placePeople() {
+      const d = spec.dims
+      const spots: [number, number, number][] = []
+      if (spec.kind === 'island') {
+        for (const [x, z] of [
+          [3.9, -14.2],
+          [-3.9, 18.2],
+          [0.9, -31],
+          [-3.4, 40],
+          [3.4, 52],
+          [-1.2, -50],
+          [-3.6, 2.5],
+          [4.4, 46.4],
+        ]) {
+          spots.push([x, d.yPlatform, z])
+        }
+      } else {
+        for (const s of [-1, 1]) {
+          for (const [x, z] of [
+            [5.2, -14.4],
+            [5.4, 30.6],
+            [6.5, -40],
+            [7.0, 3.5],
+            [5.0, 47],
+          ]) {
+            spots.push([s * x, d.yPlatform, z])
+          }
+        }
+      }
+      for (const [x, z] of [
+        [-22.5, 66],
+        [-24.5, 40],
+        [-19.5, -78],
+        [20.0, 80],
+      ]) {
+        spots.push([x, d.yGround + 0.18, z])
+      }
+      spots.forEach(([x, y, z], i) => {
+        q.setFromAxisAngle(up, (i * 2.39996) % (Math.PI * 2))
+        pos.set(x + CENTRE_X, y, z)
+        m4.compose(pos, q, scaleOne)
+        people.setMatrixAt(i, m4)
+        people.setColorAt(i, col.setHex(CLOTHES[i % CLOTHES.length]))
+      })
+      people.count = spots.length
+      people.instanceMatrix.needsUpdate = true
+      if (people.instanceColor) people.instanceColor.needsUpdate = true
+    }
+
+    function applyShow() {
+      if (!built) return
+      for (const [name, g] of built.parts) {
+        g.visible = state.show[name as StationGroup] !== false
+      }
+      train.group.visible = state.show.train
+      people.visible = state.show.people
+    }
+
+    function syncNight() {
+      const s = stage.getDayState()
+      stage.scene.environmentIntensity = 0.1 + 0.2 * s.level
+      materials.setNight(s.lamps)
+    }
+
+    function aimSun() {
+      const s = stage.getDayState()
+      stage.sun.target.position.set(CENTRE_X, -6, T.MathUtils.clamp(stage.controls.target.z, -60, 60))
+      stage.sun.position.copy(stage.sun.target.position).addScaledVector(s.light, 300)
+    }
+
+    function refreshPresets() {
+      const next = buildPresets(spec)
+      presets.length = 0
+      presets.push(...next)
+    }
+
+    function rebuild() {
+      if (built) {
+        stage.adapterRoot.remove(built.group)
+        built.dispose()
+      }
+      if (atlas) {
+        atlas.texture.dispose()
+      }
+      const nm = stationNames(state.station)
+      spec = stationSpec(state.kind, nm, undefined, state.lifts)
+      if (state.edge !== 'auto') spec.roofEdge = state.edge
+      spec.roofType = state.roof
+
+      atlas = createSignAtlas(nm)
+      materials.setAtlas(atlas.texture)
+      built = buildStation(spec, materials, atlas)
+      stage.adapterRoot.add(built.group)
+
+      // Front of the train at z = -60 (chainage 60 past the platform centre), matching the game.
+      const x = CENTRE_X + spec.tracks[spec.trainTrack]
+      train.place((s) => ({ x, z: -s }), 60, { x: 0, z: 0 })
+
+      placePeople()
+      applyShow()
+      refreshPresets()
+      built.update(stage.getHour() * 3600 + lastElapsed)
+      syncNight()
+    }
+
+    // Build Tweakpane controls.
+    const stationOptions: Record<string, number> = {}
+    stations.forEach((s, i) => {
+      stationOptions[`${s.en} · ${s.bn}`] = i
+    })
+
+    const stationBinding = panel.addBinding(state, 'station', {
+      label: 'Station',
+      options: stationOptions,
+    })
+    const layoutBinding = panel.addBinding(state, 'kind', {
+      label: 'Layout',
+      options: { Island: 'island', Side: 'side' },
+    })
+    const liftsBinding = panel.addBinding(state, 'lifts', {
+      label: 'Lifts / side',
+      options: { '1': 1, '2': 2 },
+    })
+    const roofBinding = panel.addBinding(state, 'roof', {
+      label: 'Roof type',
+      options: { Vault: 'vault', Shells: 'shells' },
+    })
+    const edgeBinding = panel.addBinding(state, 'edge', {
+      label: 'Roof edge',
+      options: { Auto: 'auto', Red: 'red', Green: 'green' },
+    })
+
+    const rebuildBusy = () => void stage.runBusy('Rebuilding station…', () => rebuild())
+
+    stationBinding.on('change', () => {
+      state.kind = stations[state.station]?.en === 'Agargaon' ? 'island' : 'side'
+      layoutBinding.refresh()
+      rebuildBusy()
+    })
+    layoutBinding.on('change', () => rebuildBusy())
+    liftsBinding.on('change', () => rebuildBusy())
+    roofBinding.on('change', () => rebuildBusy())
+    edgeBinding.on('change', () => rebuildBusy())
+
+    const layersFolder = panel.addFolder({ title: 'Show groups', expanded: true })
+    for (const g of [...GROUPS, 'train', 'people'] as ExtraGroup[]) {
+      const b = layersFolder.addBinding(state.show, g, { label: TOGGLE_LABELS[g] })
+      b.on('change', () => applyShow())
+    }
+
+    rebuild()
+    aimSun()
+
+    return {
+      presets,
+      update(_dt, elapsed) {
+        lastElapsed = elapsed
+        aimSun()
+        syncNight()
+        built?.update(stage.getHour() * 3600 + elapsed)
+      },
+      onHourChange() {
+        syncNight()
+        built?.update(stage.getHour() * 3600 + lastElapsed)
+      },
+      stats() {
+        if (!built) return 'station: none'
+        const nm = stations[state.station]?.en ?? 'Station'
+        const tris = (built.stats.triangles / 1000).toFixed(0)
+        const clk = clockText(stage.getHour() * 3600 + lastElapsed)
+        return `${nm} (${state.kind}): ${built.stats.meshes} meshes, ${tris}k tris · clock ${clk}`
+      },
+      dispose() {
+        if (built) {
+          stage.adapterRoot.remove(built.group)
+          built.dispose()
+          built = null
+        }
+        if (atlas) {
+          atlas.texture.dispose()
+          atlas = null
+        }
+        stage.adapterRoot.remove(train.group)
+        stage.adapterRoot.remove(people)
+        personGeo.dispose()
+        personMat.dispose()
+        for (const t of steelTextures) t.dispose()
+        steelMat.dispose()
+        trainGlass.dispose()
+        materials.dispose()
+        envTarget.dispose()
+        pmrem.dispose()
+
+        stage.scene.environment = prevEnv
+        stage.scene.environmentIntensity = prevEnvIntensity
+        stage.setGroundY(prevGroundY)
+        stage.controls.maxDistance = prevMaxDist
+        stage.setShadowRange(prevShadowRange)
+        stage.sun.target.position.copy(prevSunTarget)
+        night.uStationBox.value[0].copy(prevStationBox0)
+        night.uStationBox.value[1].copy(prevStationBox1)
+      },
+    }
+  },
+}

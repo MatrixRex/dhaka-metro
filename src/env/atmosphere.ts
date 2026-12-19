@@ -5,6 +5,18 @@ import * as T from 'three'
 import { SKY_BASE_GLSL, agxInverse, fogSky } from '../agx'
 import type { SkyState } from '../sky'
 import { envNoise } from './noise'
+import { registerLiveHandler } from '../editor/live'
+import { acceptConfigHmr } from '../editor/store'
+import envParams from './params.json' with { type: 'json' }
+
+export const envTuning = {
+  cloudCover: envParams.cloudCover,
+  fogDensity: envParams.fogDensity,
+  fogDensityReduced: envParams.fogDensityReduced,
+  dayFill: envParams.dayFill,
+  daySun: envParams.daySun,
+  indoor: envParams.indoor,
+}
 
 export const atmosphere = {
   uSunDir: { value: new T.Vector3(0, 1, 0) },
@@ -23,7 +35,7 @@ export const atmosphere = {
   uHorizonSun: { value: new T.Color(0.55, 0.62, 0.7) },
   uSkyGlow: { value: new T.Color(0, 0, 0) },
   /** 0 is a clear sky, 1 overcast. */
-  uCloudCover: { value: 0.42 },
+  uCloudCover: { value: envTuning.cloudCover },
   /** Cloud where the sun or moon reaches it, and where it does not. */
   uCloudLight: { value: new T.Color(0.9, 0.9, 0.9) },
   uCloudShade: { value: new T.Color(0.4, 0.45, 0.55) },
@@ -31,6 +43,15 @@ export const atmosphere = {
   uCloudMap: { value: billows() },
   /** How far the lamps of the far city are lit. */
   uCityLights: { value: 0 },
+}
+
+registerLiveHandler('env', (p) => {
+  Object.assign(envTuning, p)
+  atmosphere.uCloudCover.value = p.cloudCover
+})
+
+if (import.meta.hot) {
+  import.meta.hot.accept('./params.json', (m) => m && acceptConfigHmr('env', m))
 }
 
 /**
