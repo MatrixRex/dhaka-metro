@@ -3,6 +3,7 @@ _Supplied by the user on 2026-12-18 (Google satellite and Street View captures).
 
 ## Measurements (user, satellite measure tool)
 - Road about 25 m including the median.
+  - That is the width of a road without metro piers. The road under the line is 26 m with a 4 m median (2026-12-19).
 - Footpath about 5 m. Taken as each side of the Mirpur 10 main road under the metro (to confirm).
 
 ## Images

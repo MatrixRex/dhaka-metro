@@ -40,6 +40,11 @@ function grid(cell) {
 
 const results = {}
 const examples = {}
+for (const j of net.junctions) for (const c of j.corners) {
+  const radius = R.cornerRadius(c)
+  const key = radius >= R.CURVED_PAVING_RADIUS ? 'curved grids' : radius ? 'flat grids on tight turns' : 'flat grids on straight connectors'
+  results[key] = (results[key] ?? 0) + 1
+}
 const note = (name, x, z) => {
   results[name] = (results[name] ?? 0) + 1
   ;(examples[name] ??= []).length < 4 && examples[name].push([+x.toFixed(2), +z.toFixed(2)])
@@ -55,7 +60,9 @@ const steps = grid(12)
         x = e.points[i],
         z = e.points[i + 1],
         key = Math.round(x * 20) + ',' + Math.round(z * 20),
-        half = [e.profile.median / 2 + e.profile.left, e.profile.median / 2 + e.profile.right],
+        // An easing edge has other widths at its last point.
+        w = end ? (e.profile.end ?? e.profile) : e.profile,
+        half = [w.median / 2 + w.left, w.median / 2 + w.right],
         foot = [e.footLeft[i / 2], e.footRight[i / 2]]
       if (!joints.has(key)) joints.set(key, [])
       joints.get(key).push({ x, z, end, half, foot })
@@ -124,16 +131,83 @@ for (const lod of ['near', 'mid']) {
       shared.get(key).push({ a, b, third: tri[(k + 2) % 3], source: g.source[a] })
     }
   }
+  // Decode the shader's two corner frames. Depth is measured from the kerb,
+  // independent of the flat grid's orientation at its sawn edge.
+  const flat = v => g.road[v*4+2] === -2
+  const arc = v => g.source[v] >= net.edges.length && g.road[v*4+2] > 0
+  const depth = v => {
+    if (flat(v)) return g.road[v*4+1] - R.TREAD - R.BLOCK
+    const a = U[v*2+1], b = g.road[v*4+1], w = g.road[v*4+3]
+    if (!arc(v) || !w) return U[v*2]
+    return U[v*2] - Math.sign(w) * Math.hypot(a, (b + a * Math.cos(w)) / Math.sin(w))
+  }
+  const onCut = (a,b) => {
+    if (flat(a)) return [a,b].every(v => Math.abs(U[2*v+1]) < 1e-5) || [a,b].every(v => Math.abs(g.road[v*4+3]) < 1e-5)
+    if (arc(a)) return [a,b].every(v => Math.abs(U[2*v+1]) < 1e-5) || [a,b].every(v => Math.abs(g.road[v*4+1]) < 1e-5)
+    return U[a*2+1] === U[b*2+1]
+  }
+  // A plane projection preserves every edge length, including diagonals.
+  // A bent grid could otherwise pass by matching just the ends.
+  for (let i=0; i<g.index.length; i+=3) {
+    const a = g.index[i]
+    if (g.road[a*4] !== Layer.pavers || !flat(a)) continue
+    for (let k=0;k<3;k++) {
+      const b = g.index[i+k], c = g.index[i+(k+1)%3]
+      const uv = Math.hypot(U[b*2]-U[c*2], U[b*2+1]-U[c*2+1])
+      const metres = Math.hypot(P[b*3]-P[c*3], P[b*3+2]-P[c*3+2])
+      if (Math.abs(uv-metres)>0.003) note(lod + ' bent flat grids',P[b*3],P[b*3+2])
+    }
+  }
+  // Straight arms use one constant length adjustment to end on a whole
+  // tile. Project *all* their vertices, including intermediate taper rows,
+  // into the original arm frame and compare against the fitted square grid.
+  const jointKey = (x,z) => Math.round(x*20) + ',' + Math.round(z*20)
+  const endsAt = new Map()
+  for (const {points:p} of net.edges) for (const k of [0,p.length-2]) {
+    const key = jointKey(p[k],p[k+1])
+    endsAt.set(key, (endsAt.get(key) ?? 0) + 1)
+  }
+  const runs = net.edges.map(e => {
+    const p = e.points, x = p[0], z = p[1]
+    const length = Math.hypot(p.at(-2)-x, p.at(-1)-z)
+    if (length < 1 || e.rank === 4 || e.profile.end) return
+    // A shared centreline end can be mitred towards a turning continuation,
+    // even on a two-point edge. Only unmitred runs have a single rigid frame.
+    if (endsAt.get(jointKey(x,z)) > 1 || endsAt.get(jointKey(p.at(-2),p.at(-1))) > 1) return
+    const tx = (p.at(-2)-x)/length, tz = (p.at(-1)-z)/length
+    for (let i=2;i<p.length;i+=2)
+      if (Math.abs((p[i]-x)*tz-(p[i+1]-z)*tx) > 0.0001) return
+    const per = Math.round(length/R.PAVER)*R.PAVER/length
+    return {x,z,tx,tz,length,per,profile:e.profile}
+  })
+  for (let v=0;v<count;v++) {
+    const run = runs[g.source[v]]
+    if (!run || g.road[v*4] !== Layer.pavers) continue
+    const {x,z,tx,tz,length,per,profile} = run
+    const dx=P[v*3]-x, dz=P[v*3+2]-z
+    const c=dx*tx+dz*tz, s=dx*tz-dz*tx
+    const d = Math.abs(s) - profile.median/2 - (s>0 ? profile.left : profile.right)
+    // Each straight strip emits its two endpoints together. Narrow tapers
+    // also shrink the step, so measure from the actual kerb-side vertex.
+    const other = v + (s > 0 ? -1 : 1)
+    if (U[2*v] === 0) continue
+    const inner = g.road[4*other+1]
+    const phase = (U[2*v+1]-c*per)/R.PAVER
+    if (Math.abs(d-inner-U[2*v]) > 0.003 || Math.abs(phase-Math.round(phase)) > 0.008)
+      note(lod + ' distorted straight vertices',x,z)
+    const label = lod + ' straight vertices tested'
+    results[label] = (results[label] ?? 0) + 1
+  }
   // Find each transverse end independently. A cracked pair will never appear as a
   // shared side, and rounding endpoints into the same spot can hide smaller gaps.
   const arms = grid(1), bends = grid(1)
   const dist = (v, x, z) => Math.hypot(P[v * 3] - x, P[v * 3 + 2] - z)
   for (const list of shared.values()) for (const side of list) {
     let { a, b, source } = side
-    if (g.road[a * 4] !== Layer.pavers || U[a * 2 + 1] !== U[b * 2 + 1]) continue
+    if (g.road[a * 4] !== Layer.pavers || !onCut(a,b)) continue
     if (list.some((o) => o !== side && o.source === source)) continue
-    if (U[a * 2] > U[b * 2]) [a, b] = [b, a]
-    if (U[a * 2] !== 0) continue
+    if (depth(a) > depth(b)) [a, b] = [b, a]
+    if (Math.abs(depth(a)) > 0.001) continue
     const index = source < net.edges.length ? arms : bends
     index.add(P[a * 3], P[a * 3 + 2], { a, b, source })
   }
@@ -150,14 +224,18 @@ for (const lod of ['near', 'mid']) {
       const bend = find(bends, o => o.source === net.edges.length + j)
       // The last row can be cut at the back, but the kerb-anchored grid
       // must stay metric at both mouths, including where their widths differ.
-      if (bend && Math.abs(U[bend.b * 2] - (width - R.TREAD - R.BLOCK)) > 0.04)
+      if (bend && Math.abs(depth(bend.b) - (width - R.TREAD - R.BLOCK)) > 0.04)
         note(lod + ' stretched corner rows', x, z)
       if (!arm) continue
+      // The straight arm must terminate on a full groove across its width.
+      const phase = U[arm.a * 2 + 1] / R.PAVER
+      if (Math.abs(phase - Math.round(phase)) > 0.005 || Math.abs(depth(arm.b) - dist(arm.b, P[arm.a*3], P[arm.a*3+2])) > 0.004)
+        note(lod + ' distorted arm cuts', x,z)
       const label = lod + ' arm-corner'
       results[label + ' ends tested'] = (results[label + ' ends tested'] ?? 0) + 1
       if (!bend || ['a','b'].some(key => [0,1,2].some(d => P[arm[key]*3+d] !== P[bend[key]*3+d])))
         note(label + ' gaps', x, z)
-      if (bend && Math.abs(U[arm.b * 2] - U[bend.b * 2]) > 0.001) note(label + ' mismatched grids', x, z)
+      if (bend && Math.abs(depth(arm.b) - depth(bend.b)) > 0.001) note(label + ' mismatched grids', x, z)
     }
   }
   const mouthsMet = new Set()
@@ -174,6 +252,12 @@ for (const lod of ['near', 'mid']) {
         const x = P[p.a * 3],
           z = P[p.a * 3 + 2]
         if (pave && p.source < net.edges.length !== q.source < net.edges.length) mouthsMet.add(p.source < net.edges.length ? `${p.source}:${spot[p.a]}` : `${q.source}:${spot[q.a]}`)
+        if (pave && (p.source >= net.edges.length || q.source >= net.edges.length)) {
+          const label = lod + ' paver joins checked'
+          results[label] = (results[label] ?? 0) + 1
+          for (const side of [p,q]) if (!onCut(side.a,side.b)) note(lod + ' paver joins off the grid', x,z)
+          continue
+        }
         if (atStep(x, z)) continue
         const label = `${lod} ${name} joins`
         results[label + ' checked'] = (results[label + ' checked'] ?? 0) + 1
@@ -310,6 +394,9 @@ for (const part of R.splitRoads(net, chunkOf).values()) {
 }
 for (const name of [
   ...['near', 'mid'].flatMap((l) => [
+    `${l} distorted straight vertices`,
+    `${l} distorted arm cuts`,
+    `${l} bent flat grids`,
     `${l} arm-corner gaps`,
     `${l} arm-corner mismatched grids`,
     `${l} stretched corner rows`,
@@ -327,7 +414,8 @@ console.log(Object.entries(results).map(([k, v]) => `${k}: ${v}`).join('\n'))
 if (process.argv.includes('--where')) console.log(examples)
 
 for (const lod of ['near', 'mid']) {
-  if (!results[lod + ' arm-corner ends tested'] || results[lod + ' arm-corner gaps'] ||
+  if (results[lod + ' distorted straight vertices'] || results[lod + ' distorted arm cuts'] || results[lod + ' bent flat grids'] || results[lod + ' paver joins off the grid'] ||
+      !results[lod + ' arm-corner ends tested'] || results[lod + ' arm-corner gaps'] ||
       results[lod + ' arm-corner mismatched grids'] || results[lod + ' stretched corner rows'])
     process.exitCode = 1
 }

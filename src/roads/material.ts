@@ -629,6 +629,18 @@ vec3 roadBump = vec3(0.0);
   bool slabs = roadLayer == ${Layer.pavers}, blocks = roadLayer == ${Layer.kerb};
   bool along = slabs || blocks || upright > 0.5;
   roadBase = (along ? vRoadUv : world) / uRoadMetres[roadLayer];
+  if (slabs && vRoad.z > 0.0) {
+    // Distances a,b to the two straight cuts are proportional to sin(t)
+    // and sin(sweep-t). The normalized angle runs exactly from 0 to 1.
+    float a = vRoadUv.y, b = vRoad.y, sweep = abs(vRoad.w);
+    float arc = a / max(a + b, 0.0001);
+    if (sweep > 0.01) {
+      vec2 radial = vec2((b + a * cos(sweep)) / sin(sweep), a);
+      roadBase.x -= sign(vRoad.w) * length(radial) / uRoadMetres[roadLayer];
+      if (a + b > 0.0001) arc = atan(radial.y, radial.x) / sweep;
+    }
+    roadBase.y = clamp(arc, 0.0, 1.0) / 6.0;
+  }
   roadGx = dFdx(roadBase);
   roadGy = dFdy(roadBase);
   roadTuv = roadTuvB = roadBase;
@@ -648,7 +660,7 @@ vec3 roadBump = vec3(0.0);
     if (vRoad.z > 0.0) {
       // Rounding once per row keeps both mouths on a transverse joint.
       float row = floor(roadBase.x * 6.0);
-      float count = max(1.0, floor(vRoad.z + (row + 0.5) * vRoad.w + 0.5));
+      float count = max(1.0, floor(vRoad.z - (row + 0.5) * vRoad.w + 0.5));
       roadTuv.y *= count;
       roadGx.y *= count;
       roadGy.y *= count;
@@ -683,6 +695,13 @@ vec3 roadBump = vec3(0.0);
     height = mix(height, textureGrad(uRoadRelief, vec3(roadTuvB, layer_), roadGx * roadScaleB, roadGy * roadScaleB).a, roadBlend);
   }
 
+  // The far edge of a flat corner cuts across its square grid. Give that
+  // side the other half of the receiving arm's transverse mortar groove.
+  if (slabs && vRoad.z < -1.5) {
+    float joint = 1.0 - smoothstep(0.009 - px, 0.009 + px, vRoad.w);
+    colour *= 1.0 - 0.45 * joint;
+    height -= 0.08 * joint;
+  }
   if (carriage) {
     // Bitumen is a mid to dark neutral grey whatever the source photograph's cast: keep its
     // grain, take its level and colour from here.

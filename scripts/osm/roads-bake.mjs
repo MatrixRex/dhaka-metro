@@ -619,12 +619,17 @@ function smooth(chain) {
     meta.push(info[f < 0.5 ? i : i + 1])
   }
   const p = out.map((q) => q.slice())
+  // On the piers' line the median has to stay under the piers. Where that road has turned off it,
+  // its bends are rounded harder: a road this wide folds over itself on a sharp one.
+  const turning = total < 150 && meta.some((m) => m.a.metro)
+  const room = out.map((q, i) =>
+    meta[i].a.metro ? Math.min(5, Math.max(0.1, offPiers(q) - 1)) : turning ? Math.min(6, Math.max(2, offPiers(q) - 1)) : 2,
+  )
   for (let pass = 0; pass < 300; pass++)
     for (let i = 1; i < p.length - 1; i++) {
       for (let k = 0; k < 2; k++) p[i][k] += 0.35 * (p[i - 1][k] + p[i + 1][k] - 2 * p[i][k])
       const off = dist(p[i], out[i])
-      const tolerance = meta[i].a.metro ? 0.6 : 2
-      if (off > tolerance) p[i] = add(out[i], sub(p[i], out[i]), tolerance / off)
+      if (off > room[i]) p[i] = add(out[i], sub(p[i], out[i]), room[i] / off)
     }
   chain.points = p
   chain.info = meta
@@ -667,12 +672,56 @@ function wallDistance(p, d, reach) {
   return best
 }
 
+/** Metres off the pier line at a point, Infinity far from the track. */
+function offPiers(p) {
+  const at = onTrack(p, 60)
+  return at ? Math.abs(at.u - VIADUCT) : Infinity
+}
+/** An off-pier stretch shorter than this between two on the piers is on them as well. */
+const DIP = 80,
+  /** A stretch on the piers shorter than this is an ordinary road. */
+  STUB = 40,
+  /** A road this long before its junction has no room to ease from one width to the other. */
+  LEAD = 105,
+  /** So short a way in from a junction it is the piers' road turning in, however far off. */
+  TURN = 45
+
+/**
+ * Which points of a chain carry the viaduct: by stretches, so that the width does not flicker, and
+ * so that it only changes where there is room to ease it.
+ */
+function onPiers(chain) {
+  const off = chain.points.map(offPiers)
+  const on = chain.points.map((_, i) => chain.info[i].a.metro === true && off[i] < 1.5)
+  const along = lengths(chain.points)
+  const stretches = () => {
+    const out = []
+    on.forEach((v, i) => (i && on[i - 1] === v ? (out.at(-1).to = i) : out.push({ on: v, from: i, to: i })))
+    return out
+  }
+  const span = (s) => along[s.to] - along[s.from]
+  const set = (s, v) => {
+    for (let i = s.from; i <= s.to; i++) on[i] = v
+  }
+  const near = (s) => off.slice(s.from, s.to + 1).every((d) => d < 15)
+  // Only where it is the lesser part of the chain: a short chain mostly on the piers stays on them.
+  const half = along.at(-1) / 2
+  for (const s of stretches()) if (s.on && span(s) < STUB && span(s) < half) set(s, false)
+  const list = stretches()
+  list.forEach((s, k) => {
+    if (s.on || list.length < 2) return
+    const between = k > 0 && k < list.length - 1
+    if (!between && span(s) < TURN) set(s, true)
+    else if (near(s) && span(s) < (between ? DIP : LEAD)) set(s, true)
+  })
+  return on
+}
+
 /** The wanted cross-section at one point, before buildings. */
-function wanted({ a, sep: gap }, p) {
+function wanted({ a, sep: gap }, p, metro) {
   const preset = PRESETS[a.type]
   const at = onTrack(p, 60)
-  // A stub that leaves the piers is an ordinary road.
-  if (a.metro && !(at && Math.abs(at.u - VIADUCT) < 1.5)) a = { ...a, metro: false }
+  a = { ...a, metro }
   const match = (o) => at && at.s >= o.from && at.s <= o.to && a.rank <= o.maxRank && (!o.metro || a.metro)
   const override = OVERRIDES.find(match)
   let median = 0,
@@ -723,7 +772,8 @@ function taper(raw, along) {
 function crossSections() {
   const roadGrid = new Grid(32)
   for (const chain of chains) {
-    chain.want = chain.points.map((p, i) => wanted(chain.info[i], p))
+    chain.on = onPiers(chain)
+    chain.want = chain.points.map((p, i) => wanted(chain.info[i], p, chain.on[i]))
     // One median width for the whole of a paired road.
     const medians = chain.want.filter((w) => w.medianType === 'wall').map((w) => w.median)
     if (medians.length) {
@@ -765,12 +815,18 @@ function crossSections() {
       })
     }
     // One carriageway width from junction to junction, so that the kerb never steps: the
-    // narrower end of what the buildings leave.
-    const [sideL, sideR] = sides.map((v) => v.slice().sort((a, b) => a - b)[Math.floor(v.length / 5)])
+    // narrower end of what the buildings leave. On the piers and off them are sized apart.
+    const sideOf = [false, true].map((metro) =>
+      sides.map((v) => {
+        const mine = v.filter((_, i) => chain.on[i] === metro).sort((a, b) => a - b)
+        return mine[Math.floor(mine.length / 5)]
+      }),
+    )
     const along = lengths(chain.points)
     chain.foot = feet.map((v) => taper(v, along))
     chain.profile = chain.points.map((_, i) => {
       const w = chain.want[i]
+      const [sideL, sideR] = sideOf[+chain.on[i]]
       return {
         rank: w.rank,
         corner: w.corner,
@@ -854,6 +910,33 @@ function meet(p, d, q, e) {
   return [cross(sub(q, p), e) / den, cross(sub(q, p), d) / den]
 }
 
+/**
+ * Arms that are one road across a junction (tools/road-preview/check-kerbs.mjs has the same rule):
+ * pairs of indices with the mouths given, the best matches first, each arm once.
+ */
+function through(mouths) {
+  const found = []
+  mouths.forEach((a, i) =>
+    mouths.forEach((b, j) => {
+      if (j <= i || (a.w.rank <= 2) !== (b.w.rank <= 2) || a.w.rank > 3 || b.w.rank > 3) return
+      const straight = dot(a.d, b.d)
+      if (straight > -0.75) return
+      // A slip road is not the continuation of a main road.
+      if (Math.min(a.hl + a.hr, b.hl + b.hr) < 0.45 * Math.max(a.hl + a.hr, b.hl + b.hr)) return
+      const across = sub(b.p, a.p),
+        offset = Math.abs(cross(across, unit(sub(a.d, b.d))))
+      if (dot(across, a.d) >= 0 || offset > Math.min(a.hl + a.hr, b.hl + b.hr) * 0.6) return
+      found.push({ i, j, score: Math.max(a.w.rank, b.w.rank) * 10 + straight * 4 + offset / 10 })
+    }),
+  )
+  const used = new Set()
+  return found
+    .sort((x, y) => x.score - y.score)
+    .filter(({ i, j }) => !used.has(i) && !used.has(j) && used.add(i) && used.add(j))
+}
+/** Of a through pair, the two arms in the order that has arm k between them, going round. */
+const around = ({ i, j }, k, n) => ((k - i + n) % n < (j - i + n) % n ? [i, j] : [j, i])
+
 function cut(arms, override) {
   const n = arms.length
   const base = arms.map((a) => mouth(a, Math.min(10, a.along.at(-1) / 2)))
@@ -873,12 +956,51 @@ function cut(arms, override) {
       if (hit[side] > -5) t[k] = Math.max(t[k], Math.min(45, Math.max(0, hit[side])) + fillet)
     })
   }
+  // A side road with another between it and the through road still needs room to turn in.
+  const roads = through(arms.map((a, i) => mouth(a, Math.min(10, a.along.at(-1) / 2))))
+  for (const pair of roads)
+    for (let k = 0; k < n; k++) {
+      if (k === pair.i || k === pair.j) continue
+      const [from, to] = around(pair, k, n)
+      for (const [i, j, side] of [
+        [from, k, 1],
+        [k, to, 0],
+      ]) {
+        const a = mouth(arms[i], 0),
+          b = mouth(arms[j], 0),
+          da = base[i].d,
+          db = base[j].d
+        const hit = meet(add(a.p, leftOf(da), base[i].hl), da, add(b.p, rightOf(db), base[j].hr), db)
+        // Meeting well behind both mouths, the two lines have nothing to do with one another.
+        if (!hit || (hit[0] <= -5 && hit[1] <= -5) || Math.abs(hit[0]) > 60 || Math.abs(hit[1]) > 60) continue
+        const angle = Math.acos(Math.max(-1, Math.min(1, dot(da, db))))
+        const radius = override?.corner ?? Math.min(base[i].w.corner, base[j].w.corner)
+        const fillet = Math.min(2 * radius, radius / Math.tan(angle / 2 || 0.1))
+        // The side road clears the through road's kerb, and that kerb reaches past the side road.
+        ;[i, j].forEach((arm, end) => {
+          if (hit[end] > -5 && (end === side || angle > 0.6)) t[arm] = Math.max(t[arm], Math.min(45, Math.max(0, hit[end])) + fillet)
+        })
+      }
+    }
   // Acute forks would cut for ever; the roads overlap a little there instead.
   const cap = arms.map((_, i) => {
     const others = Math.max(...base.filter((__, j) => j !== i).map((b) => Math.max(b.hl, b.hr)))
     return Math.min(36, 1.5 * others + base[i].w.corner + 3) + (override?.trim ?? 0)
   })
   t.forEach((v, i) => (t[i] = Math.min(v, cap[i])))
+  // The road on the piers leaves a junction straight: no mouth in its bend down to a side street.
+  arms.forEach((arm, i) => {
+    if (!arm.chain.on.every(Boolean)) return
+    // Straight means on the pier line at the cut and just beyond it: the mouth is cut square to that.
+    const off = (v) => offPiers(pointAt(arm.points, arm.along, v).p),
+      straight = (v) => off(v) <= 0.2 && off(Math.min(arm.along.at(-1), v + 2)) <= 0.2
+    if (straight(t[i])) return
+    for (let v = t[i] + 1; v <= Math.min(cap[i], arm.along.at(-1) - 2); v += 1)
+      if (straight(v)) {
+        t[i] = v
+        break
+      }
+  })
   // No mouth may stand on another arm's carriageway.
   for (let pass = 0; pass < 25; pass++) {
     let changed = false
@@ -1053,7 +1175,8 @@ for (let round = 0; ; round++) {
     const length = lengths(chain.points).at(-1)
     chain.trim = [a, b]
     if (!a && !b) return true
-    if (length >= a + b + 4) return true
+    // The road on the piers is wide: a link of it needs more length to read as a road of its own.
+    if (length >= a + b + (a && b && chain.on.every(Boolean) ? 8 : 4)) return true
     if (a && b) {
       const x = find(chain.ends[0]),
         y = find(chain.ends[1])
@@ -1086,12 +1209,196 @@ const bezier = (a, b, c, d, steps = 8) =>
     return [0, 1].map((k) => u * u * u * a[k] + 3 * u * u * t * b[k] + 3 * u * t * t * c[k] + t * t * t * d[k])
   })
 /** A rounded kerb from a (road running back along -d) to b (-e). */
-function curve(a, d, b, e) {
+function curve(a, d, b, e, steps) {
   const chord = dist(a, b)
   const hit = meet(a, [-d[0], -d[1]], b, [-e[0], -e[1]])
   const handle = (v) => (v > 0 && v < 1.5 * chord ? 0.6 * v : chord / 3)
-  return bezier(a, add(a, d, -handle(hit?.[0])), add(b, e, -handle(hit?.[1])), b)
+  return bezier(a, add(a, d, -handle(hit?.[0])), add(b, e, -handle(hit?.[1])), b, steps)
 }
+// ---- Corners beside a road that runs through ------------------------------
+const lengthOf = (line) => lengths(line).at(-1)
+function alongLine(line, s) {
+  const along = lengths(line)
+  return pointAt(line, along, Math.max(0, Math.min(along.at(-1), s)))
+}
+/** The way the line runs at distance s. */
+const headingAt = (line, s) => unit(sub(alongLine(line, s + 0.6).p, alongLine(line, s - 0.6).p))
+/** Signed distance of p from the line, positive to the given side (+1 right of its direction). */
+function beside(line, p) {
+  let best
+  for (let i = 1; i < line.length; i++) {
+    const c = closest(p, line[i - 1], line[i])
+    if (!best || c.d < best.d) best = { ...c, i }
+  }
+  const d = unit(sub(line[best.i], line[best.i - 1]))
+  const s = lengthOf(line.slice(0, best.i)) + dist(line[best.i - 1], best.q)
+  return { u: dot(sub(p, best.q), rightOf(d)), s, q: best.q }
+}
+/**
+ * The kerb a through road has on the side where arms lie between it, from arm `from` to arm `to`,
+ * run on straight a little past both mouths. The side roads are to the right of it (`side` 1) or
+ * to the left (-1), as seen going along it.
+ */
+function wallOf(mouths, from, to) {
+  const a = mouths[from],
+    b = mouths[to]
+  // An arc from one heading to the other: the two kerb lines of a road running through meet too far
+  // off, or not at all, to steer the curve by.
+  const turn = Math.acos(Math.max(-1, Math.min(1, -dot(a.d, b.d))))
+  const handle = dist(a.L, b.R) / (3 * Math.cos(turn / 4) ** 2)
+  const line = bezier(a.L, add(a.L, a.d, -handle), add(b.R, b.d, -handle), b.R, 24)
+  const first = unit(sub(line[1], line[0])),
+    last = unit(sub(line.at(-1), line.at(-2)))
+  const out = [add(a.L, first, -30), ...line, add(b.R, last, 30)]
+  // Away from the road: the outward left of the first arm.
+  const side = dot(leftOf(a.d), rightOf(unit(sub(out[1], out[0])))) > 0 ? 1 : -1
+  return { line: out, side, width: [a.footL || FOOT.min, b.footR || FOOT.min] }
+}
+/**
+ * Where the ray from a along d first meets the line, or the nearest point when it starts behind. A
+ * ray that runs beside the line never does: it eases over instead, `toward` (+1 or -1) along it.
+ */
+function reach(line, a, d, side, toward) {
+  const at = beside(line, a)
+  if (at.u * side < 0.3) return { s: at.s, p: at.q, run: 0 }
+  let best
+  for (let i = 1; i < line.length; i++) {
+    const e = sub(line[i], line[i - 1]),
+      den = cross(d, e)
+    if (Math.abs(den) < 1e-9) continue
+    const t = cross(sub(line[i - 1], a), e) / den,
+      w = cross(sub(line[i - 1], a), d) / den
+    if (t >= 0 && w >= 0 && w <= 1 && (!best || t < best.run))
+      best = { s: lengthOf(line.slice(0, i)) + w * Math.hypot(...e), p: add(a, d, t), run: t }
+  }
+  // A grazing ray meets the line so far off that the kerb would run beside it in the road.
+  if (best && best.run <= 4 * Math.abs(at.u) + 5) return best
+  const ease = Math.max(4, 2.5 * Math.abs(at.u))
+  const s = at.s + toward * ease
+  return { s, p: alongLine(line, s).p, run: 0, ease }
+}
+/**
+ * From a, running into the junction along -d, round onto the wall, along it, and round again out to
+ * b along e. Undefined when the two sides meet before the wall: an ordinary corner.
+ */
+function round(a, d, b, e, wall, radius) {
+  const { line, side } = wall
+  const x = reach(line, a, [-d[0], -d[1]], side, 1),
+    y = reach(line, b, [-e[0], -e[1]], side, -1)
+  if (y.s - x.s < 0.5) return
+  /** The turn at one end: from the arm's side to a point on the wall, `dir` 1 forward. */
+  const turn = (start, from, out, dir) => {
+    const way = headingAt(line, from.s).map((v) => v * dir)
+    if (from.ease)
+      return { points: bezier(start, add(start, out, -from.ease / 2), add(from.p, way, -from.ease / 2), from.p, 6), s: from.s }
+    const into = from.run ? [-out[0], -out[1]] : way
+    const angle = Math.acos(Math.max(-1, Math.min(1, dot(into, way))))
+    const length = Math.min((y.s - x.s) / 2, Math.min(2 * radius, radius * Math.tan(angle / 2)))
+    const before = Math.min(from.run, length)
+    const p = add(from.p, into, -before),
+      q = alongLine(line, from.s + dir * length).p
+    const along = headingAt(line, from.s + dir * length).map((v) => v * dir)
+    const points = length > 0.3 ? bezier(p, add(p, into, before * 0.55), add(q, along, -length * 0.55), q, 6) : [from.p]
+    return { points, s: from.s + dir * length }
+  }
+  const one = turn(a, x, d, 1),
+    two = turn(b, y, e, -1)
+  const straight = [],
+    count = Math.ceil((two.s - one.s) / 8)
+  for (let k = 1; k < count; k++) straight.push(alongLine(line, one.s + ((two.s - one.s) * k) / count).p)
+  return [a, ...one.points, ...straight, ...two.points.reverse(), b].filter(
+    (p, i, all) => !i || i === all.length - 1 || (dist(p, all[i - 1]) > 0.25 && dist(p, all.at(-1)) > 0.25),
+  )
+}
+/** How far the curve stands inside the road a wall bounds. */
+const intrusion = (points, wall) =>
+  Math.max(
+    0,
+    ...points.slice(1).flatMap((p, i) =>
+      [0.25, 0.5, 0.75, 1].map((f) => -beside(wall.line, add(points[i], sub(p, points[i]), f)).u * wall.side),
+    ),
+  )
+/** The deepest wall, not yet taken into account, that the corner from arm i to the next enters. */
+function wallFor(mouths, roads, i, kerb, taken) {
+  const n = mouths.length,
+    j = (i + 1) % n
+  let worst
+  for (const pair of roads) {
+    if ((pair.i === i && pair.j === j) || (pair.i === j && pair.j === i)) continue
+    if (taken.some((w) => w.pair === pair)) continue
+    const [from, to] = around(pair, i, n)
+    const wall = wallOf(mouths, from, to)
+    const depth = intrusion(kerb, wall)
+    if (depth > 0.2 && (!worst || depth > worst.depth)) worst = { ...wall, depth, pair }
+  }
+  return worst
+}
+/** Where two roads cross: one wall as far as the other, round the corner, and on along that one. */
+function meeting(first, second, radius) {
+  for (let i = 1; i < first.line.length; i++)
+    for (let k = 1; k < second.line.length; k++) {
+      const a = first.line[i - 1],
+        r = sub(first.line[i], a),
+        b = second.line[k - 1],
+        q = sub(second.line[k], b),
+        den = cross(r, q)
+      if (Math.abs(den) < 1e-9) continue
+      const u = cross(sub(b, a), q) / den,
+        w = cross(sub(b, a), r) / den
+      if (u < 0 || u > 1 || w < 0 || w > 1) continue
+      const s = lengthOf(first.line.slice(0, i)) + u * Math.hypot(...r),
+        v = lengthOf(second.line.slice(0, k)) + w * Math.hypot(...q)
+      const trim = Math.min(radius, s, lengthOf(second.line) - v)
+      const from = alongLine(first.line, s - trim).p,
+        to = alongLine(second.line, v + trim).p,
+        z = add(a, r, u)
+      const head = first.line.filter((_, n) => lengthOf(first.line.slice(0, n + 1)) < s - trim - 0.3),
+        tail = second.line.filter((_, n) => lengthOf(second.line.slice(0, n + 1)) > v + trim + 0.3)
+      const turn = bezier(from, add(from, sub(z, from), 0.55), add(to, sub(z, to), 0.55), to, 6)
+      return { side: 1, width: [first.width[0], second.width[1]], line: [...head, ...turn, ...tail] }
+    }
+}
+/** The corner from arm i to the next, kept out of every road that runs through beside it. */
+function keptOut(mouths, roads, i, plain, radius) {
+  const next = mouths[(i + 1) % mouths.length],
+    m = mouths[i]
+  const taken = []
+  let kerb = plain,
+    wall
+  for (let pass = 0; pass < 3; pass++) {
+    const found = wallFor(mouths, roads, i, kerb, taken)
+    if (!found) break
+    taken.push(found)
+    const choices =
+      taken.length === 1
+        ? [found]
+        : [meeting(taken[0], found, radius), meeting(found, taken[0], radius), found].filter(Boolean)
+    let best
+    for (const choice of choices) {
+      const path = round(m.L, m.d, next.R, next.d, choice, radius)
+      if (!path) continue
+      const depth = Math.max(...taken.map((w) => intrusion(path, w)))
+      if (!best || depth < best.depth - 0.05) best = { path, depth, choice }
+    }
+    if (!best || best.depth >= Math.max(...taken.map((w) => intrusion(kerb, w)))) break
+    ;[kerb, wall] = [best.path, best.choice]
+  }
+  return { kerb, wall }
+}
+/** The wall moved away from its road by the through footpath's width: the back of the corner. */
+function behind({ line, side, width }) {
+  const along = lengths(line)
+  const span = along.at(-1) - 60
+  return {
+    side,
+    line: line.map((p, i) => {
+      const d = unit(sub(line[Math.min(line.length - 1, i + 1)], line[Math.max(0, i - 1)]))
+      const f = Math.max(0, Math.min(1, (along[i] - 30) / (span || 1)))
+      return add(p, rightOf(d), side * (width[0] + (width[1] - width[0]) * f))
+    }),
+  }
+}
+
 const areaOf = (ring) => ring.reduce((sum, a, i) => sum + cross(a, ring[(i + 1) % ring.length]), 0) / 2
 function crosses(ring) {
   const n = ring.length
@@ -1133,7 +1440,20 @@ const outlines = []
 let hulls = 0
 for (const [, { arms, t, override }] of junctions) {
   const mouths = arms.map((a, i) => mouth(a, t[i]))
-  const kerbs = mouths.map((m, i) => curve(m.L, m.d, mouths[(i + 1) % mouths.length].R, mouths[(i + 1) % mouths.length].d))
+  const roads = through(mouths),
+    walls = []
+  // A kerb may not bow into a road that runs through the junction.
+  const kerbs = mouths.map((m, i) => {
+    const next = mouths[(i + 1) % mouths.length]
+    const plain = curve(m.L, m.d, next.R, next.d)
+    const radius = override?.corner ?? Math.min(m.w.corner, next.w.corner)
+    const { kerb, wall } = keptOut(mouths, roads, i, plain, radius)
+    if (wall) {
+      walls[i] = wall
+      stats.keptOut = (stats.keptOut ?? 0) + 1
+    }
+    return kerb
+  })
   const outlineOf = () => tidy(mouths.flatMap((m, i) => [m.R, ...kerbs[i].slice(0, -1)]))
   let outline = outlineOf()
   if (override?.outline)
@@ -1153,6 +1473,11 @@ for (const [, { arms, t, override }] of junctions) {
   mouths.forEach((a, i) => {
     const b = mouths[(i + 1) % mouths.length]
     if (!a.footL && !b.footR) return
+    // Two arms lying on one another have no ground between them for a corner.
+    const apart = dot(sub(b.p, a.p), leftOf(a.d))
+    if (dot(a.d, b.d) > 0.9 && apart > -a.hr && apart < a.hl + b.hr + 0.3) {
+      return
+    }
     // A corner with a footpath on one arm only ends bluntly against the other.
     const from = add(a.L, leftOf(a.d), a.footL || FOOT.min),
       to = add(b.R, rightOf(b.d), b.footR || FOOT.min)
@@ -1164,7 +1489,12 @@ for (const [, { arms, t, override }] of junctions) {
     // Where the two footpaths' ends cross, the corner stops at the crossing.
     const x = meet(a.L, sub(from, a.L), b.R, sub(to, b.R))
     const crossing = x && x.every((v) => v > 0 && v < 1) ? add(a.L, sub(from, a.L), x[0]) : undefined
-    let ring = build(curve(from, a.d, to, b.d).reverse()) ?? build([to, from]) ?? (crossing && build([crossing]))
+    const outer = walls[i] && round(from, a.d, to, b.d, behind(walls[i]), Math.min(a.w.corner, b.w.corner))
+    let ring =
+      (outer && build(outer.reverse())) ??
+      build(curve(from, a.d, to, b.d).reverse()) ??
+      build([to, from]) ??
+      (crossing && build([crossing]))
     if (!ring) {
       kerb = [a.L, b.R]
       ring = build([to, from])
@@ -1182,6 +1512,46 @@ for (const [, { arms, t, override }] of junctions) {
 }
 
 // ---- Edges -----------------------------------------------------------------
+/** A median this wide ends with a nose where the road goes on without one. */
+const NOSE = 1.2
+/** The stretches of a chain, between from and to, over which the piers' road eases into another. */
+function easesOf(chain, along, from, to) {
+  const out = []
+  for (let i = 1; i < chain.points.length; i++) {
+    if (chain.on[i] === chain.on[i - 1]) continue
+    const pier = chain.profile[chain.on[i] ? i : i - 1]
+    let other = chain.profile[chain.on[i] ? i - 1 : i]
+    if (other.rank === 4) continue
+    const widths = ({ median, left, right }) =>
+      median ? { median, left, right } : { median: NOSE, left: left - NOSE / 2, right: right - NOSE / 2 }
+    const change = Math.max(
+      Math.abs(pier.median / 2 + pier.left - other.median / 2 - other.left),
+      Math.abs(pier.median / 2 + pier.right - other.median / 2 - other.right),
+      Math.abs(pier.median - other.median) / 2,
+    )
+    if (change < 0.05) continue
+    const length = Math.max(24, Math.min(60, 10 * change))
+    const cut = (along[i - 1] + along[i]) / 2
+    // Off the piers: before the change where they begin, after it where they end.
+    let a = Math.max(from, chain.on[i] ? cut - length : cut),
+      b = Math.min(to, chain.on[i] ? cut : cut + length)
+    // No stub is left beside the road's end: the ease runs right up to it, to the widths there.
+    if (chain.on[i] ? a - from < 8 : to - b < 8) {
+      if (chain.on[i]) a = from
+      else b = to
+      other = chain.profile[nearest(along, chain.on[i] ? from : to)]
+    }
+    if (b - a < 8 || out.some((e) => a < e.to && b > e.from)) continue
+    const [first, last] = chain.on[i] ? [widths(other), widths(pier)] : [widths(pier), widths(other)]
+    out.push({
+      from: a,
+      to: b,
+      profile: { ...pier, ...first, medianType: 'metro-rail', marked: pier.marked && other.marked, end: last },
+    })
+    stats.eased = (stats.eased ?? 0) + 1
+  }
+  return out
+}
 // A point is x, z, left and right footpath width.
 function simplify(points, tolerance) {
   if (points.length < 3) return points
@@ -1224,16 +1594,31 @@ for (const chain of chains) {
     if (along[i] > from + 2.1 && along[i] < to - 2.1) stops.push(stop(along[i]))
   if (to - from > 4.2) stops.push(stop(to - 2))
   stops.push(stop(to, y))
-  const profileAt = (s) => chain.profile[nearest(along, s)]
+  // Where the road on the piers runs on into another width, it eases over on the other's side.
+  const eases = easesOf(chain, along, from, to)
+  for (const ease of eases) {
+    const count = Math.ceil((ease.to - ease.from) / 3)
+    for (let k = 0; k <= count; k++) {
+      const s = ease.from + ((ease.to - ease.from) * k) / count
+      // Its own points, exactly: nothing else may stand close enough to bend it.
+      // The two ends of the edge stay: the mouths meet them.
+      for (let i = stops.length - 1; i >= 0; i--)
+        if (Math.abs(stops[i].s - s) < 1 && stops[i].s > from && stops[i].s < to) stops.splice(i, 1)
+      if (s > from + 0.5 && s < to - 0.5) stops.push(stop(s))
+    }
+    stops.sort((a, b) => a.s - b.s)
+  }
+  const profileAt = (s) => eases.find((e) => s > e.from && s < e.to)?.profile ?? chain.profile[nearest(along, s)]
   let run = [stops[0]],
     current
-  const key = (p) => p.rank + '|' + KEYS.map((k) => p[k]).join('|')
+  const key = (p) => p.rank + '|' + KEYS.map((k) => p[k]).join('|') + '|' + JSON.stringify(p.end)
   const flush = () => {
     if (run.length < 2) return
     // Keep the end segments as they are and simplify between them.
     const points = run.map((x) => x.p)
+    // An easing edge keeps its points: the widths curve along it.
     let line =
-      points.length > 4
+      points.length > 4 && !current.end
         ? [points[0], ...simplify(points.slice(1, -1), 0.12), points.at(-1)]
         : points.slice()
     const dense = [line[0]]
@@ -1243,6 +1628,7 @@ for (const chain of chains) {
         dense.push(line[i - 1].map((v, c) => v + (line[i][c] - v) * (k / n)))
     }
     const body = Object.fromEntries(KEYS.map((k) => [k, current[k]]))
+    if (current.end) body.end = current.end
     const id = JSON.stringify(body)
     if (!profileIds.has(id)) profileIds.set(id, profiles.push(body) - 1)
     edges.push({ points: dense, along: run[0].s - from, rank: current.rank, profile: profileIds.get(id) })

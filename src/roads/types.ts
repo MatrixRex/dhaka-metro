@@ -4,6 +4,8 @@
 
 export type MedianType = 'none' | 'metro-rail' | 'wall'
 
+export type Widths = { median: number; left: number; right: number }
+
 export type Profile = {
   /** Total median width between the two carriageways, 0 when there is none. */
   median: number
@@ -15,6 +17,11 @@ export type Profile = {
   paintedKerb: boolean
   /** Lane markings are drawn. */
   marked: boolean
+  /**
+   * Set on an edge that eases from the widths above, at its first point, to these at its last
+   * (widthsAt). Where the road on the metro piers meets a narrower one.
+   */
+  end?: Widths
 }
 
 export type RoadEdge = {
@@ -51,6 +58,30 @@ export type Junction = {
 
 export type RoadNetwork = { edges: RoadEdge[]; junctions: Junction[] }
 
+/** Metres at each end of an easing edge that keep that end's own widths. */
+const EASE_FLAT = 4
+
+/** The widths c metres along an edge `length` metres long. */
+export function widthsAt(profile: Profile, c: number, length: number): Widths {
+  const end = profile.end
+  if (!end) return profile
+  const flat = Math.min(EASE_FLAT, length / 4)
+  const t = Math.max(0, Math.min(1, (c - flat) / (length - 2 * flat || 1))),
+    f = t * t * (3 - 2 * t)
+  return {
+    median: profile.median + (end.median - profile.median) * f,
+    left: profile.left + (end.left - profile.left) * f,
+    right: profile.right + (end.right - profile.right) * f,
+  }
+}
+
+/** The widths at every point of an edge. */
+export function widthsAlong({ points: p, profile }: RoadEdge): Widths[] {
+  const chain = [0]
+  for (let i = 2; i < p.length; i += 2) chain.push(chain[chain.length - 1] + Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]))
+  return chain.map((c) => widthsAt(profile, c, chain[chain.length - 1]))
+}
+
 /** Texture layers. Each is public/materials/road/<name>-{color,normal,height}.webp, 1024 px. */
 export const LAYERS = ['asphalt', 'pavers', 'kerb', 'concrete', 'soil'] as const
 export const Layer = { asphalt: 0, pavers: 1, kerb: 2, concrete: 3, soil: 4 } as const
@@ -62,5 +93,7 @@ export const LAYER_METRES = [5, 6 * PAVER, 2, 3, 3] as const
 //   uv    vec2  metres: across from the centreline (positive left), along the spline
 //   road  vec4  layer index, distance to the nearest kerb in metres, position across the
 //               lane 0..1 (-1 where there is no lane), junction weight 0..1
-// On corner pavers uv.y spans one slab. The last two road components give the
-// outer arc in slabs and the change in arc length per row toward the building.
+// Flat corners use planar UVs, road.z = -2 and road.w = distance to the cut.
+// On polar corners uv.x is the signed kerb radius, uv.y and road.y are the
+// distances to the cuts, road.z is the arc in slabs and road.w the signed turn.
+// A zero turn uses metric uv.x and complementary arc fractions in slab units.
