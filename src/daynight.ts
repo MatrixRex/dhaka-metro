@@ -2,18 +2,12 @@
 import * as T from 'three'
 import { elevationDeg, moonDir, sunDir } from './sun'
 import { night } from './nightlight'
+import { envTuning } from './env/atmosphere'
 
 export const DEFAULT_HOUR = 15.5
 /** Speed 1 runs this many game seconds in a real second: a day in 24 minutes. */
 const RATE = 60
-/**
- * Shadow contrast by day: the sky's fill is turned down and the sun up to match. Both ease
- * in from the horizon, so dusk and night keep the table's values. 1 and 1 switch it off.
- */
-const DAY_FILL = 0.68,
-  DAY_SUN = 1.2,
-  /** Share of the sky fill taken away that goes back to surfaces inside the train. */
-  INDOOR = 0.8
+// Shadow contrast by day (envTuning.dayFill / daySun / indoor) eases in from the horizon, so dusk and night keep the table's values.
 
 const colour = (hex: number) => new T.Color(hex)
 
@@ -165,13 +159,13 @@ export function createDayNight(hour = DEFAULT_HOUR, speed = 1) {
     const open = state.ambient
     state.level = Math.max(0.16, Math.min(1, open / 2.33))
     const day = smooth(e, 0, 14)
-    state.ambient *= lerp(1, DAY_FILL, day)
-    state.sunPower *= lerp(1, DAY_SUN, day)
+    state.ambient *= lerp(1, envTuning.dayFill, day)
+    state.sunPower *= lerp(1, envTuning.daySun, day)
     night.uLamps.value = lamps
     night.uWindows.value = lerp(a.windows, b.windows, t)
     night.uLitFraction.value = litAt(clock.hour)
     night.uInteriorFill.value.copy(interiorWarm).multiplyScalar(1.35 * cabin * (1 - open / 2.33))
-    night.uInteriorFill.value.add(dayFill.copy(state.sky).multiplyScalar(open - state.ambient).multiplyScalar(INDOOR))
+    night.uInteriorFill.value.add(dayFill.copy(state.sky).multiplyScalar(open - state.ambient).multiplyScalar(envTuning.indoor))
     night.uStationFill.value.copy(stationWarm).multiplyScalar(0.85 * lamps)
   }
 

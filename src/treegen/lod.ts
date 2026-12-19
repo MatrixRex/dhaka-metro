@@ -6,7 +6,9 @@
 // instance via aFade) over +-`band` in log-space, so the blend is the same fraction of the size
 // at any zoom, FOV or resolution.
 import type { SpeciesId, TreeAsset } from './types'
-import lodData from './lod.json'
+import { registerLiveHandler } from '../editor/live'
+import { acceptConfigHmr } from '../editor/store'
+import lodData from './lod.json' with { type: 'json' }
 
 export interface LodPx {
   near: number
@@ -14,7 +16,19 @@ export interface LodPx {
 }
 
 /** Per-species switch sizes. Edited in the tree preview (Save LOD), which writes this file's format. */
-export const LOD_PX = lodData as Record<SpeciesId, LodPx>
+export const LOD_PX = Object.fromEntries(
+  Object.entries(lodData).map(([k, v]) => [k, { ...v }]),
+) as Record<SpeciesId, LodPx>
+
+registerLiveHandler('treeLod', (p) => {
+  for (const k of Object.keys(p) as SpeciesId[]) {
+    LOD_PX[k] = { ...p[k] }
+  }
+})
+
+if (import.meta.hot) {
+  import.meta.hot.accept('./lod.json', (m) => m && acceptConfigHmr('treeLod', m))
+}
 
 export const LOD_BAND = 0.12
 

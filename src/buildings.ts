@@ -8,6 +8,9 @@ import type { Mapped } from './buildingspec.ts'
 import { CELL } from './buildingspec.ts'
 import { unpack, type Packed } from './modelpack.ts'
 import BuildingsWorker from './buildings.worker.ts?worker&inline'
+import { registerLiveHandler } from './editor/live'
+import { acceptConfigHmr } from './editor/store'
+import lodSettings from './lod-settings.json' with { type: 'json' }
 
 type Chunk = { features: Mapped[]; ox: number; oz: number; hint: number; roads: Float32Array[] }
 export type BuildingRequest =
@@ -39,10 +42,26 @@ export function buildingWorker() {
 }
 
 // Chainage behind and ahead of the train, and how far past that a piece is kept.
-const FAR = [600, 1500, 200],
-  MID = [300, 700, 100],
+const FAR = [...lodSettings.buildings.far],
+  MID = [...lodSettings.buildings.mid],
   // Close-up detail is shown within the first two of these and built as far as the third ahead.
-  NEAR = [80, 120, 300]
+  NEAR = [...lodSettings.buildings.near]
+
+registerLiveHandler('worldLod', (p) => {
+  FAR[0] = p.buildings.far[0]
+  FAR[1] = p.buildings.far[1]
+  FAR[2] = p.buildings.far[2]
+  MID[0] = p.buildings.mid[0]
+  MID[1] = p.buildings.mid[1]
+  MID[2] = p.buildings.mid[2]
+  NEAR[0] = p.buildings.near[0]
+  NEAR[1] = p.buildings.near[1]
+  NEAR[2] = p.buildings.near[2]
+})
+
+if (import.meta.hot) {
+  import.meta.hot.accept('./lod-settings.json', (m) => m && acceptConfigHmr('worldLod', m))
+}
 
 /** The CPU copy of static geometry is dropped once the GPU has it. */
 function freeAfterUpload(g: T.BufferGeometry) {

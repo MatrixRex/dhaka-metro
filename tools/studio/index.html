@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dhaka Metro Studio</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2323252a' rx='7'/%3E%3Crect x='2' y='2' width='28' height='28' fill='none' stroke='%232fb386' stroke-width='1.5' rx='5.5'/%3E%3Cpath fill='none' stroke='%23e5e7eb' stroke-width='1.9' stroke-linecap='round' d='M9 18V10Q9 7 16 7T23 10V18Q23 20.5 20.5 20.5H11.5Q9 20.5 9 18M9 14.5H23M12.5 20.5L9.5 25M19.5 20.5L22.5 25'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div id="studio" class="studio">
+      <aside class="studio-sidebar" aria-label="Studio modules">
+        <header class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <rect x="5" y="3.5" width="14" height="14" rx="3.2" stroke="currentColor" stroke-width="1.7" />
+              <path
+                d="M5 11.5H19M9.2 17.5L7 20.5M14.8 17.5L17 20.5M8.8 14.5H9.1M14.9 14.5H15.2"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+              />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1>Dhaka Metro Studio</h1>
+            <span>Workbench</span>
+          </div>
+        </header>
+
+        <nav id="adapter-nav" class="adapter-nav" aria-label="Adapters"></nav>
+
+        <footer class="sidebar-footer">
+          <a id="open-game" class="open-game-link" href="/?hour=15.5&timespeed=0" target="_blank" rel="noopener">
+            <span>Open Game</span>
+            <span class="arrow" aria-hidden="true">↗</span>
+          </a>
+          <div class="sync-status" id="sync-status" aria-label="Live sync status">
+            <span class="sync-pill" id="sync-bc" title="BroadcastChannel sync inactive">
+              <i class="sync-dot" aria-hidden="true"></i>
+              <span>BC</span>
+            </span>
+            <span class="sync-pill" id="sync-ws" title="Vite WebSocket sync inactive">
+              <i class="sync-dot" aria-hidden="true"></i>
+              <span>WS</span>
+            </span>
+          </div>
+        </footer>
+      </aside>
+
+      <main class="studio-viewport" aria-label="3D viewport">
+        <canvas id="studio-canvas"></canvas>
+
+        <div class="hud-top" id="hud-top">
+          <div class="pill-bar">
+            <div class="active-adapter-meta">
+              <span class="active-adapter-name" id="active-adapter-name">Studio</span>
+              <span class="active-adapter-summary" id="active-adapter-summary"></span>
+            </div>
+
+            <span class="pill-divider" aria-hidden="true"></span>
+
+            <div class="nav-hint" aria-label="Viewport controls" title="LMB: Orbit around center hit · RMB+WASD/QE: Fly (+Shift fast, Wheel speed) · MMB/Shift+LMB: Pan · Wheel: Zoom">
+              <span><b>LMB</b> Orbit</span>
+              <span><b>RMB+WASD</b> Fly</span>
+              <span><b>MMB</b> Pan</span>
+            </div>
+
+            <span class="pill-divider" id="preset-divider" hidden aria-hidden="true"></span>
+            <div class="preset-bar" id="preset-bar" role="group" aria-label="Camera presets"></div>
+          </div>
+        </div>
+
+        <div class="pivot-dot" id="pivot-dot" hidden aria-hidden="true"></div>
+
+        <div class="busy-pill" id="busy-pill" role="status" aria-live="polite" hidden>
+          <span class="busy-spinner" aria-hidden="true"></span>
+          <span class="busy-label" id="busy-label">Rebuilding…</span>
+        </div>
+
+        <div class="hud-bottom" id="hud-bottom">
+          <div class="stats-hud" id="stats-hud" aria-live="off">—</div>
+        </div>
+
+        <div class="ui-hidden-hint" id="ui-hidden-hint">Press <kbd>H</kbd> to show UI</div>
+
+        <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+        <div class="viewport-overlay" id="viewport-overlay" hidden>
+          <div class="overlay-card" id="overlay-card">
+            <div class="overlay-spinner" id="overlay-spinner" aria-hidden="true"></div>
+            <div class="overlay-title" id="overlay-title">Loading…</div>
+            <div class="overlay-detail" id="overlay-detail" hidden></div>
+            <div class="overlay-actions" id="overlay-actions" hidden>
+              <button type="button" class="overlay-btn" id="overlay-retry">Retry</button>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <aside class="studio-dock" aria-label="Inspector">
+        <div class="dock-header">
+          <span>Inspector</span>
+          <span class="dock-kbd" title="Save all dirty configs"><kbd>Ctrl</kbd><kbd>S</kbd></span>
+        </div>
+        <div class="dock-scroll" id="pane-host"></div>
+      </aside>
+    </div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

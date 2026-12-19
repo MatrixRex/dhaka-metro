@@ -1,0 +1,47 @@
+import type { FolderApi, Pane } from 'tweakpane'
+import type { createStudioStage } from '../stage'
+
+export type CameraMode = 'orbit' | 'fly'
+
+export interface CameraPreset {
+  label: string
+  eye: [number, number, number]
+  target: [number, number, number]
+  fov?: number
+}
+
+export interface CameraPose {
+  eye: [number, number, number]
+  target: [number, number, number]
+  fov: number
+  mode: CameraMode
+}
+
+export interface EnvTuning {
+  cloudCover: number
+  fogDensity: number
+  dayFill: number
+  daySun: number
+}
+
+export type AdapterGroup = 'Shaders' | 'World & Infra' | 'Assets' | 'Nature'
+
+export interface MountedAdapter {
+  presets?: CameraPreset[]
+  update?: (dt: number, elapsed: number) => void
+  stats?: () => string
+  onHourChange?: (hour: number) => void
+  dispose: () => void
+}
+
+export type StudioStage = ReturnType<typeof createStudioStage>
+
+export interface StudioAdapter {
+  id: string
+  label: string
+  group: AdapterGroup
+  summary: string
+  cameraMode?: CameraMode
+  hideGround?: boolean
+  mount: (stage: StudioStage, panel: FolderApi, pane: Pane) => Promise<MountedAdapter> | MountedAdapter
+}

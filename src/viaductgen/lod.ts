@@ -10,6 +10,15 @@ import * as T from 'three'
 import { Buffer as GeomBuffer, Ctx, type MatKey, type Style } from '../stationgen/geom'
 import { VDETAIL } from './materials'
 import type { Placed } from './layout'
+import { registerLiveObject } from '../editor/live'
+import { acceptConfigHmr } from '../editor/store'
+import lodDefaults from './lod.json' with { type: 'json' }
+
+const DEFAULT_LOD = {
+  near: lodDefaults.near ?? 60,
+  far: lodDefaults.far ?? 250,
+  hysteresis: lodDefaults.hysteresis ?? 0.1,
+}
 
 /** 0 near (full detail), 1 mid, 2 far. */
 export type Detail = 0 | 1 | 2
@@ -341,7 +350,7 @@ const _p = new T.Vector3(),
  * band around each switching distance. Call `update(camera)` once a frame before rendering.
  */
 export class LineLod {
-  settings: LodSettings = { near: 60, far: 250, hysteresis: 0.1, force: null }
+  settings: LodSettings = { ...DEFAULT_LOD, force: null }
   private debugOn = false
   private debugMats: T.Material[][] = []
   constructor(
@@ -350,6 +359,17 @@ export class LineLod {
     settings: Partial<LodSettings> = {},
   ) {
     Object.assign(this.settings, settings)
+    // Skip the synchronous initial push so explicit constructor overrides survive startup.
+    let initialized = false
+    registerLiveObject('viaductLod', this, (lod, p) => {
+      if (!initialized) {
+        initialized = true
+        return
+      }
+      lod.settings.near = p.near
+      lod.settings.far = p.far
+      lod.settings.hysteresis = p.hysteresis
+    })
   }
 
   /** The level for distance d, given the level shown now (-1: none yet, no dead band). */
@@ -419,4 +439,8 @@ export class LineLod {
     for (const ms of this.debugMats) for (const m of ms) m.dispose()
     this.debugMats = []
   }
+}
+
+if (import.meta.hot) {
+  import.meta.hot.accept('./lod.json', (m) => m && acceptConfigHmr('viaductLod', m))
 }

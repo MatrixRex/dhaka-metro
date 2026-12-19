@@ -1,0 +1,720 @@
+import '@fontsource-variable/inter'
+import { Pane, type FolderApi } from 'tweakpane'
+import { registerLiveHandler } from '../../src/editor/live'
+import { buildConfigFolder, buildEnvControls } from '../../src/editor/panel'
+import { CONFIG_SCHEMAS } from '../../src/editor/schemas'
+import { isDirty, saveConfig } from '../../src/editor/store'
+import { getSyncStatus, startSync } from '../../src/editor/sync'
+import type { ConfigName } from '../../src/editor/types'
+import { DEFAULT_HOUR } from '../../src/daynight'
+import type {
+  AdapterGroup,
+  CameraMode,
+  CameraPose,
+  CameraPreset,
+  MountedAdapter,
+  StudioAdapter,
+} from './adapters/types'
+import { createStudioStage } from './stage'
+
+interface AdapterEntry {
+  id: string
+  group: AdapterGroup
+  label: string
+  summary: string
+  cameraMode: CameraMode
+  loader: () => Promise<{ adapter?: StudioAdapter; default?: StudioAdapter }>
+}
+
+const ADAPTER_GROUPS: AdapterGroup[] = ['Shaders', 'World & Infra', 'Assets', 'Nature']
+
+const ADAPTERS: AdapterEntry[] = [
+  {
+    id: 'glass',
+    group: 'Shaders',
+    label: 'Glass',
+    summary: 'Architectural glass shader & landmarks tint',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/glass.ts'),
+  },
+  {
+    id: 'water',
+    group: 'Shaders',
+    label: 'Water',
+    summary: 'Rivers, lakes, banks & sun glint shader',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/water.ts'),
+  },
+  {
+    id: 'viaduct',
+    group: 'World & Infra',
+    label: 'Viaduct Kit',
+    summary: 'Modular spans, crossover & LineLod debug',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/viaduct.ts'),
+  },
+  {
+    id: 'station',
+    group: 'World & Infra',
+    label: 'Stations',
+    summary: 'Agargaon/side layouts, roofs, clocks & train',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/station.ts'),
+  },
+  {
+    id: 'road',
+    group: 'World & Infra',
+    label: 'Roads 3D',
+    summary: 'Mirpur 10 & test road network, decals, props',
+    cameraMode: 'fly',
+    loader: () => import('./adapters/road.ts'),
+  },
+  {
+    id: 'fob',
+    group: 'World & Infra',
+    label: 'Overbridge',
+    summary: 'Pedestrian foot overbridges & stairs',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/fob.ts'),
+  },
+  {
+    id: 'building',
+    group: 'Assets',
+    label: 'Buildings',
+    summary: 'Procedural Dhaka buildings & street block',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/building.ts'),
+  },
+  {
+    id: 'vehicle',
+    group: 'Assets',
+    label: 'Vehicles',
+    summary: 'Dhaka fleet studio & 300-vehicle traffic',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/vehicle.ts'),
+  },
+  {
+    id: 'tree',
+    group: 'Nature',
+    label: 'Trees',
+    summary: 'Species, forest LODs & texture drop',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/tree.ts'),
+  },
+  {
+    id: 'treeline',
+    group: 'Nature',
+    label: 'Treeline',
+    summary: 'Distant repeating corridor treeline cards',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/treeline.ts'),
+  },
+]
+
+const ADAPTER_BY_ID = new Map(ADAPTERS.map((a) => [a.id, a]))
+
+const STORAGE_KEY = 'dhaka-studio.state.v1'
+const DEFAULT_EYE: [number, number, number] = [24, 14, 36]
+const DEFAULT_TARGET: [number, number, number] = [0, 2, 0]
+const DEFAULT_FOV = 45
+
+interface PersistedState {
+  adapterId: string
+  hour: number
+  cameras: Record<string, CameraPose>
+}
+
+function isFiniteTriple(v: unknown): v is [number, number, number] {
+  return (
+    Array.isArray(v) &&
+    v.length === 3 &&
+    v.every((n) => typeof n === 'number' && Number.isFinite(n))
+  )
+}
+
+function isValidPose(v: unknown): v is CameraPose {
+  if (!v || typeof v !== 'object') return false
+  const p = v as Record<string, unknown>
+  return (
+    isFiniteTriple(p.eye) &&
+    isFiniteTriple(p.target) &&
+    typeof p.fov === 'number' &&
+    Number.isFinite(p.fov) &&
+    (p.mode === 'orbit' || p.mode === 'fly')
+  )
+}
+
+function loadPersistedState(): PersistedState {
+  const fallback: PersistedState = {
+    adapterId: ADAPTERS[0].id,
+    hour: DEFAULT_HOUR,
+    cameras: {},
+  }
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (!raw) return fallback
+    const parsed = JSON.parse(raw) as Partial<PersistedState>
+    const adapterId =
+      typeof parsed.adapterId === 'string' && ADAPTER_BY_ID.has(parsed.adapterId)
+        ? parsed.adapterId
+        : fallback.adapterId
+    const hour =
+      typeof parsed.hour === 'number' && Number.isFinite(parsed.hour)
+        ? ((parsed.hour % 24) + 24) % 24
+        : fallback.hour
+    const cameras: Record<string, CameraPose> = {}
+    if (parsed.cameras && typeof parsed.cameras === 'object') {
+      for (const [key, pose] of Object.entries(parsed.cameras)) {
+        if (ADAPTER_BY_ID.has(key) && isValidPose(pose)) {
+          cameras[key] = pose
+        }
+      }
+    }
+    return { adapterId, hour, cameras }
+  } catch {
+    return fallback
+  }
+}
+
+function savePersistedState(state: PersistedState): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+function clampHour(hour: number): number {
+  return ((hour % 24) + 24) % 24
+}
+
+function formatHourParam(hour: number): string {
+  const h = clampHour(hour)
+  return Number(h.toFixed(2)).toString()
+}
+
+function requireEl<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id)
+  if (!el) throw new Error(`Missing required element #${id}`)
+  return el as T
+}
+
+const rootEl = requireEl<HTMLDivElement>('studio')
+const navEl = requireEl<HTMLElement>('adapter-nav')
+const openGameEl = requireEl<HTMLAnchorElement>('open-game')
+const syncBcEl = requireEl<HTMLSpanElement>('sync-bc')
+const syncWsEl = requireEl<HTMLSpanElement>('sync-ws')
+const canvas = requireEl<HTMLCanvasElement>('studio-canvas')
+const activeNameEl = requireEl<HTMLSpanElement>('active-adapter-name')
+const activeSummaryEl = requireEl<HTMLSpanElement>('active-adapter-summary')
+const presetDividerEl = requireEl<HTMLSpanElement>('preset-divider')
+const presetBarEl = requireEl<HTMLDivElement>('preset-bar')
+const pivotDotEl = requireEl<HTMLDivElement>('pivot-dot')
+const busyPillEl = requireEl<HTMLDivElement>('busy-pill')
+const busyLabelEl = requireEl<HTMLSpanElement>('busy-label')
+const statsHudEl = requireEl<HTMLDivElement>('stats-hud')
+const toastEl = requireEl<HTMLDivElement>('toast')
+const overlayEl = requireEl<HTMLDivElement>('viewport-overlay')
+const overlayCardEl = requireEl<HTMLDivElement>('overlay-card')
+const overlaySpinnerEl = requireEl<HTMLDivElement>('overlay-spinner')
+const overlayTitleEl = requireEl<HTMLDivElement>('overlay-title')
+const overlayDetailEl = requireEl<HTMLDivElement>('overlay-detail')
+const overlayActionsEl = requireEl<HTMLDivElement>('overlay-actions')
+const overlayRetryBtn = requireEl<HTMLButtonElement>('overlay-retry')
+const paneHostEl = requireEl<HTMLDivElement>('pane-host')
+
+// Read persisted state and URL overrides (?adapter=<id>&hour=<0..24>).
+const persisted = loadPersistedState()
+const params = new URLSearchParams(location.search)
+const urlAdapter = params.get('adapter')
+const urlHourRaw = params.get('hour')
+const urlHour = urlHourRaw !== null ? Number(urlHourRaw) : NaN
+
+const initialAdapterId =
+  urlAdapter && ADAPTER_BY_ID.has(urlAdapter) ? urlAdapter : persisted.adapterId
+const initialHour = Number.isFinite(urlHour) ? clampHour(urlHour) : persisted.hour
+
+persisted.adapterId = initialAdapterId
+persisted.hour = initialHour
+
+// Start cross-tab / Vite HMR live sync.
+startSync()
+
+const stage = createStudioStage(canvas, {
+  onStats(line) {
+    statsHudEl.textContent = line
+  },
+  onBusy({ busy, label }) {
+    busyLabelEl.textContent = label || 'Rebuilding…'
+    busyPillEl.hidden = !busy
+  },
+  onPivot({ visible, x, y, mode }) {
+    pivotDotEl.hidden = !visible
+    if (visible) {
+      pivotDotEl.dataset.mode = mode ?? 'orbit'
+      pivotDotEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`
+    }
+  },
+})
+
+function updateOpenGameLink(hour: number) {
+  openGameEl.href = `/?hour=${formatHourParam(hour)}&timespeed=0`
+}
+
+function setHourAndPersist(hour: number) {
+  const next = clampHour(hour)
+  stage.setHour(next, 0)
+  persisted.hour = next
+  updateOpenGameLink(next)
+  savePersistedState(persisted)
+  syncUrlQuery()
+}
+
+function syncUrlQuery() {
+  try {
+    const nextUrl = new URL(location.href)
+    nextUrl.searchParams.set('adapter', activeId)
+    nextUrl.searchParams.set('hour', formatHourParam(persisted.hour))
+    history.replaceState(null, '', nextUrl)
+  } catch {
+    // Ignore history restrictions.
+  }
+}
+
+stage.setHour(initialHour, 0)
+updateOpenGameLink(initialHour)
+
+// Live environment config binding from editor store.
+registerLiveHandler('env', (p) => stage.applyEnv(p))
+
+// Build right-dock Tweakpane with global Stage folder.
+const pane = new Pane({ container: paneHostEl })
+const stageFolder = pane.addFolder({ title: 'Stage', expanded: true })
+
+buildEnvControls(stageFolder, {
+  getHour: () => stage.getHour(),
+  setHour: (h: number) => setHourAndPersist(h),
+})
+
+const stageControlsState = {
+  ground: true,
+  wireframe: false,
+}
+
+const groundBinding = stageFolder.addBinding(stageControlsState, 'ground', { label: 'Ground' })
+groundBinding.on('change', (ev) => {
+  stage.setGroundVisible(ev.value)
+})
+
+const wireframeBinding = stageFolder.addBinding(stageControlsState, 'wireframe', {
+  label: 'Wireframe',
+})
+wireframeBinding.on('change', (ev) => {
+  stage.setWireframe(ev.value)
+})
+
+stageFolder.addButton({ title: 'Reset View' }).on('click', () => {
+  resetActiveView()
+})
+
+buildConfigFolder(stageFolder, 'env')
+
+// Toast feedback helper.
+let toastTimer: number | null = null
+function showToast(message: string, kind: 'info' | 'success' | 'error' = 'info') {
+  toastEl.textContent = message
+  toastEl.dataset.kind = kind
+  toastEl.hidden = false
+  if (toastTimer !== null) window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => {
+    toastEl.hidden = true
+    toastTimer = null
+  }, 2400)
+}
+
+// Overlay helpers.
+function showLoading(label: string) {
+  overlayCardEl.classList.remove('is-error')
+  overlaySpinnerEl.hidden = false
+  overlayTitleEl.textContent = `Loading ${label}…`
+  overlayDetailEl.hidden = true
+  overlayDetailEl.textContent = ''
+  overlayActionsEl.hidden = true
+  overlayEl.hidden = false
+}
+
+function showError(label: string, error: unknown) {
+  const detail =
+    error instanceof Error ? error.message : String(error || 'Unknown error while loading adapter.')
+  overlayCardEl.classList.add('is-error')
+  overlaySpinnerEl.hidden = true
+  overlayTitleEl.textContent = `Failed to load ${label}`
+  overlayDetailEl.textContent = detail
+  overlayDetailEl.hidden = false
+  overlayActionsEl.hidden = false
+  overlayEl.hidden = false
+}
+
+function hideOverlay() {
+  overlayEl.hidden = true
+}
+
+// Sync status indicator.
+function updateSyncUI() {
+  const status = getSyncStatus()
+  syncBcEl.classList.toggle('is-online', status.channel)
+  syncBcEl.title = status.channel
+    ? 'BroadcastChannel live sync active'
+    : 'BroadcastChannel live sync inactive'
+  syncWsEl.classList.toggle('is-online', status.ws)
+  syncWsEl.title = status.ws
+    ? 'Vite WebSocket live sync active'
+    : 'Vite WebSocket live sync inactive'
+}
+updateSyncUI()
+const syncPollTimer = window.setInterval(updateSyncUI, 2000)
+
+// Build grouped adapter navigation.
+const navButtons = new Map<string, HTMLButtonElement>()
+for (const group of ADAPTER_GROUPS) {
+  const items = ADAPTERS.filter((a) => a.group === group)
+  if (items.length === 0) continue
+
+  const section = document.createElement('div')
+  section.className = 'nav-group'
+
+  const label = document.createElement('div')
+  label.className = 'nav-group-label'
+  label.textContent = group
+  section.appendChild(label)
+
+  for (const entry of items) {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'nav-item'
+    btn.dataset.adapterId = entry.id
+    btn.title = entry.summary
+
+    const nameSpan = document.createElement('span')
+    nameSpan.className = 'nav-item-label'
+    nameSpan.textContent = entry.label
+    btn.appendChild(nameSpan)
+
+    btn.addEventListener('click', () => {
+      void switchAdapter(entry.id)
+    })
+
+    navButtons.set(entry.id, btn)
+    section.appendChild(btn)
+  }
+
+  navEl.appendChild(section)
+}
+
+// Active adapter runtime state.
+let activeId = initialAdapterId
+let activeAdapter: MountedAdapter | null = null
+let activeFolder: FolderApi | null = null
+let activePresets: CameraPreset[] = []
+let activePresetIndex = -1
+let switchSeq = 0
+let cameraSaveTimer: number | null = null
+
+function updateNavActive(id: string) {
+  for (const [key, btn] of navButtons) {
+    btn.classList.toggle('is-active', key === id)
+    if (key === id) {
+      btn.setAttribute('aria-current', 'page')
+    } else {
+      btn.removeAttribute('aria-current')
+    }
+  }
+}
+
+function updateModeButtons(_mode: CameraMode) {
+  // Unity-style camera keeps orbit and fly active simultaneously.
+}
+
+function renderPresets() {
+  presetBarEl.replaceChildren()
+  if (activePresets.length === 0) {
+    presetDividerEl.hidden = true
+    return
+  }
+  presetDividerEl.hidden = false
+  activePresets.forEach((preset, idx) => {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'preset-btn'
+    if (idx === activePresetIndex) btn.classList.add('is-active')
+
+    if (idx < 9) {
+      const key = document.createElement('span')
+      key.className = 'preset-key'
+      key.textContent = String(idx + 1)
+      btn.appendChild(key)
+    }
+
+    const label = document.createElement('span')
+    label.textContent = preset.label
+    btn.appendChild(label)
+
+    btn.addEventListener('click', () => {
+      applyPresetIndex(idx)
+    })
+    presetBarEl.appendChild(btn)
+  })
+}
+
+function applyPresetIndex(idx: number) {
+  const preset = activePresets[idx]
+  if (!preset) return
+  stage.applyPreset(preset)
+  activePresetIndex = idx
+  renderPresets()
+  persistCurrentCamera()
+}
+
+function resetActiveView() {
+  const entry = ADAPTER_BY_ID.get(activeId)
+  if (entry) {
+    stage.setCameraMode(entry.cameraMode)
+    updateModeButtons(entry.cameraMode)
+  }
+  if (activePresets.length > 0) {
+    applyPresetIndex(0)
+  } else {
+    stage.setPose(DEFAULT_EYE, DEFAULT_TARGET, DEFAULT_FOV)
+    activePresetIndex = -1
+    renderPresets()
+    persistCurrentCamera()
+  }
+}
+
+function persistCurrentCamera() {
+  if (!activeId || !activeAdapter) return
+  persisted.cameras[activeId] = stage.getPose()
+  savePersistedState(persisted)
+}
+
+function scheduleCameraSave() {
+  if (cameraSaveTimer !== null) window.clearTimeout(cameraSaveTimer)
+  cameraSaveTimer = window.setTimeout(() => {
+    cameraSaveTimer = null
+    persistCurrentCamera()
+  }, 180)
+}
+
+overlayRetryBtn.addEventListener('click', () => {
+  void switchAdapter(activeId)
+})
+
+// Save camera pose after user orbit/fly interaction.
+canvas.addEventListener('pointerup', () => {
+  if (activePresetIndex !== -1) {
+    activePresetIndex = -1
+    renderPresets()
+  }
+  scheduleCameraSave()
+})
+canvas.addEventListener(
+  'wheel',
+  () => {
+    if (activePresetIndex !== -1) {
+      activePresetIndex = -1
+      renderPresets()
+    }
+    scheduleCameraSave()
+  },
+  { passive: true },
+)
+
+async function switchAdapter(id: string): Promise<void> {
+  const entry = ADAPTER_BY_ID.get(id)
+  if (!entry) {
+    showToast(`Unknown adapter "${id}"`, 'error')
+    return
+  }
+
+  const seq = ++switchSeq
+
+  // Persist outgoing adapter's camera before tearing it down.
+  if (activeAdapter && activeId) {
+    persisted.cameras[activeId] = stage.getPose()
+  }
+
+  // Dispose previous adapter & its inspector folder.
+  if (activeAdapter) {
+    try {
+      activeAdapter.dispose()
+    } catch (err) {
+      console.error(`[studio] Error disposing adapter "${activeId}":`, err)
+    }
+    activeAdapter = null
+  }
+  stage.clearAdapter()
+
+  if (activeFolder) {
+    activeFolder.dispose()
+    activeFolder = null
+  }
+
+  activeId = entry.id
+  activePresets = []
+  activePresetIndex = -1
+  persisted.adapterId = entry.id
+  savePersistedState(persisted)
+  syncUrlQuery()
+
+  updateNavActive(entry.id)
+  activeNameEl.textContent = entry.label
+  activeSummaryEl.textContent = entry.summary
+  activeSummaryEl.title = entry.summary
+  renderPresets()
+  updateModeButtons(entry.cameraMode)
+  showLoading(entry.label)
+
+  const folder = pane.addFolder({ title: entry.label, expanded: true })
+  activeFolder = folder
+
+  try {
+    const mod = await entry.loader()
+    if (seq !== switchSeq) return
+
+    const adapter = mod.adapter ?? mod.default
+    if (!adapter || typeof adapter.mount !== 'function') {
+      throw new Error(`Module "./adapters/${entry.id}.ts" did not export a valid StudioAdapter.`)
+    }
+
+    const wantGround = !adapter.hideGround
+    stageControlsState.ground = wantGround
+    groundBinding.refresh()
+    stage.setGroundVisible(wantGround)
+
+    const defaultMode: CameraMode = adapter.cameraMode ?? entry.cameraMode
+    const savedPose = persisted.cameras[entry.id]
+    const nextMode: CameraMode = savedPose?.mode ?? defaultMode
+    stage.setCameraMode(nextMode)
+    updateModeButtons(nextMode)
+
+    const mounted = await adapter.mount(stage, folder, pane)
+    if (seq !== switchSeq) {
+      try {
+        mounted?.dispose?.()
+      } catch (disposeErr) {
+        console.error(`[studio] Error disposing cancelled adapter "${entry.id}":`, disposeErr)
+      }
+      return
+    }
+
+    activeAdapter = mounted
+    activePresets = mounted.presets ?? []
+
+    if (savedPose) {
+      stage.setPose(savedPose.eye, savedPose.target, savedPose.fov)
+      activePresetIndex = -1
+    } else if (activePresets.length > 0) {
+      stage.applyPreset(activePresets[0])
+      activePresetIndex = 0
+    } else {
+      stage.setPose(DEFAULT_EYE, DEFAULT_TARGET, DEFAULT_FOV)
+      activePresetIndex = -1
+    }
+
+    if (stageControlsState.wireframe) {
+      stage.setWireframe(true)
+    }
+
+    renderPresets()
+    hideOverlay()
+  } catch (err) {
+    if (seq !== switchSeq) return
+    console.error(`[studio] Failed to load adapter "${entry.id}":`, err)
+    stage.clearAdapter()
+    showError(entry.label, err)
+  }
+}
+
+async function saveAllDirtyConfigs(): Promise<void> {
+  const names = Object.keys(CONFIG_SCHEMAS) as ConfigName[]
+  const dirty = names.filter((name) => isDirty(name))
+  if (dirty.length === 0) {
+    showToast('No unsaved changes', 'info')
+    return
+  }
+  try {
+    await Promise.all(dirty.map((name) => saveConfig(name)))
+    showToast(`Saved ${dirty.length} ${dirty.length === 1 ? 'config' : 'configs'}`, 'success')
+  } catch (err) {
+    console.error('[studio] Failed to save configs:', err)
+    const msg = err instanceof Error ? err.message : String(err)
+    showToast(`Save failed: ${msg}`, 'error')
+  }
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+}
+
+window.addEventListener('keydown', (ev) => {
+  // Ctrl+S / Cmd+S always saves dirty configs and suppresses browser Save dialog.
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
+    ev.preventDefault()
+    void saveAllDirtyConfigs()
+    return
+  }
+
+  if (isEditableTarget(ev.target)) return
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) return
+
+  const key = ev.key.toLowerCase()
+  if (key === 'h') {
+    rootEl.classList.toggle('is-chrome-hidden')
+    requestAnimationFrame(() => stage.resize())
+    return
+  }
+
+  if (key >= '1' && key <= '9') {
+    const idx = Number(key) - 1
+    if (idx < activePresets.length) {
+      applyPresetIndex(idx)
+    }
+  }
+})
+
+function flushPersistence() {
+  persistCurrentCamera()
+}
+
+window.addEventListener('beforeunload', flushPersistence)
+window.addEventListener('pagehide', () => {
+  flushPersistence()
+  window.clearInterval(syncPollTimer)
+})
+
+// Start stage loop and mount initial adapter.
+stage.start(() => activeAdapter)
+const ready = switchAdapter(initialAdapterId)
+
+declare global {
+  interface Window {
+    __studio?: {
+      stage: typeof stage
+      switchAdapter: typeof switchAdapter
+      getActive: () => string
+      getSyncStatus: typeof getSyncStatus
+      ready: Promise<void>
+    }
+  }
+}
+
+window.__studio = {
+  stage,
+  switchAdapter,
+  getActive: () => activeId,
+  getSyncStatus,
+  ready,
+}

@@ -697,6 +697,10 @@ async function init() {
   bind()
   await stage(100, 'Ready to drive', world.api)
   $('load').remove()
+  if (import.meta.env.DEV) {
+    import('./editor/sync').then((m) => m.startSync())
+    import('./editor/overlay').then((m) => m.mountDevOverlay({ world, sim }))
+  }
   selfDrive()
   requestAnimationFrame(frame)
 }

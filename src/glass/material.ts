@@ -5,6 +5,76 @@ import * as T from 'three'
 import { atmosphere, ATMOSPHERE_GLSL } from '../env/atmosphere'
 import { envNoise } from '../env/noise'
 import { night } from '../nightlight'
+import { registerLiveObject } from '../editor/live'
+import { acceptConfigHmr } from '../editor/store'
+import { attachHotCompile, reloadShaderScope } from '../editor/shader-hot'
+import type { GlassParams } from '../editor/schemas'
+import glassDefaults from './params.json' with { type: 'json' }
+
+const defaultGlassColor = new T.Color(glassDefaults.color)
+const _tmpGlassColor = new T.Color()
+
+/**
+ * Applies tint color to a glass material. Non-vertex-colored meshes tint via
+ * `material.color` (keeping `uGlassColor` white). Vertex-colored landmark meshes
+ * keep `material.color` white and multiply by targetLinear/defaultLinear so the
+ * default `#6f8f9c` setting is pixel-identical while still shifting hue/value live.
+ */
+function applyGlassColor(
+  mat: T.MeshStandardMaterial,
+  colorHex: string,
+  hasVertexColors: boolean,
+  uGlassColor: T.Color,
+) {
+  if (!hasVertexColors) {
+    mat.color.set(colorHex)
+    uGlassColor.setRGB(1, 1, 1)
+    return
+  }
+  mat.color.setHex(0xffffff)
+  _tmpGlassColor.set(colorHex)
+  const ratio = (v: number, d: number) => T.MathUtils.clamp(v / Math.max(d, 0.01), 0.05, 4)
+  uGlassColor.setRGB(
+    ratio(_tmpGlassColor.r, defaultGlassColor.r),
+    ratio(_tmpGlassColor.g, defaultGlassColor.g),
+    ratio(_tmpGlassColor.b, defaultGlassColor.b),
+  )
+}
+
+export function compileGlass(shader: T.WebGLProgramParametersWithUniforms) {
+  shader.vertexShader = shader.vertexShader
+    .replace(
+      '#include <common>',
+      `#include <common>
+      uniform vec3 uOrigin;
+      varying vec3 vGlassLocal;
+      varying vec3 vGlassRender;
+      varying vec3 vGlassNormal;
+      flat varying vec3 vGlassSite;`,
+    )
+    .replace(
+      '#include <worldpos_vertex>',
+      `#include <worldpos_vertex>
+      {
+        mat4 toWorld = modelMatrix;
+        #ifdef USE_BATCHING
+          toWorld = toWorld * batchingMatrix;
+        #endif
+        #ifdef USE_INSTANCING
+          toWorld = toWorld * instanceMatrix;
+        #endif
+        // Turned and scaled but not moved: small numbers, so the pane lines hold still.
+        vGlassLocal = mat3(toWorld) * transformed;
+        vGlassRender = (toWorld * vec4(transformed, 1.0)).xyz;
+        vGlassNormal = inverseTransformDirection(transformedNormal, viewMatrix);
+        vGlassSite = floor(toWorld[3].xyz + uOrigin + 0.5);
+      }`,
+    )
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', '#include <common>\n' + ATMOSPHERE_GLSL + PARS)
+    .replace('#include <normal_fragment_maps>', SURFACE)
+    .replace('#include <opaque_fragment>', COMPOSE + '\n#include <opaque_fragment>')
+}
 
 export type GlassOptions = {
   /** Tint, where the geometry has no vertex colours. */
@@ -30,19 +100,20 @@ export type GlassOptions = {
 
 export function createGlassMaterial(options: GlassOptions = {}) {
   const {
-    color = 0x6f8f9c,
+    color = glassDefaults.color,
     vertexColors = false,
-    reflectivity = 0.14,
-    tint = 0.5,
-    roughness = 0.18,
-    pane = [1.5, 3.2],
-    mullion = 0.07,
-    mullionColor = 0x8a9092,
-    waviness = 1,
-    dirt = 0.3,
+    reflectivity = glassDefaults.reflectivity,
+    tint = glassDefaults.tint,
+    roughness = glassDefaults.roughness,
+    pane = [glassDefaults.paneW, glassDefaults.paneH],
+    mullion = glassDefaults.mullion,
+    mullionColor = glassDefaults.mullionColor,
+    waviness = glassDefaults.waviness,
+    dirt = glassDefaults.dirt,
     interior = false,
   } = options
-  const room = interior ? (interior.room ?? [(pane?.[0] ?? 1.5) * 2, pane?.[1] ?? 3.2]) : [0, 0]
+  const room = interior ? (interior.room ?? [(pane?.[0] ?? glassDefaults.paneW) * 2, pane?.[1] ?? glassDefaults.paneH]) : [0, 0]
+  const uGlassColor = new T.Color(1, 1, 1)
   const uniforms = {
     uGlassNoise: { value: envNoise() },
     uGlassF0: { value: reflectivity },
@@ -54,55 +125,58 @@ export function createGlassMaterial(options: GlassOptions = {}) {
     uGlassWave: { value: waviness },
     uGlassDirt: { value: dirt },
     /** Width 0 leaves the rooms out. */
-    uGlassRoom: { value: new T.Vector3(room[0], room[1], (interior && interior.depth) || 4.5) },
+    uGlassRoom: { value: new T.Vector3(room[0], room[1], (interior ? interior.depth : undefined) ?? glassDefaults.interiorDepth) },
+    uGlassColor: { value: uGlassColor },
   }
   const material = new T.MeshStandardMaterial({ color: vertexColors ? 0xffffff : color, vertexColors, metalness: 0 })
   material.name = 'glass'
   material.userData.uniforms = uniforms
-  material.customProgramCacheKey = () => 'glass'
-  material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, atmosphere, night, uniforms)
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform vec3 uOrigin;
-        varying vec3 vGlassLocal;
-        varying vec3 vGlassRender;
-        varying vec3 vGlassNormal;
-        flat varying vec3 vGlassSite;`,
-      )
-      .replace(
-        '#include <worldpos_vertex>',
-        `#include <worldpos_vertex>
-        {
-          mat4 toWorld = modelMatrix;
-          #ifdef USE_BATCHING
-            toWorld = toWorld * batchingMatrix;
-          #endif
-          #ifdef USE_INSTANCING
-            toWorld = toWorld * instanceMatrix;
-          #endif
-          // Turned and scaled but not moved: small numbers, so the pane lines hold still.
-          vGlassLocal = mat3(toWorld) * transformed;
-          vGlassRender = (toWorld * vec4(transformed, 1.0)).xyz;
-          vGlassNormal = inverseTransformDirection(transformedNormal, viewMatrix);
-          vGlassSite = floor(toWorld[3].xyz + uOrigin + 0.5);
-        }`,
-      )
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\n' + ATMOSPHERE_GLSL + PARS)
-      .replace('#include <normal_fragment_maps>', SURFACE)
-      .replace('#include <opaque_fragment>', COMPOSE + '\n#include <opaque_fragment>')
+  material.userData.vertexColors = vertexColors
+  material.userData.hasPane = pane !== null
+  if (vertexColors && options.color !== undefined) {
+    applyGlassColor(material, new T.Color(options.color).getStyle(), true, uGlassColor)
   }
+  attachHotCompile('glass', material, 'glass', compileGlass)
+  // Bind each material's own uniforms before running the shared hot-reloadable shader transform.
+  const hotCompile = material.onBeforeCompile
+  material.onBeforeCompile = (shader, renderer) => {
+    Object.assign(shader.uniforms, atmosphere, night, uniforms)
+    hotCompile(shader, renderer)
+  }
+  // Skip the synchronous initial push so explicit per-instance options stay intact at startup.
+  let initialized = false
+  registerLiveObject('glass', material, (mat, p: GlassParams) => {
+    if (!initialized) {
+      initialized = true
+      return
+    }
+    const u = mat.userData.uniforms as typeof uniforms
+    u.uGlassF0.value = p.reflectivity
+    u.uGlassTint.value = p.tint
+    u.uGlassRough.value = p.roughness
+    if (mat.userData.hasPane) u.uGlassPane.value.set(p.paneW, p.paneH)
+    u.uGlassMullion.value = p.mullion
+    u.uGlassMullionColor.value.set(p.mullionColor)
+    u.uGlassWave.value = p.waviness
+    u.uGlassDirt.value = p.dirt
+    u.uGlassRoom.value.z = p.interiorDepth
+    applyGlassColor(mat, p.color, Boolean(mat.userData.vertexColors), u.uGlassColor.value)
+  })
   return material
+}
+
+if (import.meta.hot) {
+  import.meta.hot.accept('./params.json', (m) => m && acceptConfigHmr('glass', m))
+  import.meta.hot.accept((mod) => {
+    if (mod?.compileGlass) reloadShaderScope('glass', mod.compileGlass)
+  })
 }
 
 const PARS = /* glsl */ `
 uniform sampler2D uGlassNoise;
 uniform float uGlassF0, uGlassTint, uGlassRough, uGlassMullion, uGlassWave, uGlassDirt;
 uniform vec2 uGlassPane;
-uniform vec3 uGlassMullionColor, uGlassRoom;
+uniform vec3 uGlassMullionColor, uGlassRoom, uGlassColor;
 uniform float uWindows, uLitFraction;
 varying vec3 vGlassLocal;
 varying vec3 vGlassRender;
@@ -234,7 +308,7 @@ vec3 glassRoom(vec2 at, vec3 ray, float footprint) {
 
 // Where on the facade this pixel is, how rough, dirty and uneven the glass is there.
 const SURFACE = /* glsl */ `
-vec3 glassShade = diffuseColor.rgb;
+vec3 glassShade = diffuseColor.rgb * uGlassColor;
 vec3 glassAlong, glassFace;
 vec2 glassAt;
 float glassFrame = 0.0, glassDust = 0.0, glassUpright;
