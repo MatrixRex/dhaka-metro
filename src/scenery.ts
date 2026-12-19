@@ -6,8 +6,18 @@ import { mergeSteps, type Part } from './merge'
 import { stations } from './sim'
 import { loadCorridor } from './corridor'
 import { cityStream } from './stream'
-import { patch } from './nightlight'
+import { night, patch } from './nightlight'
+import { buildKitStation, updateStations } from './stations'
+import { stationSpan } from './stationsite'
+import type { Corridor } from './corridor'
 import type { FleetKit } from './kits'
+import { registerLiveHandler } from './editor/live'
+import lodSettings from './lod-settings.json' with { type: 'json' }
+
+const STATION_LOD = { detailRange: lodSettings.stations.detailRange }
+registerLiveHandler('worldLod', (p) => {
+  STATION_LOD.detailRange = p.stations.detailRange
+})
 
 let seed = 601
 function rand() {
@@ -23,17 +33,7 @@ const solid = new T.MeshLambertMaterial()
 export const bulbs = new T.MeshBasicMaterial()
 const head = new T.SphereGeometry(0.5, 8, 6)
 let concrete: T.Material, trackBed: T.Material, platform: T.Material
-const mat = (map: T.Texture) => new T.MeshLambertMaterial({ map })
-function canvas(w: number, h: number, paint: (c: CanvasRenderingContext2D) => void) {
-  const el = document.createElement('canvas')
-  el.width = w
-  el.height = h
-  paint(el.getContext('2d')!)
-  const tex = new T.CanvasTexture(el)
-  tex.colorSpace = T.SRGBColorSpace
-  tex.anisotropy = 4
-  return tex
-}
+let corridor: Corridor
 const up = new T.Vector3(0, 1, 0)
 const turn = new T.Quaternion(),
   yaw = new T.Quaternion(),
@@ -121,63 +121,20 @@ class Batch {
   }
 }
 const base = -14
-const metal = '#687781',
-  light = '#e9e7dc'
-const cement = '#e4dfd2'
 function* station(scene: T.Object3D, index: number) {
   seed = seedFor(1000 + index)
-  const { en, bn, at } = stations[index],
+  const { at } = stations[index],
     z = 60 - at,
     centre = bend(2.15, z),
     origin = new T.Vector3(centre.x, 0, centre.z),
-    b = new Batch(origin),
-    add = b.add.bind(b),
     // Small fittings receive shadows but stay out of the shadow pass.
     fittings = new Batch(origin),
     fit = fittings.add.bind(fittings)
-  const banner = mat(
-    canvas(1024, 224, (c) => {
-      c.fillStyle = '#123833'
-      c.fillRect(0, 0, 1024, 224)
-      c.fillStyle = '#ea483a'
-      c.fillRect(0, 202, 1024, 22)
-      c.font = 'bold 80px "Noto Sans Bengali",sans-serif'
-      c.textAlign = 'center'
-      c.fillStyle = 'white'
-      c.fillText(bn, 512, 93, 990)
-      c.font = 'bold 72px Arial'
-      c.fillText(en, 512, 175, 990)
-    }),
-  )
-  banner.userData.own = true
-  banner.vertexColors = true
-  patch(banner, { station: true })
-  yield
-  const glass = '#71959e',
-    trim = '#b9bfbe'
+  yield* buildKitStation(scene, index, origin, corridor)
   for (const s of [-1, 1]) {
-    const x = 2.15 + s * 6.94
-    add(x, 0.18, z, 6.4, 1.82, 139, '#d4edff', platform)
-    // Platform joints, service ducts and suspended fluorescent fixtures.
-    for (let j = -69; j < 70; j += 1.5) fit(x, 1.094, z + j, 6.38, 0.006, 0.018, '#898a82')
-    for (let r = -2; r <= 2; r++) fit(x + r * 1.24, 1.094, z, 0.018, 0.006, 139, '#898a82')
-    for (let l of [-1, 1]) {
-      fit(x + l * 1.48, 5.49, z, 0.25, 0.2, 139, metal)
-      for (let j = -67; j < 69; j += 5) {
-        fit(x + l * 1.48, 5.36, z + j, 0.21, 0.08, 3.88, '#fffae5', bulbs)
-        fit(x + l * 1.48, 5.93, z + j, 0.05, 0.92, 0.05, trim)
-      }
-    }
-    for (let j = -60; j <= 60; j += 15) {
-      const bx = x + s * 1.96,
-        bz = z + j
-      fit(bx, 1.61, bz, 0.61, 0.095, 3.35, '#337b80')
-      fit(bx + s * 0.31, 1.93, bz, 0.085, 0.6, 3.35, '#46878e')
-      for (let d of [-1, 1]) fit(bx, 1.36, bz + d * 1.31, 0.4, 0.51, 0.09, metal)
-    }
     for (let j = 0; j < 23; j++) {
-      const px = x + s * (0.69 + rand() * 0.8),
-        pz = z - 61 + j * 5.4 + rand() * 1.6
+      const px = 2.15 + s * (4.45 + rand() * 0.6),
+        pz = T.MathUtils.clamp(z - 61 + j * 5.4 + rand() * 1.6, z - 61, z + 61)
       const clothing = pick(['#d8d1bc', '#cd5839', '#286870', '#c2903e', '#544873', '#c74d63', '#20364b'])
       const ht = 0.86 + rand() * 0.21
       const skin = pick(['#995d40', '#c0845b', '#744634'])
@@ -202,70 +159,8 @@ function* station(scene: T.Object3D, index: number) {
       person(0, 1.59, 0, 0.244, 0.317, 0.216, skin, head)
       person(0.026 * s, 1.672, 0, 0.244, 0.205, 0.238, '#302825', head)
     }
-    fit(x - s * 2.39, 1.11, z, 0.34, 0.025, 138, '#ffb817')
-    add(x + s * 2.96, 2, z, 0.23, 2.2, 139, trim)
-    add(x + s * 2.96, 4.25, z, 0.14, 2.3, 139, glass)
-    for (let i = -65; i <= 65; i += 5) {
-      add(x + s * 2.84, 3.31, z + i, 0.28, 4.53, 0.3, light)
-      if (i % 20 === 0) {
-        fit(x + s * 0.43, 4.33, z + i, 0.16, 1.22, 5.6, '#ffffff', banner)
-        for (let l of [-1, 1]) fit(x + s * 0.43, 5.42, z + i + l * 2.31, 0.063, 1.2, 0.061, metal)
-      }
-    }
-    for (let j = 0; j < 6; j++)
-      for (const off of [3.25, 7.75, 12.25, 16.75]) {
-        const p = j * 20 + off - at,
-          u = 2.15 + s * 3.79
-        for (let dir of [1, -1]) {
-          const half = (off === 3.25 && dir === -1) || (off === 16.75 && dir === 1) ? 3.25 : 2.25
-          const l = half - 1.05
-          fit(u, 1.72, p + dir * (1.05 + l / 2), 0.104, 1.25, l, glass)
-          fit(u, 2.36, p + dir * (1.05 + l / 2), 0.14, 0.07, l, trim)
-          fit(u, 1.75, p + dir * 1.05, 0.17, 1.34, 0.24, trim)
-        }
-      }
     yield
   }
-  for (let i = -12; i < 12; i++) {
-    const a = ((i + 0.5) * Math.PI) / 24
-    for (let j = 0; j < 14; j++) {
-      add(
-        2.15 + 10.25 * Math.sin(a),
-        5.39 + 4.62 * Math.cos(a),
-        z - 65 + j * 10,
-        Math.hypot(10.25 * Math.cos(a), 4.62 * Math.sin(a)) * 0.132,
-        0.14,
-        10.01,
-        Math.abs(i) < 2 ? '#97cad2' : j % 3 === 0 ? '#a83933' : '#26795e',
-        solid,
-        box,
-        0,
-        0,
-        -Math.atan2(4.62 * Math.sin(a), 10.25 * Math.cos(a)),
-      )
-    }
-    for (let j = -70; j <= 70; j += 10)
-      add(
-        2.15 + 10.25 * Math.sin(a),
-        5.28 + 4.62 * Math.cos(a),
-        z + j,
-        Math.hypot(10.25 * Math.cos(a), 4.62 * Math.sin(a)) * 0.136,
-        0.25,
-        0.24,
-        light,
-        solid,
-        box,
-        0,
-        0,
-        -Math.atan2(4.62 * Math.sin(a), 10.25 * Math.cos(a)),
-      )
-  }
-  add(2.15, -2.29, z, 20, 3, 138, '#b5aea1', concrete)
-  for (let j = -60; j <= 60; j += 15) {
-    add(2.15, 5.95, z + j, 20, 0.17, 0.21, light)
-    for (let s of [-1, 1]) add(2.15 + 7 * s, -8, z + j, 1.3, 12, 1.4, cement, concrete)
-  }
-  yield* b.finish(scene, true, true)
   yield* fittings.finish(scene, true, true, false)
   // Passengers and fittings cast into the station's own lights only (lights.ts).
   scene.userData.station = true
@@ -302,7 +197,7 @@ function stream(scene: T.Object3D) {
   const end = stations[stations.length - 1].at + 250
   for (let j = -3; j <= Math.ceil((end + AHEAD) / CHUNK); j++)
     piece(CHUNK * (j - 1), CHUNK * j, true, (group) => chunk(group, j))
-  stations.forEach(({ at }, i) => piece(at - 130, at + 10, false, (group) => station(group, i)))
+  stations.forEach(({ at }, i) => piece(...stationSpan(at), false, (group) => station(group, i)))
 
   const built = new Set<Piece>()
   let job: { piece: Piece; work: Generator } | undefined
@@ -318,6 +213,7 @@ function stream(scene: T.Object3D) {
   function dispose(p: Piece) {
     for (const group of p.groups) {
       scene.remove(group)
+      group.userData.release?.()
       for (const child of group.children) {
         const mesh = child as T.Mesh<T.BufferGeometry, T.MeshLambertMaterial>
         // Materials are shared, apart from each station's banner.
@@ -332,7 +228,11 @@ function stream(scene: T.Object3D) {
   }
   function update(at: number, budget: number) {
     for (const p of built) if (!near(p, at, KEEP)) dispose(p)
-    if (job && !near(job.piece, at, KEEP)) job = undefined
+    if (job && !near(job.piece, at, KEEP)) {
+      // Lets a half built station free what it took.
+      job.work.return(undefined)
+      job = undefined
+    }
     const start = performance.now()
     do {
       if (!job) {
@@ -351,12 +251,19 @@ function stream(scene: T.Object3D) {
   return { built, update, pending }
 }
 
-export async function scenery(scene: T.Scene, world: T.Object3D, start: number, fleet: Promise<FleetKit>) {
-  const [surfaces, corridor, vehicles] = await Promise.all([
+export async function scenery(
+  scene: T.Scene,
+  world: T.Object3D,
+  start: number,
+  fleet: Promise<FleetKit>,
+  clock = { hour: 12 },
+) {
+  const [surfaces, lineData, vehicles] = await Promise.all([
     loadSurfaces(),
     loadCorridor(),
     fleet,
   ])
+  corridor = lineData
   concrete = surfaces.concrete
   platform = surfaces.platform
   trackBed = surfaces.track
@@ -410,12 +317,14 @@ export async function scenery(scene: T.Scene, world: T.Object3D, start: number, 
       // The city takes what the viaduct left of the frame's budget.
       city.update(p, far, Math.max(1, budget - (performance.now() - began)))
       for (const { from, to, rail, groups } of line.built) {
-        // Stations stay visible; only the long run of chunks is distance culled.
-        if (rail) {
-          const visible = Math.abs((from + to) / 2 - p) < far + 70
-          for (const group of groups) group.visible = visible
+        const gap = Math.abs((from + to) / 2 - p),
+          visible = gap < far + (rail ? 70 : 120)
+        for (const group of groups) {
+          group.visible = visible
+          if (!rail && visible) for (const o of group.children) if (o.userData.detail) o.visible = gap < STATION_LOD.detailRange
         }
       }
+      updateStations(clock.hour, performance.now() / 1000, night.uLamps.value)
     },
   }
 }

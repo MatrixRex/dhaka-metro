@@ -1,17 +1,21 @@
 // Where things stand relative to the viaduct and the stations. Pure, so that tests can load it.
 import { line6 } from './route.ts'
+import { STATION_HALF, stationHeadroom, stationSpan } from './stationsite.ts'
 
 /** Street level, in metres below the running rails' datum. */
 export const GROUND = -14
-/** Half the width of the deck, and of a station. */
-export const DECK_HALF = 5.125,
-  STATION_HALF = 10.65
+/** Half the width of the deck. */
+export const DECK_HALF = 5.125
+export { STATION_HALF }
 /** Clear height under the deck, above the street. */
 export const DECK_UNDERSIDE = 10.6
 
 /** Whether this chainage runs through a station. */
 export function inStation(s: number) {
-  return line6.stations.some(({ at }) => s >= at - 132 && s <= at + 12)
+  return line6.stations.some(({ at }) => {
+    const [from, to] = stationSpan(at)
+    return s >= from && s <= to
+  })
 }
 
 /** The nearest point of the surveyed line to (x, z), searched around the chainage hint. */
@@ -192,6 +196,7 @@ export function streetLamps(roads: LampRoad[], footprints: ArrayLike<number>[] =
         })
         if (crowded) continue
         if (at.lateral < DECK_HALF + 1 || (inStation(at.s) && at.lateral < STATION_HALF + 1)) continue
+        if (stationHeadroom(at.s, at.lateral) < 12) continue
         if (houses.some(x, z, (ring) => inside(x, z, ring))) continue
         if (ways.some(x, z, (w) => w.road !== road && off(x, z, w.ax, w.az, w.bx, w.bz) < (w.road.width / 2) ** 2))
           continue

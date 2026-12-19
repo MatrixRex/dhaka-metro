@@ -7,6 +7,7 @@ import { bend } from './guideway'
 import { night } from './nightlight'
 import { emptyMap } from './shadows'
 import { stations } from './sim'
+import { centreS, lightSpots } from './stationsite'
 
 export type LightLevel = { head: number; station: number; headShadow: boolean; stationShadows: number }
 const balanced: LightLevel = { head: 2, station: 4, headShadow: false, stationShadows: 2 }
@@ -24,23 +25,16 @@ const HEAD_DAY = 700,
 /** Seconds a station light takes to go out, or to come up again in its new place. */
 const FADE = 0.4
 
-/**
- * Where a real light may hang in the hall of the station at chainage `at`: along both
- * platforms, under the fittings. In the straight-line layout (x across the line,
- * z = -chainage), aiming down and a little towards the train. This is all that knows the
- * station's shape; remap it when the stations change.
- */
+/** Where a real light may hang at the station at chainage `at`, in the straight-line layout. */
 export function stationLightSpots(at: number) {
-  const centre = 60 - at
-  return [-1, 1].flatMap((side) =>
-    Array.from({ length: 10 }, (_, k) => ({
-      side,
-      x: 2.15 + side * 6.3,
-      y: 5.2,
-      z: centre + (k - 4.5) * 12.5,
-      aim: { x: 2.15 + side * 4.9, y: 1.1 },
-    })),
-  )
+  const centre = -centreS(at)
+  return lightSpots().map(({ side, x, y, z, aim }) => ({
+    side,
+    x: 2.15 + x,
+    y,
+    z: centre + z,
+    aim: { x: 2.15 + aim.x, y: aim.y },
+  }))
 }
 
 export type LightView = {
@@ -127,7 +121,9 @@ export function createLights(
     for (const light of spots) {
       const shadow = (light as T.SpotLight).shadow
       if (!shadow.needsUpdate) continue
-      const hidden = [...scene.children, ...world.children].filter((o) => o.userData.noSpot && o.visible)
+      const hidden = [...scene.children, ...world.children]
+        .flatMap((o) => (o.userData.station ? [o, ...o.children] : [o]))
+        .filter((o) => o.userData.noSpot && o.visible)
       // Passengers and fittings cast only into the station's own lights.
       const extra =
         shadow.camera.userData.spot === 'station'

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Dhaka Metro · Station Preview</title>
+    <style>
+      :root {
+        font: 13px 'Segoe UI', sans-serif;
+        color: #182b33;
+        --green: #087766;
+        background: #c9d3d6;
+        accent-color: var(--green);
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; overflow: hidden; }
+      canvas { display: block; width: 100%; height: 100%; outline: 0; }
+      main { position: fixed; inset: 0 290px 0 0; }
+      aside {
+        position: fixed; right: 0; top: 0; bottom: 0; width: 290px; overflow: auto;
+        padding: 18px 20px; background: #fcfdfc; border-left: 1px solid #c2cecd;
+      }
+      body.bare main { inset: 0; }
+      body.bare aside, body.bare #hud, body.bare #hint { display: none; }
+      h1 { font-size: 20px; font-weight: 650; letter-spacing: -0.5px; margin: 0 0 2px; }
+      .bn { font-family: 'Noto Sans Bengali', sans-serif; font-weight: 700; font-size: 17px; color: var(--green); margin-bottom: 12px; }
+      h2 { text-transform: uppercase; letter-spacing: 1.2px; font-size: 11px; font-weight: 700; color: #567074; margin: 16px 0 6px; }
+      select, button { font: inherit; width: 100%; padding: 5px 6px; border: 1px solid #c2cecd; border-radius: 5px; background: #fff; }
+      button { cursor: pointer; }
+      .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+      .grid button.on, .seg button.on { background: var(--green); color: #fff; border-color: var(--green); }
+      .seg { display: flex; gap: 5px; }
+      label { display: flex; align-items: center; gap: 7px; margin: 3px 0; }
+      input[type='range'] { width: 100%; }
+      #hud {
+        position: fixed; left: 10px; top: 10px; padding: 7px 10px; border-radius: 6px;
+        background: #0e1f26cc; color: #e8f2f0; font: 12px Consolas, monospace; white-space: pre; pointer-events: none;
+      }
+      #hint { position: fixed; left: 10px; bottom: 10px; color: #0e1f26; font-size: 12px; background: #ffffffb0; padding: 5px 8px; border-radius: 5px; }
+      .note { color: #567074; font-size: 12px; line-height: 1.45; margin-top: 14px; }
+    </style>
+  </head>
+  <body>
+    <main id="view"></main>
+    <aside>
+      <h1 id="title">Station</h1>
+      <div class="bn" id="titleBn"></div>
+      <h2>Station</h2>
+      <select id="station"></select>
+      <h2>Layout</h2>
+      <div class="seg" id="layout">
+        <button data-kind="island">Island (Agargaon)</button>
+        <button data-kind="side">Side platforms</button>
+      </div>
+      <h2>Lifts per road side</h2>
+      <div class="seg" id="lifts"><button data-n="1">1</button><button data-n="2">2</button></div>
+      <h2>Roof type</h2>
+      <div class="seg" id="roof"><button data-roof="vault">Vault, ridge cap</button><button data-roof="shells">Green/red shells</button></div>
+      <h2>Roof edge</h2>
+      <div class="seg" id="edge"><button data-edge="auto">By layout</button><button data-edge="red">Red</button><button data-edge="green">Green</button></div>
+      <h2>Views</h2>
+      <div class="grid" id="views"></div>
+      <h2>Camera</h2>
+      <div class="seg" id="mode">
+        <button data-mode="orbit">Orbit</button>
+        <button data-mode="fly">Walk / fly</button>
+      </div>
+      <h2>Show</h2>
+      <div id="toggles"></div>
+      <h2>Time of day <span id="hourText"></span></h2>
+      <input type="range" id="hour" min="0" max="24" step="0.25" />
+      <div class="note">
+        Orbit: drag to turn, right-drag to pan, wheel to zoom.<br />
+        Walk / fly: drag to look, W A S D to move, Q / E down / up, Shift faster. Keys 1–3 drop you on ground,
+        concourse or platform level.<br />
+        H hides the panels.
+      </div>
+    </aside>
+    <div id="hud"></div>
+    <div id="hint"></div>
+    <!--BUNDLE-->
+  </body>
+</html>
