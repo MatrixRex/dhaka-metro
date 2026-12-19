@@ -1,0 +1,99 @@
+{
+  "atlas": {
+    "width": 2048,
+    "height": 2048
+  },
+  "cells": {
+    "crack-a": {
+      "x": 8,
+      "y": 8,
+      "width": 496,
+      "height": 496,
+      "metres": 2
+    },
+    "crack-b": {
+      "x": 520,
+      "y": 8,
+      "width": 496,
+      "height": 496,
+      "metres": 3
+    },
+    "crack-c": {
+      "x": 1032,
+      "y": 8,
+      "width": 496,
+      "height": 496,
+      "metres": 2
+    },
+    "patch-a": {
+      "x": 1544,
+      "y": 8,
+      "width": 496,
+      "height": 496,
+      "metres": 2
+    },
+    "patch-b": {
+      "x": 8,
+      "y": 520,
+      "width": 496,
+      "height": 496,
+      "metres": 1.8
+    },
+    "pothole-a": {
+      "x": 520,
+      "y": 520,
+      "width": 496,
+      "height": 496,
+      "metres": 1.1
+    },
+    "pothole-b": {
+      "x": 1032,
+      "y": 520,
+      "width": 496,
+      "height": 496,
+      "metres": 1.2
+    },
+    "leaves-a": {
+      "x": 1544,
+      "y": 520,
+      "width": 496,
+      "height": 496,
+      "metres": 1.5
+    },
+    "leaves-b": {
+      "x": 8,
+      "y": 1032,
+      "width": 496,
+      "height": 496,
+      "metres": 1.5
+    },
+    "litter-a": {
+      "x": 520,
+      "y": 1032,
+      "width": 496,
+      "height": 496,
+      "metres": 1.2
+    },
+    "litter-b": {
+      "x": 1032,
+      "y": 1032,
+      "width": 496,
+      "height": 496,
+      "metres": 1.2
+    },
+    "manhole": {
+      "x": 1544,
+      "y": 1032,
+      "width": 496,
+      "height": 496,
+      "metres": 1
+    },
+    "drain": {
+      "x": 8,
+      "y": 1544,
+      "width": 496,
+      "height": 496,
+      "metres": 0.7
+    }
+  }
+}

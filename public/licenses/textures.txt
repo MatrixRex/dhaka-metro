@@ -8,3 +8,4 @@ https://polyhaven.com/a/white_plaster_02
 https://ambientcg.com/view?id=Metal009
 Textures converted to WebP or JPEG for this web build.
 The building, tree and vehicle textures were made for this project.
+Road textures (public/materials/road/): albedo and the asphalt height generated with Google Gemini (image model, via the agy CLI and the Gemini web app) for this project from our own prompts, with Street View captures used only as visual reference; other height and all normal maps derived by tools/road-textures/process.mjs. Prompts and raws in Docs/Features/roads/textures/.

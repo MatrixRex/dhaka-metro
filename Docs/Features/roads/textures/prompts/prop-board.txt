@@ -1,0 +1,3 @@
+This is a single direct image generation step.
+Input image(s) (style reference only): H:/web2/16-DhakaMetro/Docs/Features/roads/refs/median-concrete-wall.png
+Seamless tileable albedo texture, material scan, covering 1 x 1 metres: faded white painted sheet metal of a roadside advert board, streaked, scratched, with slight rust at places. Flat front-on orthographic view, sharp everywhere, perfectly flat even diffuse light: no cast shadows, no highlights, no gradient, no vignetting, no objects, no text, no border. Left edge continues into right and top into bottom with no visible seam, uniform density.

@@ -1,0 +1,3 @@
+This is a single direct image generation step.
+Input image(s) (style reference only): H:/web2/16-DhakaMetro/Docs/Features/roads/refs/median-metro-railing.png
+Seamless tileable albedo texture, material scan, covering 1 x 1 metres: weathered cast concrete of a Dhaka utility pole, grey with stains and fine pits. Flat front-on orthographic view, sharp everywhere, perfectly flat even diffuse light: no cast shadows, no highlights, no gradient, no vignetting, no objects, no text, no border. Left edge continues into right and top into bottom with no visible seam, uniform density.

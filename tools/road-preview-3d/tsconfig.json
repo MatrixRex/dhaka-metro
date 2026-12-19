@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "noEmit": true },
+  "include": ["main.ts", "../../src/roads", "../../src/daynight.ts", "../../src/shadows.ts", "../../src/corridor.ts", "../../src/placement.ts", "../../src/route.ts"]
+}

@@ -1,0 +1,7 @@
+This is a single direct image generation step, not a multi-step task: do NOT read any skill file (no model-router), do NOT delegate, do NOT read any file other than the two reference photos named below.
+Use your image generation tool to create ONE image. Do not write code, do not run shell commands.
+Reference photos (give them to the image tool as input images if it supports that): H:/web2/16-DhakaMetro/Docs/Features/roads/refs/mirpur10-street-under-station.png and H:/web2/16-DhakaMetro/Docs/Features/roads/refs/manhole.png . Match only the colour and grain of the road surface in them.
+
+Image: a seamless tileable albedo texture of old city asphalt in Dhaka, Bangladesh. Square 1:1. It covers exactly 5 x 5 metres of road seen from directly above (orthographic, no perspective). Medium-light warm grey bitumen with exposed small aggregate (stones 5-15 mm, so very fine at this scale), a light coating of sandy dust, subtle tonal variation. Perfectly flat even diffuse light like a material scan: no shadows, no sun, no highlights, no gradient, no vignetting. No objects, no litter, no manholes, no markings, no large cracks, no patches, no text. Uniform density everywhere so it repeats without visible features; left edge continues into right edge and top into bottom.
+
+After generating, reply with only the absolute path of the image file.

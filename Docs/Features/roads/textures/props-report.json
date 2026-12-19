@@ -1,0 +1,198 @@
+{
+ "steel": {
+  "source": "Docs\\Features\\roads\\textures\\raw\\prop-steel.jpeg",
+  "rawSeam": {
+   "x": {
+    "edge": 2.46,
+    "band": 2.62
+   },
+   "y": {
+    "edge": 1.04,
+    "band": 0.54
+   }
+  },
+  "rawMeanSrgb": [
+   148,
+   147,
+   142
+  ],
+  "seam": {
+   "x": {
+    "edge": 1.02,
+    "band": 0.33
+   },
+   "y": {
+    "edge": 0.91,
+    "band": 0.21
+   }
+  }
+ },
+ "yellow-paint": {
+  "source": "Docs\\Features\\roads\\textures\\raw\\prop-yellow-paint.jpeg",
+  "rawSeam": {
+   "x": {
+    "edge": 1.34,
+    "band": 1.06
+   },
+   "y": {
+    "edge": 1.39,
+    "band": 0.13
+   }
+  },
+  "rawMeanSrgb": [
+   210,
+   158,
+   63
+  ],
+  "seam": {
+   "x": {
+    "edge": 0.9,
+    "band": 0.1
+   },
+   "y": {
+    "edge": 1.19,
+    "band": 0.77
+   }
+  }
+ },
+ "pole-concrete": {
+  "source": "Docs\\Features\\roads\\textures\\raw\\prop-pole-concrete.jpeg",
+  "rawSeam": {
+   "x": {
+    "edge": 1.55,
+    "band": 1.43
+   },
+   "y": {
+    "edge": 1.4,
+    "band": 3.24
+   }
+  },
+  "rawMeanSrgb": [
+   139,
+   134,
+   124
+  ],
+  "seam": {
+   "x": {
+    "edge": 1.01,
+    "band": 0.34
+   },
+   "y": {
+    "edge": 0.88,
+    "band": 0.68
+   }
+  }
+ },
+ "cast-iron": {
+  "source": "Docs\\Features\\roads\\textures\\raw\\prop-cast-iron.jpeg",
+  "rawSeam": {
+   "x": {
+    "edge": 1.71,
+    "band": 1.74
+   },
+   "y": {
+    "edge": 1.7,
+    "band": 1.66
+   }
+  },
+  "rawMeanSrgb": [
+   81,
+   70,
+   62
+  ],
+  "seam": {
+   "x": {
+    "edge": 0.96,
+    "band": 1.53
+   },
+   "y": {
+    "edge": 0.98,
+    "band": 0.15
+   }
+  }
+ },
+ "bamboo": {
+  "source": "Docs\\Features\\roads\\textures\\raw\\prop-bamboo.jpeg",
+  "rawSeam": {
+   "x": {
+    "edge": 1,
+    "band": 2.71
+   },
+   "y": {
+    "edge": 1.57,
+    "band": 1.51
+   }
+  },
+  "rawMeanSrgb": [
+   160,
+   139,
+   112
+  ],
+  "seam": {
+   "x": {
+    "edge": 1.56,
+    "band": 1.26
+   },
+   "y": {
+    "edge": 1.14,
+    "band": 1.53
+   }
+  }
+ },
+ "foliage": {
+  "source": "Docs\\Features\\roads\\textures\\raw\\prop-foliage.jpeg",
+  "rawSeam": {
+   "x": {
+    "edge": 1.78,
+    "band": 0.81
+   },
+   "y": {
+    "edge": 1.74,
+    "band": 0.5
+   }
+  },
+  "rawMeanSrgb": [
+   74,
+   97,
+   48
+  ],
+  "seam": {
+   "x": {
+    "edge": 0.83,
+    "band": 0.61
+   },
+   "y": {
+    "edge": 0.79,
+    "band": 0.86
+   }
+  }
+ },
+ "board": {
+  "source": "Docs\\Features\\roads\\textures\\raw\\prop-board.jpeg",
+  "rawSeam": {
+   "x": {
+    "edge": 1.61,
+    "band": 1.46
+   },
+   "y": {
+    "edge": 1.61,
+    "band": 3.24
+   }
+  },
+  "rawMeanSrgb": [
+   217,
+   216,
+   209
+  ],
+  "seam": {
+   "x": {
+    "edge": 0.97,
+    "band": 2.52
+   },
+   "y": {
+    "edge": 1.31,
+    "band": 0.57
+   }
+  }
+ }
+}

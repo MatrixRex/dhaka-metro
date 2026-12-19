@@ -1,0 +1,3 @@
+This is a single direct image generation step, not a multi-step task: do NOT read any skill file (no model-router), do NOT delegate, do NOT run commands or write code, do NOT read any file other than the input image(s) named below. Generate exactly ONE square 1:1 image, then reply with only its absolute path.
+Input image (use it as the image generator input): H:/web2/16-DhakaMetro/Docs/Features/roads/textures/raw/concrete-color.jpg
+Make the HEIGHT MAP of exactly this texture: grayscale, pixel-for-pixel aligned with the input, same framing, same features in the same places. White = high, black = low. Only physical relief; ignore paint and stain colour. No lighting, no shading, no text.
