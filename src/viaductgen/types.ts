@@ -23,7 +23,7 @@ export interface RoadSection {
 }
 
 /** A road that is the same everywhere, or one that changes along the line (chainage → section). */
-export type RoadInput = RoadSection | ((s: number) => RoadSection)
+export type RoadInput = RoadSection | ((s: number) => RoadSection | null | undefined)
 
 /**
  * How a piece is held up: 'auto' picks a single pier where one fits outside the carriageway and a

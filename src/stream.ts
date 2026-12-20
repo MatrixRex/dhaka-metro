@@ -9,6 +9,8 @@ import { createTrees } from './trees'
 import { createTreeline } from './treeline'
 import type { FleetKit, View } from './kits'
 import { registerLiveHandler } from './editor/live'
+import type { Ground } from './roads/section'
+import type { RoadNetwork } from './roads/types'
 import lodSettings from './lod-settings.json' with { type: 'json' }
 
 // Chainage behind and ahead of the train, and how far past that a chunk is kept.
@@ -36,14 +38,16 @@ export function cityStream(
   corridor: Corridor,
   asphalt: T.Material,
   vehicles: FleetKit,
+  skipRoad?: 'all' | ((x: number, z: number) => boolean),
+  roadData?: { network: RoadNetwork; groundAt: (x: number, z: number) => Ground },
 ) {
-  const build = cityMeshes(corridor, asphalt)
+  const build = cityMeshes(corridor, asphalt, skipRoad)
   if (build.banks) scene.add(build.banks)
   const buildings = createBuildings(scene, corridor, vehicles.buildings, vehicles.builders)
   createLandmarks(scene)
-  const trees = createTrees(scene, corridor, vehicles.trees)
+  const trees = createTrees(scene, corridor, vehicles.trees, roadData?.groundAt)
   const treeline = createTreeline(scene, corridor, vehicles.trees)
-  const traffic = createTraffic(scene, corridor, vehicles.fleet)
+  const traffic = createTraffic(scene, corridor, vehicles.fleet, roadData?.network)
   const chunks: Chunk[] = Array.from({ length: corridor.count }, (_, j) => ({ s: corridor.middle(j) }))
   const blocks = Array.from({ length: Math.ceil(corridor.count / BLOCK) }, (_, i) => {
     const from = i * BLOCK,
@@ -66,6 +70,7 @@ export function cityStream(
 
   /** The nearest missing piece, main roads before all roads at the same distance. */
   function next(at: number): Job | undefined {
+    if (skipRoad === 'all') return
     let best: { chunk: Chunk; far: boolean; j: number } | undefined,
       gap = Infinity
     chunks.forEach((chunk, j) => {
@@ -83,7 +88,9 @@ export function cityStream(
   }
 
   const pending = (at: number) =>
-    chunks.reduce((n, c) => n + +(!c.far && within(c, at, FAR)) + +(!c.near && within(c, at, NEAR)), 0)
+    skipRoad === 'all'
+      ? 0
+      : chunks.reduce((n, c) => n + +(!c.far && within(c, at, FAR)) + +(!c.near && within(c, at, NEAR)), 0)
 
   /** Builds for at most the budget in milliseconds. A zero budget advances one step. */
   function step(at: number, budget: number) {

@@ -9,6 +9,8 @@ import type { View } from './kits'
 import { planTree } from './treeplan.ts'
 import { cullCasters } from './casters.ts'
 import { LOD_PX, boundingRadius, lodWeights, screenPx } from './treegen/lod'
+import { KERB as FOOTPATH_H } from './roads/mesh'
+import type { Ground } from './roads/section'
 
 /** Instances of one model at once: near, mid, far. */
 const CAPS = [40, 220, 1500]
@@ -26,7 +28,12 @@ type Level = {
   distances: number[]
 }
 
-export function createTrees(scene: T.Object3D, corridor: Corridor, models: TreeModels) {
+export function createTrees(
+  scene: T.Object3D,
+  corridor: Corridor,
+  models: TreeModels,
+  groundAt?: (x: number, z: number) => Ground,
+) {
   const { kit } = models
   const group = new T.Group()
   // The meshes say for themselves what casts and receives.
@@ -125,8 +132,14 @@ export function createTrees(scene: T.Object3D, corridor: Corridor, models: TreeM
       for (const ring of f.rings)
         for (let i = 0; i < ring.length; i += 2) {
           const x = ring[i],
-            z = ring[i + 1],
-            tree = planTree(x, z, f.param, at, models.sizes)
+            z = ring[i + 1]
+          let y = GROUND
+          if (groundAt) {
+            const g = groundAt(x, z)
+            if (g === 'carriageway' || g === 'median') continue
+            if (g === 'footpath') y = GROUND + FOOTPATH_H
+          }
+          const tree = planTree(x, z, f.param, at, models.sizes)
           if (!tree) continue
           const asset = models.assets[tree.model]
           // A crown may brush a wall, but a tree beside one grows smaller, to a limit.
@@ -136,11 +149,11 @@ export function createTrees(scene: T.Object3D, corridor: Corridor, models: TreeM
           list.push({
             model: tree.model,
             matrix: new T.Matrix4().compose(
-              pos.set(x, GROUND, z),
+              pos.set(x, y, z),
               quat.setFromAxisAngle(up, tree.rot),
               scl.setScalar(tree.scale),
             ),
-            centre: new T.Vector3(x, GROUND + asset.height * 0.5 * tree.scale, z),
+            centre: new T.Vector3(x, y + asset.height * 0.5 * tree.scale, z),
             radius: boundingRadius(asset) * tree.scale,
           })
         }

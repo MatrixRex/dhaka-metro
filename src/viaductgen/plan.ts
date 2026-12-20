@@ -1,0 +1,261 @@
+// Whole-line planning for the new viaduct kit on MRT Line 6.
+// Splits the line into inter-station segments (plus run-in/run-out), places scissors crossovers
+// on clean straight stretches, nudges interior piers out of short junctions when a median fits
+// nearby, and exports the exact real SupportPlan footprints for the road system (pillarIslands).
+import type { PillarFootprint } from '../roads/islands'
+import type { RoadSections } from '../roads/section'
+import { line6 } from '../route'
+import { stations } from '../sim'
+import { dimsFor } from '../stationgen/types'
+import { centreS } from '../stationsite'
+import { DIM } from './kit'
+import { layoutLine, type Placed } from './layout'
+import { supportTop } from './piers'
+import { planSupport, type SupportPlan } from './road'
+import type { PieceSpec, RoadSection } from './types'
+
+export type ViaductSegmentPlan = {
+  id: number
+  label: string
+  /** Surveyed chainage start and end of this viaduct segment (excludes stations). */
+  start: number
+  end: number
+  /** Pieces laid out in segment-local chainage (0 .. end - start). */
+  specs: PieceSpec[]
+  pieces: Placed[]
+  /** Exact support plans along this segment (local chainage). */
+  plans: { s: number; localS: number; kind: string; road: RoadSection | null; plan: SupportPlan }[]
+}
+
+export type Line6ViaductPlan = {
+  segments: ViaductSegmentPlan[]
+  /** Every viaduct pier, heavy pier, and portal leg footprint in surveyed (s, u) coordinates. */
+  footprints: PillarFootprint[]
+  warnings: string[]
+  summary: {
+    piers: number
+    portals: number
+    heavy: number
+    inJunction: number
+    warnSpan: number
+    warnHeadroom: number
+  }
+}
+
+/** Scissors crossovers on straight (R >= 1200 m), junction-free stretches. */
+const CROSSOVERS: { gapIndex: number; start: number; spans: number; span: number }[] = [
+  { gapIndex: 0, start: 700, spans: 3, span: 30 }, // Uttara North -> Uttara Center
+  { gapIndex: 10, start: 13430, spans: 3, span: 30 }, // Farmgate -> Karwan Bazar (Tejgaon)
+]
+
+const MIN_SPAN = 18
+const TARGET_SPAN = 30
+const MAX_SPAN = 56
+
+/** True if chainage `s` sits on a median >= 3.7 m (or open ground) and outside any junction. */
+function goodPierSpot(sections: RoadSections, s: number) {
+  if (sections.zonesAt(s).junction) return false
+  const r = sections.roadSectionAt(s)
+  return !r || r.median >= 3.7
+}
+
+/** True if chainage `s` is safe for a compact pier/portal (not a huge 40m+ junction). */
+function okayPierSpot(sections: RoadSections, s: number) {
+  const r = sections.roadSectionAt(s)
+  if (!r) return true
+  if (r.median >= 3.7) return true
+  return r.width <= 32
+}
+
+/**
+ * Generates common spans covering [from, to], stepping greedily along the line so piers
+ * stand on the widened median (or open ground) and leap cleanly over junctions and wide
+ * roundabouts (up to MAX_SPAN = 56 m) instead of dropping 60–80 m portal walls across them.
+ */
+function buildCommonRun(from: number, to: number, sections?: RoadSections): PieceSpec[] {
+  const L = to - from
+  if (L <= 0.1) return []
+  const stops: number[] = [from]
+
+  if (!sections || L <= MAX_SPAN) {
+    const n = Math.max(1, Math.round(L / TARGET_SPAN))
+    for (let k = 1; k <= n; k++) stops.push(from + (L * k) / n)
+  } else {
+    let cur = from
+    while (to - cur > MAX_SPAN) {
+      const remaining = to - cur
+      const minNext = cur + MIN_SPAN
+      const maxNext = Math.min(cur + MAX_SPAN, to - MIN_SPAN)
+      const target = Math.min(maxNext, Math.max(minNext, cur + Math.min(TARGET_SPAN, remaining / Math.max(2, Math.round(remaining / TARGET_SPAN)))))
+
+      let picked: number | null = null
+      if (goodPierSpot(sections, target)) {
+        picked = target
+      } else {
+        // Prefer stepping just past a junction/side-road up to MAX_SPAN, or pulling back to MIN_SPAN.
+        for (let d = 1; d <= MAX_SPAN - MIN_SPAN; d++) {
+          const back = target - d
+          const fwd = target + d
+          // Check closer to target, preferring a median spot over an okay spot.
+          if (back >= minNext && back <= maxNext && goodPierSpot(sections, back)) {
+            picked = back
+            break
+          }
+          if (fwd >= minNext && fwd <= maxNext && goodPierSpot(sections, fwd)) {
+            picked = fwd
+            break
+          }
+        }
+        // If no median spot fits within [MIN_SPAN, MAX_SPAN], avoid mega-junctions (> 32 m wide).
+        if (picked === null) {
+          for (let d = 0; d <= MAX_SPAN - MIN_SPAN; d++) {
+            const back = target - d
+            const fwd = target + d
+            if (back >= minNext && back <= maxNext && okayPierSpot(sections, back)) {
+              picked = back
+              break
+            }
+            if (fwd >= minNext && fwd <= maxNext && okayPierSpot(sections, fwd)) {
+              picked = fwd
+              break
+            }
+          }
+        }
+        if (picked === null) picked = target
+      }
+      stops.push(picked)
+      cur = picked
+    }
+    // If the final span exceeds 44 m and a good spot exists inside it, split it cleanly.
+    const tail = to - stops[stops.length - 1]
+    if (tail > 42) {
+      const base = stops[stops.length - 1]
+      const mid = base + tail / 2
+      if (goodPierSpot(sections, mid)) stops.push(mid)
+      else {
+        for (let d = 1; d <= Math.floor(tail / 2 - MIN_SPAN); d++) {
+          if (goodPierSpot(sections, mid - d)) {
+            stops.push(mid - d)
+            break
+          }
+          if (goodPierSpot(sections, mid + d)) {
+            stops.push(mid + d)
+            break
+          }
+        }
+      }
+    }
+    stops.push(to)
+  }
+
+  // Coalesce consecutive nearly-equal spans into single CommonPiece entries.
+  const out: PieceSpec[] = []
+  for (let k = 0; k < stops.length - 1; k++) {
+    const span = stops[k + 1] - stops[k]
+    const last = out[out.length - 1]
+    if (last && last.type === 'common' && Math.abs((last.span ?? TARGET_SPAN) - span) < 0.05) {
+      const total = last.spans * (last.span ?? TARGET_SPAN) + span
+      last.spans++
+      last.span = total / last.spans
+    } else {
+      out.push({ type: 'common', spans: 1, span, pier: 'street' })
+    }
+  }
+  return out
+}
+
+/** Converts a SupportPlan at surveyed chainage `s` into road-system PillarFootprints. */
+function footprintsOf(s: number, plan: SupportPlan): PillarFootprint[] {
+  if (plan.type === 'pier') {
+    return [{ s, u: plan.x, width: plan.half * 2, length: 2.3 }]
+  }
+  if (plan.type === 'heavy') {
+    return [{ s, u: (plan.x0 + plan.x1) / 2, width: plan.x1 - plan.x0, length: 3.4 }]
+  }
+  return plan.legs.map((x) => ({
+    s,
+    u: x,
+    width: plan.a * 2,
+    length: plan.heavy ? 3.2 : 2.2,
+  }))
+}
+
+/**
+ * Plans the entire MRT Line 6 viaduct around the 16 stationgen stations.
+ * Each inter-station segment carries virtual `station` guard pieces at its ends so
+ * girders/tracks/supports/wires stop cleanly at the station boundary (with the 0.2 m trackway inset).
+ */
+export function planLine6(sections?: RoadSections): Line6ViaductPlan {
+  const stLen = dimsFor('side').length
+  const stHalf = stLen / 2
+  const segments: ViaductSegmentPlan[] = []
+  const footprints: PillarFootprint[] = []
+  const warnings: string[] = []
+  const summary = { piers: 0, portals: 0, heavy: 0, inJunction: 0, warnSpan: 0, warnHeadroom: 0 }
+
+  function addSegment(label: string, start: number, end: number, inner: PieceSpec[], stStart: boolean, stEnd: boolean) {
+    // Wrap inner pieces with zero-drawn station markers where adjacent to a station so layoutLine
+    // sets prevStation / nextStation (trackway inset 0.2 m, no duplicate support at station end).
+    const specs: PieceSpec[] = []
+    if (stStart) specs.push({ type: 'station', kind: 'side', length: stLen })
+    specs.push(...inner)
+    if (stEnd) specs.push({ type: 'station', kind: 'side', length: stLen })
+
+    const baseStart = stStart ? start - stLen : start
+    const pieces = layoutLine(specs, baseStart - start)
+    const plans: ViaductSegmentPlan['plans'] = []
+
+    for (const p of pieces) {
+      if (p.spec.type === 'station') continue
+      for (const sup of p.supports) {
+        if (sup.kind === 'none' || !sup.bearings.length) continue
+        const s = start + sup.s
+        const road = sections?.roadSectionAt(s) ?? null
+        const top = supportTop(sup)
+        const plan = planSupport(sup, road, DIM.ground, top, sup.choice)
+        plans.push({ s, localS: sup.s, kind: sup.kind, road, plan })
+        footprints.push(...footprintsOf(s, plan))
+
+        if (plan.type === 'pier') summary.piers++
+        else if (plan.type === 'portal') summary.portals++
+        else summary.heavy++
+        if (sections?.zonesAt(s).junction) summary.inJunction++
+        for (const w of plan.warnings) {
+          warnings.push(w)
+          if (w.includes('clear span')) summary.warnSpan++
+          else if (w.includes('headroom')) summary.warnHeadroom++
+        }
+      }
+    }
+
+    segments.push({ id: segments.length, label, start, end, specs, pieces, plans })
+  }
+
+  // Run-in before Uttara North (ends cleanly at station 0).
+  const firstStart = centreS(stations[0].at) - stHalf
+  addSegment('Run-in -> Uttara North', -420, firstStart, buildCommonRun(-420, firstStart, sections), false, true)
+
+  // All 15 inter-station gaps.
+  for (let i = 0; i < stations.length - 1; i++) {
+    const a = centreS(stations[i].at) + stHalf
+    const b = centreS(stations[i + 1].at) - stHalf
+    const xover = CROSSOVERS.find((x) => x.gapIndex === i && x.start > a + 30 && x.start + x.spans * x.span < b - 30)
+    const inner: PieceSpec[] = xover
+      ? [
+          ...buildCommonRun(a, xover.start, sections),
+          { type: 'crossover', kind: 'scissors', spans: xover.spans, span: xover.span },
+          ...buildCommonRun(xover.start + xover.spans * xover.span, b, sections),
+        ]
+      : buildCommonRun(a, b, sections)
+    addSegment(`${stations[i].en} -> ${stations[i + 1].en}`, a, b, inner, true, true)
+  }
+
+  // Run-out after Motijheel.
+  const lastEnd = centreS(stations[stations.length - 1].at) + stHalf
+  addSegment('Motijheel -> Run-out', lastEnd, lastEnd + 270, buildCommonRun(lastEnd, lastEnd + 270, sections), true, false)
+
+  // Also sanity-check range consistency (unused import guard for line6).
+  void line6.length
+
+  return { segments, footprints, warnings, summary }
+}

@@ -127,27 +127,63 @@ export function composedPath(runs: PathRun[], x0 = 2.15, z0 = 0, grade: (s: numb
 
 /**
  * The surveyed route (src/route.ts) from chainage `from`, shifted so that chainage `from` sits at
- * (x0, z0). Note the survey is a chord polyline (5 m steps): frames are interpolated so the
- * direction turns smoothly through each sample.
+ * (x0, z0). The line centre sits 2.15 m right of the surveyed track along (-dirZ, dirX), matching
+ * src/roads/section.ts lineToWorld. Frames are interpolated across each 5 m sample so direction
+ * turns smoothly.
  */
 export function routePath(route: Route, from: number, grade: (s: number) => number = () => 0, x0 = 2.15, z0 = 0): Path {
-  const f0 = route.frame(from)
+  const h = route.step / 2
+  const a = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 },
+    b = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 }
+  const lineOffset = 2.15
+  const sampleCentre = (q: number, out: Frame) => {
+    route.frame(q - h, a)
+    route.frame(q + h, b)
+    const c = route.frame(q)
+    const dx = a.dirX + b.dirX,
+      dz = a.dirZ + b.dirZ,
+      l = Math.hypot(dx, dz) || 1
+    const dirX = dx / l,
+      dirZ = dz / l
+    out.x = c.x - dirZ * lineOffset
+    out.z = c.z + dirX * lineOffset
+    out.dx = dirX
+    out.dz = dirZ
+    out.y = 0
+    return out
+  }
+  const f0 = sampleCentre(from, blank())
+  return {
+    frame(s, out = blank()) {
+      sampleCentre(from + s, out)
+      out.x = out.x - f0.x + x0
+      out.z = out.z - f0.z + z0
+      out.y = grade(s)
+      return out
+    },
+  }
+}
+
+/** Surveyed-world path along `route` starting at chainage `from`, matching lineToWorld exactly. */
+export function worldRoutePath(route: Route, from = 0, grade: (s: number) => number = () => 0, offset = 2.15): Path {
+  const h = route.step / 2
   const a = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 },
     b = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 }
   return {
     frame(s, out = blank()) {
       const q = from + s
-      const h = route.step / 2
       route.frame(q - h, a)
       route.frame(q + h, b)
       const c = route.frame(q)
       const dx = a.dirX + b.dirX,
         dz = a.dirZ + b.dirZ,
-        l = Math.hypot(dx, dz)
-      out.x = c.x - f0.x + x0
-      out.z = c.z - f0.z + z0
-      out.dx = dx / l
-      out.dz = dz / l
+        l = Math.hypot(dx, dz) || 1
+      const dirX = dx / l,
+        dirZ = dz / l
+      out.x = c.x - dirZ * offset
+      out.z = c.z + dirX * offset
+      out.dx = dirX
+      out.dz = dirZ
       out.y = grade(s)
       return out
     },

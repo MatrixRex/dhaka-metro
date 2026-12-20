@@ -6,6 +6,11 @@ import { mergeSteps, type Part } from './merge'
 import { stations } from './sim'
 import { loadCorridor } from './corridor'
 import { cityStream } from './stream'
+import { createGameRoads, getRoadsMode, type GameRoads, type RoadsMode } from './roads/game'
+import { loadRoads } from './roads/network'
+import { createRoadSections } from './roads/section'
+import { createGameViaduct, getViaductMode, type GameViaduct, type ViaductMode } from './viaductgen/game'
+import { planLine6 } from './viaductgen/plan'
 import { night, patch } from './nightlight'
 import { buildKitStation, updateStations } from './stations'
 import { stationSpan } from './stationsite'
@@ -188,15 +193,17 @@ function* chunk(railGroup: T.Group, j: number) {
 type Piece = { from: number; to: number; rail: boolean; groups: T.Group[]; build: () => Generator }
 
 /** Builds the line around the train a few milliseconds at a time and drops what falls behind. */
-function stream(scene: T.Object3D) {
+function stream(scene: T.Object3D, includeLegacyGuideway = true) {
   const pieces: Piece[] = []
   const piece = (from: number, to: number, rail: boolean, build: (group: T.Group) => Generator) => {
     const p: Piece = { from, to, rail, groups: [], build: () => build((p.groups = [new T.Group()])[0]) }
     pieces.push(p)
   }
   const end = stations[stations.length - 1].at + 250
-  for (let j = -3; j <= Math.ceil((end + AHEAD) / CHUNK); j++)
-    piece(CHUNK * (j - 1), CHUNK * j, true, (group) => chunk(group, j))
+  if (includeLegacyGuideway) {
+    for (let j = -3; j <= Math.ceil((end + AHEAD) / CHUNK); j++)
+      piece(CHUNK * (j - 1), CHUNK * j, true, (group) => chunk(group, j))
+  }
   stations.forEach(({ at }, i) => piece(...stationSpan(at), false, (group) => station(group, i)))
 
   const built = new Set<Piece>()
@@ -257,6 +264,8 @@ export async function scenery(
   start: number,
   fleet: Promise<FleetKit>,
   clock = { hour: 12 },
+  roadsMode: RoadsMode = getRoadsMode(),
+  viaductMode: ViaductMode = getViaductMode(),
 ) {
   const [surfaces, lineData, vehicles] = await Promise.all([
     loadSurfaces(),
@@ -267,8 +276,32 @@ export async function scenery(
   concrete = surfaces.concrete
   platform = surfaces.platform
   trackBed = surfaces.track
+  let sharedNetwork: Awaited<ReturnType<typeof loadRoads>> | undefined
+  let sharedSections: ReturnType<typeof createRoadSections> | undefined
+  if (roadsMode !== 'old' || viaductMode === 'new') {
+    await stage(43, 'Loading road network…', roadsMode === 'mirpur' ? 'Mirpur 10' : 'MRT Line 6')
+    sharedNetwork = await loadRoads('./route/roads.bin.gz')
+    sharedSections = createRoadSections(sharedNetwork)
+  }
+  const viaductPlan = viaductMode === 'new' ? planLine6(sharedSections) : undefined
+  let roads: GameRoads | undefined
+  if (roadsMode !== 'old') {
+    await stage(44, 'Preparing roads…', roadsMode === 'mirpur' ? 'Mirpur 10' : 'MRT Line 6')
+    roads = await createGameRoads(world, roadsMode, {
+      network: sharedNetwork,
+      sections: sharedSections,
+      pillars: viaductPlan?.footprints,
+    })
+  }
+  let viaduct: GameViaduct | undefined
+  if (viaductMode === 'new') {
+    await stage(44, 'Loading viaduct materials…', 'MRT Line 6')
+    viaduct = await createGameViaduct(world, sharedSections, viaductPlan)
+  }
   await stage(45, 'Building city scenery…', 'Map data © OpenStreetMap contributors')
-  const city = cityStream(world, corridor, surfaces.asphalt, vehicles)
+  const skipRoad = roads ? (roads.mode === 'new' ? 'all' : roads.covers) : undefined
+  const roadData = roads?.mode === 'new' ? { network: roads.network, groundAt: roads.sections.groundAt } : undefined
+  const city = cityStream(world, corridor, surfaces.asphalt, vehicles, skipRoad, roadData)
   // Merged chunks carry their tints per vertex.
   for (const m of [solid, bulbs, concrete, platform, trackBed, surfaces.asphalt])
     (m as T.MeshLambertMaterial).vertexColors = true
@@ -283,17 +316,26 @@ export async function scenery(
   scene.add(ground)
   // The building worker gets going at once, alongside the rest of the loading.
   city.buildings.prefetch(start)
-  const line = stream(world)
+  const line = stream(world, viaductMode === 'old')
   const total = line.pending(start)
   for (let done = 0; line.pending(start); done++) {
     await stage(
       49 + Math.floor((18 * done) / total),
-      'Building the route…',
+      viaductMode === 'new' ? 'Building the stations…' : 'Building the route…',
       done + 1 + ' of ' + total + ' sections',
     )
     // A zero budget advances one step, so finish a section before the next paint.
     const left = line.pending(start)
     while (line.pending(start) === left) line.update(start, 0)
+  }
+  if (viaduct) {
+    const vTotal = viaduct.pending(start)
+    let done = 0
+    while (viaduct.pending(start)) {
+      await stage(64, 'Building the viaduct…', ++done + ' of ' + vTotal + ' sections')
+      viaduct.update(start, 1000, 0)
+    }
+    viaduct.update(start, 1000, 0)
   }
   const sections = city.pending(start)
   while (city.pending(start)) {
@@ -301,8 +343,19 @@ export async function scenery(
     const left = city.pending(start)
     while (city.pending(start) === left) city.update(start, 1000, 0)
   }
+  if (roads) {
+    const roadTotal = roads.pending(start)
+    let done = 0
+    while (roads.pending(start)) {
+      await stage(68, 'Building the roads…', ++done + ' of ' + roadTotal + ' chunks')
+      roads.update(start, 1000, 0)
+    }
+    roads.update(start, 1000, 0)
+  }
   return {
     corridor,
+    roads,
+    viaduct,
     vehicles,
     traffic: city.traffic,
     trees: city.trees,
@@ -314,8 +367,11 @@ export async function scenery(
       ground.position.set(here.x + world.position.x, base - 0.01, here.z + world.position.z)
       const began = performance.now()
       line.update(p, budget)
-      // The city takes what the viaduct left of the frame's budget.
-      city.update(p, far, Math.max(1, budget - (performance.now() - began)))
+      // Share the frame's streaming budget across viaduct, city, and roads.
+      viaduct?.update(p, far, Math.max(1, budget - (performance.now() - began)))
+      const used = performance.now() - began
+      city.update(p, far, Math.max(1, budget - used))
+      roads?.update(p, far, Math.max(1, budget - (performance.now() - began)))
       for (const { from, to, rail, groups } of line.built) {
         const gap = Math.abs((from + to) / 2 - p),
           visible = gap < far + (rail ? 70 : 120)

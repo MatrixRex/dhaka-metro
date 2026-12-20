@@ -367,6 +367,40 @@ export function mountDevOverlay(ctx: { world: DevWorld; sim: any }): () => void 
     toggleFly: () => ctx.world.toggleFly(ctx.sim),
   })
 
+  const roadsState = {
+    mode: new URLSearchParams(location.search).get('roads')?.toLowerCase() ?? 'new',
+  }
+  const roadsFolder = navPage.addFolder({ title: 'Roads', expanded: true })
+  const roadsBinding = roadsFolder.addBinding(roadsState, 'mode', {
+    label: 'Mode',
+    options: {
+      'New (whole line)': 'new',
+      'New (Mirpur 10)': 'mirpur',
+      'Old (legacy)': 'old',
+    },
+  })
+  roadsBinding.on('change', (ev: { value: string }) => {
+    const url = new URL(location.href)
+    url.searchParams.set('roads', ev.value)
+    location.href = url.toString()
+  })
+
+  const viaductState = {
+    mode: new URLSearchParams(location.search).get('viaduct')?.toLowerCase() ?? 'new',
+  }
+  const viaductBinding = roadsFolder.addBinding(viaductState, 'mode', {
+    label: 'Viaduct',
+    options: {
+      'New (modular kit)': 'new',
+      'Old (legacy)': 'old',
+    },
+  })
+  viaductBinding.on('change', (ev: { value: string }) => {
+    const url = new URL(location.href)
+    url.searchParams.set('viaduct', ev.value)
+    location.href = url.toString()
+  })
+
   const configHandles: ConfigFolderHandle[] = [
     buildConfigFolder(shadersPage, 'glass', { expanded: true, onStatus }),
     buildConfigFolder(shadersPage, 'water', { expanded: false, onStatus }),
@@ -432,6 +466,9 @@ export function mountDevOverlay(ctx: { world: DevWorld; sim: any }): () => void 
     window.removeEventListener('keydown', onKeyDown)
     navHandle.dispose()
     envHandle.dispose()
+    roadsBinding.dispose()
+    viaductBinding.dispose()
+    roadsFolder.dispose()
     for (const handle of configHandles) handle.dispose()
     pane.dispose()
     root.remove()

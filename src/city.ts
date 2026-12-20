@@ -60,7 +60,11 @@ class Soup {
   }
 }
 
-export function cityMeshes(corridor: Corridor, asphalt: T.Material) {
+export function cityMeshes(
+  corridor: Corridor,
+  asphalt: T.Material,
+  skipRoad?: 'all' | ((x: number, z: number) => boolean),
+) {
   // Flat layers are drawn in order over the ground and leave the depth alone, so they
   // cannot fight with each other however far away they are.
   asphalt.depthWrite = false
@@ -137,16 +141,37 @@ export function cityMeshes(corridor: Corridor, asphalt: T.Material) {
   }
 
   function roads(g: T.Group, features: Feature[], ox: number, oz: number, ranks: number) {
+    if (skipRoad === 'all') return
     const footways = new Soup(),
       minor = new Soup(),
       main = new Soup(),
       lines = new Soup()
+    const emit = (soup: Soup, ring: Float32Array, width: number, c: T.Color) => {
+      if (!skipRoad) return road(soup, ring, width, ox, oz, c)
+      const n = ring.length / 2
+      let run: number[] = []
+      const flush = () => {
+        if (run.length >= 4) road(soup, new Float32Array(run), width, ox, oz, c)
+        run = []
+      }
+      for (let i = 0; i < n - 1; i++) {
+        const mx = (ring[i * 2] + ring[i * 2 + 2]) / 2,
+          mz = (ring[i * 2 + 1] + ring[i * 2 + 3]) / 2
+        if (skipRoad(mx, mz)) {
+          flush()
+          continue
+        }
+        if (!run.length) run.push(ring[i * 2], ring[i * 2 + 1])
+        run.push(ring[i * 2 + 2], ring[i * 2 + 3])
+      }
+      flush()
+    }
     for (const f of features) {
       if (f.kind !== ROAD || f.param > ranks) continue
       const ring = f.rings[0]
-      if (f.param === 4) road(footways, ring, f.height, ox, oz, path)
-      else road(f.param >= 2 ? minor : main, ring, f.height, ox, oz, white)
-      if (f.param === 0) road(lines, ring, 0.18, ox, oz, marking)
+      if (f.param === 4) emit(footways, ring, f.height, path)
+      else emit(f.param >= 2 ? minor : main, ring, f.height, white)
+      if (f.param === 0) emit(lines, ring, 0.18, marking)
     }
     footways.mesh(g, flat, 5)
     minor.mesh(g, asphalt, 6)

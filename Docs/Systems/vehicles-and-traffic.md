@@ -10,7 +10,7 @@ Nine vehicle types drive on the mapped roads around the train, keeping left, que
 - [beams.ts](../../src/beams.ts): painted head and tail light patches.
 
 ## Data flow
-Corridor roads (param ≤ 1, width ≥ 8 m) → `connect()` links road ends → `update(chainage)` simulates → `present(view)` hands only visible vehicles to `Fleet`, nearest first.
+By default (`?roads=new`), `roadsFromNetwork(network)` reads the baked road network (`public/route/roads.bin.gz`), keeps each vehicle strictly inside its left-hand carriageway using `widthsAt()` (staying clear of medians and kerbs), and bridges junction polygons with straight connector segments so vehicles flow across junctions. In `?roads=old` mode, corridor roads (param ≤ 1, width ≥ 8 m) → `connect()` links road ends. Both paths run `update(chainage)` → `present(view)` hands only visible vehicles to `Fleet`, nearest first.
 
 ## Numbers
 Pool 300 (150 on Low), range 232 m, one vehicle per 15 m of road, lane 3.2 m. LOD by on-screen pixels (300 and 90, with 10% hysteresis). Type mix per road class is the `TRAITS` table. Rickshaws and vans keep to the kerb lane.

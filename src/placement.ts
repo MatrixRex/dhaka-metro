@@ -47,7 +47,19 @@ export function nearestOnViaduct(x: number, z: number, hintS: number, reach = 60
 }
 
 /** A stretch of road for street lamps to stand beside: its centre line in surveyed metres. */
-export type LampRoad = { x: ArrayLike<number>; z: ArrayLike<number>; width: number; param: number }
+export type LampRoad = {
+  x: ArrayLike<number>
+  z: ArrayLike<number>
+  width: number
+  param: number
+  /** Optional new-network widths (half-median + carriageway per side). */
+  median?: number
+  left?: number
+  right?: number
+  footLeft?: ArrayLike<number>
+  footRight?: ArrayLike<number>
+  kerbOffset?: number
+}
 /** A post on a kerb. (dx, dz) points from it to the road, `s` is the chainage it stands at. */
 export type Lamp = { x: number; z: number; dx: number; dz: number; main: boolean; s: number }
 
@@ -101,7 +113,11 @@ function inside(x: number, z: number, ring: ArrayLike<number>) {
  * a road running alongside it. None stands under the deck, in a station, inside a building or
  * on another road's carriageway.
  */
-export function streetLamps(roads: LampRoad[], footprints: ArrayLike<number>[] = []): Lamp[] {
+export function streetLamps(
+  roads: LampRoad[],
+  footprints: ArrayLike<number>[] = [],
+  blocked?: (x: number, z: number) => boolean,
+): Lamp[] {
   type Span = { ax: number; az: number; bx: number; bz: number; s: number }
   const deck = cells<Span>(320)
   let last: { x: number; z: number } | undefined
@@ -161,7 +177,10 @@ export function streetLamps(roads: LampRoad[], footprints: ArrayLike<number>[] =
   for (const road of [...roads].sort((a, b) => a.param - b.param)) {
     const main = road.param === 0,
       gap = LAMP_GAP[main ? 0 : 1],
-      reach = road.width / 2 + KERB
+      kerb = road.kerbOffset ?? KERB,
+      hm = (road.median ?? 0) / 2,
+      reachL = road.left !== undefined ? hm + road.left + kerb : road.width / 2 + kerb,
+      reachR = road.right !== undefined ? hm + road.right + kerb : road.width / 2 + kerb
     for (let i = 1; i < road.x.length; i++) {
       const ax = road.x[i - 1],
         az = road.z[i - 1],
@@ -176,17 +195,34 @@ export function streetLamps(roads: LampRoad[], footprints: ArrayLike<number>[] =
           cz = az + tz * along
         let nx = tz * turn,
           nz = -tx * turn
-        const one = fromDeck(cx + nx * reach, cz + nz * reach)
+        const reachFor = (snx: number, snz: number) => {
+          // Left of segment tangent (tx, tz) is (tz, -tx).
+          const isLeft = snx * tz + snz * -tx > 0
+          return isLeft
+            ? { reach: reachL, foot: road.footLeft ? road.footLeft[i] : Infinity }
+            : { reach: reachR, foot: road.footRight ? road.footRight[i] : Infinity }
+        }
+        let s1 = reachFor(nx, nz),
+          s2 = reachFor(-nx, -nz)
+        const one = fromDeck(cx + nx * s1.reach, cz + nz * s1.reach)
         if (one.lateral > LAMP_REACH) continue
-        const two = fromDeck(cx - nx * reach, cz - nz * reach)
-        let at = one
-        if (two.lateral > one.lateral + 2) {
+        const two = fromDeck(cx - nx * s2.reach, cz - nz * s2.reach)
+        let at = one,
+          chosen = s1
+        if (s1.foot < 1.1 && s2.foot >= 1.1) {
           nx = -nx
           nz = -nz
           at = two
+          chosen = s2
+        } else if (s2.foot >= 1.1 && two.lateral > one.lateral + 2) {
+          nx = -nx
+          nz = -nz
+          at = two
+          chosen = s2
         }
-        const x = cx + nx * reach,
-          z = cz + nz * reach,
+        if (chosen.foot < 1.1) continue
+        const x = cx + nx * chosen.reach,
+          z = cz + nz * chosen.reach,
           dx = -nx,
           dz = -nz
         // Posts facing the same way keep the full gap; any two keep their distance.
@@ -198,7 +234,9 @@ export function streetLamps(roads: LampRoad[], footprints: ArrayLike<number>[] =
         if (at.lateral < DECK_HALF + 1 || (inStation(at.s) && at.lateral < STATION_HALF + 1)) continue
         if (stationHeadroom(at.s, at.lateral) < 12) continue
         if (houses.some(x, z, (ring) => inside(x, z, ring))) continue
-        if (ways.some(x, z, (w) => w.road !== road && off(x, z, w.ax, w.az, w.bx, w.bz) < (w.road.width / 2) ** 2))
+        if (blocked) {
+          if (blocked(x, z)) continue
+        } else if (ways.some(x, z, (w) => w.road !== road && off(x, z, w.ax, w.az, w.bx, w.bz) < (w.road.width / 2) ** 2))
           continue
         const lamp = { x, z, dx, dz, main, s: at.s }
         lamps.push(lamp)

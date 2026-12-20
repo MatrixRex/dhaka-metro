@@ -10,7 +10,7 @@ Ten generated trees (five species, two each) on mapped and scattered points, dra
 - [kits.ts](../../src/kits.ts) `loadTrees`: textures, billboard bake, light.
 
 ## Data flow
-Corridor tree points → `treeplan` → per-frame `present` picks visible instances and level → fixed-capacity instance buffers (near 40, mid 220, far 1500).
+Corridor tree points → (in `?roads=new` mode, `groundAt` skips carriageways/medians and lifts footpath trees by `0.32 m`) → `treeplan` → per-frame `present` picks visible instances and level → fixed-capacity instance buffers (near 40, mid 220, far 1500).
 
 ## Rules and traps
 - Trees within 60 m are drawn even out of view, for their shadows.

@@ -690,7 +690,7 @@ function frame(t: number) {
 }
 async function init() {
   world = await createWorld(route.from, startTime(), quality)
-  maps = createMapView(world.corridor)
+  maps = createMapView(world.corridor, world.roads)
   drawStrip()
   refresh()
   await world.prepare(sim)

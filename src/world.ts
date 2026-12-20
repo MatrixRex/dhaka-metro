@@ -21,7 +21,7 @@ import { createShadowScene } from './shadowproxy'
 import { createPost } from './post'
 import { rideFeel } from './ridefeel'
 import { createLights } from './lights'
-import { createStreetLights } from './streetlights'
+import { createStreetLights, lampRoadsFromNetwork } from './streetlights'
 import { roadsOf } from './traffic'
 
 export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 1 }, graphics = 'Auto') {
@@ -76,7 +76,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   }
   const day = createDayNight(time.hour, time.speed)
   // The vehicle shaders keep this vector, which the clock moves in place.
-  const { updateScene, steel, corridor, vehicles, traffic, trees, buildings } = await scenery(
+  const { updateScene, steel, corridor, roads, viaduct, vehicles, traffic, trees, buildings } = await scenery(
     scene,
     worldRoot,
     stations[from].at,
@@ -86,7 +86,14 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   manager.onProgress = () => {}
   await vehicles.prebuild(68)
   const casters = createShadowScene(renderer, scene, worldRoot, corridor)
-  const street = createStreetLights(worldRoot, corridor, roadsOf(corridor), post.lamp)
+  const newNetwork = roads?.mode === 'new' ? roads.network : undefined
+  const street = createStreetLights(
+    worldRoot,
+    corridor,
+    newNetwork ? lampRoadsFromNetwork(newNetwork) : roadsOf(corridor),
+    post.lamp,
+    newNetwork ? roads!.sections.groundAt : undefined,
+  )
   post.emitter(street.glare)
   const sky = createSky(renderer, scene)
   await stage(68, 'Building the six-car train…', api)
@@ -183,6 +190,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       origin.set(Math.round(f.x), 0, Math.round(f.z))
       worldRoot.position.copy(origin).negate()
       vehicles.setOrigin(origin)
+      roads?.setOrigin(origin)
+      viaduct?.setOrigin(origin)
       lights.invalidate()
     }
     train.place(frameAt, p, origin)
@@ -403,6 +412,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       camera.fov = 60
     }
     camera.updateProjectionMatrix()
+    viaduct?.updateLod(camera, origin)
     const inside = !fly.active && (view === 1 || view === 3)
     probes.update(streamAt, inside, true, reduced)
     present()
@@ -542,6 +552,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       dirty = true
     },
     corridor,
+    roads: newNetwork,
     api,
     gpu,
     stats: () => {

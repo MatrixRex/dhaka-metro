@@ -12,7 +12,7 @@ Pixel ratio is capped (1.25 Low, else 1.65) and at 3.1 MP. Low also halves traff
 ## Build
 - Node 22.13+. `npm ci`, `npm run dev`, `npm test`, `npm run build` (type check, Vite, then `package-web.mjs`).
 - Output: `dist/` for static hosting and `Dhaka Metro.html`, one file that runs from `file://`.
-- Assets must load through `assetUrl()` with relative paths. `package-web.mjs` inlines the sky, corridor data and the files in `dist/materials`, `vehicles`, `trees`, `buildings`. It expects files only there: a subfolder fails with `EISDIR`.
+- Assets must load through `assetUrl()` with relative paths. `package-web.mjs` inlines the sky, `route/corridor.bin.gz`, `route/roads.bin.gz`, and recursively walks `dist/materials`, `vehicles`, `trees`, `buildings` (including `materials/road/` and `materials/road/props/`).
 - `npm run bake` after changing train geometry, interior materials or probe positions.
 - `vite.config.ts`: relative base, ES2022.
 

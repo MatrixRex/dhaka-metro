@@ -8,7 +8,8 @@ Builds the elevated line, the 16 stations, platform figures and the flat street 
 - [stations.ts](../../src/stations.ts): builds the kit of [src/stationgen](../../src/stationgen) at each stop, fits its entrances between the mapped buildings, runs clocks, escalators and lamps.
 - [stationsite.ts](../../src/stationsite.ts): which roof each stop has, the chainage it covers, lamp positions, headroom for trees and street lamps. Pure, tested.
 - [stationbend.ts](../../src/stationbend.ts): cuts station meshes at the route samples and bends them with the mitred frames of the guideway. Tested.
-- [guideway.ts](../../src/guideway.ts): viaduct, track, overhead wire, and `bend()`.
+- [guideway.ts](../../src/guideway.ts): legacy viaduct, track, overhead wire (`?viaduct=old`), and `bend()`.
+- [viaductgen/game.ts](../../src/viaductgen/game.ts), [viaductgen/plan.ts](../../src/viaductgen/plan.ts): default modular viaduct kit (`?viaduct=new`), streaming inter-station segments with three LODs (`LineLod`), fixed `routePath` / `worldRoutePath` offset, two scissors crossovers (Uttara N→C and Tejgaon), greedy junction-skipping pier placement feeding exact support footprints to `pillarIslands()`, and `setOrigin()` for floating-origin weathering.
 - [city.ts](../../src/city.ts): roads, water, parks (flat). [materials.ts](../../src/materials.ts), [merge.ts](../../src/merge.ts).
 - [placement.ts](../../src/placement.ts): where things stand relative to the line. Pure, tested.
 
