@@ -297,8 +297,11 @@ export async function scenery(
   }
   await stage(45, 'Building city scenery…', 'Map data © OpenStreetMap contributors')
   const skipRoad = roads ? (roads.mode === 'new' ? 'all' : roads.covers) : undefined
-  const roadData = roads?.mode === 'new' ? { network: roads.network, groundAt: roads.sections.groundAt } : undefined
-  const city = cityStream(world, corridor, surfaces.asphalt, vehicles, skipRoad, roadData)
+  const roadData =
+    roads?.mode === 'new'
+      ? { network: roads.network, groundAt: roads.sections.groundAt, islands: roads.islands }
+      : undefined
+  const city = cityStream(world, corridor, surfaces.asphalt, vehicles, skipRoad, roadData, clock)
   // Merged chunks carry their tints per vertex.
   for (const m of [solid, bulbs, concrete, platform, trackBed, surfaces.asphalt])
     (m as T.MeshLambertMaterial).vertexColors = true

@@ -19,6 +19,7 @@ import { loadRoads } from './network'
 import { buildPropGeometry, createPropMaterial, toPropBufferGeometry, type Obstacle } from './props'
 import { createRoadSections, type RoadSections } from './section'
 import type { RoadNetwork } from './types'
+import type { IslandObstacle } from '../traffic/types'
 import { LOD_CONFIG, getActiveProfile, scaleStreamWindow } from '../lod/index.ts'
 
 export type RoadsMode = 'old' | 'mirpur' | 'new'
@@ -160,6 +161,32 @@ function filterNetworkRange(network: RoadNetwork, chainageAt: (x: number, z: num
   }
 }
 
+/** Covers each island's kerb ring with a row of circles, as wide as the island, down its length. */
+function islandCircles(islands: Island[]): IslandObstacle[] {
+  return islands.flatMap(({ x, z, dx, dz, ring }) => {
+    let a0 = Infinity,
+      a1 = -Infinity,
+      b0 = Infinity,
+      b1 = -Infinity
+    for (let i = 0; i < ring.length; i += 2) {
+      const a = (ring[i] - x) * dx + (ring[i + 1] - z) * dz,
+        b = (ring[i + 1] - z) * dx - (ring[i] - x) * dz
+      a0 = Math.min(a0, a)
+      a1 = Math.max(a1, a)
+      b0 = Math.min(b0, b)
+      b1 = Math.max(b1, b)
+    }
+    const radius = (b1 - b0) / 2,
+      across = (b0 + b1) / 2,
+      span = Math.max(0, a1 - a0 - 2 * radius),
+      steps = Math.ceil(span / radius)
+    return Array.from({ length: steps + 1 }, (_, i) => {
+      const along = steps ? a0 + radius + (span * i) / steps : (a0 + a1) / 2
+      return { x: x + dx * along - dz * across, z: z + dz * along + dx * across, radius }
+    })
+  })
+}
+
 function originOf(network: RoadNetwork, part: RoadPart, islands: Island[]): [number, number] {
   const first = part.spans[0]
   if (!first && !part.junctions.length && part.islands?.length) {
@@ -191,6 +218,8 @@ export type GameRoads = {
   sections: RoadSections
   mode: RoadsMode
   root: T.Group
+  /** The pier islands as circles, for the traffic to steer round. */
+  islands: IslandObstacle[]
   /** Call when the floating origin moves. */
   setOrigin: (origin: { x: number; z: number }) => void
   /** Stream and update visibility for chainage `at` and camera far plane `view`. */
@@ -460,6 +489,7 @@ export async function createGameRoads(
     sections,
     mode,
     root,
+    islands: islandCircles(islands),
     setOrigin(origin) {
       originVec.set(origin.x, origin.z)
       roadMat.setOrigin(origin)

@@ -39,6 +39,10 @@ export class Builder {
   cg: number[] = []
   cb: number[] = []
   tris: number[] = []
+  /** Axle (height, z) of the wheel being added, which its corners turn about. (0, 0): fixed. */
+  axle: Vec2 = [0, 0]
+  private ay: number[] = []
+  private az: number[] = []
 
   constructor(layout: AtlasLayout) {
     this.layout = layout
@@ -103,6 +107,8 @@ export class Builder {
       this.px.push(p[0])
       this.py.push(p[1])
       this.pz.push(p[2])
+      this.ay.push(this.axle[0])
+      this.az.push(this.axle[1])
       this.u.push(uv[i][0])
       this.v.push(uv[i][1])
       if (o.n) {
@@ -203,6 +209,7 @@ export class Builder {
     const oCol: number[] = []
     const oCls: number[] = []
     const oLight: number[] = []
+    const oAxle: number[] = []
     const vmap = new Map<string, number>()
     const nCorners = this.px.length
     for (let ci = 0; ci < nCorners; ci++) {
@@ -244,7 +251,8 @@ export class Builder {
         `${q(this.px[ci], 20000)},${q(this.py[ci], 20000)},${q(this.pz[ci], 20000)}|` +
         `${q(n0x, 1000)},${q(n0y, 1000)},${q(n0z, 1000)}|` +
         `${q(this.u[ci], 100000)},${q(this.v[ci], 100000)}|${this.cls[ci]}|${this.light[ci]}|` +
-        `${q(this.cr[ci], 255)},${q(this.cg[ci], 255)},${q(this.cb[ci], 255)}`
+        `${q(this.cr[ci], 255)},${q(this.cg[ci], 255)},${q(this.cb[ci], 255)}|` +
+        `${q(this.ay[ci], 1000)},${q(this.az[ci], 1000)}`
       let vi = vmap.get(key)
       if (vi === undefined) {
         vi = oPos.length / 3
@@ -255,6 +263,7 @@ export class Builder {
         oCol.push(this.cr[ci], this.cg[ci], this.cb[ci])
         oCls.push(this.cls[ci])
         oLight.push(this.light[ci])
+        oAxle.push(this.ay[ci], this.az[ci])
       }
       outIdx.push(vi)
     }
@@ -265,6 +274,7 @@ export class Builder {
       color: new Float32Array(oCol),
       cls: new Float32Array(oCls),
       light: new Float32Array(oLight),
+      axle: new Float32Array(oAxle),
       index: new Uint32Array(outIdx),
     }
   }

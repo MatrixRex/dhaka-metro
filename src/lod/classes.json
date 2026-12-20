@@ -52,7 +52,7 @@
     },
     "vehicles": {
       "detailPx": [300, 90],
-      "range": 232
+      "range": 300
     },
     "stations": {
       "detailRange": 350

@@ -23,6 +23,7 @@ export function buildVehicle(type: VehicleType, lod: Lod) {
   const surface = new T.BufferAttribute(new Float32Array(2 * data.cls.length), 2)
   data.cls.forEach((k, i) => surface.setXY(i, k, data.light[i]))
   g.setAttribute('surface', surface)
+  g.setAttribute('axle', new T.BufferAttribute(data.axle, 2))
   g.setIndex(new T.BufferAttribute(data.index, 1))
   return g
 }
@@ -155,8 +156,8 @@ export class Fleet extends T.Group {
     if (old) return old
     const g = geometry ?? buildVehicle(type, lod),
       n = this.contacts.instanceMatrix.count
-    for (const name of ['body', 'stripe', 'trim', 'condition']) {
-      const size = name === 'condition' ? 4 : 3
+    for (const name of ['body', 'stripe', 'trim', 'condition', 'travel']) {
+      const size = name === 'condition' ? 4 : name === 'travel' ? 1 : 3
       g.setAttribute(
         name,
         new T.InstancedBufferAttribute(new Float32Array(n * size), size).setUsage(T.DynamicDrawUsage),
@@ -216,6 +217,7 @@ export class Fleet extends T.Group {
       g.attributes.stripe.setXYZ(k, ...v.stripe)
       g.attributes.trim.setXYZ(k, ...v.trim)
       g.attributes.condition.setXYZW(k, v.weather, v.damage, v.seed, v.lights)
+      g.attributes.travel.setX(k, v.travel ?? 0)
       const { W, L } = SPECS[v.type].dims
       m.scale(scale.set(W * 1.38, 1, L * 1.19)).setPosition(v.x, v.y + 0.009, v.z)
       this.contacts.setMatrixAt(i, m)
@@ -226,12 +228,44 @@ export class Fleet extends T.Group {
       b.visible = b.count > 0
       if (!b.visible) continue
       upload(b.instanceMatrix, b.count)
-      for (const name of ['body', 'stripe', 'trim', 'condition'])
+      for (const name of ['body', 'stripe', 'trim', 'condition', 'travel'])
         upload(b.geometry.attributes[name] as T.BufferAttribute, b.count)
     }
     if (this.warming) this.keepWarm()
   }
+  private debugOn = false
+  private debugMats?: T.MeshLambertMaterial[]
+  private debugMat(lod: number) {
+    if (!this.debugMats) {
+      this.debugMats = ['#33c25b', '#f2c230', '#e5483d'].map((c) => new T.MeshLambertMaterial({ color: c }))
+    }
+    return this.debugMats[lod]
+  }
+  setDebug(on: boolean) {
+    if (on === this.debugOn) return
+    this.debugOn = on
+    for (const [key, b] of this.batches) {
+      const lod = Number(key.slice(-1))
+      if (!b.userData.origMat) b.userData.origMat = b.material
+      ;(b as T.InstancedMesh<T.BufferGeometry, T.Material>).material = on
+        ? this.debugMat(lod)
+        : (b.userData.origMat as T.Material)
+    }
+  }
+  lodCounts() {
+    let near = 0,
+      mid = 0,
+      far = 0
+    for (const [key, b] of this.batches) {
+      const lod = Number(key.slice(-1))
+      if (lod === 0) near += b.count
+      else if (lod === 1) mid += b.count
+      else far += b.count
+    }
+    return { near, mid, far }
+  }
   dispose() {
+    for (const m of this.debugMats ?? []) m.dispose()
     for (const mesh of [...this.batches.values(), this.contacts]) {
       mesh.customDepthMaterial?.dispose()
       mesh.geometry.dispose()

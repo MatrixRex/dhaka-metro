@@ -11,14 +11,20 @@ const vertexShader = /* glsl */ `
 #include <fog_pars_vertex>
 #include <shadowmap_pars_vertex>
 attribute vec3 pigment, body, stripe, trim;
-attribute vec2 surface;
+attribute vec2 surface, axle;
 attribute vec4 condition;
+attribute float travel;
 uniform vec2 bounds;
 ${varying}
 void main(){
  bodyPaint=body; stripePaint=stripe; trimPaint=trim;
  texCoord=uv; kind=surface; tint=pigment; state=condition;
  localPos=position; localN=normal;
+ // Wheels roll about their own axle; the rolling radius is the axle's height.
+ if(axle.x>0.){
+  float a=travel/axle.x; mat2 roll=mat2(cos(a),sin(a),-sin(a),cos(a));
+  localPos.yz=axle+roll*(position.yz-axle); localN.yz=roll*normal.yz;
+ }
  // Buckle lower corners on the worst worn heavy vehicles only.
  float corner=smoothstep(.65,1.,abs(position.z)/bounds.y)*smoothstep(.55,1.,abs(position.x)/bounds.x);
  float crush=step(3.3,bounds.y)*corner*smoothstep(.68,1.,condition.y)*(1.-smoothstep(.62,1.44,position.y));
@@ -26,7 +32,7 @@ void main(){
  localPos.z-=sign(position.z)*crush*.024;
  vec4 worldPosition=modelMatrix*instanceMatrix*vec4(localPos,1.);
  worldPos=worldPosition.xyz;
- worldN=mat3(modelMatrix*instanceMatrix)*normal;
+ worldN=mat3(modelMatrix*instanceMatrix)*localN;
  vec3 transformedNormal=mat3(viewMatrix)*worldN;
  vec4 mvPosition=viewMatrix*worldPosition;
  gl_Position=projectionMatrix*mvPosition;

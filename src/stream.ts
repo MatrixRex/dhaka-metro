@@ -5,6 +5,8 @@ import type { Corridor } from './corridor'
 import { createLandmarks } from './landmarks'
 import { createBuildings } from './buildings'
 import { createTraffic } from './traffic'
+import { createTraffic as createDhakaTraffic } from './traffic/index.ts'
+import type { IslandObstacle } from './traffic/types'
 import { createTrees } from './trees'
 import { createTreeline } from './treeline'
 import type { FleetKit, View } from './kits'
@@ -33,7 +35,8 @@ export function cityStream(
   asphalt: T.Material,
   vehicles: FleetKit,
   skipRoad?: 'all' | ((x: number, z: number) => boolean),
-  roadData?: { network: RoadNetwork; groundAt: (x: number, z: number) => Ground },
+  roadData?: { network: RoadNetwork; groundAt: (x: number, z: number) => Ground; islands: IslandObstacle[] },
+  clock = { hour: 12 },
 ) {
   const build = cityMeshes(corridor, asphalt, skipRoad)
   if (build.banks) scene.add(build.banks)
@@ -41,7 +44,10 @@ export function cityStream(
   createLandmarks(scene)
   const trees = createTrees(scene, corridor, vehicles.trees, roadData?.groundAt)
   const treeline = createTreeline(scene, corridor, vehicles.trees)
-  const traffic = createTraffic(scene, corridor, vehicles.fleet, roadData?.network)
+  // The new road network has its own traffic; the old road modes keep the lane followers.
+  const traffic = roadData
+    ? createDhakaTraffic(scene, vehicles.fleet, roadData.network, { clock, islands: roadData.islands })
+    : createTraffic(scene, corridor, vehicles.fleet)
   const chunks: Chunk[] = Array.from({ length: corridor.count }, (_, j) => ({ s: corridor.middle(j) }))
   const blocks = Array.from({ length: Math.ceil(corridor.count / BLOCK) }, (_, i) => {
     const from = i * BLOCK,

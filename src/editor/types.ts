@@ -6,6 +6,7 @@ export type ConfigName =
   | 'reflections'
   | 'lodClasses'
   | 'lodQuality'
+  | 'traffic'
 
 interface BaseParam {
   path: string

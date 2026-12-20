@@ -31,6 +31,9 @@ const CONFIG_FILES: Record<string, string> = {
   reflections: 'src/reflections/params.json',
   lodClasses: 'src/lod/classes.json',
   lodQuality: 'src/lod/quality.json',
+  traffic: 'src/traffic/params.json',
+  // Free-form, edited by the Traffic adapter rather than by a config schema.
+  trafficMap: 'src/traffic/map.json',
 }
 
 const TREE_FILE_NAMES = {

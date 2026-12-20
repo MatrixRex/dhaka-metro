@@ -1,0 +1,50 @@
+{
+  "pool": 300,
+  "poolLow": 150,
+  "range": 300,
+  "seed": 7719,
+  "demand": {
+    "rankPerSecond": [0.55, 0.35, 0.1, 0.03],
+    "byHour": [0.15, 0.1, 0.08, 0.08, 0.12, 0.25, 0.5, 0.75, 1, 1, 0.85, 0.8, 0.8, 0.85, 0.8, 0.85, 0.95, 1, 1, 0.95, 0.8, 0.6, 0.4, 0.25]
+  },
+  "police": {
+    "minPhase": 25,
+    "maxPhase": 75,
+    "priorityGreenFactor": 1.8,
+    "priorityStopFactor": 0.5,
+    "creepSeconds": 4,
+    "allStopChance": 0.1,
+    "allStopSeconds": 25
+  },
+  "mix": {
+    "city-bus": [12, 6, 0, 0],
+    "sedan": [22, 18, 10, 6],
+    "microbus": [10, 8, 4, 2],
+    "cng": [18, 20, 22, 18],
+    "cycle-rickshaw": [4, 14, 42, 55],
+    "cycle-van": [1, 3, 6, 8],
+    "motorcycle": [20, 20, 12, 9],
+    "pickup": [8, 7, 3, 2],
+    "truck": [5, 4, 1, 0]
+  },
+  "vehicles": {
+    "city-bus": { "speed": [5.6, 8.2], "accel": 0.9, "brake": 3.5, "headway": 1.1, "gap": 1.0, "side": 0.6, "lateral": 0.9, "kerb": 0.6 },
+    "sedan": { "speed": [6.2, 10], "accel": 1.8, "brake": 4.5, "headway": 0.8, "gap": 0.8, "side": 0.45, "lateral": 1.4, "kerb": 0 },
+    "microbus": { "speed": [6, 9.4], "accel": 1.5, "brake": 4.2, "headway": 0.85, "gap": 0.8, "side": 0.45, "lateral": 1.2, "kerb": 0.1 },
+    "cng": { "speed": [4.4, 6.6], "accel": 1.4, "brake": 4, "headway": 0.7, "gap": 0.5, "side": 0.3, "lateral": 1.6, "kerb": 0.4 },
+    "cycle-rickshaw": { "speed": [2.7, 4.1], "accel": 0.7, "brake": 2.5, "headway": 0.7, "gap": 0.4, "side": 0.3, "lateral": 0.9, "kerb": 0.8 },
+    "cycle-van": { "speed": [2.2, 3.4], "accel": 0.6, "brake": 2.5, "headway": 0.8, "gap": 0.5, "side": 0.3, "lateral": 0.8, "kerb": 0.9 },
+    "motorcycle": { "speed": [6.5, 10.5], "accel": 2.6, "brake": 5, "headway": 0.6, "gap": 0.3, "side": 0.2, "lateral": 2.2, "kerb": 0 },
+    "pickup": { "speed": [5.8, 8.8], "accel": 1.5, "brake": 4.2, "headway": 0.85, "gap": 0.8, "side": 0.45, "lateral": 1.2, "kerb": 0.1 },
+    "truck": { "speed": [5, 7], "accel": 0.8, "brake": 3.5, "headway": 1.2, "gap": 1.0, "side": 0.55, "lateral": 0.8, "kerb": 0.2 }
+  },
+  "behaviour": {
+    "reaction": [0.3, 1.2],
+    "uturn": 0.03,
+    "patience": [2, 6],
+    "busDwell": [6, 15],
+    "standChance": 0.75,
+    "standSize": [2, 5],
+    "parkedPer100m": [0, 0.4, 0.5, 0.3]
+  }
+}

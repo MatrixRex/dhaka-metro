@@ -19,6 +19,7 @@ const ALL_CONFIGS: ConfigName[] = [
   'reflections',
   'lodClasses',
   'lodQuality',
+  'traffic',
 ]
 
 test('all config schemas exist and defaults validate cleanly within bounds', () => {

@@ -5,6 +5,8 @@ import envDefaults from '../env/params.json' with { type: 'json' }
 import reflectionsDefaults from '../reflections/params.json' with { type: 'json' }
 import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
 import lodQualityDefaults from '../lod/quality.json' with { type: 'json' }
+import trafficDefaults from '../traffic/params.json' with { type: 'json' }
+import type { TrafficParams } from '../traffic/types.ts'
 import type { LodConfig, LodQualityConfig, QualityName, SkipLod0Key } from '../lod/types.ts'
 import type { ConfigName, ConfigSchema, ParamSpec } from './types.ts'
 
@@ -92,6 +94,7 @@ export interface ConfigMap {
   reflections: ReflectionsParams
   lodClasses: LodClassesParams
   lodQuality: LodQualityParams
+  traffic: TrafficParams
 }
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
@@ -299,6 +302,66 @@ function qualityProfileParams(name: QualityName): ParamSpec[] {
   ]
 }
 
+function trafficParams(): ParamSpec[] {
+  const num = (path: string, label: string, folder: string, min: number, max: number, step: number, unit?: string): ParamSpec => ({
+    path,
+    label,
+    folder,
+    type: 'number',
+    min,
+    max,
+    step,
+    unit,
+  })
+  const police: [string, string, number, number, number][] = [
+    ['minPhase', 'Shortest Phase s', 5, 120, 1],
+    ['maxPhase', 'Longest Phase s', 10, 240, 1],
+    ['priorityGreenFactor', 'Priority Go Factor', 1, 4, 0.05],
+    ['priorityStopFactor', 'Priority Stop Factor', 0.1, 1, 0.05],
+    ['creepSeconds', 'Creep s', 0, 15, 0.5],
+    ['allStopChance', 'All-stop Chance', 0, 1, 0.01],
+    ['allStopSeconds', 'All-stop s', 0, 90, 1],
+  ]
+  const vehicle: [string, string, number, number, number][] = [
+    ['speed.0', 'Speed Min m/s', 0.5, 20, 0.1],
+    ['speed.1', 'Speed Max m/s', 0.5, 20, 0.1],
+    ['accel', 'Acceleration', 0.1, 5, 0.1],
+    ['brake', 'Braking', 1, 8, 0.1],
+    ['headway', 'Headway s', 0.2, 3, 0.05],
+    ['gap', 'Gap m', 0.1, 3, 0.05],
+    ['side', 'Side Room m', 0.05, 1.5, 0.05],
+    ['lateral', 'Weave Speed', 0.2, 4, 0.1],
+    ['kerb', 'Kerb Liking', 0, 1.5, 0.05],
+  ]
+  const ranks = ['Major', 'Secondary', 'Minor', 'Service']
+  return [
+    num('pool', 'Vehicles (High)', 'General', 0, 1000, 10),
+    num('poolLow', 'Vehicles (Low)', 'General', 0, 1000, 10),
+    num('range', 'Range', 'General', 100, 800, 10, 'm'),
+    num('seed', 'Seed', 'General', 0, 999999, 1),
+    ...ranks.map((r, i) => num(`demand.rankPerSecond.${i}`, `${r} /s`, 'Demand', 0, 2, 0.01)),
+    ...trafficDefaults.demand.byHour.map((_, h) => num(`demand.byHour.${h}`, `${h}:00`, 'Demand by Hour', 0, 2, 0.05)),
+    ...police.map(([key, label, min, max, step]) => num(`police.${key}`, label, 'Police', min, max, step)),
+    num('behaviour.reaction.0', 'Reaction Min s', 'Behaviour', 0, 3, 0.05),
+    num('behaviour.reaction.1', 'Reaction Max s', 'Behaviour', 0, 3, 0.05),
+    num('behaviour.uturn', 'U-turn Chance', 'Behaviour', 0, 0.5, 0.01),
+    num('behaviour.patience.0', 'Patience Min s', 'Behaviour', 0, 30, 0.5),
+    num('behaviour.patience.1', 'Patience Max s', 'Behaviour', 0, 30, 0.5),
+    num('behaviour.busDwell.0', 'Bus Stop Min s', 'Behaviour', 0, 60, 1),
+    num('behaviour.busDwell.1', 'Bus Stop Max s', 'Behaviour', 0, 60, 1),
+    num('behaviour.standChance', 'Stand Chance', 'Behaviour', 0, 1, 0.05),
+    num('behaviour.standSize.0', 'Stand Size Min', 'Behaviour', 0, 15, 1),
+    num('behaviour.standSize.1', 'Stand Size Max', 'Behaviour', 0, 15, 1),
+    ...ranks.map((r, i) => num(`behaviour.parkedPer100m.${i}`, `Parked/100m ${r}`, 'Behaviour', 0, 5, 0.1)),
+    ...Object.keys(trafficDefaults.mix).flatMap((type) =>
+      ranks.map((r, i) => num(`mix.${type}.${i}`, `${r} share`, `Mix: ${type}`, 0, 100, 1)),
+    ),
+    ...Object.keys(trafficDefaults.vehicles).flatMap((type) =>
+      vehicle.map(([key, label, min, max, step]) => num(`vehicles.${type}.${key}`, label, `Vehicle: ${type}`, min, max, step)),
+    ),
+  ]
+}
+
 export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } = {
   glass: {
     name: 'glass',
@@ -477,6 +540,13 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       ...qualityProfileParams('Auto'),
     ],
   },
+  traffic: {
+    name: 'traffic',
+    label: 'Traffic Tuning',
+    file: 'src/traffic/params.json',
+    defaults: deepClone(trafficDefaults) as TrafficParams,
+    params: trafficParams(),
+  },
 }
 
 // Accept JSON config edits at this module boundary so saving a config in Studio
@@ -493,6 +563,7 @@ if (import.meta.hot) {
       '../reflections/params.json',
       '../lod/classes.json',
       '../lod/quality.json',
+      '../traffic/params.json',
     ],
     () => {},
   )

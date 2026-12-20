@@ -31,6 +31,8 @@ export interface MountedAdapter {
   update?: (dt: number, elapsed: number) => void
   stats?: () => string
   onHourChange?: (hour: number) => void
+  /** Saves a file of the adapter's own on Ctrl+S; true when something was written. */
+  save?: () => Promise<boolean>
   dispose: () => void
 }
 

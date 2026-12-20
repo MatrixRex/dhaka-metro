@@ -71,6 +71,8 @@ export interface InstanceData {
   damage: number
   seed: number
   lights: number
+  /** metres rolled, which turns the wheels */
+  travel?: number
 }
 
 /** axis-aligned geometry buffers produced for one vehicle + LOD */
@@ -81,5 +83,7 @@ export interface MeshData {
   color: Float32Array
   cls: Float32Array
   light: Float32Array
+  /** vec2 per vertex: see Builder.axle */
+  axle: Float32Array
   index: Uint32Array
 }

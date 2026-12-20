@@ -1,0 +1,212 @@
+// The game's traffic on the new road network: runs the simulation around the train and hands
+// the vehicles the camera can see to the fleet (Docs/Features/traffic/PLAN.md). The old road
+// modes keep src/traffic.ts.
+import * as T from 'three'
+import { GROUND } from '../placement.ts'
+import { line6 } from '../route.ts'
+import { createBeams } from '../beams.ts'
+import { POOL, type View } from '../kits.ts'
+import { samplePalette, SPECS, mulberry32 } from '../vehiclegen/specs.ts'
+import type { Fleet, FleetItem } from '../vehiclegen/index.ts'
+import type { Lod } from '../vehiclegen/types.ts'
+import type { RoadNetwork } from '../roads/types.ts'
+import {
+  LOD_CONFIG,
+  getActiveProfile,
+  pickScreenPxLod,
+  screenPx,
+  shouldSkipLod0,
+  type LodQualityProfile,
+} from '../lod/index.ts'
+import params from './params.json'
+import map from './map.json'
+import { buildTrafficGraph } from './graph.ts'
+import { resolveRoutes } from './route.ts'
+import { createControl } from './control.ts'
+import { createSim } from './sim.ts'
+import { createSignalLights } from './lights.ts'
+import type { IslandObstacle, SimVehicle, TrafficMap } from './types.ts'
+
+const VEHICLE_LOD = LOD_CONFIG.overrides.vehicles // live reference into src/lod/classes.json
+const SURFACE = GROUND + 0.01
+const DAY = 86400
+/** A step of the clock larger than this, in hours, is somebody setting the time. */
+const CLOCK_JUMP = 0.5
+
+/** The shorter way round a clock face of the given period. */
+const around = (d: number, period: number) => d - Math.round(d / period) * period
+
+const CELL = 100
+/** Distance to the metro line, up to CELL metres; anything farther reads as CELL. */
+function lineDistances() {
+  const cells = new Map<string, number[]>()
+  const f = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 }
+  for (let s = 0; s <= line6.length; s += 10) {
+    line6.frame(s, f)
+    const key = `${Math.floor(f.x / CELL)}:${Math.floor(f.z / CELL)}`
+    if (!cells.has(key)) cells.set(key, [])
+    cells.get(key)!.push(f.x, f.z)
+  }
+  return (x: number, z: number) => {
+    let best = CELL
+    for (let i = -1; i <= 1; i++)
+      for (let k = -1; k <= 1; k++) {
+        const p = cells.get(`${Math.floor(x / CELL) + i}:${Math.floor(z / CELL) + k}`)
+        if (p) for (let n = 0; n < p.length; n += 2) best = Math.min(best, Math.hypot(p[n] - x, p[n + 1] - z))
+      }
+    return best
+  }
+}
+
+export function createTraffic(
+  scene: T.Object3D,
+  fleet: Fleet,
+  network: RoadNetwork,
+  { clock, islands }: { clock: { hour: number }; islands?: IslandObstacle[] },
+) {
+  scene.add(fleet)
+  fleet.userData.noSpot = true
+  // The simulation sizes itself from the pool in this copy, which the quality setting changes.
+  const tune = { ...params, pool: Math.min(POOL, params.pool) }
+  const graph = buildTrafficGraph(network, map as unknown as TrafficMap, tune, islands)
+  const routes = resolveRoutes(graph, map as unknown as TrafficMap, tune, tune.seed)
+  const control = createControl(graph, routes, tune, () => clock.hour)
+  const lineDistance = lineDistances()
+  let sim = createSim(graph, routes, control, tune, tune.seed, lineDistance)
+  const signals = createSignalLights(scene, graph, control)
+  const beams = createBeams(scene, POOL)
+
+  /** One item per living vehicle, so that its paint and level of detail stay with it. */
+  const items = new Map<number, { item: FleetItem; seed: number; frame: number }>()
+  const shown: FleetItem[] = []
+  const sphere = new T.Sphere(),
+    colour = new T.Color()
+
+  let profile: LodQualityProfile = getActiveProfile(),
+    low = false,
+    t = 0,
+    lastHour = NaN,
+    lastAt = Infinity,
+    lastTime = 0,
+    frame = 0
+
+  function reset() {
+    sim.reset()
+    items.clear()
+  }
+
+  /** Advances the simulation around the train at this chainage. */
+  function update(at: number) {
+    const now = performance.now()
+    const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000))
+    lastTime = now
+    const game = clock.hour * 3600
+    const jumped = !(Math.abs(around(clock.hour - lastHour, 24)) <= CLOCK_JUMP)
+    lastHour = clock.hour
+    if (jumped) t = game
+    else t = (t + dt) % DAY
+    if (jumped || Math.abs(at - lastAt) > 100) reset()
+    lastAt = at
+    const f = line6.frame(at)
+    // Low keeps the full radius, so that nothing appears closer in; it has fewer vehicles.
+    const radius = VEHICLE_LOD.range * Math.max(1, profile.cullScale)
+    sim.step(dt, t, { x: f.x, z: f.z, radius })
+    signals.update(t, f.x, f.z, radius)
+  }
+
+  function dress(v: SimVehicle): FleetItem {
+    const spec = SPECS[v.type],
+      R = mulberry32(v.seed),
+      paint = samplePalette(spec, v.seed)
+    const item: FleetItem = {
+      type: v.type,
+      lod: 2,
+      x: 0,
+      y: SURFACE,
+      z: 0,
+      heading: 0,
+      body: [1, 1, 1],
+      stripe: [1, 1, 1],
+      trim: [1, 1, 1],
+      weather: Math.min(1, spec.defaultWeather * (0.5 + R())),
+      damage: spec.maxDamage * R(),
+      seed: v.seed % 997,
+      lights: 1,
+    }
+    for (const part of ['body', 'stripe', 'trim'] as const) colour.set(paint[part]).toArray(item[part])
+    return item
+  }
+
+  /** Hands the vehicles the camera can see to the fleet. Call once the camera is set. */
+  function present(view: View) {
+    shown.length = 0
+    frame++
+    const minLod = shouldSkipLod0('medium', profile) ? 1 : 0
+    sim.forEach((v) => {
+      let entry = items.get(v.id)
+      if (!entry || entry.seed !== v.seed || entry.item.type !== v.type) {
+        entry = { item: dress(v), seed: v.seed, frame }
+        items.set(v.id, entry)
+      }
+      entry.frame = frame
+      const item = entry.item,
+        { L, H } = SPECS[item.type].dims
+      item.x = v.x
+      item.z = v.z
+      item.heading = v.heading
+      item.travel = v.travel
+      item.lights = v.parked ? 0 : 1
+      sphere.center.set(item.x, SURFACE + H / 2, item.z)
+      sphere.radius = L * 0.6 + 1
+      const d = sphere.center.distanceTo(view.eye)
+      // Close ones stay even when off screen, for their shadows.
+      if (d > 45 && !view.frustum.intersectsSphere(sphere)) return
+      const px = screenPx(L, d, view.projScale, true)
+      item.lod = pickScreenPxLod(px, item.lod, VEHICLE_LOD.detailPx, 0.2, profile, minLod, 3) as Lod
+      item.distance = d
+      shown.push(item)
+    })
+    for (const [id, entry] of items) if (entry.frame !== frame) items.delete(id)
+    // Nearest first, so that each shadow cascade can stop early.
+    shown.sort((a, b) => a.distance! - b.distance!)
+    if (shown.length > POOL) shown.length = POOL
+    fleet.update(shown)
+    beams.update(shown)
+  }
+
+  /** A new pool size needs a new simulation, which fills the streets again on the next step. */
+  function resize() {
+    const dense = Math.round(params.pool * profile.density)
+    const pool = Math.max(1, Math.min(POOL, dense, low ? params.poolLow : params.pool))
+    if (pool === tune.pool) return
+    tune.pool = pool
+    sim = createSim(graph, routes, control, tune, tune.seed, lineDistance)
+    items.clear()
+  }
+  resize()
+
+  /** Applies the active LOD quality profile (scales pool density, range, and screen-px thresholds). */
+  function setQuality(next: LodQualityProfile) {
+    profile = next
+    resize()
+  }
+
+  /** The Low quality setting keeps fewer vehicles. */
+  function setLow(next: boolean) {
+    low = next
+    resize()
+  }
+
+  return {
+    update,
+    present,
+    setQuality,
+    setLow,
+    setDebug(on: boolean) {
+      fleet.setDebug(on)
+    },
+    lodCounts() {
+      return fleet.lodCounts()
+    },
+  }
+}

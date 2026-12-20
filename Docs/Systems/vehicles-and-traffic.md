@@ -4,29 +4,37 @@
 Nine vehicle types drive on the mapped roads around the train, keeping left, queuing and continuing onto joined roads.
 
 ## Key files
-- [traffic.ts](../../src/traffic.ts): roads, spawning, following, LOD, culling.
+- [traffic/](../../src/traffic): traffic on the new roads. `index.ts` (game glue), `graph.ts`, `route.ts`, `control.ts`, `sim.ts`, `lights.ts`; `types.ts` is the contract. See the [traffic plan](../Features/traffic/PLAN.md).
+- [traffic.ts](../../src/traffic.ts): the old lane followers, for `?roads=old` and `?roads=mirpur`.
 - [vehiclegen/](../../src/vehiclegen): models, materials, `Fleet` instancing.
 - [kits.ts](../../src/kits.ts): loads materials, prebuilds geometry, drives the light uniforms.
 - [beams.ts](../../src/beams.ts): painted head and tail light patches.
 
 ## Data flow
-By default (`?roads=new`), `roadsFromNetwork(network)` reads the baked road network (`public/route/roads.bin.gz`), keeps each vehicle strictly inside its left-hand carriageway using `widthsAt()` (staying clear of medians and kerbs), and bridges junction polygons with straight connector segments so vehicles flow across junctions. In `?roads=old` mode, corridor roads (param ≤ 1, width ≥ 8 m) → `connect()` links road ends. Both paths run `update(chainage)` → `present(view)` hands only visible vehicles to `Fleet`, nearest first.
+By default (`?roads=new`), `src/traffic/index.ts` builds a junction graph from the road network, `map.json`, `params.json` and the pier islands (`GameRoads.islands`), then runs the police control and the simulation around the train. `update(chainage)` steps the simulation; `present(view)` hands visible vehicles to `Fleet`, nearest first. Traffic time starts at the game clock's hour and advances in real seconds; setting the time restarts the vehicles, and a clock more than an hour ahead moves traffic time up without restarting them.
+
+In `?roads=old` and `?roads=mirpur`, `src/traffic.ts` links the corridor roads (param <= 1, width >= 8 m) and runs the same `update` / `present` pair.
+
+Debug signal lights (`lights.ts`, one draw call) stand at police-junction arms near the train until police models exist.
 
 ## Numbers
-Pool 300 (150 on Low), range 232 m, one vehicle per 15 m of road, lane 3.2 m. LOD by on-screen pixels (300 and 90, with 10% hysteresis). Type mix per road class is the `TRAITS` table. Rickshaws and vans keep to the kerb lane.
+New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behaviour). Range `vehicles.range` 300 m in `src/lod/classes.json` (old modes use it too). LOD by on-screen pixels (`detailPx` 300 and 90). Old modes: one vehicle per 15 m of road, lane 3.2 m, type mix in the `TRAITS` table.
 
 ## Rules and traps
 - Left-hand traffic.
-- Vehicles appear, vanish or change type only out of sight (over 150 m or outside the frustum). A jump of more than 100 m refills at once.
+- A junction circulates only when marked as a roundabout. Stands and kerb parking are along the kerb, mostly rickshaws; the front of a stand leaves first.
+- New traffic: the rear axle does not slip. It trails the centre of the vehicle, which follows the path (`place` in `src/traffic/sim.ts`), and a vehicle turns and shifts across the road only while rolling (`SWERVE`). Junction paths are bent off medians, footpaths and islands (`keepOnRoad` in `src/traffic/graph.ts`).
+- Wheels spin in the vehicle shader: vertex attribute `axle` (set in `Parts.wheels`) and instance attribute `travel`, in metres. Front wheels do not steer.
+- Old modes: vehicles appear, vanish or change type only out of sight (over 150 m or outside the frustum). A jump of more than 100 m refills at once.
 - Off-screen vehicles closer than 45 m are still drawn, for shadows.
 - The fleet is `noSpot`, and vehicle materials use `spotless(m, true)`: no spot lights on vehicles.
 - No real lights: lamps glow with `night.uLamps` and beams are painted.
 
 ## Tune
-Constants at the top of `traffic.ts`; `TRAITS` there; models in `vehiclegen`.
+`src/traffic/params.json`, `src/traffic/map.json` and `src/lod/classes.json`; old modes: constants and `TRAITS` in `traffic.ts`; models in `vehiclegen`.
 
 ## Verify
 `node tools/vehicle-preview/build.mjs` then `check.mjs`. In game, watch a junction and a long road.
 
 ## Limits
-No junction logic, so vehicles pass through each other. No one-way data, so every carriageway runs both ways. Wheels and riders are static. See [vehicles notes](../Features/vehicles/NOTES.md) and [integration notes](../Features/integration/NOTES.md).
+Old modes have no junction logic, so their vehicles pass through each other. No one-way data, so every carriageway runs both ways. Riders are static, and so are wheels in old modes. See [vehicles notes](../Features/vehicles/NOTES.md) and [integration notes](../Features/integration/NOTES.md).

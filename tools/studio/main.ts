@@ -78,6 +78,14 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/road.ts'),
   },
   {
+    id: 'traffic',
+    group: 'World & Infra',
+    label: 'Traffic',
+    summary: 'Junction marks, bus stops & routes, stands, live traffic',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/traffic.ts'),
+  },
+  {
     id: 'fob',
     group: 'World & Infra',
     label: 'Overbridge',
@@ -654,13 +662,13 @@ async function switchAdapter(id: string): Promise<void> {
 async function saveAllDirtyConfigs(): Promise<void> {
   const names = Object.keys(CONFIG_SCHEMAS) as ConfigName[]
   const dirty = names.filter((name) => isDirty(name))
-  if (dirty.length === 0) {
-    showToast('No unsaved changes', 'info')
-    return
-  }
   try {
     await Promise.all(dirty.map((name) => saveConfig(name)))
-    showToast(`Saved ${dirty.length} ${dirty.length === 1 ? 'config' : 'configs'}`, 'success')
+    // An adapter may keep its own file (the traffic map).
+    const own = (await activeAdapter?.save?.()) ? 1 : 0
+    const saved = dirty.length + own
+    if (saved === 0) showToast('No unsaved changes', 'info')
+    else showToast(`Saved ${saved} ${saved === 1 ? 'file' : 'files'}`, 'success')
   } catch (err) {
     console.error('[studio] Failed to save configs:', err)
     const msg = err instanceof Error ? err.message : String(err)

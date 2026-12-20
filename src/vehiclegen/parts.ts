@@ -149,6 +149,7 @@ export class Parts extends Builder {
       const w = moto ? (front ? 0.08 : 0.1) : dims.wheelW
       const offset = single ? 0 : this.W - w / 2 - (cycle ? 0.012 : 0.037)
       if (!single) this.line(iron, cycle ? 0.02 : 0.065, [-offset, r, z], [offset, r, z])
+      this.axle = [r, z]
       for (const s of single ? [1] : sides) {
         for (let j = 0; j < (!front && dualRear && this.detail ? 2 : 1); j++) {
           const x = s * (offset - j * (w + 0.021)),
@@ -212,6 +213,7 @@ export class Parts extends Builder {
             }
         }
       }
+      this.axle = [0, 0]
     }
   }
   lamp(z: number, y: number, x: number, w: number, h: number, cell = 'pair') {
