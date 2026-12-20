@@ -1,6 +1,6 @@
 // Top-down map of the whole road network on a 2D canvas, laid over the Studio viewport.
 import { line6 } from '../../src/route'
-import type { RoadNetwork } from '../../src/roads/types'
+import type { RoadEdge, RoadNetwork } from '../../src/roads/types'
 import type { Junction, StandKind } from '../../src/traffic/types.ts'
 
 export type Point = { x: number; z: number }
@@ -16,8 +16,10 @@ export type Marker = {
   auto?: boolean
 }
 export type MapScene = {
-  junctions: { junction: Junction; marked: boolean; roundabout: boolean }[]
+  junctions: { junction: Junction; marked: boolean; roundabout: boolean; hidden: boolean }[]
   selected: Junction | null
+  /** Roads without traffic: closed by hand, or never seen from the train. */
+  off: Map<RoadEdge, 'closed' | 'unseen'>
   /** Arms of the selected junction. */
   arms: { x: number; z: number; bearing: number; name: string; priority: boolean; hot: boolean }[]
   markers: Marker[]
@@ -128,10 +130,13 @@ export function createMapView(
 
     const lo = world(-20, -20),
       hi = world(width + 20, height + 20)
+    const s = scene()
     for (const r of edges) {
       if (r.x1 < lo.x || r.x0 > hi.x || r.z1 < lo.z || r.z0 > hi.z) continue
       ctx.strokeStyle = RANK_STYLE[r.e.rank] ?? RANK_STYLE[4]
       ctx.lineWidth = r.e.rank > 3 ? 1 : Math.max(r.e.rank < 2 ? 2 : 0.8, r.width * view.scale)
+      const off = s.off.get(r.e)
+      if (off) ctx.strokeStyle = off === 'closed' ? '#8c3a36' : '#31353d'
       polyline(r.e.points)
     }
 
@@ -141,7 +146,6 @@ export function createMapView(
     polyline(track)
     ctx.setLineDash([])
 
-    const s = scene()
     for (const path of s.paths) {
       ctx.strokeStyle = path.active ? 'rgba(255,170,40,0.95)' : 'rgba(255,170,40,0.4)'
       ctx.lineWidth = path.active ? 6 : 4
@@ -165,10 +169,10 @@ export function createMapView(
     }
 
     if (view.scale > 0.15) {
-      for (const { junction: j, marked, roundabout } of s.junctions) {
+      for (const { junction: j, marked, roundabout, hidden } of s.junctions) {
         if (j.x < lo.x || j.x > hi.x || j.z < lo.z || j.z > hi.z) continue
         const r = Math.min(roundabout ? 16 : 9, Math.max(roundabout ? 6 : 3.5, j.radius * view.scale * 0.5))
-        const fill = marked ? '#ffd23f' : j.control === 'police' ? '#e8eaee' : '#7b818c'
+        const fill = marked ? '#ffd23f' : hidden ? '#40444c' : j.control === 'police' ? '#e8eaee' : '#7b818c'
         disc(sx(j.x), sz(j.z), r, fill, j === s.selected ? '#ff3df2' : '#0d0f12', j === s.selected ? 3.5 : 1.5)
         if (roundabout) disc(sx(j.x), sz(j.z), r * 0.45, '#1c1f24')
         if (view.scale > 0.5 ? j.arms.length >= 3 : j === s.selected) text(`J${j.id}`, sx(j.x), sz(j.z) + r + 9, '#fff', 11)

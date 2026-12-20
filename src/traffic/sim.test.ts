@@ -198,9 +198,14 @@ test('streaming, stands, bus stops, obstacles and a shared lane', () => {
   r.busStops = [{ link: 3, s: 40 }]
   r.stands = [{ junction: 0, arm: 1, kind: 'rickshaw' }]
   const sim = createSim(g, r, { signal: (_j, a, t) => (a === Math.floor(t / 25) % 4 ? 'go' : 'stop'), demand: (l) => (l >= 4 ? 0.05 : 0.2), queue: () => 20 }, params, 5)
-  for (let i = 0; i < 18000; i++) sim.step(1 / 60, i / 60, { x: 0, z: 0, radius: 300 })
+  // At any one moment the stand may be between one driving off and the next pulling in.
+  let waited = false
+  for (let i = 0; i < 18000; i++) {
+    sim.step(1 / 60, i / 60, { x: 0, z: 0, radius: 300 })
+    if (i > 14400 && i % 60 === 0) waited ||= list(sim).some((v) => v.parked)
+  }
   assert.ok(sim.count > 10 && sim.count <= params.pool)
-  assert.ok(list(sim).some((v) => v.parked))
+  assert.ok(waited)
   assert.ok(list(sim).every((v) => Number.isFinite(v.x + v.z + v.heading + v.speed)))
   console.log('mixed: count', sim.count, 'dropped', (sim as unknown as { dropped: number }).dropped)
   sim.step(1 / 60, 0, { x: 5000, z: 5000, radius: 300 })
@@ -238,4 +243,31 @@ test('a standing vehicle neither turns nor shifts', () => {
     }
   }
   assert.ok(standing > 100)
+})
+
+test('moving traffic keeps out of the parking strips, parked or not', () => {
+  const road = () => [link(0, [0, 0], [0, 600], { rank: 1, inner: Float32Array.of(0.2, 0.2), outer: Float32Array.of(10, 10) })]
+  const sim = createSim({ links: road(), junctions: [], obstacles: [] }, routes(), control(() => 'go', 0, 1), params, 5)
+  const at = { x: 0, z: 300, radius: 600 }
+  const bays = sim.bays()
+  assert.ok(bays.length > 0)
+  let inside = 0,
+    passing = 0
+  for (let i = 0; i < 1800; i++) {
+    sim.step(1 / 30, i / 30, at)
+    if (i % 30) continue
+    sim.forEach((v) => {
+      if (v.parked || v.speed === 0) return
+      // Travelling +z, left is +x, so a vehicle's kerb side is its x plus half its width.
+      const { W } = SPECS[v.type].dims
+      for (const b of bays)
+        if (v.z > b.from && v.z < b.to) {
+          passing++
+          if (v.x + W / 2 > 10 - b.width + 0.05) inside++
+        }
+    })
+  }
+  // (Without the strips it is about one in five.)
+  // Now and then one is boxed in and clips a strip, or has only just driven off.
+  assert.ok(inside < passing * 0.1, `${inside} of ${passing} passing vehicles inside a parking strip`)
 })

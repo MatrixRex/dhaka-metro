@@ -9,21 +9,27 @@ import { line6 } from '../../../src/route'
 import { buildTrafficGraph } from '../../../src/traffic/graph.ts'
 import { findPath, resolveRoutes } from '../../../src/traffic/route.ts'
 import type { Junction, StandKind, TrafficGraph } from '../../../src/traffic/types.ts'
+import { loadCorridor } from '../../../src/corridor.ts'
+import { createSight } from '../../../src/traffic/sight.ts'
+import { onRoad } from '../../../src/traffic/graph.ts'
 import { armAt, compass, junctionName, createMapStore, emptyMap, hasArm, toggleArm, type ArmToggle } from '../traffic-model'
 import { createPreview } from '../traffic-preview'
 import { STAND_LABEL, createMapView, type MapScene, type Marker, type Point } from '../traffic-view'
 import type { CameraPreset, StudioAdapter } from './types'
 
-type Tool = 'junction' | 'stop' | 'route'
+type Tool = 'junction' | 'stop' | 'route' | 'closed'
 
 const VIEW_KEY = 'dhaka-studio.traffic-view.v1'
 const HINTS: Record<Tool, string> = {
   junction: 'Click a junction (white dot) to mark it. Drag to move, wheel to zoom.',
   stop: 'Click a road on the side where buses should stop (traffic keeps left). Click a stop again to remove it.',
   route: 'Pick or create a route, then click roads in the order the bus drives. The path fills in between.',
+  closed: 'Click a road to close it to traffic (a private road, say), and again to open it.',
 }
 
 let cachedRoads: RoadNetwork | null = null
+/** Ids of road edges that no viewpoint on the line can see. */
+let cachedUnseen: Set<number> | null = null
 
 export const adapter: StudioAdapter = {
   id: 'traffic',
@@ -33,6 +39,7 @@ export const adapter: StudioAdapter = {
   cameraMode: 'orbit',
   async mount(stage, panel) {
     let disposed = false
+    const prevGroundY = stage.ground.position.y
     const network = (cachedRoads ??= await loadRoads('/route/roads.bin.gz'))
     let view: ReturnType<typeof createMapView> | null = null
     let card: HTMLDivElement | null = null
@@ -56,6 +63,19 @@ export const adapter: StudioAdapter = {
 
     store.setJunctions(editorGraph.junctions)
 
+    await stage.runBusy('Checking what the train can see…', async () => {
+      if (cachedUnseen) return
+      const sight = createSight(await loadCorridor('/route/corridor.bin.gz'), getConfig('traffic').range)
+      const seen = new Set<number>()
+      const all = new Set<number>()
+      for (const link of editorGraph.links) {
+        all.add(link.edge)
+        if (!seen.has(link.edge) && sight.ever(link)) seen.add(link.edge)
+      }
+      cachedUnseen = new Set([...all].filter((id) => !seen.has(id)))
+    })
+    const unseen = cachedUnseen!
+
     let tool: Tool = 'junction'
     let selected: Junction | null = null
     let hotArm = -1
@@ -70,6 +90,7 @@ export const adapter: StudioAdapter = {
       speed: 1,
       paused: false,
       queues: true,
+      onlySeen: true,
       status: '',
     }
 
@@ -82,7 +103,7 @@ export const adapter: StudioAdapter = {
 
     /** The nearest point of a drivable road, with the travel direction on whose left the click fell. */
     function nearestRoad(at: Point) {
-      let best: { x: number; z: number; bearing: number; offset: number; distance: number } | null = null
+      let best: { x: number; z: number; bearing: number; offset: number; distance: number; edge: RoadEdge } | null = null
       for (const e of network.edges) {
         if (e.rank > 3) continue
         const p = e.points
@@ -100,7 +121,7 @@ export const adapter: StudioAdapter = {
           if (best && distance >= best.distance) continue
           const left = (at.x - x) * dz - (at.z - z) * dx >= 0
           const bearing = ((Math.atan2(left ? dx : -dx, left ? -dz : dz) * 180) / Math.PI + 360) % 360
-          best = { x, z, bearing, offset: 0, distance }
+          best = { x, z, bearing, offset: 0, distance, edge: e }
           best.offset = widthAt(e, i / 2)[left ? 0 : 1]
         }
       }
@@ -174,14 +195,21 @@ export const adapter: StudioAdapter = {
       if (sceneCache) return sceneCache
       const junctions = editorGraph.junctions.map((junction) => {
         const mark = store.markOf(junction)
-        return { junction, marked: !!mark, roundabout: mark?.roundabout ?? junction.roundabout }
+        const hidden = junction.arms.every((a) => [a.in, a.out].every((id) => id < 0 || unseen.has(editorGraph.links[id].edge)))
+        return { junction, marked: !!mark, roundabout: mark?.roundabout ?? junction.roundabout, hidden }
       })
       const markers: Marker[] = []
       for (const j of editorGraph.junctions) markers.push(...junctionMarkers(j))
       for (const s of store.map.roadStops) markers.push({ ...s, offset: offsetOfStop(s.x, s.z), label: 'BUS' })
       const mark = selected ? store.markOf(selected) : undefined
+      const off = new Map<RoadEdge, 'closed' | 'unseen'>()
+      for (const e of network.edges) {
+        if (store.map.closed?.some(([x, z]) => onRoad(e, x, z))) off.set(e, 'closed')
+        else if (unseen.has(e.id)) off.set(e, 'unseen')
+      }
       return (sceneCache = {
         junctions,
+        off,
         selected,
         arms: (selected?.arms ?? []).map((a) => ({
           x: a.x,
@@ -260,6 +288,19 @@ export const adapter: StudioAdapter = {
         store.changed()
         return
       }
+      if (tool === 'closed') {
+        const road = nearestRoad(at)
+        if (!road || road.distance > Math.max(30, 12 * pixel)) return
+        const closed = store.map.closed ?? []
+        const open = closed.filter(([x, z]) => !onRoad(road.edge, x, z))
+        // By the middle of the road's own points, which no other road shares.
+        const p = road.edge.points
+        const i = (p.length >> 2) * 2
+        if (open.length === closed.length) open.push([+((p[i - 2] + p[i]) / 2).toFixed(2), +((p[i - 1] + p[i + 1]) / 2).toFixed(2)])
+        store.map.closed = open
+        store.changed()
+        return
+      }
       const route = store.map.routes[activeRoute]
       const road = nearestRoad(at)
       if (!route || !road || road.distance > Math.max(30, 12 * pixel)) return
@@ -299,9 +340,9 @@ export const adapter: StudioAdapter = {
       view?.redraw()
       if (!card) return
       card.replaceChildren()
-      const tabs = (['junction', 'stop', 'route'] as Tool[]).map((t) =>
+      const tabs = (['junction', 'stop', 'route', 'closed'] as Tool[]).map((t) =>
         button(
-          t === 'junction' ? 'Junctions' : t === 'stop' ? 'Road bus stops' : 'Bus routes',
+          { junction: 'Junctions', stop: 'Road bus stops', route: 'Bus routes', closed: 'Closed roads' }[t],
           () => {
             tool = t
             if (t !== 'junction') selected = null
@@ -317,6 +358,7 @@ export const adapter: StudioAdapter = {
         card.append(el('p', `${store.map.roadStops.length} road bus stop(s) marked.`))
       }
       if (tool === 'route') routeCard()
+      if (tool === 'closed') card.append(el('p', `${store.map.closed?.length ?? 0} road(s) closed. ${unseen.size} more are never seen from the train (dark).`))
 
       const save = button(store.dirty() ? 'Save map (unsaved changes)' : 'Map saved', () => void saveMap(), store.dirty())
       save.disabled = !store.dirty()
@@ -512,15 +554,18 @@ export const adapter: StudioAdapter = {
       const key = JSON.stringify(config)
       if (!restart && !moved && built === store.revision && key === builtConfig) return
       await stage.runBusy('Starting traffic…', async () => {
-        preview ??= await createPreview(stage, network)
+        preview ??= await createPreview(stage, network, unseen)
         if (disposed) return
         const graph = buildTrafficGraph(network, store.map, config)
         preview.build(graph, store.map, config, centre.x, centre.z)
         preview.showQueues(state.queues)
+        preview.showUnseen(!state.onlySeen)
         built = store.revision
         builtConfig = key
         aimPresets()
         stage.setShadowRange(150)
+        // Well under the roads, which would otherwise flicker against it from high up.
+        stage.setGroundY(-0.25)
         stage.applyPreset(presets[0])
       })
     }
@@ -581,6 +626,7 @@ export const adapter: StudioAdapter = {
     live.addBinding(state, 'speed', { label: 'Time scale', min: 0.25, max: 8, step: 0.25 })
     live.addBinding(state, 'paused', { label: 'Pause' })
     live.addBinding(state, 'queues', { label: 'Queue overlay' }).on('change', (ev) => preview?.showQueues(ev.value))
+    live.addBinding(state, 'onlySeen', { label: 'Only seen roads' }).on('change', () => preview?.showUnseen(!state.onlySeen))
     live.addButton({ title: 'Restart traffic here' }).on('click', () => {
       if (state.mode !== 'preview') setMode('preview')
       else void startPreview(true)
@@ -638,6 +684,7 @@ export const adapter: StudioAdapter = {
       },
       dispose() {
         disposed = true
+        stage.setGroundY(prevGroundY)
         try {
           localStorage.setItem(VIEW_KEY, JSON.stringify(view!.view))
         } catch {

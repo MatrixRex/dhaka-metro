@@ -110,6 +110,8 @@ export type TrafficMap = {
   roadStops: { x: number; z: number; bearing: number }[]
   /** Bus routes as picked waypoints; the path between them is the shortest one. Two-way. */
   routes: { name: string; points: [number, number][] }[]
+  /** Roads with no traffic (private ones, say), each by a point on it. */
+  closed?: [number, number][]
 }
 
 // --- graph.ts: buildTrafficGraph(network, map, params, obstacles?) -> TrafficGraph
@@ -183,6 +185,8 @@ export type Sim = {
   step(dt: number, t: number, focus: Focus): void
   forEach(visit: (v: SimVehicle) => void): void
   readonly count: number
+  /** The kerb strips kept for waiting vehicles. */
+  bays(): { link: number; from: number; to: number; width: number }[]
   reset(): void
 }
 export type CreateSim = (

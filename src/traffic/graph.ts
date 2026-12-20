@@ -477,10 +477,25 @@ function obstaclesOf(links: Link[], islands: { x: number; z: number; radius: num
   return out
 }
 
+/** Whether the point lies on the road's centreline. */
+export function onRoad(edge: RoadEdge, x: number, z: number) {
+  const p = edge.points
+  for (let i = 2; i < p.length; i += 2) {
+    const dx = p[i] - p[i - 2],
+      dz = p[i + 1] - p[i - 1]
+    const t = Math.min(1, Math.max(0, ((x - p[i - 2]) * dx + (z - p[i - 1]) * dz) / (dx * dx + dz * dz || 1)))
+    if (Math.hypot(x - p[i - 2] - dx * t, z - p[i - 1] - dz * t) < 0.5) return true
+  }
+  return false
+}
+
 export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, obstacles = []) => {
   let links: Link[] = []
   const edges = new Map(network.edges.map((e) => [e.id, e]))
-  for (const edge of network.edges) {
+  // Closed roads are left out altogether, so that no turn leads into one.
+  const closed = map.closed ?? []
+  const open = closed.length ? network.edges.filter((e) => !closed.some(([x, z]) => onRoad(e, x, z))) : network.edges
+  for (const edge of open) {
     if (edge.rank > 3 || edge.points.length < 4) continue
     const pair = makeLinks(edge, links.length)
     if (pair) links.push(...pair)

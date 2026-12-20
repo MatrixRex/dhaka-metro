@@ -8,7 +8,7 @@ import type { RoadNetwork } from '../../src/roads/types'
 import { createControl } from '../../src/traffic/control.ts'
 import { resolveRoutes } from '../../src/traffic/route.ts'
 import { createSim } from '../../src/traffic/sim.ts'
-import type { Control, Sim, SimVehicle, TrafficGraph, TrafficMap, TrafficParams } from '../../src/traffic/types.ts'
+import type { Control, Link, Sim, SimVehicle, TrafficGraph, TrafficMap, TrafficParams } from '../../src/traffic/types.ts'
 import { Fleet, loadVehicleMaterials, type FleetItem } from '../../src/vehiclegen/index.ts'
 import { SPECS, samplePalette } from '../../src/vehiclegen/specs.ts'
 import type { StudioStage } from './adapters/types'
@@ -21,7 +21,7 @@ const ROAD_CHUNK = 250
 const ROAD_NEAR = 350
 const SIGNAL_COLOURS = { go: new T.Color('#22e05a'), creep: new T.Color('#ffb400'), stop: new T.Color('#ff2a1f') }
 
-export async function createPreview(stage: StudioStage, network: RoadNetwork) {
+export async function createPreview(stage: StudioStage, network: RoadNetwork, unseen: Set<number> = new Set()) {
   const sun = stage.getDayState().light.clone().normalize()
   const materials = await loadVehicleMaterials(sun, { family: 'Noto Sans Bengali' }, (name) => `/vehicles/${name}.webp`)
   for (const m of Object.values(materials)) m.userData.shared = true
@@ -45,7 +45,14 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork) {
   let lamps: T.InstancedMesh | null = null
   let police: { junction: number; arm: number }[] = []
   const names = new T.Group()
-  root.add(roads, fleet, queues, names)
+  // The kerb strips kept for waiting vehicles.
+  const bayMat = new T.MeshBasicMaterial({ color: 0x3d8bfd, transparent: true, opacity: 0.35, depthWrite: false })
+  const bays = new T.InstancedMesh(queueGeo, bayMat, 4000)
+  bays.frustumCulled = false
+  bays.count = 0
+  /** Whether roads the train never sees get traffic here as well. */
+  let everything = false
+  root.add(roads, fleet, queues, bays, names)
   root.visible = false
   stage.adapterRoot.add(root)
 
@@ -202,6 +209,34 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork) {
     queues.instanceMatrix.needsUpdate = true
   }
 
+  function drawBays() {
+    let n = 0
+    const m = new T.Matrix4(),
+      q = new T.Quaternion(),
+      up = new T.Vector3(0, 1, 0),
+      pos = new T.Vector3(),
+      size = new T.Vector3()
+    for (const bay of sim!.bays()) {
+      const link = graph!.links[bay.link]
+      if (Math.hypot(link.x[0] - origin.x, link.z[0] - origin.z) > ROAD_REACH) continue
+      for (let i = 1; i < link.x.length && n < 4000; i++) {
+        const from = Math.max(bay.from, link.cum[i - 1]),
+          to = Math.min(bay.to, link.cum[i])
+        if (to <= from) continue
+        const span = link.cum[i] - link.cum[i - 1]
+        const dx = (link.x[i] - link.x[i - 1]) / span,
+          dz = (link.z[i] - link.z[i - 1]) / span
+        const along = (from + to) / 2 - link.cum[i - 1]
+        const off = link.outer[i] - bay.width / 2
+        pos.set(link.x[i - 1] + dx * along + dz * off - origin.x, 0.1, link.z[i - 1] + dz * along - dx * off - origin.z)
+        q.setFromAxisAngle(up, Math.atan2(dx, dz))
+        bays.setMatrixAt(n++, m.compose(pos, q, size.set(bay.width, 1, to - from)))
+      }
+    }
+    bays.count = n
+    bays.instanceMatrix.needsUpdate = true
+  }
+
   function drawVehicles(night: boolean) {
     items.length = 0
     const camera = stage.camera.position
@@ -257,13 +292,15 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork) {
       buildRoads()
       buildLamps()
       buildNames()
+      drawBays()
       overlayWait = 0
     },
     /** dt is simulated seconds (0 while paused); the focus follows the camera's centre of view. */
     update(dt: number, t: number) {
       if (!sim) return
       const target = stage.controls.target
-      const focus = { x: origin.x + target.x, z: origin.z + target.z, radius: range }
+      const sees = everything ? undefined : (link: Link) => !unseen.has(link.edge)
+      const focus = { x: origin.x + target.x, z: origin.z + target.z, radius: range, sees }
       // Small steps keep the follow-the-leader model stable at high time scales.
       const steps = Math.min(10, Math.ceil(dt / 0.1)) || 1
       for (let i = 1; i <= steps; i++) sim.step(dt / steps, t - dt + (dt * i) / steps, focus)
@@ -278,6 +315,9 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork) {
     showQueues(on: boolean) {
       queues.visible = on
     },
+    showUnseen(on: boolean) {
+      everything = on
+    },
     stats: () => `${lookingAt()} · ${sim?.count ?? 0} vehicles (pool ${pool})`,
     dispose() {
       sim = null
@@ -286,6 +326,8 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork) {
       clearNames()
       lamps?.dispose()
       queues.dispose()
+      bays.dispose()
+      bayMat.dispose()
       fleet.dispose()
       road.dispose()
       for (const x of [lampGeo, lampMat, queueMat, queueGeo]) x.dispose()

@@ -10,6 +10,12 @@ const CROSS = 1
 const PARKED = 2
 const HARD = 0.1 // lateral clearance that is never given up
 const STOP_GAP = 0.25
+/** Road left beside a parking bay, for the widest vehicle to pass. */
+const PASSING = 3.2
+/** Metres before a bay at which traffic is already clear of it. */
+const BAY_LEAD = 20
+/** Seconds held up before a parked vehicle in the way is asked to move. */
+const ASK_AFTER = 2
 /** Kept behind a parked vehicle or an island until turning out round it. */
 const PULL_OUT = 3
 const AHEAD = 45
@@ -85,6 +91,10 @@ type LState = {
   obstacles: { s: number; u: number; hl: number; hw: number }[]
   stops: number[]
   slots: number[]
+  /** Kerb strips kept for waiting vehicles. Moving traffic stays out of them, empty or not. */
+  bays: { from: number; to: number; width: number }[]
+  /** Where somebody may be parked at the kerb, outside the stands. */
+  spots: { ti: number; s: number; u: number; seed: number }[]
   box: [number, number, number, number]
   /** Vehicles this link should hold now. */
   target: number
@@ -158,7 +168,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       z0 = Math.min(z0, link.z[i])
       z1 = Math.max(z1, link.z[i])
     }
-    const L: LState = { link, list: [], active: false, dist: 0, inflow: 0, preds: [], arm: -1, internal: link.from >= 0 && link.to >= 0 && link.length < INTERNAL, coming: 0, comingHw: 0, obstacles: [], stops: [], slots: [], box: [x0, z0, x1, z1], target: 0, line: -1 }
+    const L: LState = { link, list: [], active: false, dist: 0, inflow: 0, preds: [], arm: -1, internal: link.from >= 0 && link.to >= 0 && link.length < INTERNAL, coming: 0, comingHw: 0, obstacles: [], stops: [], slots: [], bays: [], spots: [], box: [x0, z0, x1, z1], target: 0, line: -1 }
     links[link.id] = L
     all.push(L)
   }
@@ -198,7 +208,9 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     const some = B.standSize[0] + Math.floor(hash(seed, st.junction, st.arm, 5) * (B.standSize[1] - B.standSize[0] + 1))
     // Auto-rickshaws wait in ones and twos.
     const n = st.kind === 'cng' ? Math.min(2, some) : some
+    // Behind any other stand on this kerb, with room to pull out between them.
     let s = 3 + len / 2
+    for (const k of L.slots) s = Math.max(s, slots[k].s + DIM[TYPES.indexOf(slots[k].type)].L / 2 + PULL_OUT + len / 2)
     for (let i = 0; i < n; i++, s += len + 0.3 + 1.2 * hash(seed, st.junction, st.arm, i, 6)) {
       if (s + len / 2 > L.link.length - 6) break
       let outer = Infinity,
@@ -207,7 +219,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
         outer = Math.min(outer, L.link.outer[k])
         inner = Math.max(inner, L.link.inner[k])
       }
-      if (outer - inner < wid + 1.6) break
+      if (outer - inner < wid + PASSING) break
       L.slots.push(slots.length)
       slots.push({ link: L.link.id, s, u: outer - wid / 2 - 0.1 - 0.35 * hash(seed, st.junction, st.arm, i, 7), type, used: null, claim: null, timer: 0 })
     }
@@ -276,7 +288,8 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
   /** Width limits at s, for the vehicle's centre. */
   let lo = 0,
     hi = 0
-  function limits(link: Link, s: number, hw: number) {
+  /** Sets lo and hi; `parking` lets into the bays whoever is pulling in. */
+  function limits(link: Link, s: number, hw: number, parking = false) {
     const c = link.cum
     let a = 0,
       b = c.length - 1
@@ -287,7 +300,12 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     }
     const f = clamp((s - c[a]) / (c[b] - c[a] || 1), 0, 1)
     lo = link.inner[a] + (link.inner[b] - link.inner[a]) * f + hw + 0.1
-    hi = link.outer[a] + (link.outer[b] - link.outer[a]) * f - hw - 0.1
+    const outer = link.outer[a] + (link.outer[b] - link.outer[a]) * f
+    hi = outer - hw - 0.1
+    if (!parking)
+      for (const bay of links[link.id].bays)
+        // Early enough to steer clear of it, also out of a junction.
+        if (s + BAY_LEAD >= bay.from && s - BAY_LEAD / 2 <= bay.to) hi = Math.min(hi, outer - bay.width - hw - 0.1)
     if (lo > hi) lo = hi = (lo + hi) / 2
   }
 
@@ -460,7 +478,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     const k = L.link
     for (const i of L.slots) {
       const slot = slots[i]
-      slot.timer = 15 + rng() * 90
+      slot.timer = 40 + rng() * 160
       if (hash(seed, i, 3) < 0.2) continue
       const v = acquire(TYPES.indexOf(slot.type), k.id, slot.s, slot.u)
       if (!v) return
@@ -469,31 +487,55 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       slot.used = v
       L.list.push(v)
     }
-    const rate = B.parkedPer100m[Math.min(3, k.rank)] ?? 0
-    const n = Math.floor((k.length / 100) * rate + hash(seed, k.id, 1))
-    const narrow = k.rank >= 2
-    const kinds: VehicleType[] = narrow
-      ? ['cycle-rickshaw', 'cycle-rickshaw', 'cycle-rickshaw', 'cycle-van', 'motorcycle', 'sedan']
-      : ['cycle-rickshaw', 'cycle-rickshaw', 'cycle-rickshaw', 'sedan', 'motorcycle', 'microbus', 'pickup', 'cng']
-    for (let i = 0; i < n; i++) {
-      if (k.length < 30) return
-      const ti = TYPES.indexOf(kinds[Math.floor(hash(seed, k.id, i, 2) * kinds.length)])
-      const d = DIM[ti]
-      const s = 12 + hash(seed, k.id, i, 3) * (k.length - 24)
-      limits(k, s, d.W / 2)
-      // Leave room to get past on narrow roads.
-      limits(k, s, 0)
-      // A shared road has to stay passable both ways.
-      if (hi - lo < d.W + (k.shared ? 4.6 : 2.4)) continue
-      const u = hi + 0.1 - d.W / 2 - 0.1
-      if (!clear(L, s, u, d.L / 2, d.W / 2, null, 1)) continue
-      if (L.stops.some((b) => Math.abs(b - s) < 14)) continue
-      const v = acquire(ti, k.id, s, u)
+    for (const spot of L.spots) {
+      const d = DIM[spot.ti]
+      if (!clear(L, spot.s, spot.u, d.L / 2, d.W / 2, null, 1)) continue
+      const v = acquire(spot.ti, k.id, spot.s, spot.u)
       if (!v) return
-      v.seed = Math.floor(hash(seed, k.id, i, 4) * 100000)
+      v.seed = spot.seed
       parkedVehicle(v, 0)
       v.stand = -2
       L.list.push(v)
+    }
+  }
+
+  /** Fixes, once, the stands' strips and the places along the kerbs where anybody may park. */
+  function layBays() {
+    for (const L of all) {
+      const k = L.link
+      if (L.slots.length) {
+        let from = Infinity,
+          to = -Infinity,
+          width = 0
+        for (const i of L.slots) {
+          const d = DIM[TYPES.indexOf(slots[i].type)]
+          from = Math.min(from, slots[i].s - d.L / 2)
+          to = Math.max(to, slots[i].s + d.L / 2)
+          width = Math.max(width, d.W + 0.45)
+        }
+        L.bays.push({ from, to, width })
+      }
+      if (L.internal || k.length < 30) continue
+      const rate = B.parkedPer100m[Math.min(3, k.rank)] ?? 0
+      const n = Math.floor((k.length / 100) * rate + hash(seed, k.id, 1))
+      const narrow = k.rank >= 2
+      const kinds: VehicleType[] = narrow
+        ? ['cycle-rickshaw', 'cycle-rickshaw', 'cycle-rickshaw', 'cycle-van', 'motorcycle', 'sedan']
+        : ['cycle-rickshaw', 'cycle-rickshaw', 'cycle-rickshaw', 'sedan', 'motorcycle', 'microbus', 'pickup', 'cng']
+      for (let i = 0; i < n; i++) {
+        const ti = TYPES.indexOf(kinds[Math.floor(hash(seed, k.id, i, 2) * kinds.length)])
+        const d = DIM[ti]
+        const s = 12 + hash(seed, k.id, i, 3) * (k.length - 24)
+        limits(k, s, 0, true)
+        // A shared road has to stay passable both ways.
+        if (hi - lo < d.W + (k.shared ? 4.6 : PASSING)) continue
+        const from = s - d.L / 2,
+          to = s + d.L / 2
+        if (L.stops.some((b) => Math.abs(b - s) < 14)) continue
+        if (L.bays.some((b) => from < b.to + 1 && to > b.from - 1)) continue
+        L.bays.push({ from, to, width: d.W + 0.2 })
+        L.spots.push({ ti, s, u: hi - d.W / 2, seed: Math.floor(hash(seed, k.id, i, 4) * 100000) })
+      }
     }
   }
 
@@ -1010,7 +1052,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
           v.stand = v.slot
           slot.used = v
           slot.claim = null
-          slot.timer = 15 + rng() * 90
+          slot.timer = 40 + rng() * 160
           v.slot = -1
           return
         }
@@ -1023,10 +1065,15 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
           v.slot = -1
           v.wait = 0
         }
+      } else if (v.speed < 0.15 && (v.wait += dt) > 12) {
+        // Held up on the way in: the place is given up, so that the queue behind is not held too.
+        slot.claim = null
+        v.slot = -1
+        v.wait = 0
       }
     }
 
-    limits(k, v.s, v.hw)
+    limits(k, v.s, v.hw, v.slot >= 0 && slots[v.slot].s - v.s < 20)
     if (k.shared) {
       for (let j = 0; j < nn; j++)
         if (nK[j] === 1 && nS[j] > v.s - 4 && nS[j] - v.s < 35) {
@@ -1073,6 +1120,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     // Held up by something other than a police officer or a chosen stop.
     if (v.speed < 0.15 && !holding && (!v.junction || v.committed || L.internal || control.signal(k.to, L.arm, t) === 'go')) v.stuck += dt
     else if (v.speed > 1) v.stuck = 0
+    if (v.speed < 0.15 && v.stuck > ASK_AFTER) moveOn(L, v)
         // Waiting behind other traffic is only a queue; what gets removed is whatever heads a blockage.
     const heads = hard > 1e8 || leadKind !== 0 || (v.junction !== null && (v.committed || k.length - v.s - v.hl < 2))
     if (v.stuck > STUCK_LIMIT * patienceAt(v, focus) && v.speed < 0.15 && heads) {
@@ -1193,12 +1241,32 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       const slot = slots[i]
       if (slot.used || slot.claim || v.type !== slot.type || slot.s < v.s + 3 || rng() > 0.7) continue
       // Nor drive in past those already waiting.
-      if (L.slots.some((k) => slots[k].used && slots[k].s < slot.s)) continue
+      if (L.slots.some((k) => slots[k].used && slots[k].type === slot.type && slots[k].s < slot.s)) continue
       slot.claim = v
       v.slot = i
       v.wait = 0
       return
     }
+  }
+
+  /** A parked vehicle drives off, from a stand or from the kerb. */
+  function leave(v: Vehicle) {
+    if (v.stand >= 0) slots[v.stand].used = null
+    const d = DIM[v.ti]
+    v.stand = -1
+    v.mode = DRIVE
+    v.parked = false
+    v.hl = d.L / 2
+    v.hw = d.W / 2
+    v.ut = v.u - 1.5
+    v.wait = v.stuck = 0
+    plan(v)
+  }
+
+  /** Whoever is parked in the way of one that cannot get past is sent off. */
+  function moveOn(L: LState, v: Vehicle) {
+    for (const o of L.list)
+      if (o.mode === PARKED && o.s > v.s && o.s - o.hl - v.s - v.hl < PULL_OUT + 1.5 && Math.abs(o.u - v.u) < v.hw + o.hw + 0.3) leave(o)
   }
 
   function stands(dt: number) {
@@ -1208,24 +1276,16 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       const L = links[slot.link]
       // The queue moves up, so that the free place is at the back, where arrivals come in.
       const ahead = slots[L.slots[L.slots.indexOf(slots.indexOf(slot)) + 1]]
-      if (ahead && !ahead.used && !ahead.claim) {
-        const d = DIM[v.ti]
-        slot.used = null
-        v.stand = -1
-        v.mode = DRIVE
-        v.parked = false
-        v.hl = d.L / 2
-        v.hw = d.W / 2
+      if (ahead && ahead.type === slot.type && !ahead.used && !ahead.claim) {
+        leave(v)
         v.ut = ahead.u
-        v.wait = 0
         v.slot = slots.indexOf(ahead)
         ahead.claim = v
-        plan(v)
         continue
       }
       slot.timer -= dt
       // The last one stays on, so that a stand on a road with few rickshaws never stands empty.
-      if (L.slots.filter((i) => slots[i].used).length < 2) continue
+      if (L.slots.filter((i) => slots[i].used && slots[i].type === slot.type).length < 2) continue
       if (slot.timer > 0) continue
       const d = DIM[v.ti]
       // The one in front goes first: nobody can steer out from close behind another.
@@ -1233,14 +1293,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
         slot.timer = 3
         continue
       }
-      slot.used = null
-      v.stand = -1
-      v.mode = DRIVE
-      v.parked = false
-      v.hl = d.L / 2
-      v.hw = d.W / 2
-      v.ut = v.u - 1.5
-      plan(v)
+      leave(v)
     }
   }
 
@@ -1335,6 +1388,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       slot.timer = 0
     }
   }
+  layBays()
   reset()
 
   const sim: Sim & { readonly dropped: number } = {
@@ -1370,6 +1424,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     get dropped() {
       return dropped
     },
+    bays: () => all.flatMap((L) => L.bays.map((b) => ({ ...b, link: L.link.id }))),
     reset,
   }
   return sim

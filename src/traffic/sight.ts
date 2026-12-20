@@ -120,10 +120,22 @@ export function createSight(corridor: Corridor, reach: number) {
    * Whether a train at this chainage, with its camera this high over the rails, can see the
    * link now or is about to.
    */
-  return function sees(link: Link, at: number, camera: number) {
+  function sees(link: Link, at: number, camera: number) {
     const high = camera > RAISED ? 1 : 0
     for (let b = Math.floor((at - BEHIND) / BUCKET); b <= Math.ceil((at + AHEAD) / BUCKET); b++)
       if (fromBucket(link, b, high)) return true
     return false
   }
+
+  /** Whether the link can be seen from anywhere on the line, with the camera raised high. */
+  sees.ever = (link: Link) => {
+    const mid = link.x.length >> 1
+    const f = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 }
+    for (let b = 0; b * BUCKET <= line6.length; b++) {
+      line6.frame(b * BUCKET, f)
+      if (Math.hypot(link.x[mid] - f.x, link.z[mid] - f.z) < reach + link.length / 2 && fromBucket(link, b, 1)) return true
+    }
+    return false
+  }
+  return sees
 }
