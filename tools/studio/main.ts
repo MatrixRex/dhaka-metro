@@ -238,6 +238,10 @@ const busyPillEl = requireEl<HTMLDivElement>('busy-pill')
 const busyLabelEl = requireEl<HTMLSpanElement>('busy-label')
 const statsHudEl = requireEl<HTMLDivElement>('stats-hud')
 const toastEl = requireEl<HTMLDivElement>('toast')
+const reloadPillEl = requireEl<HTMLDivElement>('reload-pill')
+const reloadLabelEl = requireEl<HTMLSpanElement>('reload-label')
+const reloadApplyBtn = requireEl<HTMLButtonElement>('reload-apply')
+const reloadDismissBtn = requireEl<HTMLButtonElement>('reload-dismiss')
 const overlayEl = requireEl<HTMLDivElement>('viewport-overlay')
 const overlayCardEl = requireEl<HTMLDivElement>('overlay-card')
 const overlaySpinnerEl = requireEl<HTMLDivElement>('overlay-spinner')
@@ -424,6 +428,11 @@ for (const group of ADAPTER_GROUPS) {
     nameSpan.textContent = entry.label
     btn.appendChild(nameSpan)
 
+    const staleDot = document.createElement('i')
+    staleDot.className = 'nav-item-stale'
+    staleDot.setAttribute('aria-hidden', 'true')
+    btn.appendChild(staleDot)
+
     btn.addEventListener('click', () => {
       void switchAdapter(entry.id)
     })
@@ -602,7 +611,9 @@ async function switchAdapter(id: string): Promise<void> {
   activeFolder = folder
 
   try {
-    const mod = await entry.loader()
+    const mod = pendingMod.get(entry.id) ?? (await entry.loader())
+    pendingMod.delete(entry.id)
+    clearAdapterStale(entry.id)
     if (seq !== switchSeq) return
 
     const adapter = mod.adapter ?? mod.default
@@ -717,6 +728,88 @@ window.addEventListener('beforeunload', flushPersistence)
 window.addEventListener('pagehide', () => {
   flushPersistence()
   window.clearInterval(syncPollTimer)
+})
+
+// Isolated adapter & public-asset reload handling: changing one generator never reloads Studio.
+const pendingMod = new Map<string, { adapter?: StudioAdapter; default?: StudioAdapter }>()
+const staleAdapters = new Set<string>()
+let dismissedActiveStale = false
+
+function syncReloadPill() {
+  if (staleAdapters.has(activeId) && !dismissedActiveStale) {
+    const entry = ADAPTER_BY_ID.get(activeId)
+    reloadLabelEl.textContent = `${entry?.label ?? activeId} updated on disk`
+    reloadPillEl.hidden = false
+  } else {
+    reloadPillEl.hidden = true
+  }
+}
+
+function markAdapterStale(id: string, mod?: { adapter?: StudioAdapter; default?: StudioAdapter }) {
+  if (!ADAPTER_BY_ID.has(id)) return
+  if (mod) pendingMod.set(id, mod)
+  staleAdapters.add(id)
+  const btn = navButtons.get(id)
+  if (btn) {
+    btn.classList.add('is-stale')
+    const entry = ADAPTER_BY_ID.get(id)
+    btn.title = `${entry?.summary ?? id} (updated on disk — click to load latest)`
+  }
+  if (id === activeId) {
+    dismissedActiveStale = false
+    syncReloadPill()
+  }
+}
+
+function clearAdapterStale(id: string) {
+  staleAdapters.delete(id)
+  const btn = navButtons.get(id)
+  if (btn) {
+    btn.classList.remove('is-stale')
+    const entry = ADAPTER_BY_ID.get(id)
+    if (entry) btn.title = entry.summary
+  }
+  if (id === activeId) {
+    dismissedActiveStale = false
+    syncReloadPill()
+  }
+}
+
+const PUBLIC_ASSET_ADAPTERS: [string, string[]][] = [
+  ['public/train/', ['train', 'station', 'viaduct']],
+  ['public/materials/architecture/', ['architecture']],
+  ['public/materials/viaduct/', ['viaduct']],
+  ['public/materials/road/', ['road']],
+  ['public/vehicles/', ['vehicle', 'traffic']],
+  ['public/buildings/', ['building', 'fob']],
+  ['public/route/roads.bin.gz', ['road', 'traffic']],
+  ['public/route/corridor.bin.gz', ['road', 'traffic']],
+]
+
+window.addEventListener('studio:adapter-updated', (ev) => {
+  const detail = (ev as CustomEvent<{ id?: string; mod?: { adapter?: StudioAdapter; default?: StudioAdapter } }>).detail
+  if (detail?.id) markAdapterStale(detail.id, detail.mod)
+})
+
+if (import.meta.hot) {
+  import.meta.hot.on('editor:asset-changed', (payload: { rel?: string }) => {
+    const rel = payload?.rel ?? ''
+    // Tree adapter handles live texture drops itself via editor:tree-textures-updated.
+    if (rel.startsWith('public/trees/')) return
+    for (const [prefix, ids] of PUBLIC_ASSET_ADAPTERS) {
+      if (rel.startsWith(prefix)) {
+        for (const id of ids) markAdapterStale(id)
+      }
+    }
+  })
+}
+
+reloadApplyBtn.addEventListener('click', () => {
+  void switchAdapter(activeId)
+})
+reloadDismissBtn.addEventListener('click', () => {
+  dismissedActiveStale = true
+  syncReloadPill()
 })
 
 // Start stage loop and mount initial adapter.

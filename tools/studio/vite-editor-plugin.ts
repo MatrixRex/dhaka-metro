@@ -14,7 +14,7 @@ import {
 } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import type { Plugin, ViteDevServer } from 'vite'
 
 const VIRTUAL_TREE_ID = 'virtual:tree-assets'
@@ -167,6 +167,30 @@ export function editorPlugin(): Plugin {
     name: 'dhaka-metro-editor',
     apply: 'serve',
 
+    config() {
+      return {
+        server: {
+          watch: {
+            ignored: [
+              '**/Docs/**',
+              '**/__pycache__/**',
+              '**/*.py',
+              '**/*.log',
+              '**/*.test.ts',
+              '**/tools/*-preview*/**',
+              '**/tools/road-textures/**',
+              '**/tools/architecture-textures/**',
+              '**/tools/train/**',
+              '**/tools/tree-textures/**',
+              '**/tools/viaduct-textures/**',
+              '**/* Preview.html',
+              '**/Dhaka Metro.html',
+            ],
+          },
+        },
+      }
+    },
+
     configResolved(config) {
       root = config.root
     },
@@ -179,6 +203,35 @@ export function editorPlugin(): Plugin {
     load(id) {
       if (id !== RESOLVED_VIRTUAL_TREE_ID) return null
       return loadTreeAssetsModule(root)
+    },
+
+    // Give every Studio adapter its own HMR accept boundary so editing one generator
+    // (or any module it imports) never bubbles up to tools/studio/main.ts and reloads
+    // the entire Studio while you are working on another adapter.
+    transform(code, id) {
+      const cleanId = id.split('?', 1)[0].replaceAll('\\', '/')
+      const match = cleanId.match(/\/tools\/studio\/adapters\/([a-z0-9-]+)\.ts$/)
+      if (!match || match[1] === 'types') return null
+      if (code.includes('studio:adapter-updated')) return null
+      const adapterId = match[1]
+      return {
+        code: `${code}\nif (import.meta.hot) {\n  import.meta.hot.accept((mod) => {\n    window.dispatchEvent(new CustomEvent('studio:adapter-updated', { detail: { id: ${JSON.stringify(adapterId)}, mod } }));\n  });\n}\n`,
+        map: null,
+      }
+    },
+
+    // Prevent un-imported files (e.g. public/** rebuilds, background scripts, glb/webp outputs)
+    // from triggering a blanket full-page reload on Studio.
+    handleHotUpdate({ file, modules, server }) {
+      const rel = relative(root, file).replaceAll('\\', '/')
+      if (rel.startsWith('public/')) {
+        server.ws.send('editor:asset-changed', { rel, ts: Date.now() })
+        return []
+      }
+      if (modules.length === 0 && !rel.endsWith('.html')) {
+        return []
+      }
+      return undefined
     },
 
     configureServer(server: ViteDevServer) {
