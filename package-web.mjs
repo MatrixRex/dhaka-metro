@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs'
 import { join, extname } from 'node:path'
 
 const read = (path) => readFileSync(join('dist', path), 'utf8')
@@ -14,9 +14,19 @@ function data(path) {
   }[extname(path)]
   return 'data:' + type + ';base64,' + readFileSync(join('dist', path)).toString('base64')
 }
+function walk(dir) {
+  const out = []
+  for (const name of readdirSync(join('dist', dir))) {
+    const rel = dir + '/' + name
+    if (statSync(join('dist', rel)).isDirectory()) out.push(...walk(rel))
+    else out.push(rel)
+  }
+  return out
+}
 const files = [
   'route/corridor.bin.gz',
-  ...['materials', 'vehicles', 'trees', 'buildings'].flatMap((dir) => readdirSync('dist/' + dir).map((f) => dir + '/' + f)),
+  'route/roads.bin.gz',
+  ...['materials', 'vehicles', 'trees', 'buildings'].flatMap(walk),
 ]
 const images = Object.fromEntries(files.map((f) => ['./' + f, data(f)]))
 const credits = readdirSync('dist/licenses')

@@ -9,6 +9,35 @@ import { POOL, createPatches } from './groundlight'
 import { night } from './nightlight'
 import { GROUND, streetLamps, type Lamp, type LampRoad } from './placement.ts'
 import type { Glare, Post, PostView } from './post'
+import { KERB as FOOTPATH_H } from './roads/mesh'
+import type { Ground } from './roads/section'
+import type { RoadNetwork } from './roads/types'
+
+/** Converts the baked road network into lamp placement lines (ranks 0 and 1). */
+export function lampRoadsFromNetwork(network: RoadNetwork): LampRoad[] {
+  const out: LampRoad[] = []
+  for (const edge of network.edges) {
+    if (edge.rank > 1 || edge.points.length < 4) continue
+    const p = edge.points,
+      n = p.length / 2
+    const raised = edge.profile.median > 0 && edge.profile.medianType !== 'none'
+    const median = raised ? edge.profile.median : 0
+    out.push({
+      x: Float32Array.from({ length: n }, (_, i) => p[i * 2]),
+      z: Float32Array.from({ length: n }, (_, i) => p[i * 2 + 1]),
+      width: median + edge.profile.left + edge.profile.right,
+      param: edge.rank,
+      median,
+      left: edge.profile.left,
+      right: edge.profile.right,
+      footLeft: edge.footLeft,
+      footRight: edge.footRight,
+      // Stand behind the 0.5 m two-step kerb blocks, cleanly on the footpath pavers.
+      kerbOffset: 0.85,
+    })
+  }
+  return out
+}
 
 /** Metres of chainage drawn and switched together. */
 const CHUNK = 250
@@ -42,11 +71,24 @@ function post(height: number, reach: number) {
   return mergeGeometries(parts)
 }
 
-export function createStreetLights(parent: T.Object3D, corridor: Corridor, roads: LampRoad[], lampFor: Post['lamp']) {
+export function createStreetLights(
+  parent: T.Object3D,
+  corridor: Corridor,
+  roads: LampRoad[],
+  lampFor: Post['lamp'],
+  groundAt?: (x: number, z: number) => Ground,
+) {
   const houses: Float32Array[] = []
   for (let j = 0; j < corridor.count; j++)
     for (const f of corridor.features(j)) if (f.kind === BUILDING) houses.push(f.rings[0])
-  const lamps = streetLamps(roads, houses)
+  const blocked = groundAt
+    ? (x: number, z: number) => {
+        const g = groundAt(x, z)
+        return g === 'carriageway' || g === 'median'
+      }
+    : undefined
+  const lamps = streetLamps(roads, houses, blocked)
+  const lift = groundAt ? FOOTPATH_H : 0
 
   const steel = new T.MeshLambertMaterial({ color: 0x646c70 })
   // The lens: dim by day, far past white at night so that it blooms.
@@ -79,7 +121,7 @@ export function createStreetLights(parent: T.Object3D, corridor: Corridor, roads
     const group = new T.Group()
     const ox = list[0].x,
       oz = list[0].z
-    group.position.set(ox, GROUND, oz)
+    group.position.set(ox, GROUND + lift, oz)
     group.matrixAutoUpdate = false
     group.updateMatrix()
     const kinds = [list.filter((l) => l.main), list.filter((l) => !l.main)]
@@ -105,7 +147,7 @@ export function createStreetLights(parent: T.Object3D, corridor: Corridor, roads
         pools.lay(
           n,
           lamp.x - ox + lamp.dx * 3.4 + lamp.dz * (long / 2),
-          0.07,
+          0.07 - lift,
           lamp.z - oz + lamp.dz * 3.4 - lamp.dx * (long / 2),
           along,
           wide,
@@ -150,7 +192,7 @@ export function createStreetLights(parent: T.Object3D, corridor: Corridor, roads
         const k = lamp.main ? 0 : 1
         at.set(
           lamp.x + lamp.dx * REACH[k] - view.origin.x,
-          GROUND + HEIGHT[k] - 0.2,
+          GROUND + lift + HEIGHT[k] - 0.2,
           lamp.z + lamp.dz * REACH[k] - view.origin.z,
         )
         const distance = to.subVectors(at, camera.position).length()

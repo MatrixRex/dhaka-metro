@@ -24,7 +24,7 @@ The full account, including shadow casting into spot lights and shader limits, i
 - `lightSpots()` in [stationsite.ts](../../src/stationsite.ts) is the only place that knows where station lights hang; `stationLightSpots(at)` places it at a station. `nightlight.ts` dims the painted station fill near real ones (`uStationLit`).
 
 ## Street lamps
-Every 35 m on trunk and primary roads, 45 m on secondary, 0.5 m outside one kerb, within 260 m of the deck. None under the deck, in stations, in footprints or on another road. Warm on main roads, sodium on secondary. Their lenses feed bloom (`post.lamp`) and glare (`post.emitter`).
+Every 35 m on trunk and primary roads, 45 m on secondary, within 260 m of the deck. By default (`?roads=new`), `lampRoadsFromNetwork()` places posts at footpath height (`GROUND + 0.32`), 0.85 m outside each kerb (behind the two-step kerb blocks), and skips carriageways, medians, and junctions via `groundAt`. Pools remain at `GROUND + 0.07`. In `?roads=old` mode, posts stand 0.5 m outside one corridor kerb at `GROUND`. None stand under the deck, in stations, in footprints or on another road. Warm on main roads, sodium on secondary. Their lenses feed bloom (`post.lamp`) and glare (`post.emitter`).
 
 ## Verify
 `npm test` (placement). Night at a station and between stations on each quality level; `metroPerf()` program and light counts stay constant.

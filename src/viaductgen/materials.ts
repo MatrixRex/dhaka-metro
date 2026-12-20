@@ -53,6 +53,7 @@ const col = (i: number) => arr(PARTS.map((p) => p[i]))
 
 const VERT_PARS = /* glsl */ `
 attribute float aPart;
+uniform vec2 uVOrigin;
 varying float vVPart;
 varying vec3 vVWorld;
 varying vec3 vVNormal;
@@ -62,6 +63,7 @@ const VERT_BODY = /* glsl */ `
 vVPart = aPart;
 if (aPart > ${(VDETAIL - 0.5).toFixed(1)}) vVPart = aPart - ${VDETAIL.toFixed(1)};
 vVWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+vVWorld.xz += uVOrigin;
 vVNormal = normalize(mat3(modelMatrix) * objectNormal);
 vVUv = uv;
 `
@@ -177,6 +179,8 @@ export interface ViaductMaterials extends Record<MatKey, T.Material> {
   textures: ViaductTextures
   /** swaps in other textures (e.g. once the generated files have loaded) */
   setTextures(t: ViaductTextures): void
+  /** sets the floating origin offset so world-space weathering stays put */
+  setOrigin(origin: { x: number; z: number }): void
   dispose(): void
 }
 
@@ -187,12 +191,14 @@ export interface ViaductMaterials extends Record<MatKey, T.Material> {
 export function createViaductMaterials(textures: ViaductTextures = placeholderViaductTextures()): ViaductMaterials {
   const uAlbedo = { value: textures.albedo as T.Texture }
   const uNormal = { value: textures.normal as T.Texture }
+  const uOrigin = { value: new T.Vector2() }
   const weather = { value: 0.7 }
   const macro = { value: 1 }
   const surface = new T.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.9, metalness: 0 })
   surface.onBeforeCompile = (shader) => {
     shader.uniforms.uVAlbedo = uAlbedo
     shader.uniforms.uVNormal = uNormal
+    shader.uniforms.uVOrigin = uOrigin
     shader.uniforms.uVWeather = weather
     shader.uniforms.uVMacro = macro
     shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\n' + VERT_PARS).replace('#include <begin_vertex>', '#include <begin_vertex>\n' + VERT_BODY)
@@ -229,6 +235,9 @@ export function createViaductMaterials(textures: ViaductTextures = placeholderVi
       m.textures = t
       uAlbedo.value = t.albedo
       uNormal.value = t.normal
+    },
+    setOrigin(origin: { x: number; z: number }) {
+      uOrigin.value.set(origin.x, origin.z)
     },
     dispose() {
       surface.dispose()

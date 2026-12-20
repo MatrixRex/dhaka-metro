@@ -26,10 +26,11 @@
 Renderer, post, sun and hemisphere, `createShadows`, `createLights`, textures, day/night, scenery and kits, `createShadowScene`, street lamps, sky, train and cabs. `createLights` must come before `createShadowScene`, which wraps the shadow pass around it.
 
 ## Floating origin
-When the train is more than 1 km from the origin, `locate()` moves `worldRoot`. Data stays in surveyed metres; only the drawing shifts. Anything that keeps world positions must be told (vehicles `setOrigin`, lights `invalidate`, shadows snap in surveyed coordinates). Put new scenery under `worldRoot`.
+When the train is more than 1 km from the origin, `locate()` moves `worldRoot`. Data stays in surveyed metres; only the drawing shifts. Anything that keeps world positions must be told (vehicles `setOrigin`, roads `setOrigin`, lights `invalidate`, shadows snap in surveyed coordinates). Put new scenery under `worldRoot`.
 
 ## Streaming
-- Roads and areas: near window `[300, 700, 100]`, far `[600, 1500, 200]` in `stream.ts`, built by generators one time-budgeted step per frame, nearest first. Water and parks are grouped in blocks of 5 and only hidden.
+- New 3D roads (`src/roads/game.ts`, default): 250 m chunks along chainage with three LODs (`near` `[160, 240, 70]`, `mid` `[380, 560, 120]`, `far` `[650, 1250, 200]`), real viaduct and station pier footprints (`pillarIslands`), `lamps: false`, and nearby decals only (bounded to `±360 m` and `32,767` records to avoid the 768 m grid wrap). Switch with `?roads=new|mirpur|old` or the Dev Studio drawer (`\`` → Nav → Roads).
+- Old flat roads (`?roads=old`, and areas outside 6.70–7.00 km in `?roads=mirpur`): near window `[300, 700, 100]`, far `[600, 1500, 200]` in `stream.ts`, built by generators one time-budgeted step per frame, nearest first. Water and parks are grouped in blocks of 5 and only hidden.
 - Buildings have their own windows ([buildings.md](buildings.md)). Trees and traffic update per chainage.
 - `stream.pending(at)` says how much is still to build.
 

@@ -384,9 +384,10 @@ export class LineLod {
     return L
   }
 
-  update(camera: T.Camera) {
+  update(camera: T.Camera, offset?: T.Vector3) {
     camera.updateMatrixWorld()
     _p.setFromMatrixPosition(camera.matrixWorld)
+    if (offset) _p.add(offset)
     const force = this.settings.force
     for (const c of this.chunks) {
       let d = Infinity
