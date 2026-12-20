@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { reflect } from './nightlight'
+import { trainReflect } from './reflections/shared'
 
 // Closed, counterclockwise paths. The same openings drive the cut, the
 // elastomer gasket, and the transparent pane to keep their edges registered.
@@ -23,7 +23,7 @@ export function rounded(x: number, y: number, w: number, h: number, r: number) {
 
 export function sideWalls(steel: T.Material, glass: T.Material, root: T.Group, sliding: T.Group[]) {
   const gasket = new T.MeshStandardMaterial({ color: 0x101b20, roughness: 0.64, side: T.DoubleSide })
-  const metal = reflect(steel.clone() as T.MeshStandardMaterial)
+  const metal = trainReflect(steel.clone() as T.MeshStandardMaterial, 'steel')
   metal.side = T.DoubleSide
   const liner = new T.MeshStandardMaterial({ color: 0xc7cdc8, roughness: 0.64, side: T.DoubleSide })
   function aperture(

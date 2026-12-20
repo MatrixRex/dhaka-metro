@@ -1,6 +1,7 @@
 import glassDefaults from '../glass/params.json' with { type: 'json' }
 import waterDefaults from '../water/params.json' with { type: 'json' }
 import envDefaults from '../env/params.json' with { type: 'json' }
+import reflectionsDefaults from '../reflections/params.json' with { type: 'json' }
 import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
 import lodQualityDefaults from '../lod/quality.json' with { type: 'json' }
 import type { LodConfig, LodQualityConfig, QualityName, SkipLod0Key } from '../lod/types.ts'
@@ -35,6 +36,26 @@ export interface EnvParams {
   indoor: number
 }
 
+export interface ReflectionsParams {
+  enabled: boolean
+  boxHalfX: number
+  boxHalfY: number
+  boxFloorY: number
+  boxHalfZ: number
+  parallaxStrength: number
+  skyFadeStart: number
+  skyFadeEnd: number
+  paintClearcoat: number
+  steelIntensity: number
+  roofIntensity: number
+  metalIntensity: number
+  glassReflectivity: number
+  captureOffsetZ: number
+  highFacesPerFrame: number
+  balancedFacesPerFrame: number
+  lowFacesPerFrame: number
+}
+
 export type LodClassesParams = LodConfig
 export type LodQualityParams = LodQualityConfig
 
@@ -42,6 +63,7 @@ export interface ConfigMap {
   glass: GlassParams
   water: WaterParams
   env: EnvParams
+  reflections: ReflectionsParams
   lodClasses: LodClassesParams
   lodQuality: LodQualityParams
 }
@@ -362,6 +384,44 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       ...treeSpeciesParams('debdaru', 'Trees: Debdaru'),
     ],
   },
+  reflections: {
+    name: 'reflections',
+    label: 'Train Reflections',
+    file: 'src/reflections/params.json',
+    defaults: deepClone(reflectionsDefaults) as ReflectionsParams,
+    params: [
+      { path: 'enabled', label: 'Enabled', folder: 'General', type: 'boolean' },
+      { path: 'parallaxStrength', label: 'Parallax', folder: 'Corridor Box', type: 'number', min: 0, max: 1, step: 0.02 },
+      { path: 'boxHalfX', label: 'Half Width', folder: 'Corridor Box', type: 'number', min: 6, max: 60, step: 1, unit: 'm' },
+      { path: 'boxHalfY', label: 'Half Height', folder: 'Corridor Box', type: 'number', min: 6, max: 50, step: 1, unit: 'm' },
+      { path: 'boxFloorY', label: 'Floor Offset', folder: 'Corridor Box', type: 'number', min: -10, max: 2, step: 0.5, unit: 'm' },
+      { path: 'boxHalfZ', label: 'Half Length', folder: 'Corridor Box', type: 'number', min: 20, max: 160, step: 5, unit: 'm' },
+      { path: 'skyFadeStart', label: 'Sky Fade Start', folder: 'Corridor Box', type: 'number', min: 0, max: 0.9, step: 0.02 },
+      { path: 'skyFadeEnd', label: 'Sky Fade End', folder: 'Corridor Box', type: 'number', min: 0.05, max: 1, step: 0.02 },
+      { path: 'paintClearcoat', label: 'Paint Clearcoat', folder: 'Surfaces', type: 'number', min: 0, max: 2, step: 0.05 },
+      { path: 'steelIntensity', label: 'Steel Body', folder: 'Surfaces', type: 'number', min: 0, max: 2.5, step: 0.05 },
+      { path: 'roofIntensity', label: 'Roof', folder: 'Surfaces', type: 'number', min: 0, max: 2, step: 0.05 },
+      { path: 'metalIntensity', label: 'Trim Metal', folder: 'Surfaces', type: 'number', min: 0, max: 2, step: 0.05 },
+      { path: 'glassReflectivity', label: 'Window Glass', folder: 'Surfaces', type: 'number', min: 0, max: 2, step: 0.05 },
+      { path: 'captureOffsetZ', label: 'Capture Z Offset', folder: 'Update Rate', type: 'number', min: 0, max: 60, step: 1, unit: 'm' },
+      { path: 'highFacesPerFrame', label: 'High Faces/Frame', folder: 'Update Rate', type: 'number', min: 1, max: 6, step: 1 },
+      { path: 'balancedFacesPerFrame', label: 'Balanced Faces/Frame', folder: 'Update Rate', type: 'number', min: 1, max: 6, step: 1 },
+      { path: 'lowFacesPerFrame', label: 'Low Faces/Frame', folder: 'Update Rate', type: 'number', min: 1, max: 6, step: 1 },
+    ],
+  },
+  lodQuality: {
+    name: 'lodQuality',
+    label: 'LOD Quality Profiles',
+    file: 'src/lod/quality.json',
+    note: 'Auto mirrors Balanced for now (dynamic FPS step-down will be wired later).',
+    defaults: deepClone(lodQualityDefaults) as LodQualityParams,
+    params: [
+      ...qualityProfileParams('Low'),
+      ...qualityProfileParams('Balanced'),
+      ...qualityProfileParams('High'),
+      ...qualityProfileParams('Auto'),
+    ],
+  },
 }
 
 // Accept JSON config edits at this module boundary so saving a config in Studio
@@ -374,6 +434,7 @@ if (import.meta.hot) {
       '../glass/params.json',
       '../water/params.json',
       '../env/params.json',
+      '../reflections/params.json',
       '../lod/classes.json',
       '../lod/quality.json',
     ],

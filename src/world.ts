@@ -281,6 +281,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     lights.setQuality(q)
     shadows.setQuality(q)
     post.setQuality(q)
+    probes.setQuality(q)
     scale = q === 'Auto' ? autoStart() : q === 'Low' ? 0.67 : q === 'Balanced' ? 0.85 : 1
     age = 0
     resize()
@@ -423,7 +424,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     camera.updateProjectionMatrix()
     viaduct?.updateLod(camera, origin)
     const inside = !fly.active && (view === 1 || view === 3)
-    probes.update(streamAt, inside, true, reduced)
+    probes.update(streamAt, inside, quality === 'Low', reduced)
     if (present(dt)) dirty = true
     street.update(streamAt)
     if (casters.update(streamAt, shadows.range, !active)) {

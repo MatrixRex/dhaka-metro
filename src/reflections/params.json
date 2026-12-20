@@ -1,0 +1,19 @@
+{
+  "enabled": true,
+  "boxHalfX": 18,
+  "boxHalfY": 16,
+  "boxFloorY": -2.5,
+  "boxHalfZ": 75,
+  "parallaxStrength": 0,
+  "skyFadeStart": 0.22,
+  "skyFadeEnd": 0.62,
+  "paintClearcoat": 0.72,
+  "steelIntensity": 0.72,
+  "roofIntensity": 0.45,
+  "metalIntensity": 0.58,
+  "glassReflectivity": 0.95,
+  "captureOffsetZ": 8,
+  "highFacesPerFrame": 6,
+  "balancedFacesPerFrame": 2,
+  "lowFacesPerFrame": 1
+}

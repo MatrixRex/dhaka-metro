@@ -1,9 +1,20 @@
 import * as T from 'three'
+import { probeGroundUniform, reflectionConfig, setTrainEnvMap, trainEnvUniforms } from './reflections/shared'
 
 export const interiorOffsets = [1.45, 6.2]
 
 /** The leading car's transform in render space, and where render space sits in the world. */
 export type Rig = { car: T.Matrix4; origin: T.Vector3 }
+
+// Racing-game time-slice face order: side flanks (+X/-X), corridor ends (+Z/-Z), sky/track (+Y/-Y).
+const FACE_ORDER = [0, 1, 4, 5, 2, 3] as const
+
+const TIER_SIZE: Record<string, number> = {
+  Low: 128,
+  Balanced: 192,
+  Auto: 192,
+  High: 256,
+}
 
 export function createProbes(
   renderer: T.WebGLRenderer,
@@ -35,73 +46,177 @@ export function createProbes(
     }
   }
 
-  const exterior = [0, 36].map((z) => {
-    const target = new T.WebGLCubeRenderTarget(192, { generateMipmaps: false, minFilter: T.LinearFilter })
-    return { z, target, texture: target.texture }
-  })
-  // Use the backend's six face orientations but one camera, so Three can
-  // reuse its per-camera render lists across all faces.
-  const cube = new T.CubeCamera(0.24, 115, exterior[0].target)
+  const gl = renderer.getContext()
+  const hdrSupported =
+    renderer.capabilities.isWebGL2 && Boolean(gl.getExtension('EXT_color_buffer_float'))
+  const cubeType = hdrSupported ? T.HalfFloatType : T.UnsignedByteType
+
+  let quality = 'Auto'
+  let cubeSize = TIER_SIZE[quality]
+
+  function makeTarget(size: number) {
+    const target = new T.WebGLCubeRenderTarget(size, {
+      type: cubeType,
+      generateMipmaps: true,
+      minFilter: T.LinearMipmapLinearFilter,
+      magFilter: T.LinearFilter,
+      depthBuffer: true,
+      colorSpace: T.LinearSRGBColorSpace,
+    })
+    return target
+  }
+
+  let target = makeTarget(cubeSize)
+  const exterior = [{ z: reflectionConfig.captureOffsetZ, target, texture: target.texture }]
+  setTrainEnvMap(target.texture, cubeSize)
+
+  // Use the backend's six face orientations with one camera so Three can reuse render lists.
+  const cube = new T.CubeCamera(0.24, 260, target)
   cube.coordinateSystem = renderer.coordinateSystem
   cube.updateCoordinateSystem()
-  const camera = new T.PerspectiveCamera(-90, 1, 0.24, 115)
+  const camera = new T.PerspectiveCamera(-90, 1, 0.24, 260)
   camera.layers.set(7)
-  let origin = 0, face = 0, skip = 0, stale = false
-  // World positions of the two probes, held for a whole cycle of faces.
-  const spots = exterior.map(() => new T.Vector3())
-  function locate() {
-    exterior.forEach(({ z }, i) => spots[i].set(0, 2.54, z).applyMatrix4(rig.car).add(rig.origin))
+
+  const captureWorld = new T.Vector3()
+  const liveWorld = new T.Vector3()
+  const carAxis = new T.Vector3(0, 0, 1)
+
+  let lastPos = Number.NaN
+  let face = 0
+  let stale = true
+  let hasCaptured = false
+
+  function locateLive(out: T.Vector3) {
+    const z = reflectionConfig.captureOffsetZ
+    exterior[0].z = z
+    out.set(0, 2.54, z).applyMatrix4(rig.car).add(rig.origin)
+  }
+
+  function syncUniforms() {
+    carAxis.setFromMatrixColumn(rig.car, 2).normalize()
+    trainEnvUniforms.uTrainEnvAxis.value.copy(carAxis)
+    trainEnvUniforms.uTrainEnvCapturePos.value.subVectors(captureWorld, rig.origin)
+  }
+
+  function facesPerFrame(): number {
+    if (quality === 'High') return Math.max(1, Math.min(6, Math.round(reflectionConfig.highFacesPerFrame)))
+    if (quality === 'Low') return Math.max(1, Math.min(6, Math.round(reflectionConfig.lowFacesPerFrame)))
+    return Math.max(1, Math.min(6, Math.round(reflectionConfig.balancedFacesPerFrame)))
   }
 
   function capture(count: number) {
-    // Called before the main canvas pass. Only distant scenery is on layer 7.
+    if (!reflectionConfig.enabled || count <= 0) return
     const auto = shadow.autoUpdate
+    const prevTarget = renderer.getRenderTarget()
+    const prevCubeFace = renderer.getActiveCubeFace()
+    const prevMip = renderer.getActiveMipmapLevel()
     shadow.autoUpdate = false
+    probeGroundUniform.value = 1
     try {
-      for (let i = 0; i < count; i++) {
-        const { target } = exterior[face % 2]
-        const side = Math.floor(face / 2)
-        camera.position.subVectors(spots[face % 2], rig.origin)
+      const n = Math.min(6, count)
+      for (let i = 0; i < n; i++) {
+        const side = FACE_ORDER[face]
+        // Only generate mipmaps once on the final face of this frame's batch.
+        target.texture.generateMipmaps = i === n - 1
+        camera.position.subVectors(captureWorld, rig.origin)
         camera.quaternion.copy(cube.children[side].quaternion)
+        camera.updateMatrixWorld()
         renderer.setRenderTarget(target, side)
         renderer.render(scene, camera)
-        face = (face + 1) % 12
+        face = (face + 1) % 6
       }
+      hasCaptured = true
     } finally {
-      renderer.setRenderTarget(null)
+      probeGroundUniform.value = 0
+      target.texture.generateMipmaps = true
+      renderer.setRenderTarget(prevTarget, prevCubeFace, prevMip)
       shadow.autoUpdate = auto
     }
   }
 
   function prepareExterior(p: number) {
-    origin = p
-    locate()
+    lastPos = p
+    face = 0
     stale = false
-    capture(12)
+    locateLive(captureWorld)
+    capture(6)
+    syncUniforms()
   }
 
-  // Neither the player camera nor the window shader invalidates these maps.
-  function advance(p: number, low: boolean, freeze = false) {
-    // A started cycle always completes, so a frozen cube map is never half updated.
-    if (face === 0 && !stale && (freeze || Math.abs(p - origin) < (low ? 40 : 20))) return
-    if (++skip % (low ? 6 : 3)) return
-    if (face === 0) {
-      origin = p
-      stale = false
-      locate()
+  function advance(p: number, _low: boolean, freeze = false) {
+    if (!reflectionConfig.enabled) {
+      syncUniforms()
+      return
     }
-    capture(1)
+    if (!hasCaptured) {
+      prepareExterior(p)
+      return
+    }
+    locateLive(liveWorld)
+    const moved = Number.isNaN(lastPos) || Math.abs(p - lastPos) > 0.01
+    const budget = facesPerFrame()
+    // Keep parked scenes quiet unless light/time invalidated the probe or a slice is mid-cycle.
+    if (face === 0 && !stale && (freeze || !moved)) {
+      syncUniforms()
+      return
+    }
+    if (face === 0 || budget >= 6) {
+      captureWorld.copy(liveWorld)
+      lastPos = p
+      stale = false
+      if (budget >= 6) face = 0
+    }
+    capture(budget)
+    syncUniforms()
   }
+
+  function setQuality(q: string) {
+    quality = q
+    const nextSize = TIER_SIZE[q] ?? 192
+    if (nextSize === cubeSize) return
+    const old = target
+    cubeSize = nextSize
+    target = makeTarget(cubeSize)
+    exterior[0].target = target
+    exterior[0].texture = target.texture
+    setTrainEnvMap(target.texture, cubeSize)
+    old.dispose()
+    hasCaptured = false
+    stale = true
+    face = 0
+  }
+
   /** The light has changed: capture again, even while standing still. */
   function invalidate() {
     stale = true
   }
-  // Where the glazing's two reflections are centred, and which way the leading car points.
+
+  // Where the glazing's reflections are centred, and which way the leading car points.
   function aim(inside: boolean, probe0: T.Vector3, probe1: T.Vector3, axis: T.Vector3) {
-    const pair = inside ? interior : exterior
-    probe0.set(0, 2.54, pair[0].z).applyMatrix4(rig.car)
-    probe1.set(0, 2.54, pair[1].z).applyMatrix4(rig.car)
-    axis.setFromMatrixColumn(rig.car, 2)
+    if (inside) {
+      probe0.set(0, 2.54, interior[0].z).applyMatrix4(rig.car)
+      probe1.set(0, 2.54, interior[1].z).applyMatrix4(rig.car)
+    } else {
+      probe0.subVectors(captureWorld, rig.origin)
+      probe1.copy(probe0)
+    }
+    axis.setFromMatrixColumn(rig.car, 2).normalize()
   }
-  return { interior, interiorNight, exterior, loadInterior, prepareExterior, advance, aim, invalidate }
+
+  function dispose() {
+    target.dispose()
+  }
+
+  return {
+    interior,
+    interiorNight,
+    exterior,
+    loadInterior,
+    prepareExterior,
+    advance,
+    aim,
+    invalidate,
+    setQuality,
+    dispose,
+  }
 }

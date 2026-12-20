@@ -180,7 +180,14 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
     for (const [part, meshes] of station.parts)
       for (const mesh of [...meshes.children] as T.Mesh[]) {
         const surface = mesh.material === rec.surface
-        if (surface) mesh.layers.enable(7)
+        // Reflect the whole station shell (canopy, trusses, facade, entrances, platforms).
+        const shell =
+          surface ||
+          part === 'roof' ||
+          part === 'facade' ||
+          part === 'structure' ||
+          part === 'entrances'
+        if (shell) mesh.layers.enable(7)
         if (part === 'roof' || part === 'facade' || part === 'structure' || part === 'entrances') mesh.userData.noSpot = true
         // Small things that are not missed from far off (scenery.ts).
         if (part === 'circulation' || (part === 'platform' && !surface)) mesh.userData.detail = true

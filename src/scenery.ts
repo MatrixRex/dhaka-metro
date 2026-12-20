@@ -309,6 +309,8 @@ export async function scenery(
   )
   // Drawn after the city, so that hidden stretches of it cost nothing.
   ground.renderOrder = 1
+  // Include the ground plane in reflection probes so downward rays never see blue sky.
+  ground.layers.enable(7)
   scene.add(ground)
   // The building worker gets going at once, alongside the rest of the loading.
   city.buildings.prefetch(start)

@@ -1,7 +1,8 @@
 import * as T from 'three'
 import { rounded, sideWalls } from './shell'
 import { articulate } from './consist'
-import { patchTree, reflect } from './nightlight'
+import { patchTree } from './nightlight'
+import { trainReflect } from './reflections/shared'
 
 type Vec = [number, number, number]
 const PI = Math.PI
@@ -112,8 +113,8 @@ function factory(glass: T.Material) {
   const group = new T.Group()
   const sliding = [new T.Group(), new T.Group()]
   group.add(...sliding)
-  const enamel = new T.MeshStandardMaterial({ metalness: 0.12, roughness: 0.3 })
-  const alloy = new T.MeshStandardMaterial({ metalness: 0.32, roughness: 0.4 })
+  const enamel = trainReflect(new T.MeshStandardMaterial({ metalness: 0.12, roughness: 0.3 }), 'paint')
+  const alloy = trainReflect(new T.MeshStandardMaterial({ metalness: 0.32, roughness: 0.4 }), 'metal')
   const dark = new T.MeshStandardMaterial({ roughness: 0.7 })
   const light = new T.MeshBasicMaterial({ toneMapped: false })
   // Lamps outside the train, which shine far brighter than the lit strips inside (post.ts).
@@ -256,8 +257,9 @@ function skin(
 function cab(kit: Kit) {
   const { group, part, box, rod, enamel, alloy, wheel, light, dark, glass, badge, square, sign } = kit
   const colorMat = (color: number) => new T.MeshStandardMaterial({ color, roughness: 0.33, metalness: 0.1 })
-  const greenMat = colorMat(green),
-    redMat = colorMat(red)
+  const greenMat = trainReflect(colorMat(green), 'paint'),
+    redMat = trainReflect(colorMat(red), 'paint')
+  const pearlMat = trainReflect(colorMat(pearl), 'paint')
   const lerp = T.MathUtils.lerp
   const rise = (y: number) => Math.max(0, y - 1.73) * 0.109
   const faceZ = (x: number, y: number) => 0.038 + 0.048 * x * x + rise(y)
@@ -281,7 +283,7 @@ function cab(kit: Kit) {
     return [x, y, z + rise(y) * (1 - side)]
   }
   skin(group, 100, 4, redMat, (u, v) => nose(u, lerp(0.94, cross(u).base, v)))
-  skin(group, 100, 9, colorMat(pearl), (u, v) => {
+  skin(group, 100, 9, pearlMat, (u, v) => {
     const { base, brow } = cross(u)
     return nose(u, lerp(base, brow, v))
   })
@@ -633,7 +635,7 @@ export function createTrain(steel: T.Material, glass: T.Material, ...fittings: T
     }
   })
   group.add(head.group, rear)
-  const roof = reflect(new T.MeshStandardMaterial({ color: 0xb7bfc3, metalness: 0.29, roughness: 0.48 }))
+  const roof = trainReflect(new T.MeshStandardMaterial({ color: 0xb7bfc3, metalness: 0.29, roughness: 0.48 }), 'roof')
   for (let car = 0; car < 6; car++) {
     carriage(assembly, car, roof)
     machinery(assembly, car)

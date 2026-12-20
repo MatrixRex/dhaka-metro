@@ -3,6 +3,7 @@
 import * as T from 'three'
 import { setEnvironment } from './nightlight'
 import { ATMOSPHERE_GLSL, atmosphere } from './env/atmosphere'
+import { probeGroundUniform } from './reflections/shared'
 
 export type SkyState = {
   elevation: number
@@ -25,6 +26,7 @@ export function createSky(renderer: T.WebGLRenderer, scene: T.Scene) {
     stars: { value: 0 },
     /** 1 for the sky on screen, 0 while the environment light is taken from it. */
     screen: { value: 1 },
+    uProbeGround: probeGroundUniform,
   }
   const material = new T.ShaderMaterial({
     side: T.BackSide,
@@ -41,18 +43,16 @@ export function createSky(renderer: T.WebGLRenderer, scene: T.Scene) {
     `,
     fragmentShader: `
       varying vec3 ray;
-      uniform float disc, moonlight, stars, screen;
+      uniform float disc, moonlight, stars, screen, uProbeGround;
       ${ATMOSPHERE_GLSL}
       float hash3(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
       void main() {
         vec3 dir = normalize(ray);
-        // The environment light has ground below; on screen what is under the horizon is only
-        // seen past the far plane, where it must match the fog.
-        vec4 sky = envSkyCloud(screen > 0.5 ? vec3(dir.x, max(dir.y, 0.0), dir.z) : dir);
+        // The environment light and reflection probe use real ground below the horizon;
+        // on screen what is under the horizon is only seen past the far plane (matches fog).
+        vec4 sky = envSkyCloud((screen > 0.5 && uProbeGround < 0.5) ? vec3(dir.x, max(dir.y, 0.0), dir.z) : dir);
         float px = max(length(fwidth(dir)), 1e-4);
         vec3 color = sky.rgb;
-        if (screen > 0.5) color = skyLand(color, dir, px, vec3(cameraPosition.x + uOrigin.x,
-          cameraPosition.y + 14.0, cameraPosition.z + uOrigin.z), uCityLights);
         color = skyCity(color, dir, screen > 0.5 ? px : 0.012, uCityLights);
         if (screen > 0.5) {
           float above = smoothstep(-0.008, 0.006, dir.y);
