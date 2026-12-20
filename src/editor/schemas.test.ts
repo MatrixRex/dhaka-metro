@@ -14,13 +14,14 @@ import type { ConfigName, ConfigSchema } from './types.ts'
 const ALL_CONFIGS: ConfigName[] = [
   'glass',
   'water',
+  'terrain',
   'env',
   'reflections',
   'lodClasses',
   'lodQuality',
 ]
 
-test('all 6 config schemas exist and defaults validate cleanly within bounds', () => {
+test('all config schemas exist and defaults validate cleanly within bounds', () => {
   for (const name of ALL_CONFIGS) {
     const schema = CONFIG_SCHEMAS[name]
     assert.equal(schema.name, name)

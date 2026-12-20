@@ -404,6 +404,7 @@ export function mountDevOverlay(ctx: { world: DevWorld; sim: any }): () => void 
   const configHandles: ConfigFolderHandle[] = [
     buildConfigFolder(shadersPage, 'glass', { expanded: true, onStatus }),
     buildConfigFolder(shadersPage, 'water', { expanded: false, onStatus }),
+    buildConfigFolder(shadersPage, 'terrain', { expanded: false, onStatus }),
     buildConfigFolder(shadersPage, 'env', { expanded: false, onStatus }),
     buildConfigFolder(shadersPage, 'reflections', { expanded: false, onStatus }),
     buildConfigFolder(lodsPage, 'lodQuality', { expanded: true, onStatus }),

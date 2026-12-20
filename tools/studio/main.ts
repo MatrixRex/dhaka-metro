@@ -46,6 +46,14 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/water.ts'),
   },
   {
+    id: 'terrain',
+    group: 'Shaders',
+    label: 'Terrain',
+    summary: 'Anti-tiling soil, grass & dusty earth ground shader',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/terrain.ts'),
+  },
+  {
     id: 'viaduct',
     group: 'World & Infra',
     label: 'Viaduct Kit',

@@ -1,0 +1,21 @@
+{
+  "tileSize": 3.8,
+  "macroScale": 210,
+  "midScale": 46,
+  "detailScale": 26,
+  "antiTiling": 0.55,
+  "macroVariation": 0.26,
+  "groundGrass": 0.28,
+  "groundDust": 0.38,
+  "parkGrass": 0.80,
+  "parkDust": 0.16,
+  "soilColor": "#ffffff",
+  "grassColor": "#ffffff",
+  "dustColor": "#ece9e6",
+  "normalStrength": 0.6,
+  "normalFadeStart": 26,
+  "normalFadeEnd": 75,
+  "roughSoil": 0.88,
+  "roughGrass": 0.94,
+  "roughDust": 0.97
+}

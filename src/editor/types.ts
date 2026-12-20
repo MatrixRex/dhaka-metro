@@ -1,6 +1,7 @@
 export type ConfigName =
   | 'glass'
   | 'water'
+  | 'terrain'
   | 'env'
   | 'reflections'
   | 'lodClasses'

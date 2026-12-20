@@ -1,5 +1,6 @@
 import glassDefaults from '../glass/params.json' with { type: 'json' }
 import waterDefaults from '../water/params.json' with { type: 'json' }
+import terrainDefaults from '../terrain/params.json' with { type: 'json' }
 import envDefaults from '../env/params.json' with { type: 'json' }
 import reflectionsDefaults from '../reflections/params.json' with { type: 'json' }
 import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
@@ -25,6 +26,28 @@ export interface WaterParams {
   color: string
   wind: number
   sunk: number
+}
+
+export interface TerrainParams {
+  tileSize: number
+  macroScale: number
+  midScale: number
+  detailScale: number
+  antiTiling: number
+  macroVariation: number
+  groundGrass: number
+  groundDust: number
+  parkGrass: number
+  parkDust: number
+  soilColor: string
+  grassColor: string
+  dustColor: string
+  normalStrength: number
+  normalFadeStart: number
+  normalFadeEnd: number
+  roughSoil: number
+  roughGrass: number
+  roughDust: number
 }
 
 export interface EnvParams {
@@ -62,6 +85,7 @@ export type LodQualityParams = LodQualityConfig
 export interface ConfigMap {
   glass: GlassParams
   water: WaterParams
+  terrain: TerrainParams
   env: EnvParams
   reflections: ReflectionsParams
   lodClasses: LodClassesParams
@@ -304,6 +328,33 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'sunk', label: 'Sunk Depth', type: 'number', min: 0, max: 5, step: 0.1, unit: 'm' },
     ],
   },
+  terrain: {
+    name: 'terrain',
+    label: 'Terrain',
+    file: 'src/terrain/params.json',
+    defaults: deepClone(terrainDefaults) as TerrainParams,
+    params: [
+      { path: 'tileSize', label: 'Tile Size', folder: 'Scale & Anti-Tiling', type: 'number', min: 1.5, max: 24, step: 0.25, unit: 'm' },
+      { path: 'macroScale', label: 'Macro Mask', folder: 'Scale & Anti-Tiling', type: 'number', min: 30, max: 450, step: 5, unit: 'm' },
+      { path: 'midScale', label: 'Mid Mask', folder: 'Scale & Anti-Tiling', type: 'number', min: 10, max: 120, step: 1, unit: 'm' },
+      { path: 'detailScale', label: 'Patch Edge Breakup', folder: 'Scale & Anti-Tiling', type: 'number', min: 2, max: 30, step: 0.5, unit: 'm' },
+      { path: 'antiTiling', label: 'Blend Sharpness', folder: 'Scale & Anti-Tiling', type: 'number', min: 0, max: 1, step: 0.02 },
+      { path: 'macroVariation', label: 'Macro Variation', folder: 'Scale & Anti-Tiling', type: 'number', min: 0, max: 1, step: 0.02 },
+      { path: 'groundGrass', label: 'Ground Grass', folder: 'Layer Mix', type: 'number', min: 0, max: 1, step: 0.02 },
+      { path: 'groundDust', label: 'Ground Dust', folder: 'Layer Mix', type: 'number', min: 0, max: 1, step: 0.02 },
+      { path: 'parkGrass', label: 'Park Grass', folder: 'Layer Mix', type: 'number', min: 0, max: 1, step: 0.02 },
+      { path: 'parkDust', label: 'Park Dust', folder: 'Layer Mix', type: 'number', min: 0, max: 1, step: 0.02 },
+      { path: 'soilColor', label: 'Soil Tint', folder: 'Tints', type: 'color' },
+      { path: 'grassColor', label: 'Grass Tint', folder: 'Tints', type: 'color' },
+      { path: 'dustColor', label: 'Dust Tint', folder: 'Tints', type: 'color' },
+      { path: 'normalStrength', label: 'Normal Strength', folder: 'Surface & Normals', type: 'number', min: 0, max: 2.5, step: 0.05 },
+      { path: 'normalFadeStart', label: 'Normal Fade Start', folder: 'Surface & Normals', type: 'number', min: 5, max: 150, step: 1, unit: 'm' },
+      { path: 'normalFadeEnd', label: 'Normal Fade End', folder: 'Surface & Normals', type: 'number', min: 15, max: 300, step: 5, unit: 'm' },
+      { path: 'roughSoil', label: 'Soil Roughness', folder: 'Surface & Normals', type: 'number', min: 0.5, max: 1, step: 0.01 },
+      { path: 'roughGrass', label: 'Grass Roughness', folder: 'Surface & Normals', type: 'number', min: 0.5, max: 1, step: 0.01 },
+      { path: 'roughDust', label: 'Dust Roughness', folder: 'Surface & Normals', type: 'number', min: 0.5, max: 1, step: 0.01 },
+    ],
+  },
   env: {
     name: 'env',
     label: 'Environment',
@@ -433,6 +484,7 @@ if (import.meta.hot) {
     [
       '../glass/params.json',
       '../water/params.json',
+      '../terrain/params.json',
       '../env/params.json',
       '../reflections/params.json',
       '../lod/classes.json',

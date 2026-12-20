@@ -14,7 +14,9 @@ type Listener<K extends ConfigName> = (data: ConfigMap[K]) => void
 const savedState: { [K in ConfigName]: ConfigMap[K] } = {
   glass: deepClone(CONFIG_SCHEMAS.glass.defaults),
   water: deepClone(CONFIG_SCHEMAS.water.defaults),
+  terrain: deepClone(CONFIG_SCHEMAS.terrain.defaults),
   env: deepClone(CONFIG_SCHEMAS.env.defaults),
+  reflections: deepClone(CONFIG_SCHEMAS.reflections.defaults),
   lodClasses: deepClone(CONFIG_SCHEMAS.lodClasses.defaults),
   lodQuality: deepClone(CONFIG_SCHEMAS.lodQuality.defaults),
 }
@@ -22,7 +24,9 @@ const savedState: { [K in ConfigName]: ConfigMap[K] } = {
 const currentState: { [K in ConfigName]: ConfigMap[K] } = {
   glass: deepClone(CONFIG_SCHEMAS.glass.defaults),
   water: deepClone(CONFIG_SCHEMAS.water.defaults),
+  terrain: deepClone(CONFIG_SCHEMAS.terrain.defaults),
   env: deepClone(CONFIG_SCHEMAS.env.defaults),
+  reflections: deepClone(CONFIG_SCHEMAS.reflections.defaults),
   lodClasses: deepClone(CONFIG_SCHEMAS.lodClasses.defaults),
   lodQuality: deepClone(CONFIG_SCHEMAS.lodQuality.defaults),
 }

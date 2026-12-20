@@ -26,6 +26,7 @@ const MAX_TEXTURE_BYTES = 60e6
 const CONFIG_FILES: Record<string, string> = {
   glass: 'src/glass/params.json',
   water: 'src/water/params.json',
+  terrain: 'src/terrain/params.json',
   env: 'src/env/params.json',
   reflections: 'src/reflections/params.json',
   lodClasses: 'src/lod/classes.json',

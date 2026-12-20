@@ -3,6 +3,7 @@ import * as T from 'three'
 import { GREEN, ROAD, WATER, type Corridor, type Feature } from './corridor'
 import { createWaterMaterial } from './water/material'
 import { buildShore, type Polygon } from './water/shore'
+import { createTerrainMaterial } from './terrain/material'
 
 export const GROUND = -14
 const white = new T.Color('#ffffff'),
@@ -69,6 +70,7 @@ export function cityMeshes(
   // cannot fight with each other however far away they are.
   asphalt.depthWrite = false
   const flat = new T.MeshLambertMaterial({ vertexColors: true, depthWrite: false })
+  const parkMat = createTerrainMaterial({ variant: 'park', depthWrite: false })
   let bankMesh: T.Mesh | undefined
   const lakes: Polygon[] = []
   for (let j = 0; j < corridor.count; j++)
@@ -185,12 +187,12 @@ export function cityMeshes(
       [ox, oz] = corridor.origin(from)
     const green = new Soup(),
       blue = new Soup()
-    const park = new T.Color('#6d8749')
     for (let j = from; j < to; j++)
       for (const f of corridor.features(j))
-        if (f.kind === GREEN) green.cap(f.rings, ox, oz, GROUND, park)
+        if (f.kind === GREEN) green.cap(f.rings, ox, oz, GROUND, white)
         else if (f.kind === WATER) blue.cap(f.rings, ox, oz, GROUND, white)
-    green.mesh(g, flat, 2)
+    const lawn = green.mesh(g, parkMat, 2)
+    if (lawn) lawn.receiveShadow = true
     const sheet = blue.mesh(g, water, 3)
     if (sheet) sheet.receiveShadow = true
     return g

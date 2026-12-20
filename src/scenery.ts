@@ -12,6 +12,7 @@ import { createRoadSections } from './roads/section'
 import { createGameViaduct, getViaductMode, type GameViaduct, type ViaductMode } from './viaductgen/game'
 import { planLine6 } from './viaductgen/plan'
 import { night, patch } from './nightlight'
+import { createTerrainMaterial } from './terrain/material'
 import { buildKitStation, updateStations } from './stations'
 import { stationSpan } from './stationsite'
 import type { Corridor } from './corridor'
@@ -305,8 +306,10 @@ export async function scenery(
   const ground = new T.Mesh(
     new T.PlaneGeometry(2400, 2400).rotateX(-Math.PI / 2),
     // Pushed back in depth so the roads and parks lying on it always win.
-    new T.MeshLambertMaterial({ color: '#99978a', polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 8 }),
+    createTerrainMaterial({ variant: 'ground', polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 8 }),
   )
+  ground.name = 'ground'
+  ground.receiveShadow = true
   // Drawn after the city, so that hidden stretches of it cost nothing.
   ground.renderOrder = 1
   // Include the ground plane in reflection probes so downward rays never see blue sky.
