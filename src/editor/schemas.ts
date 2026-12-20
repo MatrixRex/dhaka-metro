@@ -1,9 +1,9 @@
 import glassDefaults from '../glass/params.json' with { type: 'json' }
 import waterDefaults from '../water/params.json' with { type: 'json' }
 import envDefaults from '../env/params.json' with { type: 'json' }
-import treeLodDefaults from '../treegen/lod.json' with { type: 'json' }
-import viaductLodDefaults from '../viaductgen/lod.json' with { type: 'json' }
-import worldLodDefaults from '../lod-settings.json' with { type: 'json' }
+import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
+import lodQualityDefaults from '../lod/quality.json' with { type: 'json' }
+import type { LodConfig, LodQualityConfig, QualityName, SkipLod0Key } from '../lod/types.ts'
 import type { ConfigName, ConfigSchema, ParamSpec } from './types.ts'
 
 export interface GlassParams {
@@ -35,51 +35,15 @@ export interface EnvParams {
   indoor: number
 }
 
-export interface TreeLodEntry {
-  near: number
-  mid: number
-}
-
-export interface TreeLodParams {
-  mango: TreeLodEntry
-  krishnachura: TreeLodEntry
-  raintree: TreeLodEntry
-  coconut: TreeLodEntry
-  debdaru: TreeLodEntry
-}
-
-export interface ViaductLodParams {
-  near: number
-  far: number
-  hysteresis: number
-}
-
-export interface WorldLodParams {
-  buildings: {
-    far: [number, number, number]
-    mid: [number, number, number]
-    near: [number, number, number]
-  }
-  roads: {
-    near: [number, number, number]
-    far: [number, number, number]
-  }
-  vehicles: {
-    detailPx: [number, number]
-    range: number
-  }
-  stations: {
-    detailRange: number
-  }
-}
+export type LodClassesParams = LodConfig
+export type LodQualityParams = LodQualityConfig
 
 export interface ConfigMap {
   glass: GlassParams
   water: WaterParams
   env: EnvParams
-  treeLod: TreeLodParams
-  viaductLod: ViaductLodParams
-  worldLod: WorldLodParams
+  lodClasses: LodClassesParams
+  lodQuality: LodQualityParams
 }
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
@@ -235,10 +199,13 @@ export function diffPaths(a: unknown, b: unknown): string[] {
   return diffs.sort()
 }
 
-function treeSpeciesParams(species: keyof TreeLodParams, folder: string): ParamSpec[] {
+function treeSpeciesParams(
+  species: keyof LodConfig['overrides']['trees'],
+  folder: string,
+): ParamSpec[] {
   return [
     {
-      path: `${species}.near`,
+      path: `overrides.trees.${species}.near`,
       label: 'Near → Mid',
       folder,
       type: 'number',
@@ -248,7 +215,7 @@ function treeSpeciesParams(species: keyof TreeLodParams, folder: string): ParamS
       unit: 'px',
     },
     {
-      path: `${species}.mid`,
+      path: `overrides.trees.${species}.mid`,
       label: 'Mid → Far',
       folder,
       type: 'number',
@@ -257,6 +224,30 @@ function treeSpeciesParams(species: keyof TreeLodParams, folder: string): ParamS
       step: 10,
       unit: 'px',
     },
+  ]
+}
+
+function qualityProfileParams(name: QualityName): ParamSpec[] {
+  const skipKeys: Array<[SkipLod0Key, string]> = [
+    ['large', 'Skip LOD0 (Large)'],
+    ['medium', 'Skip LOD0 (Medium)'],
+    ['small', 'Skip LOD0 (Small)'],
+    ['detail', 'Skip LOD0 (Detail)'],
+    ['buildings', 'Skip LOD0 (Buildings)'],
+    ['trees', 'Skip LOD0 (Trees)'],
+  ]
+  return [
+    { path: `${name}.distanceScale`, label: 'Distance Scale', folder: name, type: 'number', min: 0.25, max: 2.5, step: 0.05 },
+    { path: `${name}.pxScale`, label: 'Screen-Px Scale', folder: name, type: 'number', min: 0.4, max: 3.0, step: 0.05 },
+    { path: `${name}.cullScale`, label: 'Cull Scale', folder: name, type: 'number', min: 0.25, max: 2.5, step: 0.05 },
+    { path: `${name}.density`, label: 'Density', folder: name, type: 'number', min: 0.1, max: 1.0, step: 0.05 },
+    { path: `${name}.shadowMaxLod`, label: 'Shadow Max LOD', folder: name, type: 'number', min: -1, max: 2, step: 1 },
+    ...skipKeys.map(([key, label]): ParamSpec => ({
+      path: `${name}.skipLod0.${key}`,
+      label,
+      folder: name,
+      type: 'boolean',
+    })),
   ]
 }
 
@@ -305,56 +296,70 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'indoor', label: 'Indoor Light', type: 'number', min: 0, max: 2, step: 0.02 },
     ],
   },
-  treeLod: {
-    name: 'treeLod',
-    label: 'Tree LOD',
-    file: 'src/treegen/lod.json',
-    defaults: deepClone(treeLodDefaults) as TreeLodParams,
+  lodClasses: {
+    name: 'lodClasses',
+    label: 'LOD Classes & Overrides',
+    file: 'src/lod/classes.json',
+    defaults: deepClone(lodClassesDefaults) as LodClassesParams,
     params: [
-      ...treeSpeciesParams('mango', 'Mango'),
-      ...treeSpeciesParams('krishnachura', 'Krishnachura'),
-      ...treeSpeciesParams('raintree', 'Raintree'),
-      ...treeSpeciesParams('coconut', 'Coconut'),
-      ...treeSpeciesParams('debdaru', 'Debdaru'),
-    ],
-  },
-  viaductLod: {
-    name: 'viaductLod',
-    label: 'Viaduct LOD',
-    file: 'src/viaductgen/lod.json',
-    note: 'Used by Viaduct Preview / Workbench (not yet wired into scenery.ts)',
-    defaults: deepClone(viaductLodDefaults) as ViaductLodParams,
-    params: [
-      { path: 'near', label: 'Near Distance', type: 'number', min: 15, max: 400, step: 5, unit: 'm' },
-      { path: 'far', label: 'Far Distance', type: 'number', min: 60, max: 1200, step: 10, unit: 'm' },
-      { path: 'hysteresis', label: 'Hysteresis', type: 'number', min: 0, max: 0.5, step: 0.01 },
-    ],
-  },
-  worldLod: {
-    name: 'worldLod',
-    label: 'World LOD',
-    file: 'src/lod-settings.json',
-    defaults: deepClone(worldLodDefaults) as WorldLodParams,
-    params: [
-      { path: 'buildings.far.0', label: 'Far In', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'buildings.far.1', label: 'Far Out', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'buildings.far.2', label: 'Far Fade', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'buildings.mid.0', label: 'Mid In', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'buildings.mid.1', label: 'Mid Out', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'buildings.mid.2', label: 'Mid Fade', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'buildings.near.0', label: 'Near In', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'buildings.near.1', label: 'Near Out', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'buildings.near.2', label: 'Near Fade', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'roads.near.0', label: 'Near In', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'roads.near.1', label: 'Near Out', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'roads.near.2', label: 'Near Fade', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'roads.far.0', label: 'Far In', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'roads.far.1', label: 'Far Out', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'roads.far.2', label: 'Far Fade', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
-      { path: 'vehicles.detailPx.0', label: 'Detail High', folder: 'Vehicles', type: 'number', min: 100, max: 800, step: 10, unit: 'px' },
-      { path: 'vehicles.detailPx.1', label: 'Detail Low', folder: 'Vehicles', type: 'number', min: 20, max: 400, step: 5, unit: 'px' },
-      { path: 'vehicles.range', label: 'Range', folder: 'Vehicles', type: 'number', min: 50, max: 600, step: 10, unit: 'm' },
-      { path: 'stations.detailRange', label: 'Detail Range', folder: 'Stations', type: 'number', min: 50, max: 1000, step: 10, unit: 'm' },
+      { path: 'fade.duration', label: 'Fade Duration', folder: 'Fade', type: 'number', min: 0, max: 1.5, step: 0.05, unit: 's' },
+      { path: 'fade.band', label: 'Fade Band', folder: 'Fade', type: 'number', min: 0.02, max: 0.4, step: 0.01 },
+      { path: 'classes.large.switch.0', label: 'LOD0 → LOD1', folder: 'Class: Large', type: 'number', min: 20, max: 1000, step: 10, unit: 'm' },
+      { path: 'classes.large.switch.1', label: 'LOD1 → LOD2', folder: 'Class: Large', type: 'number', min: 50, max: 2000, step: 10, unit: 'm' },
+      { path: 'classes.large.hysteresis', label: 'Hysteresis', folder: 'Class: Large', type: 'number', min: 0, max: 0.5, step: 0.01 },
+      { path: 'classes.large.shadowMaxLod', label: 'Shadow Max LOD', folder: 'Class: Large', type: 'number', min: -1, max: 2, step: 1 },
+      { path: 'classes.medium.switch.0', label: 'LOD0 → LOD1', folder: 'Class: Medium', type: 'number', min: 10, max: 400, step: 5, unit: 'm' },
+      { path: 'classes.medium.switch.1', label: 'LOD1 → LOD2', folder: 'Class: Medium', type: 'number', min: 30, max: 800, step: 10, unit: 'm' },
+      { path: 'classes.medium.cull', label: 'Cull Distance', folder: 'Class: Medium', type: 'number', min: 50, max: 1500, step: 10, unit: 'm' },
+      { path: 'classes.medium.hysteresis', label: 'Hysteresis', folder: 'Class: Medium', type: 'number', min: 0, max: 0.5, step: 0.01 },
+      { path: 'classes.medium.shadowMaxLod', label: 'Shadow Max LOD', folder: 'Class: Medium', type: 'number', min: -1, max: 2, step: 1 },
+      { path: 'classes.small.switch.0', label: 'LOD0 → LOD1', folder: 'Class: Small', type: 'number', min: 5, max: 200, step: 5, unit: 'm' },
+      { path: 'classes.small.cull', label: 'Cull Distance', folder: 'Class: Small', type: 'number', min: 20, max: 500, step: 5, unit: 'm' },
+      { path: 'classes.small.hysteresis', label: 'Hysteresis', folder: 'Class: Small', type: 'number', min: 0, max: 0.5, step: 0.01 },
+      { path: 'classes.small.shadowMaxLod', label: 'Shadow Max LOD', folder: 'Class: Small', type: 'number', min: -1, max: 2, step: 1 },
+      { path: 'classes.detail.switch.0', label: 'LOD0 → LOD1', folder: 'Class: Detail', type: 'number', min: 5, max: 200, step: 5, unit: 'm' },
+      { path: 'classes.detail.cull', label: 'Cull Distance', folder: 'Class: Detail', type: 'number', min: 15, max: 300, step: 5, unit: 'm' },
+      { path: 'classes.detail.hysteresis', label: 'Hysteresis', folder: 'Class: Detail', type: 'number', min: 0, max: 0.5, step: 0.01 },
+      { path: 'classes.detail.shadowMaxLod', label: 'Shadow Max LOD', folder: 'Class: Detail', type: 'number', min: -1, max: 2, step: 1 },
+      { path: 'overrides.buildings.far.0', label: 'Far In', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.buildings.far.1', label: 'Far Out', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.buildings.far.2', label: 'Far Fade', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.buildings.mid.0', label: 'Mid In', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.buildings.mid.1', label: 'Mid Out', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.buildings.mid.2', label: 'Mid Fade', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.buildings.near.0', label: 'Near In', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.buildings.near.1', label: 'Near Out', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.buildings.near.2', label: 'Near Fade', folder: 'Buildings', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roads.near.0', label: 'Near In', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roads.near.1', label: 'Near Out', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roads.near.2', label: 'Near Fade', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roads.mid.0', label: 'Mid In', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roads.mid.1', label: 'Mid Out', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roads.mid.2', label: 'Mid Fade', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roads.far.0', label: 'Far In', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roads.far.1', label: 'Far Out', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roads.far.2', label: 'Far Fade', folder: 'Roads', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roadsLegacy.near.0', label: 'Near In', folder: 'Roads (Legacy)', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roadsLegacy.near.1', label: 'Near Out', folder: 'Roads (Legacy)', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roadsLegacy.near.2', label: 'Near Fade', folder: 'Roads (Legacy)', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roadsLegacy.far.0', label: 'Far In', folder: 'Roads (Legacy)', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roadsLegacy.far.1', label: 'Far Out', folder: 'Roads (Legacy)', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.roadsLegacy.far.2', label: 'Far Fade', folder: 'Roads (Legacy)', type: 'number', min: 0, max: 3000, step: 10, unit: 'm' },
+      { path: 'overrides.viaduct.near', label: 'Near Distance', folder: 'Viaduct', type: 'number', min: 15, max: 400, step: 5, unit: 'm' },
+      { path: 'overrides.viaduct.far', label: 'Far Distance', folder: 'Viaduct', type: 'number', min: 60, max: 1200, step: 10, unit: 'm' },
+      { path: 'overrides.viaduct.hysteresis', label: 'Hysteresis', folder: 'Viaduct', type: 'number', min: 0, max: 0.5, step: 0.01 },
+      { path: 'overrides.viaduct.stream.0', label: 'Stream Behind', folder: 'Viaduct', type: 'number', min: 100, max: 2000, step: 50, unit: 'm' },
+      { path: 'overrides.viaduct.stream.1', label: 'Stream Ahead', folder: 'Viaduct', type: 'number', min: 200, max: 3000, step: 50, unit: 'm' },
+      { path: 'overrides.viaduct.stream.2', label: 'Stream Slack', folder: 'Viaduct', type: 'number', min: 50, max: 1000, step: 25, unit: 'm' },
+      { path: 'overrides.vehicles.detailPx.0', label: 'Detail High', folder: 'Vehicles', type: 'number', min: 100, max: 800, step: 10, unit: 'px' },
+      { path: 'overrides.vehicles.detailPx.1', label: 'Detail Low', folder: 'Vehicles', type: 'number', min: 20, max: 400, step: 5, unit: 'px' },
+      { path: 'overrides.vehicles.range', label: 'Range', folder: 'Vehicles', type: 'number', min: 50, max: 600, step: 10, unit: 'm' },
+      { path: 'overrides.stations.detailRange', label: 'Detail Range', folder: 'Stations', type: 'number', min: 50, max: 1000, step: 10, unit: 'm' },
+      ...treeSpeciesParams('mango', 'Trees: Mango'),
+      ...treeSpeciesParams('krishnachura', 'Trees: Krishnachura'),
+      ...treeSpeciesParams('raintree', 'Trees: Raintree'),
+      ...treeSpeciesParams('coconut', 'Trees: Coconut'),
+      ...treeSpeciesParams('debdaru', 'Trees: Debdaru'),
     ],
   },
 }
@@ -369,9 +374,8 @@ if (import.meta.hot) {
       '../glass/params.json',
       '../water/params.json',
       '../env/params.json',
-      '../treegen/lod.json',
-      '../viaductgen/lod.json',
-      '../lod-settings.json',
+      '../lod/classes.json',
+      '../lod/quality.json',
     ],
     () => {},
   )

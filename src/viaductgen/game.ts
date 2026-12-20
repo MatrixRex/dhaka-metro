@@ -19,14 +19,13 @@ import { support } from './piers'
 import { planLine6, type Line6ViaductPlan, type ViaductSegmentPlan } from './plan'
 import { loadViaductTextures } from './textures'
 import { trackway } from './track'
+import { LOD_CONFIG, getActiveProfile, scaleStreamWindow } from '../lod/index.ts'
 
 export type ViaductMode = 'new' | 'old'
 
 const GROUPS = ['girder', 'piers', 'track', 'ohe'] as const
 const CHUNK_METRES = 120
-const BEHIND = 700
-const AHEAD = 1200
-const KEEP = 350
+const streamWin = () => scaleStreamWindow(LOD_CONFIG.overrides.viaduct.stream, getActiveProfile(), 120)
 
 /** Reads `?viaduct=new|old` from the page URL. */
 export function getViaductMode(fallback: ViaductMode = 'new'): ViaductMode {
@@ -84,8 +83,10 @@ export async function createGameViaduct(
   const _offset = new T.Vector3()
   let job: { seg: ViaductSegmentPlan; work: Generator<void, BuiltSegment> } | undefined
 
-  const near = (seg: ViaductSegmentPlan, at: number, slack = 0) =>
-    seg.end >= at - BEHIND - slack && seg.start <= at + AHEAD + slack
+  const near = (seg: ViaductSegmentPlan, at: number, slack = 0) => {
+    const [behind, ahead] = streamWin()
+    return seg.end >= at - behind - slack && seg.start <= at + ahead + slack
+  }
 
   function disposeSegment(seg: BuiltSegment) {
     root.remove(seg.group)
@@ -171,10 +172,11 @@ export async function createGameViaduct(
   }
 
   function update(at: number, far: number, budgetMs: number) {
+    const keep = streamWin()[2]
     for (const seg of [...built.values()]) {
-      if (!near(seg.plan, at, KEEP)) disposeSegment(seg)
+      if (!near(seg.plan, at, keep)) disposeSegment(seg)
     }
-    if (job && !near(job.seg, at, KEEP)) job = undefined
+    if (job && !near(job.seg, at, keep)) job = undefined
 
     const started = performance.now()
     do {

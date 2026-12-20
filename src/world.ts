@@ -1,6 +1,7 @@
 import { createRenderer } from './renderer'
 import { createPerf } from './perf'
 import { stage } from './loading'
+import { logicalProjScale, onQualityChange, setActiveQuality } from './lod/index.ts'
 import * as T from 'three'
 import { bulbs, scenery } from './scenery'
 import { createCab } from './cab'
@@ -176,13 +177,14 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   const clip = new T.Matrix4(),
     shift = new T.Matrix4()
   /** Picks what to draw of the moving things, once the camera is where it will be. */
-  function present() {
+  function present(dt = 0) {
     camera.updateMatrixWorld()
     seen.eye.copy(camera.position).add(origin)
     clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
     seen.frustum.setFromProjectionMatrix(clip.multiply(shift.makeTranslation(-origin.x, 0, -origin.z)))
-    seen.projScale = canvas.height / (2 * Math.tan(T.MathUtils.degToRad(camera.fov) / 2))
-    traffic.present(seen)
+    // Use logical CSS height (never lowered render scale) so pxScale is the sole quality knob.
+    seen.projScale = logicalProjScale(T.MathUtils.degToRad(camera.fov), innerHeight)
+    return traffic.present(seen, dt)
   }
   function locate(p: number) {
     const f = frameAt(p)
@@ -274,7 +276,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   }
   function setQuality(q: string) {
     quality = q
-    traffic.setLow(q === 'Low')
+    const lodProfile = setActiveQuality(q)
+    traffic.setQuality(lodProfile)
     lights.setQuality(q)
     shadows.setQuality(q)
     post.setQuality(q)
@@ -282,8 +285,14 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     age = 0
     resize()
   }
-  if (graphics === 'Auto') resize()
-  else setQuality(graphics)
+  onQualityChange((_q, prof) => {
+    traffic.setQuality(prof)
+    dirty = true
+  })
+  if (graphics === 'Auto') {
+    setActiveQuality(graphics)
+    resize()
+  } else setQuality(graphics)
   addEventListener('resize', resize)
   let drag: number | null = null
   canvas.onpointerdown = (e) => {
@@ -415,7 +424,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     viaduct?.updateLod(camera, origin)
     const inside = !fly.active && (view === 1 || view === 3)
     probes.update(streamAt, inside, true, reduced)
-    present()
+    if (present(dt)) dirty = true
     street.update(streamAt)
     if (casters.update(streamAt, shadows.range, !active)) {
       shadows.invalidate()

@@ -15,12 +15,11 @@ const ALL_CONFIGS: ConfigName[] = [
   'glass',
   'water',
   'env',
-  'treeLod',
-  'viaductLod',
-  'worldLod',
+  'lodClasses',
+  'lodQuality',
 ]
 
-test('all 6 config schemas exist and defaults validate cleanly within bounds', () => {
+test('all 5 config schemas exist and defaults validate cleanly within bounds', () => {
   for (const name of ALL_CONFIGS) {
     const schema = CONFIG_SCHEMAS[name]
     assert.equal(schema.name, name)
@@ -46,13 +45,15 @@ test('all 6 config schemas exist and defaults validate cleanly within bounds', (
   }
 })
 
-test('viaductLod includes preview note and worldLod has expected folders', () => {
+test('lodQuality includes Auto note and lodClasses has expected folders', () => {
   assert.equal(
-    CONFIG_SCHEMAS.viaductLod.note,
-    'Used by Viaduct Preview / Workbench (not yet wired into scenery.ts)',
+    CONFIG_SCHEMAS.lodQuality.note,
+    'Auto mirrors Balanced for now (dynamic FPS step-down will be wired later).',
   )
-  const folders = new Set(CONFIG_SCHEMAS.worldLod.params.map((p) => p.folder))
-  assert.deepEqual([...folders].sort(), ['Buildings', 'Roads', 'Stations', 'Vehicles'])
+  const folders = new Set(CONFIG_SCHEMAS.lodClasses.params.map((p) => p.folder))
+  for (const name of ['Fade', 'Class: Large', 'Class: Medium', 'Class: Small', 'Class: Detail', 'Buildings', 'Roads', 'Viaduct', 'Vehicles', 'Stations', 'Trees: Mango']) {
+    assert.ok(folders.has(name), 'missing folder ' + name)
+  }
 })
 
 test('deepClone produces independent copies for nested objects and arrays', () => {

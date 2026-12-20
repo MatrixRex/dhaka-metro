@@ -16,13 +16,9 @@ import { buildKitStation, updateStations } from './stations'
 import { stationSpan } from './stationsite'
 import type { Corridor } from './corridor'
 import type { FleetKit } from './kits'
-import { registerLiveHandler } from './editor/live'
-import lodSettings from './lod-settings.json' with { type: 'json' }
+import { LOD_CONFIG, getActiveProfile, pickThresholdsLod } from './lod/index.ts'
 
-const STATION_LOD = { detailRange: lodSettings.stations.detailRange }
-registerLiveHandler('worldLod', (p) => {
-  STATION_LOD.detailRange = p.stations.detailRange
-})
+const STATION_LOD = LOD_CONFIG.overrides.stations
 
 let seed = 601
 function rand() {
@@ -372,12 +368,21 @@ export async function scenery(
       const used = performance.now() - began
       city.update(p, far, Math.max(1, budget - used))
       roads?.update(p, far, Math.max(1, budget - (performance.now() - began)))
+      const prof = getActiveProfile()
+      const stationDetailRange = STATION_LOD.detailRange * prof.distanceScale
+      const stationHyst = LOD_CONFIG.classes.large.hysteresis
       for (const { from, to, rail, groups } of line.built) {
         const gap = Math.abs((from + to) / 2 - p),
           visible = gap < far + (rail ? 70 : 120)
         for (const group of groups) {
           group.visible = visible
-          if (!rail && visible) for (const o of group.children) if (o.userData.detail) o.visible = gap < STATION_LOD.detailRange
+          if (!rail && visible) {
+            const cur = group.userData.detailShown === false ? 1 : 0
+            const next = pickThresholdsLod(gap, cur, [stationDetailRange], stationHyst, 2).level
+            const showDetail = next === 0
+            group.userData.detailShown = showDetail
+            for (const o of group.children) if (o.userData.detail) o.visible = showDetail
+          }
         }
       }
       updateStations(clock.hour, performance.now() / 1000, night.uLamps.value)

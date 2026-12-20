@@ -10,15 +10,14 @@ import * as T from 'three'
 import { Buffer as GeomBuffer, Ctx, type MatKey, type Style } from '../stationgen/geom'
 import { VDETAIL } from './materials'
 import type { Placed } from './layout'
-import { registerLiveObject } from '../editor/live'
-import { acceptConfigHmr } from '../editor/store'
-import lodDefaults from './lod.json' with { type: 'json' }
+import {
+  LOD_CONFIG,
+  getActiveProfile,
+  pickThresholdsLod,
+  shouldSkipLod0,
+} from '../lod/index.ts'
 
-const DEFAULT_LOD = {
-  near: lodDefaults.near ?? 60,
-  far: lodDefaults.far ?? 250,
-  hysteresis: lodDefaults.hysteresis ?? 0.1,
-}
+const VIADUCT_LOD = LOD_CONFIG.overrides.viaduct
 
 /** 0 near (full detail), 1 mid, 2 far. */
 export type Detail = 0 | 1 | 2
@@ -350,38 +349,43 @@ const _p = new T.Vector3(),
  * band around each switching distance. Call `update(camera)` once a frame before rendering.
  */
 export class LineLod {
-  settings: LodSettings = { ...DEFAULT_LOD, force: null }
+  settings: LodSettings = {
+    near: VIADUCT_LOD.near,
+    far: VIADUCT_LOD.far,
+    hysteresis: VIADUCT_LOD.hysteresis,
+    force: null,
+  }
   private debugOn = false
   private debugMats: T.Material[][] = []
+  private readonly usesDefaults: boolean
   constructor(
     readonly chunks: LineChunk[],
     readonly levelCount: number,
     settings: Partial<LodSettings> = {},
   ) {
+    this.usesDefaults =
+      settings.near === undefined &&
+      settings.far === undefined &&
+      settings.hysteresis === undefined
     Object.assign(this.settings, settings)
-    // Skip the synchronous initial push so explicit constructor overrides survive startup.
-    let initialized = false
-    registerLiveObject('viaductLod', this, (lod, p) => {
-      if (!initialized) {
-        initialized = true
-        return
-      }
-      lod.settings.near = p.near
-      lod.settings.far = p.far
-      lod.settings.hysteresis = p.hysteresis
-    })
   }
 
   /** The level for distance d, given the level shown now (-1: none yet, no dead band). */
   pick(d: number, cur: number) {
-    const { near, far, hysteresis: h } = this.settings
-    const T0 = [near, far]
-    if (cur < 0) return d < near ? 0 : d < far ? 1 : 2
-    let L = cur
-    // coarser while past the distance plus half the band, finer while inside it minus half
-    while (L < 2 && d > T0[L] * (1 + h / 2)) L++
-    while (L > 0 && d < T0[L - 1] * (1 - h / 2)) L--
-    return L
+    const profile = getActiveProfile()
+    const near = this.usesDefaults ? VIADUCT_LOD.near : this.settings.near
+    const far = this.usesDefaults ? VIADUCT_LOD.far : this.settings.far
+    const hysteresis = this.usesDefaults ? VIADUCT_LOD.hysteresis : this.settings.hysteresis
+    const scale = profile.distanceScale
+    const minLod = shouldSkipLod0('large', profile) ? 1 : 0
+    return pickThresholdsLod(
+      d,
+      cur,
+      [near * scale, far * scale],
+      hysteresis,
+      this.levelCount,
+      minLod,
+    ).level
   }
 
   update(camera: T.Camera, offset?: T.Vector3) {
@@ -440,8 +444,4 @@ export class LineLod {
     for (const ms of this.debugMats) for (const m of ms) m.dispose()
     this.debugMats = []
   }
-}
-
-if (import.meta.hot) {
-  import.meta.hot.accept('./lod.json', (m) => m && acceptConfigHmr('viaductLod', m))
 }

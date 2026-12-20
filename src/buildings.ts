@@ -8,9 +8,13 @@ import type { Mapped } from './buildingspec.ts'
 import { CELL } from './buildingspec.ts'
 import { unpack, type Packed } from './modelpack.ts'
 import BuildingsWorker from './buildings.worker.ts?worker&inline'
-import { registerLiveHandler } from './editor/live'
-import { acceptConfigHmr } from './editor/store'
-import lodSettings from './lod-settings.json' with { type: 'json' }
+import {
+  LOD_CONFIG,
+  getActiveProfile,
+  scaleStreamWindow,
+  shouldSkipLod0,
+  type LodQualityProfile,
+} from './lod/index.ts'
 
 type Chunk = { features: Mapped[]; ox: number; oz: number; hint: number; roads: Float32Array[] }
 export type BuildingRequest =
@@ -41,27 +45,8 @@ export function buildingWorker() {
     })
 }
 
-// Chainage behind and ahead of the train, and how far past that a piece is kept.
-const FAR = [...lodSettings.buildings.far],
-  MID = [...lodSettings.buildings.mid],
-  // Close-up detail is shown within the first two of these and built as far as the third ahead.
-  NEAR = [...lodSettings.buildings.near]
-
-registerLiveHandler('worldLod', (p) => {
-  FAR[0] = p.buildings.far[0]
-  FAR[1] = p.buildings.far[1]
-  FAR[2] = p.buildings.far[2]
-  MID[0] = p.buildings.mid[0]
-  MID[1] = p.buildings.mid[1]
-  MID[2] = p.buildings.mid[2]
-  NEAR[0] = p.buildings.near[0]
-  NEAR[1] = p.buildings.near[1]
-  NEAR[2] = p.buildings.near[2]
-})
-
-if (import.meta.hot) {
-  import.meta.hot.accept('./lod-settings.json', (m) => m && acceptConfigHmr('worldLod', m))
-}
+// Live references into src/lod/classes.json, scaled by the active quality profile.
+const BASE_BUILDINGS = LOD_CONFIG.overrides.buildings
 
 /** The CPU copy of static geometry is dropped once the GPU has it. */
 function freeAfterUpload(g: T.BufferGeometry) {
@@ -152,11 +137,15 @@ export function createBuildings(
     (cell + 1) * CELL > at - behind && cell * CELL < at + ahead
 
   let at = 0,
-    low = false,
+    profile: LodQualityProfile = getActiveProfile(),
     // While loading, only what is in view is built: nothing ahead of it.
     loading = true,
     waiting: (() => void) | undefined,
     changed = () => {}
+  const skipNear = () => shouldSkipLod0('buildings', profile)
+  const farWin = () => scaleStreamWindow(BASE_BUILDINGS.far, profile, 80)
+  const midWin = () => scaleStreamWindow(BASE_BUILDINGS.mid, profile, 60)
+  const nearWin = () => scaleStreamWindow(BASE_BUILDINGS.near, profile, 40)
   // Built and not yet in the scene. The worker carries on meanwhile, up to a point.
   const arrived: { job: Job; reply: BuildingReply }[] = []
   const free = [...workers],
@@ -173,12 +162,15 @@ export function createBuildings(
     const want = (kind: Job['kind'], j: number, cell: number, priority: number) => {
       if (!best || priority < best.priority) best = { kind, j, cell, priority }
     }
+    const FAR = farWin(),
+      MID = midWin(),
+      NEAR = nearWin()
     for (let j = 0; j < corridor.count; j++) {
       const d = Math.abs(middle(j) - at)
       if (!far.has(j) && within(middle(j), at, FAR) && !asked('far', j)) want('far', j, 0, d)
       if (!mid.has(j) && within(middle(j), at, MID) && !asked('mid', j)) want('mid', j, 0, d + 1)
       const cells = mid.get(j)?.cells ?? queued('mid', j)?.reply.cells
-      if (!cells || low) continue
+      if (!cells || skipNear()) continue
       for (const key in cells) {
         const cell = +key
         if (near.has(j + ':' + cell) || asked('near', j, cell) || !cellWithin(cell, at, NEAR[0], NEAR[loading ? 1 : 2])) continue
@@ -271,6 +263,9 @@ export function createBuildings(
 
   function update(to: number, view: number) {
     at = to
+    const FAR = farWin(),
+      MID = midWin(),
+      NEAR = nearWin()
     for (const [j, p] of far)
       if (!within(middle(j), at, FAR, FAR[2])) {
         remove(p)
@@ -282,7 +277,7 @@ export function createBuildings(
         mid.delete(j)
       }
     for (const [key, p] of near)
-      if (low || !cellWithin(p.cell, at, NEAR[0] + CELL, NEAR[2] + CELL)) {
+      if (skipNear() || !cellWithin(p.cell, at, NEAR[0] + CELL, NEAR[2] + CELL)) {
         remove(p)
         near.delete(key)
       }
@@ -292,7 +287,7 @@ export function createBuildings(
     const visible = (j: number) => Math.abs(middle(j) - at) < view + 150
     const hidden = new Map<number, number[]>()
     for (const p of near.values()) {
-      const shown = mid.has(p.j) && visible(p.j) && cellWithin(p.cell, at, NEAR[0], NEAR[1])
+      const shown = !skipNear() && mid.has(p.j) && visible(p.j) && cellWithin(p.cell, at, NEAR[0], NEAR[1])
       p.group.visible = shown
       if (shown) {
         const list = hidden.get(p.j)
@@ -318,10 +313,13 @@ export function createBuildings(
   /** Pieces still to come before the view from here is complete. */
   function pending(from: number) {
     let n = 0
+    const FAR = farWin(),
+      MID = midWin(),
+      NEAR = nearWin()
     for (let j = 0; j < corridor.count; j++) {
       if (!far.has(j) && within(middle(j), from, FAR)) n++
       if (!mid.has(j) && within(middle(j), from, MID)) n++
-      else if (!low)
+      else if (!skipNear())
         for (const key in mid.get(j)?.cells)
           if (!near.has(j + ':' + key) && cellWithin(+key, from, NEAR[0], NEAR[1])) n++
     }
@@ -354,8 +352,17 @@ export function createBuildings(
     pending,
     prefetch,
     load,
+    setQuality(next: LodQualityProfile) {
+      profile = next
+      if (skipNear()) {
+        for (const [key, p] of near) {
+          remove(p)
+          near.delete(key)
+        }
+      }
+    },
     setLow(on: boolean) {
-      low = on
+      profile = { ...profile, skipLod0: { ...profile.skipLod0, buildings: on } }
     },
     /** Called when a piece is ready, so that a parked game draws it. */
     onReady(f: () => void) {

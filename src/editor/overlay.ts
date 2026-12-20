@@ -405,9 +405,8 @@ export function mountDevOverlay(ctx: { world: DevWorld; sim: any }): () => void 
     buildConfigFolder(shadersPage, 'glass', { expanded: true, onStatus }),
     buildConfigFolder(shadersPage, 'water', { expanded: false, onStatus }),
     buildConfigFolder(shadersPage, 'env', { expanded: false, onStatus }),
-    buildConfigFolder(lodsPage, 'treeLod', { expanded: true, onStatus }),
-    buildConfigFolder(lodsPage, 'worldLod', { expanded: false, onStatus }),
-    buildConfigFolder(lodsPage, 'viaductLod', { expanded: false, onStatus }),
+    buildConfigFolder(lodsPage, 'lodQuality', { expanded: true, onStatus }),
+    buildConfigFolder(lodsPage, 'lodClasses', { expanded: false, onStatus }),
   ]
 
   let open = false

@@ -7,8 +7,23 @@ import { GROUND } from './city'
 import type { TreeModels } from './kits'
 import type { View } from './kits'
 import { planTree } from './treeplan.ts'
-import { cullCasters } from './casters.ts'
-import { LOD_PX, boundingRadius, lodWeights, screenPx } from './treegen/lod'
+import { LOD_PX, boundingRadius, screenPx } from './treegen/lod'
+import {
+  createFadeState,
+  createInstancedLevel,
+  fadeDitherPair,
+  flushInstancedLevel,
+  getActiveProfile,
+  getFadeDuration,
+  pickScreenPxLod,
+  pushInstancedItem,
+  resetInstancedLevel,
+  shouldSkipLod0,
+  stepFade,
+  type InstancedLevelSlot,
+  type LodFadeState,
+  type LodQualityProfile,
+} from './lod/index.ts'
 import { KERB as FOOTPATH_H } from './roads/mesh'
 import type { Ground } from './roads/section'
 
@@ -17,15 +32,12 @@ const CAPS = [40, 220, 1500]
 /** Trees this close are drawn even out of view, for their shadows. */
 const AROUND = 60
 
-type TreeRec = { model: number; matrix: T.Matrix4; centre: T.Vector3; radius: number }
-
-/** One level of one model: its meshes share the instance matrices and fades. */
-type Level = {
-  meshes: T.InstancedMesh[]
-  fade: T.InstancedBufferAttribute
-  count: number
-  /** Distance of each instance from the camera, nearest first. */
-  distances: number[]
+type TreeRec = {
+  model: number
+  matrix: T.Matrix4
+  centre: T.Vector3
+  radius: number
+  fade: LodFadeState
 }
 
 export function createTrees(
@@ -41,50 +53,31 @@ export function createTrees(
   group.userData.noSpot = true
   scene.add(group)
 
-  function level(
-    cap: number,
-    parts: { geometry: T.BufferGeometry; material: T.Material; depth?: T.Material; shaded?: boolean }[],
-  ): Level {
-    const fade = new T.InstancedBufferAttribute(new Float32Array(cap), 1).setUsage(T.DynamicDrawUsage)
-    let matrices: T.InstancedBufferAttribute | undefined
-    const distances: number[] = []
-    const meshes = parts.map(({ geometry, material, depth, shaded }) => {
-      geometry.setAttribute('aFade', fade)
-      const mesh = new T.InstancedMesh(geometry, material, cap)
-      if (matrices) mesh.instanceMatrix = matrices
-      else matrices = mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
-      mesh.count = 0
-      mesh.visible = false
-      // Instances are culled one by one as they are written.
-      mesh.frustumCulled = false
-      mesh.matrixAutoUpdate = false
-      mesh.castShadow = !!depth
-      mesh.receiveShadow = !!shaded
-      if (depth) {
-        mesh.customDepthMaterial = depth
-        cullCasters(mesh, distances, () => warming)
-      }
-      group.add(mesh)
-      return mesh
-    })
-    return { meshes, fade, count: 0, distances }
-  }
-
-  const levels = models.assets.map((asset) => {
+  const levels: InstancedLevelSlot[][] = models.assets.map((asset) => {
     const detail = (lod: 'near' | 'mid', cap: number) =>
-      level(cap, [
-        { geometry: asset[lod].foliage, material: kit.materials.foliage, depth: kit.materials.foliageDepth },
-        {
-          geometry: asset[lod].bark,
-          material: kit.barkMaterialFor(asset.species),
-          depth: kit.barkDepthMaterialFor(asset.species),
-          shaded: true,
-        },
-      ])
+      createInstancedLevel(
+        group,
+        cap,
+        [
+          { geometry: asset[lod].foliage, material: kit.materials.foliage, depth: kit.materials.foliageDepth },
+          {
+            geometry: asset[lod].bark,
+            material: kit.barkMaterialFor(asset.species),
+            depth: kit.barkDepthMaterialFor(asset.species),
+            receiveShadow: true,
+          },
+        ],
+        () => warming,
+      )
     return [
       detail('near', CAPS[0]),
       detail('mid', CAPS[1]),
-      level(CAPS[2], [{ geometry: asset.far!.geometry.clone(), material: asset.far!.material }]),
+      createInstancedLevel(
+        group,
+        CAPS[2],
+        [{ geometry: asset.far!.geometry.clone(), material: asset.far!.material }],
+        () => warming,
+      ),
     ]
   })
 
@@ -155,6 +148,7 @@ export function createTrees(
             ),
             centre: new T.Vector3(x, y + asset.height * 0.5 * tree.scale, z),
             radius: boundingRadius(asset) * tree.scale,
+            fade: createFadeState(-2),
           })
         }
     }
@@ -184,38 +178,19 @@ export function createTrees(
     around = near.sort((a, b) => a.d2 - b.d2).map((n) => n.t)
   }
 
-  let low = false,
-    warming = false
+  let profile: LodQualityProfile = getActiveProfile(),
+    snapNext = true,
+    warming = false,
+    animating = false
   const sphere = new T.Sphere()
-  function add(l: Level, t: TreeRec, fade: number, d: number) {
-    const i = l.count
-    if (i >= l.fade.count) return
-    l.count++
-    l.distances[i] = d
-    l.meshes[0].setMatrixAt(i, t.matrix)
-    l.fade.setX(i, fade)
-  }
   function show() {
-    for (const set of levels)
-      for (const l of set) {
-        const count = warming ? Math.max(1, l.count) : l.count
-        for (const mesh of l.meshes) {
-          mesh.count = count
-          mesh.visible = count > 0
-        }
-        if (!count) continue
-        for (const attribute of [l.meshes[0].instanceMatrix, l.fade]) {
-          attribute.clearUpdateRanges()
-          attribute.addUpdateRange(0, count * attribute.itemSize)
-          attribute.needsUpdate = true
-        }
-      }
+    for (const set of levels) for (const l of set) flushInstancedLevel(l, warming)
   }
   const seeing: { d: number; t: TreeRec }[] = []
-  /** Picks what to draw, at which detail, once the camera is set. */
-  function present(seen: View) {
+  /** Picks what to draw, at which detail, with timer-based cross-fades that always complete. */
+  function present(seen: View, dt = 0): boolean {
     kit.update(performance.now() / 1000)
-    for (const set of levels) for (const l of set) l.count = l.distances.length = 0
+    for (const set of levels) for (const l of set) resetInstancedLevel(l)
     seeing.length = 0
     for (const t of around) {
       const d = seen.eye.distanceTo(t.centre)
@@ -224,25 +199,45 @@ export function createTrees(
     }
     // Nearest first, so that each shadow cascade can stop early.
     seeing.sort((a, b) => a.d - b.d)
+    const minLod = shouldSkipLod0('trees', profile) ? 1 : 0
+    const fadeDur = getFadeDuration()
+    const snap = snapNext
+    snapNext = false
+    let stillFading = false
     for (const { d, t } of seeing) {
-      const w = lodWeights(screenPx(t.radius, d, seen.projScale), LOD_PX[models.assets[t.model].species])
+      const cfg = LOD_PX[models.assets[t.model].species]
+      const px = screenPx(t.radius, d, seen.projScale)
+      const target = pickScreenPxLod(px, t.fade.to, [cfg.near, cfg.mid], 0.1, profile, minLod, 3)
+      if (stepFade(t.fade, target, dt, fadeDur, snap)) stillFading = true
+      const pair = fadeDitherPair(t.fade)
       const set = levels[t.model]
-      // The Low quality setting has no near level.
-      if (low && w.near !== null) add(set[1], t, 0, d)
-      else {
-        if (w.near !== null) add(set[0], t, w.near, d)
-        if (w.mid !== null) add(set[1], t, w.mid, d)
+      if (pair.primary !== null) {
+        const capLimit = Math.max(1, Math.round(set[pair.primary].cap * (pair.primary === 2 ? profile.density : 1)))
+        pushInstancedItem(set[pair.primary], t.matrix, pair.primaryFade, d, capLimit)
       }
-      if (w.far !== null && !(low && w.near !== null)) add(set[2], t, w.far, d)
+      if (pair.secondary !== null) {
+        const capLimit = Math.max(1, Math.round(set[pair.secondary].cap * (pair.secondary === 2 ? profile.density : 1)))
+        pushInstancedItem(set[pair.secondary], t.matrix, pair.secondaryFade, d, capLimit)
+      }
     }
     show()
+    animating = stillFading
+    return animating
   }
 
   return {
     update,
     present,
+    setQuality(next: LodQualityProfile) {
+      profile = next
+      snapNext = true
+    },
     setLow(on: boolean) {
-      low = on
+      profile = { ...profile, skipLod0: { ...profile.skipLod0, trees: on } }
+      snapNext = true
+    },
+    get animating() {
+      return animating
     },
     /** While warming, every mesh draws, so that all are compiled and uploaded while loading. */
     set warm(on: boolean) {

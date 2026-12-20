@@ -1017,9 +1017,9 @@ export const adapter: StudioAdapter = {
       randomBtn.disabled = disabled
     }
 
-    // Shared live treeLod config folder (edits LOD_PX live across tabs & writes src/treegen/lod.json on Save).
-    const treeLodFolder = buildConfigFolder(panel, 'treeLod', {
-      expanded: true,
+    // Shared live lodClasses config folder (edits tree LOD thresholds & writes src/lod/classes.json on Save).
+    const treeLodFolder = buildConfigFolder(panel, 'lodClasses', {
+      expanded: false,
       onStatus: (msg) => setDropStatus(msg, msg.startsWith('Save failed') ? 'err' : 'ok'),
     })
 

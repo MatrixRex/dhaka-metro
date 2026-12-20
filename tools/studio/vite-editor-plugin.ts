@@ -27,9 +27,8 @@ const CONFIG_FILES: Record<string, string> = {
   glass: 'src/glass/params.json',
   water: 'src/water/params.json',
   env: 'src/env/params.json',
-  treeLod: 'src/treegen/lod.json',
-  viaductLod: 'src/viaductgen/lod.json',
-  worldLod: 'src/lod-settings.json',
+  lodClasses: 'src/lod/classes.json',
+  lodQuality: 'src/lod/quality.json',
 }
 
 const TREE_FILE_NAMES = {

@@ -118,32 +118,28 @@ test('singleton sync helpers work safely in Node without Vite', () => {
 })
 
 test('store supports dot-path and nested patches, reset, HMR reload, and saveConfig', async () => {
-  const savedTree = getSaved('treeLod')
+  const savedLod = getSaved('lodClasses')
   const calls: number[] = []
-  const unsub = subscribe('treeLod', (data) => calls.push(data.mango.near))
+  const unsub = subscribe('lodClasses', (data) => calls.push(data.overrides.trees.mango.near))
 
   // Dot-path patch
-  updateConfig('treeLod', { 'mango.near': 900 }, { broadcast: false })
-  assert.equal(getConfig('treeLod').mango.near, 900)
-  assert.equal(isDirty('treeLod'), true)
+  updateConfig('lodClasses', { 'overrides.trees.mango.near': 900 }, { broadcast: false })
+  assert.equal(getConfig('lodClasses').overrides.trees.mango.near, 900)
+  assert.equal(isDirty('lodClasses'), true)
   assert.deepEqual(calls, [900])
 
   // Nested partial patch + clamping
-  updateConfig('treeLod', { mango: { near: 9999 } }, { broadcast: false })
-  assert.equal(getConfig('treeLod').mango.near, 2500)
+  updateConfig('lodClasses', { overrides: { trees: { mango: { near: 9999 } } } }, { broadcast: false })
+  assert.equal(getConfig('lodClasses').overrides.trees.mango.near, 2500)
 
-  // Array dot-path patch on worldLod
-  const origFar0 = getSaved('worldLod').buildings.far[0]
-  updateConfig('worldLod', { 'buildings.far.0': 800 }, { broadcast: false })
-  assert.equal(getConfig('worldLod').buildings.far[0], 800)
-  resetConfig('worldLod', { broadcast: false })
-  assert.equal(getConfig('worldLod').buildings.far[0], origFar0)
-  assert.equal(isDirty('worldLod'), false)
-
-  // Reset restores saved
-  resetConfig('treeLod', { broadcast: false })
-  assert.equal(getConfig('treeLod').mango.near, savedTree.mango.near)
-  assert.equal(isDirty('treeLod'), false)
+  // Array dot-path patch on lodClasses
+  const origFar0 = getSaved('lodClasses').overrides.buildings.far[0]
+  updateConfig('lodClasses', { 'overrides.buildings.far.0': 800 }, { broadcast: false })
+  assert.equal(getConfig('lodClasses').overrides.buildings.far[0], 800)
+  resetConfig('lodClasses', { broadcast: false })
+  assert.equal(getConfig('lodClasses').overrides.buildings.far[0], origFar0)
+  assert.equal(getConfig('lodClasses').overrides.trees.mango.near, savedLod.overrides.trees.mango.near)
+  assert.equal(isDirty('lodClasses'), false)
 
   // saveConfig POSTs to /__editor/configs/:name
   const origFetch = globalThis.fetch

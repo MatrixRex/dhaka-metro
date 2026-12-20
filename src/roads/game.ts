@@ -19,6 +19,7 @@ import { loadRoads } from './network'
 import { buildPropGeometry, createPropMaterial, toPropBufferGeometry, type Obstacle } from './props'
 import { createRoadSections, type RoadSections } from './section'
 import type { RoadNetwork } from './types'
+import { LOD_CONFIG, getActiveProfile, scaleStreamWindow } from '../lod/index.ts'
 
 export type RoadsMode = 'old' | 'mirpur' | 'new'
 
@@ -32,12 +33,9 @@ const DECAL_CAP = 32767
 /** Maximum chunk distance from active chainage for decals (diameter <= 720 m < 768 m grid wrap). */
 const DECAL_RADIUS = 240
 
-// Streaming windows: [behind, ahead, keepSlack] relative to chainage.
-const WINDOWS: Record<Lod, [number, number, number]> = {
-  near: [160, 240, 70],
-  mid: [380, 560, 120],
-  far: [650, 1250, 200],
-}
+// Live streaming windows from src/lod/classes.json, scaled by the active quality profile.
+const BASE_WINDOWS = LOD_CONFIG.overrides.roads
+const roadWin = (lod: Lod) => scaleStreamWindow(BASE_WINDOWS[lod], getActiveProfile(), 50)
 
 /** Reads `?roads=old|mirpur|new` from the page URL. */
 export function getRoadsMode(fallback: RoadsMode = 'new'): RoadsMode {
@@ -270,7 +268,7 @@ export async function createGameRoads(
 
   function within(c: RoadChunk, at: number, lod: Lod, slack = 0) {
     if (mode === 'mirpur') return lod === 'near'
-    const [behind, ahead] = WINDOWS[lod]
+    const [behind, ahead] = roadWin(lod)
     return c.s >= at - behind - slack && c.s <= at + ahead + slack
   }
 
@@ -405,7 +403,7 @@ export async function createGameRoads(
     // Dispose far chunks beyond their keep slack.
     for (const c of chunks) {
       for (const lod of ['near', 'mid', 'far'] as Lod[]) {
-        if (c[lod] && !within(c, at, lod, WINDOWS[lod][2])) {
+        if (c[lod] && !within(c, at, lod, roadWin(lod)[2])) {
           disposeEntry(c[lod]!)
           c[lod] = undefined
           if (lod === 'near') {
@@ -438,7 +436,8 @@ export async function createGameRoads(
       if (c.near) {
         c.near.group.visible = wantNear
         // Only the nearest chunk(s) cast prop shadows.
-        const castProps = wantNear && Math.abs(c.s - at) <= 220
+        const shadowRange = 220 * getActiveProfile().distanceScale
+        const castProps = wantNear && getActiveProfile().shadowMaxLod >= 0 && Math.abs(c.s - at) <= shadowRange
         for (const ch of c.near.group.children) {
           if ((ch as T.Mesh).material === propMat.material) ch.castShadow = castProps
         }

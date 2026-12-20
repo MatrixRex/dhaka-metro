@@ -11,22 +11,21 @@ import { POOL, type View } from './kits'
 import { samplePalette, SPECS, mulberry32 } from './vehiclegen/specs.ts'
 import type { Fleet, FleetItem } from './vehiclegen/index.ts'
 import type { Lod, VehicleType } from './vehiclegen/types.ts'
-import { registerLiveHandler } from './editor/live'
-import lodSettings from './lod-settings.json' with { type: 'json' }
+import {
+  LOD_CONFIG,
+  getActiveProfile,
+  pickScreenPxLod,
+  screenPx,
+  shouldSkipLod0,
+  type LodQualityProfile,
+} from './lod/index.ts'
 
 const LOW_POOL = 150
-const VEHICLE_LOD = { range: lodSettings.vehicles.range } // metres from the train; unseen vehicles beyond this are recycled
+const VEHICLE_LOD = LOD_CONFIG.overrides.vehicles // live reference into src/lod/classes.json
 const SPACING = 15 // metres of active main road per vehicle
 const LANE = 3.2
 const SURFACE = GROUND + 0.01
-/** Projected length in pixels above which LOD 0, then LOD 1, is used. */
-const DETAIL = [...lodSettings.vehicles.detailPx]
-
-registerLiveHandler('worldLod', (p) => {
-  VEHICLE_LOD.range = p.vehicles.range
-  DETAIL[0] = p.vehicles.detailPx[0]
-  DETAIL[1] = p.vehicles.detailPx[1]
-})
+let profile: LodQualityProfile = getActiveProfile()
 
 type WidthFn = (s: number) => { median: number; left: number; right: number }
 
@@ -604,7 +603,8 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Flee
       move(v, dt)
       if (!v.road) continue
       place(v)
-      if ((v.item.x - f.x) ** 2 + (v.item.z - f.z) ** 2 > VEHICLE_LOD.range * VEHICLE_LOD.range && unseen(v.item.x, v.item.z)) v.road = null
+      const range = VEHICLE_LOD.range * profile.cullScale
+      if ((v.item.x - f.x) ** 2 + (v.item.z - f.z) ** 2 > range * range && unseen(v.item.x, v.item.z)) v.road = null
     }
     for (let i = 0; i < activeCount; i++) if (!vehicles[i].road) spawn(vehicles[i], f.x, f.z, filling)
   }
@@ -613,6 +613,7 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Flee
   function present(next: View) {
     view = next
     shown.length = 0
+    const minLod = shouldSkipLod0('medium', profile) ? 1 : 0
     for (let i = 0; i < activeCount; i++) {
       const v = vehicles[i]
       if (!v.road) continue
@@ -623,11 +624,8 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Flee
       const d = sphere.center.distanceTo(next.eye)
       // Close ones stay even when off screen, for their shadows.
       if (d > 45 && !next.frustum.intersectsSphere(sphere)) continue
-      const px = (L * next.projScale) / Math.max(1, d)
-      let lod: number = item.lod
-      while (lod > 0 && px > DETAIL[lod - 1] * 1.1) lod--
-      while (lod < 2 && px < DETAIL[lod] * 0.9) lod++
-      item.lod = lod as Lod
+      const px = screenPx(L, d, next.projScale, true)
+      item.lod = pickScreenPxLod(px, item.lod, VEHICLE_LOD.detailPx, 0.2, profile, minLod, 3) as Lod
       item.distance = d
       shown.push(item)
     }
@@ -635,6 +633,15 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Flee
     shown.sort((a, b) => a.distance! - b.distance!)
     fleet.update(shown)
     beams.update(shown)
+  }
+
+  /** Applies the active LOD quality profile (scales pool density, range, and screen-px thresholds). */
+  function setQuality(next: LodQualityProfile) {
+    profile = next
+    const nextCap = Math.max(1, Math.min(POOL, Math.round(POOL * next.density)))
+    if (nextCap === cap) return
+    cap = nextCap
+    if (Number.isFinite(lastAt)) refreshActive(lastAt)
   }
 
   /** The Low quality setting keeps half as many vehicles. */
@@ -645,5 +652,5 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Flee
     if (Number.isFinite(lastAt)) refreshActive(lastAt)
   }
 
-  return { update, present, setLow }
+  return { update, present, setQuality, setLow }
 }

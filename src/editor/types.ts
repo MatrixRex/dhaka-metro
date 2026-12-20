@@ -2,9 +2,8 @@ export type ConfigName =
   | 'glass'
   | 'water'
   | 'env'
-  | 'treeLod'
-  | 'viaductLod'
-  | 'worldLod'
+  | 'lodClasses'
+  | 'lodQuality'
 
 interface BaseParam {
   path: string

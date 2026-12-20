@@ -1,36 +1,20 @@
-// LOD choice by screen coverage. Shared by the preview and (later) the game's tree manager.
+// LOD choice by screen coverage. Shared by the tree preview and the game's tree manager.
 //
-// A tree is measured by the projected diameter, in pixels, of its bounding sphere. Per species,
-// `near` is the size below which the near mesh hands over to the mid mesh, and `mid` the size
-// below which mid hands over to the far billboard. Each hand-over cross-fades (dithered, per
-// instance via aFade) over +-`band` in log-space, so the blend is the same fraction of the size
-// at any zoom, FOV or resolution.
+// Reads per-species pixel thresholds from the unified src/lod/classes.json config.
+// Discrete selection with hysteresis + timer-based cross-fade lives in src/lod/policy.ts
+// so trees never get stuck double-rendering when the camera stops moving.
 import type { SpeciesId, TreeAsset } from './types'
-import { registerLiveHandler } from '../editor/live'
-import { acceptConfigHmr } from '../editor/store'
-import lodData from './lod.json' with { type: 'json' }
+import { LOD_CONFIG, logicalProjScale, screenPx as sharedScreenPx } from '../lod/policy.ts'
 
 export interface LodPx {
   near: number
   mid: number
 }
 
-/** Per-species switch sizes. Edited in the tree preview (Save LOD), which writes this file's format. */
-export const LOD_PX = Object.fromEntries(
-  Object.entries(lodData).map(([k, v]) => [k, { ...v }]),
-) as Record<SpeciesId, LodPx>
+/** Per-species switch sizes (live reference into the unified LOD_CONFIG). */
+export const LOD_PX: Record<SpeciesId, LodPx> = LOD_CONFIG.overrides.trees
 
-registerLiveHandler('treeLod', (p) => {
-  for (const k of Object.keys(p) as SpeciesId[]) {
-    LOD_PX[k] = { ...p[k] }
-  }
-})
-
-if (import.meta.hot) {
-  import.meta.hot.accept('./lod.json', (m) => m && acceptConfigHmr('treeLod', m))
-}
-
-export const LOD_BAND = 0.12
+export const LOD_BAND = LOD_CONFIG.fade.band
 
 /** Radius of the sphere that holds the whole tree (unscaled). */
 export function boundingRadius(asset: TreeAsset): number {
@@ -39,15 +23,14 @@ export function boundingRadius(asset: TreeAsset): number {
 }
 
 /** Pixels per metre at distance 1, for a vertical fov (radians) and a viewport height in pixels. */
-export const projScale = (fovRad: number, viewportH: number) => viewportH / (2 * Math.tan(fovRad / 2))
+export const projScale = logicalProjScale
 
 /**
  * Projected diameter in pixels. Distance is taken to the near side of the sphere (half a radius
  * in), so a wide crown whose edge is close switches on its edge, not on its trunk.
  */
 export function screenPx(radius: number, dist: number, scale: number): number {
-  const d = Math.max(dist - radius * 0.5, radius * 0.25)
-  return (2 * radius * scale) / d
+  return sharedScreenPx(radius, dist, scale, false)
 }
 
 export interface LodWeights {
@@ -61,10 +44,9 @@ const sstep = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t)
 }
 
-/** Which LODs to draw at this on-screen size, with the per-instance dither fade of each (see lodFade in materials.ts). */
-export function lodWeights(px: number, cfg: LodPx, band = LOD_BAND): LodWeights {
+/** Which LODs to draw at this on-screen size, with the per-instance dither fade (used by Studio preview). */
+export function lodWeights(px: number, cfg: LodPx, band = LOD_CONFIG.fade.band): LodWeights {
   const l = Math.log(px)
-  // 0 while the tree is bigger than the threshold, 1 once it is smaller by more than the band
   const a = sstep(Math.log(cfg.near) + band, Math.log(cfg.near) - band, l)
   const b = sstep(Math.log(cfg.mid) + band, Math.log(cfg.mid) - band, l)
   return {

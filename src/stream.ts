@@ -8,24 +8,18 @@ import { createTraffic } from './traffic'
 import { createTrees } from './trees'
 import { createTreeline } from './treeline'
 import type { FleetKit, View } from './kits'
-import { registerLiveHandler } from './editor/live'
+import {
+  LOD_CONFIG,
+  getActiveProfile,
+  scaleStreamWindow,
+  type LodQualityProfile,
+} from './lod/index.ts'
 import type { Ground } from './roads/section'
 import type { RoadNetwork } from './roads/types'
-import lodSettings from './lod-settings.json' with { type: 'json' }
 
-// Chainage behind and ahead of the train, and how far past that a chunk is kept.
-const NEAR = [...lodSettings.roads.near],
-  FAR = [...lodSettings.roads.far],
+// Live references into src/lod/classes.json, scaled by the active quality profile.
+const BASE_ROADS = LOD_CONFIG.overrides.roadsLegacy,
   BLOCK = 5
-
-registerLiveHandler('worldLod', (p) => {
-  NEAR[0] = p.roads.near[0]
-  NEAR[1] = p.roads.near[1]
-  NEAR[2] = p.roads.near[2]
-  FAR[0] = p.roads.far[0]
-  FAR[1] = p.roads.far[1]
-  FAR[2] = p.roads.far[2]
-})
 
 type Chunk = {
   s: number
@@ -59,6 +53,9 @@ export function cityStream(
 
   const within = (c: Chunk, at: number, [behind, ahead]: number[], slack = 0) =>
     c.s >= at - behind - slack && c.s <= at + ahead + slack
+  let profile: LodQualityProfile = getActiveProfile()
+  const nearWin = () => scaleStreamWindow(BASE_ROADS.near, profile, 60)
+  const farWin = () => scaleStreamWindow(BASE_ROADS.far, profile, 80)
 
   function dispose(group: T.Group) {
     scene.remove(group)
@@ -71,6 +68,8 @@ export function cityStream(
   /** The nearest missing piece, main roads before all roads at the same distance. */
   function next(at: number): Job | undefined {
     if (skipRoad === 'all') return
+    const NEAR = nearWin(),
+      FAR = farWin()
     let best: { chunk: Chunk; far: boolean; j: number } | undefined,
       gap = Infinity
     chunks.forEach((chunk, j) => {
@@ -87,13 +86,17 @@ export function cityStream(
     if (best) return { chunk: best.chunk, far: best.far, work: best.far ? build.far(best.j) : build.near(best.j) }
   }
 
-  const pending = (at: number) =>
-    skipRoad === 'all'
-      ? 0
-      : chunks.reduce((n, c) => n + +(!c.far && within(c, at, FAR)) + +(!c.near && within(c, at, NEAR)), 0)
+  const pending = (at: number) => {
+    if (skipRoad === 'all') return 0
+    const NEAR = nearWin(),
+      FAR = farWin()
+    return chunks.reduce((n, c) => n + +(!c.far && within(c, at, FAR)) + +(!c.near && within(c, at, NEAR)), 0)
+  }
 
   /** Builds for at most the budget in milliseconds. A zero budget advances one step. */
   function step(at: number, budget: number) {
+    const NEAR = nearWin(),
+      FAR = farWin()
     if (job && !within(job.chunk, at, job.far ? FAR : NEAR, job.far ? FAR[2] : NEAR[2])) job = undefined
     const start = performance.now()
     do {
@@ -111,6 +114,8 @@ export function cityStream(
   }
 
   function update(at: number, view: number, budget: number) {
+    const NEAR = nearWin(),
+      FAR = farWin()
     for (const c of chunks) {
       if (c.near && !within(c, at, NEAR, NEAR[2])) {
         dispose(c.near)
@@ -138,9 +143,15 @@ export function cityStream(
 
   // Everything that moves or changes detail picks what to draw once the camera is set.
   const moving = {
-    present(view: View) {
+    present(view: View, dt = 0) {
       traffic.present(view)
-      trees.present(view)
+      return trees.present(view, dt)
+    },
+    setQuality(next: LodQualityProfile) {
+      profile = next
+      traffic.setQuality(next)
+      trees.setQuality(next)
+      buildings.setQuality(next)
     },
     setLow(low: boolean) {
       traffic.setLow(low)

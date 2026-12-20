@@ -15,18 +15,16 @@ const savedState: { [K in ConfigName]: ConfigMap[K] } = {
   glass: deepClone(CONFIG_SCHEMAS.glass.defaults),
   water: deepClone(CONFIG_SCHEMAS.water.defaults),
   env: deepClone(CONFIG_SCHEMAS.env.defaults),
-  treeLod: deepClone(CONFIG_SCHEMAS.treeLod.defaults),
-  viaductLod: deepClone(CONFIG_SCHEMAS.viaductLod.defaults),
-  worldLod: deepClone(CONFIG_SCHEMAS.worldLod.defaults),
+  lodClasses: deepClone(CONFIG_SCHEMAS.lodClasses.defaults),
+  lodQuality: deepClone(CONFIG_SCHEMAS.lodQuality.defaults),
 }
 
 const currentState: { [K in ConfigName]: ConfigMap[K] } = {
   glass: deepClone(CONFIG_SCHEMAS.glass.defaults),
   water: deepClone(CONFIG_SCHEMAS.water.defaults),
   env: deepClone(CONFIG_SCHEMAS.env.defaults),
-  treeLod: deepClone(CONFIG_SCHEMAS.treeLod.defaults),
-  viaductLod: deepClone(CONFIG_SCHEMAS.viaductLod.defaults),
-  worldLod: deepClone(CONFIG_SCHEMAS.worldLod.defaults),
+  lodClasses: deepClone(CONFIG_SCHEMAS.lodClasses.defaults),
+  lodQuality: deepClone(CONFIG_SCHEMAS.lodQuality.defaults),
 }
 
 const subscribers = new Map<ConfigName, Set<(data: any) => void>>()

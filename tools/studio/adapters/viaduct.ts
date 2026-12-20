@@ -560,7 +560,7 @@ export const adapter: StudioAdapter = {
 
       const specs = MODULES[state.module].specs()
       path = makePath(specs)
-      const lodCfg = getConfig('viaductLod')
+      const lodCfg = getConfig('lodClasses').overrides.viaduct
       line = buildLine(specs, path, lineMaterials, {
         road: roadInput(),
         lod: {
@@ -686,8 +686,8 @@ export const adapter: StudioAdapter = {
       layersFolder.addBinding(state.show, g, { label: TOGGLE_LABELS[g] }).on('change', () => applyShow())
     }
 
-    // Live editable LOD config (persists to src/viaductgen/lod.json) + debug controls
-    const lodFolder = buildConfigFolder(panel, 'viaductLod', { expanded: true })
+    // Live editable unified LOD config (persists to src/lod/classes.json) + debug controls
+    const lodFolder = buildConfigFolder(panel, 'lodClasses', { expanded: false })
     const lodDebugFolder = panel.addFolder({ title: 'LOD Debug', expanded: true })
     lodDebugFolder
       .addBinding(state, 'lodForce', {
