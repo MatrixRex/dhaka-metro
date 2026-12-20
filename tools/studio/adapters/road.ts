@@ -5,7 +5,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { BUILDING, loadCorridor, type Corridor } from '../../../src/corridor'
 import { DECK_HALF, DECK_UNDERSIDE, STATION_HALF } from '../../../src/placement'
 import { line6 } from '../../../src/route'
-import { DECAL_NAMES, placeDecals, type Decal } from '../../../src/roads/decals'
+import { DECAL_NAMES, PROC_DECAL, placeDecals, type Decal } from '../../../src/roads/decals'
 import { alongLine, crossbeams, pillarIslands, type Island, type PillarFootprint } from '../../../src/roads/islands'
 import { createRoadMaterial } from '../../../src/roads/material'
 import { buildRoadGeometry, splitRoads, toBufferGeometry, type Lod } from '../../../src/roads/mesh'
@@ -24,7 +24,7 @@ const RADIUS = 320
 const VIADUCT = 2.15
 const CHUNK = 100
 /** Views with the metro deck/pillars hidden so the road underneath is visible. */
-const OPEN_VIEWS = new Set(['train-open', 'junction', 'top'])
+const OPEN_VIEWS = new Set(['train-open', 'junction', 'top', 'close-box'])
 
 const SAMPLES: [number, number, number][] = []
 for (let s = MIDDLE - 700; s <= MIDDLE + 700; s += 10) {
@@ -608,6 +608,28 @@ export const adapter: StudioAdapter = {
             ]
           }
           nextViews['close-' + name] = [[x - 2.2, 2.6, z - 2.2], [x, surface ? 0.32 : 0, z], 50]
+        }
+        // Close-up presets for procedural road markings & directional puddles.
+        for (const [label, type, back, height] of [
+          ['close-zebra', PROC_DECAL.zebraStop, 10, 6.5],
+          ['close-zebra-exit', PROC_DECAL.zebraOnly, 9, 6],
+          ['close-box', PROC_DECAL.boxJunction, 18, 16],
+          ['close-arrow-uturn', PROC_DECAL.arrowUturn, 8, 5],
+          ['close-arrow-straight', PROC_DECAL.arrowStraight, 8, 5],
+          ['close-puddle', PROC_DECAL.puddle, 7, 3.2],
+        ] as const) {
+          let best: Decal | undefined
+          for (const d of decals) {
+            if (d.type !== type) continue
+            if (!best || near(d.x, d.z) < near(best.x, best.z)) best = d
+          }
+          if (!best) continue
+          const x = best.x - centre.x
+          const z = best.z - centre.z
+          // Look along the carriageway travel direction (+u), aimed past the puddle center so downstream streaks show.
+          const aimX = label === 'close-puddle' ? x + best.cos * 1.5 : x
+          const aimZ = label === 'close-puddle' ? z + best.sin * 1.5 : z
+          nextViews[label] = [[x - best.cos * back, height, z - best.sin * back], [aimX, 0, aimZ], 52]
         }
       }
 

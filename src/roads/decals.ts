@@ -7,6 +7,8 @@ import { BLOCK, MEDIAN, TREAD, type RoadPart } from './mesh.ts'
 import { hash01 } from './props-kit.ts'
 import { chainOf, distanceToRing, inside, lateral, sampleAt } from './props.ts'
 import { type RoadEdge, type RoadNetwork, widthsAt } from './types.ts'
+import { placeMarkingsAndPuddles, PROC_DECAL } from './markings.ts'
+export { PROC_DECAL } from './markings.ts'
 
 /** The atlas cells in their order (4 a row), as tools/road-textures/process.mjs packs them. */
 export const DECAL_NAMES = [
@@ -33,8 +35,11 @@ export type Decal = {
 
 /** Drawn in this order, lowest first; the last are dropped where too many meet. */
 export function decalOrder(type: number) {
+  if (type >= PROC_DECAL.zebraStop && type <= PROC_DECAL.arrowUturn) return 0
+  if (type === PROC_DECAL.puddle) return 1
   const name = DECAL_NAMES[type]
-  return name.startsWith('crack') ? 0 : name.startsWith('patch') ? 1 : name.startsWith('pothole') ? 2 : name === 'manhole' || name === 'drain' ? 3 : 4
+  if (!name) return 6
+  return name.startsWith('crack') ? 2 : name.startsWith('patch') ? 3 : name.startsWith('pothole') ? 4 : name === 'manhole' || name === 'drain' ? 5 : 6
 }
 
 export type DecalOptions = {
@@ -324,5 +329,7 @@ export function placeDecals(network: RoadNetwork, options: DecalOptions = {}): D
       }
     })
   }
-  return options.islands?.length ? keepOff(out, options.islands) : out
+  const surfaceDecals = options.islands?.length ? keepOff(out, options.islands) : out
+  const markings = placeMarkingsAndPuddles(network, { seed, part, islands: options.islands })
+  return [...surfaceDecals, ...markings]
 }

@@ -4,7 +4,7 @@
 // wrapping every DECAL_CELLS cells, lists the decals that reach into each cell.
 import * as T from 'three'
 import { patch } from '../nightlight'
-import { DECAL_NAMES, decalOrder, type Decal } from './decals'
+import { DECAL_NAMES, PROC_DECAL, decalOrder, type Decal } from './decals'
 import { LAYERS, LAYER_METRES, Layer } from './types'
 
 /** Metres of a cell of the decal grid, cells across it, and decals a cell can hold. */
@@ -468,9 +468,72 @@ vec4 roadHash(vec2 cell, int seed) {
 // 1 inside an edge at distance 0, antialiased over the pixel.
 float roadInside(float d, float px) { return 1.0 - smoothstep(-px, px, d); }
 
+float roadSeg(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
+  return length(pa - ba * h);
+}
+
+// Signed distance to a filled isosceles triangle arrowhead pointing along unit dir.
+float roadArrowHead(vec2 p, vec2 tip, vec2 dir, float len, float halfW) {
+  vec2 q = p - tip;
+  float along = -dot(q, dir);
+  float across = abs(dot(q, vec2(-dir.y, dir.x)));
+  float w = clamp(along / max(len, 0.001), 0.0, 1.0) * halfW;
+  return max(max(-along, along - len), across - w);
+}
+
+// Distance to a quarter-circle turning from +x toward -y around center c with radius r.
+float roadQuarterTurn(vec2 p, vec2 c, float r) {
+  vec2 q = p - c;
+  if (q.x >= 0.0 && q.y >= 0.0) return abs(length(q) - r);
+  return min(length(q - vec2(0.0, r)), length(q - vec2(r, 0.0)));
+}
+
+// Signed distance for lane arrows in local metres (+x = travel direction, +y = right/median side in LHT).
+float roadArrowSdf(int kind, vec2 p) {
+  float shaftW = 0.105;
+  if (kind == ${PROC_DECAL.arrowStraight}) {
+    float s = roadSeg(p, vec2(-2.15, 0.0), vec2(0.45, 0.0)) - shaftW;
+    float h = roadArrowHead(p, vec2(2.25, 0.0), vec2(1.0, 0.0), 1.9, 0.42);
+    return min(s, h);
+  }
+  if (kind == ${PROC_DECAL.arrowLeft} || kind == ${PROC_DECAL.arrowRight}) {
+    vec2 q = kind == ${PROC_DECAL.arrowRight} ? vec2(p.x, -p.y) : p;
+    float s = min(
+      roadSeg(q, vec2(-2.05, 0.22), vec2(0.05, 0.22)),
+      roadQuarterTurn(q, vec2(0.05, -0.32), 0.54)
+    ) - shaftW;
+    float h = roadArrowHead(q, vec2(0.59, -0.96), vec2(0.0, -1.0), 0.66, 0.34);
+    return min(s, h);
+  }
+  if (kind == ${PROC_DECAL.arrowStraightLeft} || kind == ${PROC_DECAL.arrowStraightRight}) {
+    vec2 q = kind == ${PROC_DECAL.arrowStraightRight} ? vec2(p.x, -p.y) : p;
+    float s1 = roadSeg(q, vec2(-2.15, 0.20), vec2(0.45, 0.20)) - shaftW;
+    float h1 = roadArrowHead(q, vec2(2.25, 0.20), vec2(1.0, 0.0), 1.85, 0.38);
+    float s2 = roadQuarterTurn(q, vec2(-0.55, -0.32), 0.52) - 0.095;
+    float h2 = roadArrowHead(q, vec2(-0.03, -0.96), vec2(0.0, -1.0), 0.64, 0.30);
+    return min(min(s1, h1), min(s2, h2));
+  }
+  // U-turn arrow: shaft runs forward on lane side (-y), hairpins right (+y) toward median, points back (-x).
+  float stem = roadSeg(p, vec2(-2.2, -0.44), vec2(1.15, -0.44));
+  vec2 cq = p - vec2(1.15, 0.0);
+  float arc = cq.x >= 0.0
+    ? abs(length(cq) - 0.44)
+    : min(length(cq - vec2(0.0, -0.44)), length(cq - vec2(0.0, 0.44)));
+  float ret = roadSeg(p, vec2(1.15, 0.44), vec2(0.65, 0.44));
+  float s = min(min(stem, arc), ret) - 0.095;
+  float h = roadArrowHead(p, vec2(-0.95, 0.44), vec2(-1.0, 0.0), 1.65, 0.34);
+  return min(s, h);
+}
+
 /** What the decals do to a fragment. */
 struct RoadDecals {
   vec4 litter;   // premultiplied, laid on after the dust
+  vec4 mark;     // premultiplied road markings (zebra, stop, diamond box, arrows)
+  float noDash;  // 1 where dashed lane dividers stop (box junction, zebra, stop line)
+  float puddle;  // standing water pool (mirror-smooth, dark, flat normal)
+  float damp;    // directional splash/tire streaks trailing from puddles
   float cover;   // how much of the road surface is replaced: no paint or bumps there
   float cavity;
   float rough;
@@ -478,13 +541,14 @@ struct RoadDecals {
 };
 
 /**
- * Lays the decals of this spot: repairs and covers straight onto colour, loose things into the
- * result. surfaceKind is 0 on a carriageway, 1 on footpaths and median beds.
+ * Lays the decals of this spot: repairs and covers straight onto colour, loose things and
+ * markings/puddles into the result. surfaceKind is 0 on a carriageway, 1 on footpaths and median beds.
  */
-RoadDecals roadDecals(vec2 world, float surfaceKind, float tone, float far_, inout vec3 colour) {
-  RoadDecals r = RoadDecals(vec4(0.0), 0.0, 0.0, -1.0, vec3(0.0));
+RoadDecals roadDecals(vec2 world, float surfaceKind, float tone, float far_, float jWeight, inout vec3 colour) {
+  RoadDecals r = RoadDecals(vec4(0.0), vec4(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, vec3(0.0));
   vec2 gx = dFdx(world), gy = dFdy(world);
   if (far_ > 450.0) return r;
+  float px = max(length(fwidth(world)) * 0.6, 0.004);
   ivec2 cell = ivec2(mod(floor(world / ${DECAL_CELL.toFixed(1)}), ${DECAL_CELLS.toFixed(1)}));
   uvec4 ids = uvec4(0u);
   for (int i = 0; i < ${DECAL_SLOTS}; i++) {
@@ -498,9 +562,85 @@ RoadDecals roadDecals(vec2 world, float surfaceKind, float tone, float far_, ino
     if (b.w != surfaceKind) continue;
     vec2 q = world - a.xy;
     vec2 u = a.zw, v = vec2(-a.w, a.z);
-    vec2 uv = vec2(dot(q, u) / b.x, dot(q, v) / b.y) * 0.5;
+    vec2 local = vec2(dot(q, u), dot(q, v));
+    vec2 uv = vec2(local.x / b.x, local.y / b.y) * 0.5;
     if (abs(uv.x) >= 0.5 || abs(uv.y) >= 0.5) continue;
     int type = int(b.z + 0.5);
+    // Procedural road markings (zebra, stop line, yellow box junction, lane/U-turn arrows)
+    if (type >= ${PROC_DECAL.zebraStop} && type <= ${PROC_DECAL.arrowUturn}) {
+      float mFade = 1.0 - smoothstep(260.0, 420.0, far_);
+      if (mFade <= 0.0) continue;
+      if (type == ${PROC_DECAL.zebraStop} || type == ${PROC_DECAL.zebraOnly}) {
+        bool withStop = type == ${PROC_DECAL.zebraStop};
+        float u0 = withStop ? 0.20 : -1.60;
+        float u1 = withStop ? 3.40 : 1.60;
+        float inLen = roadInside(max(u0 - local.x, local.x - u1), px);
+        float inWid = roadInside(abs(local.y) - (b.y - 0.24), px);
+        float stripe = roadInside(abs(fract(local.y + 0.5) - 0.5) - 0.24, px);
+        float alpha = inLen * inWid * stripe;
+        if (withStop) {
+          float stopU = roadInside(abs(local.x + 1.25) - 0.20, px);
+          float stopW = roadInside(abs(local.y) - (b.y - 0.06), px);
+          alpha = max(alpha, stopU * stopW);
+        }
+        r.noDash = 1.0;
+        alpha *= mFade;
+        vec3 white = vec3(0.68, 0.67, 0.62);
+        r.mark = r.mark * (1.0 - alpha) + vec4(white, 1.0) * alpha;
+      } else if (type == ${PROC_DECAL.boxJunction}) {
+        float inPoly = smoothstep(0.955, 0.992, jWeight);
+        if (inPoly <= 0.0) continue;
+        // Fit an integer number of diamond cells inside the border frame so lines always meet corners and edges cleanly.
+        vec2 inner = max(b.xy - 0.08, vec2(0.5));
+        vec2 counts = max(vec2(1.0), floor(inner * 2.0 / 2.6 + 0.5));
+        vec2 cell = (inner * 2.0) / counts;
+        vec2 gp = (local + inner) / cell;
+        float invLen = 1.0 / length(1.0 / cell);
+        float dA = abs(fract(gp.x + gp.y + 0.5) - 0.5) * invLen;
+        float dB = abs(fract(gp.x - gp.y + 0.5) - 0.5) * invLen;
+        float grid = max(roadInside(dA - 0.075, px), roadInside(dB - 0.075, px));
+        float border = max(
+          roadInside(abs(abs(local.x) - inner.x) - 0.08, px),
+          roadInside(abs(abs(local.y) - inner.y) - 0.08, px)
+        );
+        float alpha = max(grid, border) * inPoly * mFade;
+        r.noDash = max(r.noDash, inPoly);
+        vec3 yellow = vec3(0.68, 0.44, 0.05);
+        r.mark = r.mark * (1.0 - alpha) + vec4(yellow, 1.0) * alpha;
+      } else {
+        float d = roadArrowSdf(type, local);
+        float alpha = roadInside(d, px) * mFade;
+        vec3 white = vec3(0.67, 0.66, 0.61);
+        r.mark = r.mark * (1.0 - alpha) + vec4(white, 1.0) * alpha;
+      }
+      continue;
+    }
+    // Directional water puddles with tire-splash streaks along vehicle direction (+u).
+    if (type == ${PROC_DECAL.puddle}) {
+      float pFade = 1.0 - smoothstep(220.0, 360.0, far_);
+      if (pFade <= 0.0) continue;
+      vec4 wNoise = textureGrad(uRoadNoise, world / 6.5, gx / 6.5, gy / 6.5);
+      vec4 wFine = textureGrad(uRoadNoise, world / 1.8 + 0.27, gx / 1.8, gy / 1.8);
+      // Organic standing water pool anchored slightly upstream (-u).
+      vec2 pq = vec2((local.x + b.x * 0.30) / max(b.x * 0.50, 0.5), local.y / max(b.y * 0.80, 0.4));
+      float distort = (wNoise.r - 0.5) * 0.42 + (wFine.g - 0.5) * 0.24;
+      float pDist = length(pq) + distort;
+      float pool = (1.0 - smoothstep(0.56, 0.92, pDist)) * pFade;
+      // Stretched wet tire ribbons carried downstream along +u.
+      vec2 sGrad = vec2(dot(gx, u) / 8.5, dot(gy, u) / 8.5);
+      vec2 sGradV = vec2(dot(gx, v) / 0.36, dot(gy, v) / 0.36);
+      vec4 streakN = textureGrad(uRoadNoise, vec2(local.x / 8.5, local.y / 0.36) + 0.17, vec2(sGrad.x, sGradV.x), vec2(sGrad.y, sGradV.y));
+      vec4 streakF = textureGrad(uRoadNoise, vec2(local.x / 3.8, local.y / 0.18) + 0.61, vec2(sGrad.x * 2.2, sGradV.x * 2.0), vec2(sGrad.y * 2.2, sGradV.y * 2.0));
+      float alongMask = smoothstep(-0.46, -0.14, uv.x) * (1.0 - smoothstep(-0.02, 0.49, uv.x));
+      float acrossMask = 1.0 - smoothstep(0.38, 0.98, abs(local.y) / max(b.y * 0.92, 0.3) + (wFine.r - 0.5) * 0.25);
+      float ribbon = smoothstep(0.28, 0.64, streakN.b * 0.62 + streakF.a * 0.38);
+      float damp = ribbon * alongMask * acrossMask * pFade;
+      // Wet collar immediately around standing water.
+      float wetRim = (1.0 - smoothstep(0.76, 1.24, pDist)) * pFade * 0.85;
+      r.puddle = max(r.puddle, pool);
+      r.damp = max(r.damp, max(damp, wetRim));
+      continue;
+    }
     bool isPatch = type == 3 || type == 4;
     // Small things are for near by; repairs carry further.
     float fade = isPatch ? 1.0 - smoothstep(300.0, 450.0, far_) : 1.0 - smoothstep(110.0, 170.0, far_);
@@ -734,26 +874,50 @@ vec3 roadBump = vec3(0.0);
     roadRough -= 0.17 * wear + 0.1 * drip;
   }
 
-  RoadDecals decals = RoadDecals(vec4(0.0), 0.0, 0.0, -1.0, vec3(0.0));
+  RoadDecals decals = RoadDecals(vec4(0.0), vec4(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, vec3(0.0));
   // Not on kerb tops and faces: only asphalt, slabs and soil take decals.
   if (surface && (carriage || slabs || roadLayer == ${Layer.soil}))
-    decals = roadDecals(world, carriage ? 0.0 : 1.0, mix(1.0, tone, 0.6), length(vViewPosition), colour);
+    decals = roadDecals(world, carriage ? 0.0 : 1.0, mix(1.0, tone, 0.6), length(vViewPosition), junction, colour);
   roadBump = decals.bump;
   cavity = max(cavity * (1.0 - decals.cover), decals.cavity);
   if (decals.rough >= 0.0) roadRough = mix(roadRough, decals.rough, decals.cover);
 
-  // Lane markings, worn away unevenly, and none across junctions.
+  // Lane markings, worn away unevenly, and none across junctions or inside zebra/stop/box zones.
   if (carriage && lane >= 0.0) {
     float wide = 3.5;
     float toBoundary = min(lane, 1.0 - lane) * wide;
     float dash = roadInside(abs(fract(vRoadUv.y / 7.5) - 0.2) * 7.5 - 1.5, px);
-    float divider = roadInside(toBoundary - 0.07, px) * dash * step(1.4, kerb);
-    float edgeLine = roadInside(abs(kerb - 0.45) - 0.07, px);
+    float divider = roadInside(toBoundary - 0.07, px) * dash * step(1.4, kerb) * (1.0 - decals.noDash);
+    float edgeLine = roadInside(abs(kerb - 0.24) - 0.065, px);
     float paint = max(divider, edgeLine) * (1.0 - smoothstep(0.45, 0.8, junction));
-    paint *= smoothstep(0.18, 0.55, n3.g * 0.6 + n2.a * 0.4 + 0.12 - 0.35 * wear) * (1.0 - cavity * 0.7);
-    paint *= 1.0 - decals.cover;
-    colour = mix(colour, vec3(0.62, 0.61, 0.56), paint * 0.9);
-    roadRough = mix(roadRough, 0.65, paint);
+    if (paint > 0.001) {
+      vec4 chip = texture(uRoadNoise, world / 1.6 + 0.13);
+      float pWear = smoothstep(0.18, 0.56, n3.g * 0.48 + n2.a * 0.34 + n1.r * 0.18 + 0.10 - 0.42 * wear - (1.0 - chip.r) * 0.20 - (1.0 - chip.a) * 0.12);
+      paint *= pWear * (1.0 - cavity * 0.72) * (1.0 - decals.cover * 0.92);
+      float pGrain = clamp(dot(colour, vec3(0.30, 0.59, 0.11)) / 0.11, 0.72, 1.12);
+      vec3 pCol = vec3(0.62, 0.60, 0.55) * mix(1.0, pGrain, 0.38) * (1.0 - 0.26 * stain) * mix(1.0, tone, 0.35);
+      colour = mix(colour, pCol, paint * 0.88);
+      roadRough = mix(roadRough, 0.74, paint);
+    }
+  }
+  // Procedural markings (zebra, stop line, yellow box junction, directional/U-turn arrows) with matching wear & chipping.
+  if (carriage && decals.mark.a > 0.001) {
+    vec4 chip = texture(uRoadNoise, world / 1.7 + 0.41);
+    vec4 flake = texture(uRoadNoise, world / 0.55 + 0.29);
+    // Turning and braking inside junctions wears patches off even without lane coordinates.
+    float jScrub = (0.04 + 0.15 * n2.r) * smoothstep(0.55, 1.0, junction);
+    float mBase = n3.g * 0.42 + n2.a * 0.33 + n1.r * 0.25 + 0.20;
+    float mLoss = 0.40 * wear + jScrub + (1.0 - chip.r) * 0.22 + (1.0 - flake.a) * 0.16;
+    float mWear = smoothstep(0.16, 0.52, mBase - mLoss) * (1.0 - cavity * 0.72);
+    float mAlpha = decals.mark.a * mWear * (1.0 - decals.cover * 0.92);
+    float mGrain = clamp(dot(colour, vec3(0.30, 0.59, 0.11)) / 0.11, 0.70, 1.12);
+    // Subtle grit, tire darkening, oil stains and broad tone fade right through the paint.
+    vec3 mCol = decals.mark.rgb * mix(1.0, mGrain, 0.38) * (1.0 - 0.28 * stain - 0.16 * wear) * mix(1.0, tone, 0.36);
+    // Slight desaturation as Dhaka sun and grit fade yellow and white paint.
+    float mLum = dot(mCol, vec3(0.2126, 0.7152, 0.0722));
+    mCol = mix(mCol, vec3(mLum), 0.12 + 0.20 * (1.0 - mWear));
+    colour = mix(colour, mCol, mAlpha * 0.90);
+    roadRough = mix(roadRough, 0.74, mAlpha);
   }
 
   // Sandy dust: against the kerbs, in the hollows, and in drifts.
@@ -764,7 +928,7 @@ vec3 roadBump = vec3(0.0);
     dust = carriage
       ? 0.02 + 0.6 * gutter + 0.08 * smoothstep(0.6, 0.9, n1.r) + 0.1 * cavity
       : roadLayer == ${Layer.soil} ? 0.0 : blocks ? 0.02 + 0.2 * cavity : 0.04 + 0.35 * cavity + 0.3 * smoothstep(0.55, 0.85, n3.g);
-    dust *= (0.55 + 0.9 * n3.b) * (1.0 - 0.6 * wear) * (1.0 - 0.5 * decals.cover);
+    dust *= (0.55 + 0.9 * n3.b) * (1.0 - 0.6 * wear) * (1.0 - 0.5 * decals.cover) * (1.0 - 0.20 * decals.mark.a);
   } else {
     // Splashed dirt up the foot of kerbs and walls.
     dust = (blocks ? 0.05 : 0.15) + 0.4 * n3.g;
@@ -776,20 +940,33 @@ vec3 roadBump = vec3(0.0);
   // Black wet muck where the gutter is.
   if (carriage) {
     float muck = (1.0 - smoothstep(0.03, 0.34, kerb + (n3.a - 0.5) * 0.3)) * smoothstep(0.25, 0.65, n2.g);
-    colour = mix(colour, vec3(0.028, 0.024, 0.019), muck * 0.8 * (1.0 - decals.cover));
+    colour = mix(colour, vec3(0.028, 0.024, 0.019), muck * 0.72 * (1.0 - decals.cover) * (1.0 - 0.35 * decals.mark.a));
   }
   // Grime streaks on walls and kerb faces.
   if (!surface) colour *= 0.72 + 0.36 * texture(uRoadNoise, vec2((vRoadWorld.x + vRoadWorld.z) / 3.1, vRoadWorld.y * 0.15)).b;
   colour *= 1.0 - 0.25 * cavity;
   roadRough = clamp(roadRough + 0.08 * cavity, 0.35, 1.0);
 
+  // Water puddles and vehicle-direction wet streaks darken asphalt and let environment specular reflect sky.
+  if (carriage && (decals.puddle > 0.001 || decals.damp > 0.001)) {
+    colour *= 1.0 - 0.50 * decals.damp;
+    vec3 poolBase = colour * 0.28;
+    float ndv = clamp(abs(dot(normalize(vViewPosition), normalize(vNormal))), 0.0, 1.0);
+    float fres = pow(1.0 - ndv, 3.0);
+    vec3 glint = poolBase + vec3(0.08, 0.085, 0.095) * fres;
+    colour = mix(colour, glint, decals.puddle * 0.88);
+    roadRough = mix(roadRough, 0.16, decals.damp * 0.92);
+    roadRough = mix(roadRough, 0.02, decals.puddle);
+    roadBump *= 1.0 - 0.96 * decals.puddle;
+  }
+
   // Leaves and rubbish lie on top of it all, a little dusty.
   colour = colour * (1.0 - decals.litter.a) + decals.litter.rgb;
   roadRough = mix(roadRough, 1.0, decals.litter.a);
 
   diffuseColor.rgb *= colour;
-  // Dust, paint and decals smooth over the bumps.
-  roadFlat = wall ? 0.0 : (1.0 - 0.6 * dust) * (1.0 - max(decals.cover, 0.55 * decals.litter.a));
+  // Dust, paint, decals and standing water smooth over the asphalt bumps.
+  roadFlat = wall ? 0.0 : (1.0 - 0.6 * dust) * (1.0 - max(decals.cover, 0.55 * decals.litter.a)) * (1.0 - 0.92 * decals.puddle) * (1.0 - 0.35 * decals.damp);
 }
 `
 
