@@ -69,6 +69,8 @@ export interface ReflectionsParams {
   skyFadeStart: number
   skyFadeEnd: number
   paintClearcoat: number
+  enamelStationFill: number
+  windscreenDust: number
   steelIntensity: number
   roofIntensity: number
   metalIntensity: number
@@ -450,6 +452,8 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'skyFadeStart', label: 'Sky Fade Start', folder: 'Corridor Box', type: 'number', min: 0, max: 0.9, step: 0.02 },
       { path: 'skyFadeEnd', label: 'Sky Fade End', folder: 'Corridor Box', type: 'number', min: 0.05, max: 1, step: 0.02 },
       { path: 'paintClearcoat', label: 'Paint Clearcoat', folder: 'Surfaces', type: 'number', min: 0, max: 2, step: 0.05 },
+      { path: 'enamelStationFill', label: 'Paint under station lights', folder: 'Surfaces', type: 'number', min: 0, max: 3, step: 0.05 },
+      { path: 'windscreenDust', label: 'Windscreen dust', folder: 'Surfaces', type: 'number', min: 0, max: 0.3, step: 0.005 },
       { path: 'steelIntensity', label: 'Steel Body', folder: 'Surfaces', type: 'number', min: 0, max: 2.5, step: 0.05 },
       { path: 'roofIntensity', label: 'Roof', folder: 'Surfaces', type: 'number', min: 0, max: 2, step: 0.05 },
       { path: 'metalIntensity', label: 'Trim Metal', folder: 'Surfaces', type: 'number', min: 0, max: 2, step: 0.05 },

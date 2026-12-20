@@ -94,6 +94,14 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/building.ts'),
   },
   {
+    id: 'train',
+    group: 'Assets',
+    label: 'Train',
+    summary: 'MRT Line 6 exterior, doors and current collectors',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/train.ts'),
+  },
+  {
     id: 'vehicle',
     group: 'Assets',
     label: 'Vehicles',

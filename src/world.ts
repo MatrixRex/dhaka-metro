@@ -6,6 +6,8 @@ import * as T from 'three'
 import { bulbs, scenery } from './scenery'
 import { createCab } from './cab'
 import { createSaloon } from './saloon'
+import { returnDistance, returnFrame, surveyAtReturn } from './return-track'
+import { contactLine } from './pantograph'
 import { createTrain } from './train'
 import { type Sim, stations } from './sim'
 import { line6 } from './route'
@@ -99,6 +101,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   const sky = createSky(renderer, scene)
   await stage(68, 'Building the six-car train…', api)
   const train = createTrain(steel, probes.glass, createSaloon())
+  const wire = viaduct && contactLine(viaduct.plan)
+  if (wire) train.setWire(wire)
   await stage(76, 'Fitting the cab and passenger cars…', api)
   const cab = createCab()
   const rearCab = cab.group.clone()
@@ -200,17 +204,6 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     placeHalls(p)
     rig.car.copy(train.cars[0].matrix)
   }
-  // The other track runs 4.3 m to the right of the surveyed one. A northbound train is a second
-  // train placed along it, with chainage counted from the far end so that its cars trail it.
-  const northFrame = (u: number) => {
-    const f = line6.frame(line6.length - u)
-    f.x -= f.dirZ * 4.3
-    f.z += f.dirX * 4.3
-    f.dirX = -f.dirX
-    f.dirZ = -f.dirZ
-    f.heading += Math.PI
-    return f
-  }
   let oncoming: ReturnType<typeof createTrain> | undefined,
     building = false,
     other: { s: number; doors: number } | undefined
@@ -219,7 +212,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     oncoming.group.visible = !!other
     if (!other) return
     oncoming.setDoors(other.doors)
-    oncoming.place(northFrame, line6.length - other.s, origin)
+    oncoming.place(returnFrame, returnDistance(other.s), origin)
   }
   /** Where the northbound train is, or nothing when there is none near. */
   function setOncoming(next: typeof other) {
@@ -228,11 +221,13 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     if (!next || oncoming || building) return
     building = true
     const extra = createTrain(steel, probes.glass, createSaloon())
+    extra.setNorthbound()
+    if (wire) extra.setWire((s, inverse, z, track) => wire(surveyAtReturn(s), inverse, z, track), 1)
     collect(extra.group)
     post.dressTrain(extra.group, false)
     applyLight()
     // Build its shaders off screen, so that adding it does not freeze the game.
-    extra.place(northFrame, line6.length - next.s, origin)
+    extra.place(returnFrame, returnDistance(next.s), origin)
     post
       .compile(() => renderer.compileAsync(extra.group, camera, scene))
       .catch((e) => console.warn('Could not prepare the second train', e))
@@ -422,6 +417,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       camera.fov = 60
     }
     camera.updateProjectionMatrix()
+    train.updateLod(camera)
+    if (oncoming?.group.visible) oncoming.updateLod(camera)
     viaduct?.updateLod(camera, origin)
     const inside = !fly.active && (view === 1 || view === 3)
     probes.update(streamAt, inside, quality === 'Low', reduced)

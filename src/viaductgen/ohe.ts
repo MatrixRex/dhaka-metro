@@ -590,6 +590,14 @@ export function mast(ctx: Ctx, path: Path, m: MastPoint) {
  */
 export function wires(ctx: Ctx, path: Path, pieces: Placed[], masts: MastPoint[]) {
   ctx.group = 'ohe'
+  for (const wire of wireSpans(path, pieces, masts)) {
+    const { c0, c1, m0, m1, from, to, first, last } = wire
+    span(ctx, c0, c1, m0, m1, from, to, first, last)
+  }
+}
+
+/** Shared by the rendered catenary and the two moving collectors. */
+export function* wireSpans(path: Path, pieces: Placed[], masts: MastPoint[]) {
   // contiguous runs of line pieces
   const runs: Placed[][] = []
   for (const p of pieces) {
@@ -623,7 +631,7 @@ export function wires(ctx: Ctx, path: Path, pieces: Placed[], masts: MastPoint[]
           c1 = P(pts[i + 1].s, pts[i + 1].st, CONTACT_Y)
         const m0 = P(pts[i].s, 0, MESSENGER_Y),
           m1 = P(pts[i + 1].s, 0, MESSENGER_Y)
-        span(ctx, c0, c1, m0, m1, pts[i].s, pts[i + 1].s, i === 0, i === pts.length - 2)
+        yield { k, c0, c1, m0, m1, from: pts[i].s, to: pts[i + 1].s, first: i === 0, last: i === pts.length - 2 }
       }
     }
   }

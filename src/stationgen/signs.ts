@@ -3,6 +3,7 @@
 // Text is drawn in code; Bangla needs "Noto Sans Bengali" loaded before createSignAtlas runs.
 import * as T from 'three'
 import type { Rect } from './geom'
+import { LED_BLACK, ledGrid, ledInk } from '../ledtext'
 
 export interface SignNames {
   en: string
@@ -316,7 +317,7 @@ export function createSignAtlas(names: SignNames, bnFont = '"Noto Sans Bengali",
 
   // LED departure boards (int013, platform-10): amber dot text on black.
   const led = (dest: { en: string; bn: string }, time: string) => (c: CanvasRenderingContext2D, w: number, h: number) => {
-    c.fillStyle = '#0b0c0d'
+    c.fillStyle = LED_BLACK
     c.fillRect(0, 0, w, h)
     c.fillStyle = '#9a9a9a'
     c.font = `${Math.round(h * 0.13)}px Arial`
@@ -325,22 +326,17 @@ export function createSignAtlas(names: SignNames, bnFont = '"Noto Sans Bengali",
     c.fillText('গন্তব্য/Destination', 18, h * 0.13)
     c.textAlign = 'right'
     c.fillText('সময়/Time', w - 18, h * 0.13)
-    c.fillStyle = '#ffae17'
-    c.shadowColor = '#ff8a00'
-    c.shadowBlur = 6
-    c.textAlign = 'left'
-    c.font = `bold ${Math.round(h * 0.3)}px ${bnFont}`
-    c.fillText(dest.bn, 18, h * 0.42, w * 0.6)
-    c.font = `bold ${Math.round(h * 0.26)}px Arial`
-    c.fillText(dest.en, 18, h * 0.76, w * 0.6)
-    c.textAlign = 'right'
-    c.font = `bold ${Math.round(h * 0.36)}px "Courier New", monospace`
-    c.fillText(time, w - 18, h * 0.58)
-    c.shadowBlur = 0
-    // dot-matrix mask
-    c.fillStyle = 'rgba(0,0,0,0.35)'
-    for (let x = 0; x < w; x += 4) c.fillRect(x, 0, 1, h)
-    for (let y = 0; y < h; y += 4) c.fillRect(0, y, w, 1)
+    ledInk(c, () => {
+      c.textAlign = 'left'
+      c.font = `bold ${Math.round(h * 0.3)}px ${bnFont}`
+      c.fillText(dest.bn, 18, h * 0.42, w * 0.6)
+      c.font = `bold ${Math.round(h * 0.26)}px Arial`
+      c.fillText(dest.en, 18, h * 0.76, w * 0.6)
+      c.textAlign = 'right'
+      c.font = `bold ${Math.round(h * 0.36)}px "Courier New", monospace`
+      c.fillText(time, w - 18, h * 0.58)
+    })
+    ledGrid(c, 0, 0, w, h)
   }
   draw('ledNorth', led(names.north, '11:20'))
   draw('ledSouth', led(names.south, '11:24'))

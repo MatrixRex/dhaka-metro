@@ -34,6 +34,10 @@ export function reflect<M extends T.MeshStandardMaterial>(material: M) {
   material.envMap = environment
   material.envMapIntensity = 0.35
   mirrors.push(material)
+  material.addEventListener('dispose', () => {
+    const index = mirrors.indexOf(material)
+    if (index >= 0) mirrors.splice(index, 1)
+  })
   return material
 }
 
@@ -61,7 +65,8 @@ export function patch(material: T.Material, flags: Flags) {
   const compile = material.onBeforeCompile
   const own = Object.prototype.hasOwnProperty.call(material, 'customProgramCacheKey')
   const key = own ? material.customProgramCacheKey() : compile.toString()
-  material.customProgramCacheKey = () => [key, 'night', interior, cabin, station].join()
+  const enamel = !!material.userData.coachEnamel
+  material.customProgramCacheKey = () => [key, 'night', interior, cabin, station, enamel].join()
   material.onBeforeCompile = (shader, renderer) => {
     compile.call(material, shader, renderer)
     Object.assign(shader.uniforms, night)
@@ -83,6 +88,10 @@ export function patch(material: T.Material, flags: Flags) {
       pars += 'uniform vec3 uInteriorFill;\n'
       fill += `fill += uInteriorFill * ${cabin.toFixed(2)}${interior === 'attribute' ? ' * vInterior' : ''};\n`
     }
+    if (enamel) {
+      shader.uniforms.uEnamelStationFill = material.userData.coachEnamel
+      pars += 'uniform float uEnamelStationFill;\n'
+    }
     if (station) {
       pars += 'uniform vec3 uStationFill;\nuniform mat4 uStationBox[2];\nuniform vec4 uStationLit[6];\n'
       // Lamps hang along both platforms and light what faces up most.
@@ -99,10 +108,11 @@ export function patch(material: T.Material, flags: Flags) {
           for (int i = 0; i < 6; i++)
             real = max(real, uStationLit[i].w * (1.0 - smoothstep(4.0, 10.0, distance(vNightPos.xz, uStationLit[i].xz)))
               * step(vNightPos.y, uStationLit[i].y + 0.4));
-          lit *= 1.0 - 0.7 * real;
+          lit *= 1.0 - ${enamel ? '0.22' : '0.7'} * real;
         }
         float facing = dot(normal, normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz));
-        fill += uStationFill * lit * (0.72 + 0.5 * max(facing, 0.0));\n`
+        // White gel coat catches broad reflected platform light on the upright nose.
+        fill += uStationFill * lit * (${enamel ? 'uEnamelStationFill' : '0.72'} + 0.5 * max(facing, 0.0));\n`
     }
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\n' + head)

@@ -1,10 +1,12 @@
 import * as T from 'three'
+import { gangways } from './gangways'
 import { castByDetail } from './casters.ts'
 import { merge, type Part } from './merge'
 
 const CARS = 6,
   LENGTH = 20
-export const BOGIES = [2.76, 17.24]
+// The truck pivot sits below each end door on the MRT6 shell.
+export const BOGIES = [3.25, 16.75]
 
 type Bucket = {
   material: T.Material
@@ -153,63 +155,6 @@ function buckets(list: Piece[]) {
   return [...result.values()]
 }
 
-// The five concertina gangways are lofted between neighbouring car ends.
-function gangways(cars: T.Object3D[]) {
-  const outline = [
-    [-1.3, 0.9],
-    [-1.3, 3.46],
-    [1.3, 3.46],
-    [1.3, 0.9],
-  ]
-  const folds = 8
-  const position = new Float32Array((CARS - 1) * folds * outline.length * 18),
-    color = new Float32Array(position.length)
-  const dark = [new T.Color(0x23282e), new T.Color(0x3a3f45)],
-    floor = new T.Color(0x505559)
-  const geometry = new T.BufferGeometry()
-  geometry.setAttribute('position', new T.BufferAttribute(position, 3).setUsage(T.DynamicDrawUsage))
-  geometry.setAttribute('color', new T.BufferAttribute(color, 3))
-  const mesh = new T.Mesh(
-    geometry,
-    new T.MeshStandardMaterial({ roughness: 0.75, side: T.DoubleSide, vertexColors: true, flatShading: true }),
-  )
-  mesh.castShadow = mesh.receiveShadow = true
-  mesh.frustumCulled = false
-  const a = new T.Vector3(),
-    b = new T.Vector3(),
-    quad = [new T.Vector3(), new T.Vector3(), new T.Vector3(), new T.Vector3()]
-  function corner(car: number, ring: number, k: number, out: T.Vector3) {
-    const [x, y] = outline[k % outline.length]
-    const inset = ring % 2 ? 0.955 : 1
-    a.set(x * inset, y, car * LENGTH + 19.85).applyMatrix4(cars[car].matrix)
-    b.set(x * inset, y, (car + 1) * LENGTH + 0.15).applyMatrix4(cars[car + 1].matrix)
-    return out.lerpVectors(a, b, ring / folds)
-  }
-  function update() {
-    let at = 0
-    for (let car = 0; car < CARS - 1; car++)
-      for (let ring = 0; ring < folds; ring++)
-        for (let k = 0; k < outline.length; k++) {
-          corner(car, ring, k, quad[0])
-          corner(car, ring, k + 1, quad[1])
-          corner(car, ring + 1, k, quad[2])
-          corner(car, ring + 1, k + 1, quad[3])
-          const tint = k === 3 ? floor : dark[ring % 2]
-          for (const i of [0, 1, 2, 2, 1, 3]) {
-            quad[i].toArray(position, at)
-            tint.toArray(color, at)
-            at += 3
-          }
-        }
-    geometry.attributes.position.needsUpdate = true
-    geometry.computeVertexNormals()
-  }
-  update()
-  // Rewritten whenever the train moves; a static buffer would stall the driver.
-  ;(geometry.attributes.normal as T.BufferAttribute).setUsage(T.DynamicDrawUsage)
-  return { mesh, update }
-}
-
 /** Regroups a train built in straight-line coordinates into six cars that can turn. */
 export function articulate(source: T.Object3D, sliding: T.Object3D[]) {
   const group = new T.Group()
@@ -304,7 +249,6 @@ export function articulate(source: T.Object3D, sliding: T.Object3D[]) {
       car.matrixWorldNeedsUpdate = true
     })
     pose()
-    bellows.update()
   }
-  return { group, cars, setDoors, place }
+  return { group, cars, setDoors, place, bellows }
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { returnDistance, returnFrame, surveyAtReturn } from './return-track.ts'
 import { line6 } from './route.ts'
 
 test('the track is continuous and leaves Uttara North heading south', () => {
@@ -8,7 +9,10 @@ test('the track is continuous and leaves Uttara North heading south', () => {
     const next = line6.frame(s)
     const gap = Math.hypot(next.x - previous.x, next.z - previous.z)
     assert.ok(gap > 4.9 && gap < 5.1, 'gap ' + gap + ' at ' + s)
-    const turn = Math.atan2(Math.sin(next.heading - previous.heading), Math.cos(next.heading - previous.heading))
+    const turn = Math.atan2(
+      Math.sin(next.heading - previous.heading),
+      Math.cos(next.heading - previous.heading),
+    )
     assert.ok(Math.abs(turn) < 0.12, 'kink ' + turn + ' at ' + s)
     previous = next
   }
@@ -40,4 +44,15 @@ test('speed limits cover the line in steps of at least 150 m', () => {
   })
   assert.equal(line6.nextLimit(line6.start)!.at, limits[1][0])
   assert.equal(line6.limitAt(limits[1][0]), limits[1][2])
+})
+
+test('oncoming cars keep their pitch through the offset curves', () => {
+  for (let s = line6.start; s <= line6.length; s += 1) {
+    const u = returnDistance(s)
+    assert.ok(Math.abs(surveyAtReturn(u) - s) < 1e-6)
+    const a = returnFrame(u),
+      b = returnFrame(u - 20)
+    const chord = Math.hypot(b.x - a.x, b.z - a.z)
+    assert.ok(chord > 19.97 && chord < 20.001, 'chord ' + chord + ' at ' + s)
+  }
 })

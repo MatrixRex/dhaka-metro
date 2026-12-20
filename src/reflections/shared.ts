@@ -7,7 +7,7 @@ import type { ReflectionsParams } from '../editor/schemas'
 function makeFallbackCube(): T.CubeTexture {
   const data = new Uint8Array([0, 0, 0, 255])
   const cube = new T.CubeTexture(
-    Array.from({ length: 6 }, () => ({ data, width: 1, height: 1 })),
+    Array.from({ length: 6 }, () => new T.DataTexture(data, 1, 1)),
   )
   cube.minFilter = T.LinearMipmapLinearFilter
   cube.magFilter = T.LinearFilter
@@ -39,6 +39,8 @@ export const trainEnvUniforms = {
   uReflSkyFadeStart: { value: defaults.skyFadeStart },
   uReflSkyFadeEnd: { value: defaults.skyFadeEnd },
   uReflPaintClearcoat: { value: defaults.paintClearcoat },
+  uEnamelStationFill: { value: defaults.enamelStationFill },
+  uWindscreenDust: { value: defaults.windscreenDust },
   uReflSteelIntensity: { value: defaults.steelIntensity },
   uReflRoofIntensity: { value: defaults.roofIntensity },
   uReflMetalIntensity: { value: defaults.metalIntensity },
@@ -56,6 +58,8 @@ export function applyReflectionConfig(data: ReflectionsParams): void {
   trainEnvUniforms.uReflSkyFadeStart.value = data.skyFadeStart
   trainEnvUniforms.uReflSkyFadeEnd.value = data.skyFadeEnd
   trainEnvUniforms.uReflPaintClearcoat.value = data.paintClearcoat
+  trainEnvUniforms.uEnamelStationFill.value = data.enamelStationFill
+  trainEnvUniforms.uWindscreenDust.value = data.windscreenDust
   trainEnvUniforms.uReflSteelIntensity.value = data.steelIntensity
   trainEnvUniforms.uReflRoofIntensity.value = data.roofIntensity
   trainEnvUniforms.uReflMetalIntensity.value = data.metalIntensity
@@ -190,26 +194,30 @@ varying vec3 vTrainReflNormal;`,
       role === 'paint'
         ? /* glsl */ `
 if (uReflEnabled > 0.5) {
-  vec3 trN = normalize(vTrainReflNormal);
-  if (!gl_FrontFacing) trN = -trN;
+  // The mapped normal, so reflections break over the seams and rivets under the paint.
+  vec3 trN = inverseTransformDirection(normal, viewMatrix);
   vec3 trI = normalize(vTrainReflPos - cameraPosition);
   vec3 trR = reflect(trI, trN);
   float trNdotV = max(dot(trN, -trI), 0.0);
-  // Base coat (rougher) + sharp automotive clearcoat (Forza/GT style).
-  float baseLod = clamp(material.roughness * uTrainEnvMaxMip * 0.85, 0.0, uTrainEnvMaxMip);
+  // The GGX lobe width is proportional to roughness squared. Use at least
+  // the footprint of one pixel on the curved cap to filter station trusses.
+  // Box-filtered cube mips are narrower than a GGX prefilter.
+  // Broaden the footprint to integrate the linear station light banks.
+  float lobe = material.roughness;
+  float footprint = max(length(dFdx(trR)), length(dFdy(trR)));
+  float baseLod = clamp(uTrainEnvMaxMip + log2(max(lobe, footprint)), 0.0, uTrainEnvMaxMip);
   vec3 baseEnv = sampleTrainEnvLod(vTrainReflPos, trR, baseLod);
-  vec3 coatEnv = sampleTrainEnvLod(vTrainReflPos, trR, 0.25);
   float fresnel = 0.04 + 0.96 * pow(1.0 - trNdotV, 5.0);
   float clearFresnel = 0.06 + 0.94 * pow(1.0 - trNdotV, 4.0);
   float coat = ${roleUniform};
   // Subtle upward sky-vs-street horizon contrast keeps painted curves glossy and grounded.
   reflectedLight.indirectSpecular += baseEnv * mix(0.06, 0.35, fresnel) * coat * 0.65;
-  reflectedLight.indirectSpecular += coatEnv * clearFresnel * coat * 0.95;
+  reflectedLight.indirectSpecular += baseEnv * clearFresnel * coat * 0.95;
 }`
         : /* glsl */ `
 if (uReflEnabled > 0.5) {
-  vec3 trN = normalize(vTrainReflNormal);
-  if (!gl_FrontFacing) trN = -trN;
+  // Use the fragment normal, including tangent-space roller marks and welds.
+  vec3 trN = inverseTransformDirection(normal, viewMatrix);
   vec3 trI = normalize(vTrainReflPos - cameraPosition);
   vec3 trR = reflect(trI, trN);
   float trNdotV = max(dot(trN, -trI), 0.0);
