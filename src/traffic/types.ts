@@ -171,7 +171,13 @@ export type SimVehicle = {
   braking: boolean
   parked: boolean
 }
-export type Focus = { x: number; z: number; radius: number }
+export type Focus = {
+  x: number
+  z: number
+  radius: number
+  /** Whether a link is in sight; roads out of sight carry no traffic. All are when left out. */
+  sees?: (link: Link) => boolean
+}
 export type Sim = {
   /** Vehicles exist only near the focus; links coming into range are filled to control.queue. */
   step(dt: number, t: number, focus: Focus): void

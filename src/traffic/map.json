@@ -1,6 +1,62 @@
 {
   "version": 1,
-  "junctions": [],
+  "junctions": [
+    {
+      "x": -1755.04,
+      "z": -3747.73,
+      "priority": [],
+      "busStops": [],
+      "stands": []
+    },
+    {
+      "x": -1511.02,
+      "z": -2783.44,
+      "priority": [
+        166.3,
+        345.8
+      ],
+      "busStops": [
+        75.3,
+        166.3,
+        256,
+        345.8
+      ],
+      "stands": [
+        {
+          "bearing": 166.3,
+          "kind": "rickshaw"
+        },
+        {
+          "bearing": 345.8,
+          "kind": "rickshaw"
+        },
+        {
+          "bearing": 256,
+          "kind": "rickshaw"
+        },
+        {
+          "bearing": 75.3,
+          "kind": "rickshaw"
+        },
+        {
+          "bearing": 345.8,
+          "kind": "cng"
+        },
+        {
+          "bearing": 256,
+          "kind": "cng"
+        },
+        {
+          "bearing": 166.3,
+          "kind": "cng"
+        },
+        {
+          "bearing": 75.3,
+          "kind": "cng"
+        }
+      ]
+    }
+  ],
   "roadStops": [],
   "routes": []
 }

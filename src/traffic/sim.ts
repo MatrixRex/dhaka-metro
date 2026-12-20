@@ -683,7 +683,8 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     for (const L of all) {
       const limit = L.active ? focus.radius + 30 : focus.radius
       L.dist = distanceTo(L, focus.x, focus.z, focus.radius + 30)
-      const active = L.dist <= limit
+      // A junction's short links go by the radius alone, so that nobody vanishes while crossing.
+      const active = L.dist <= limit && (L.internal || !focus.sees || focus.sees(L.link))
       if (active && !L.active) entering.push(L)
       else if (!active && L.active) {
         for (const v of L.list) release(v)

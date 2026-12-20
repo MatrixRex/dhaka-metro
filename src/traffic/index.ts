@@ -23,6 +23,8 @@ import map from './map.json'
 import { buildTrafficGraph } from './graph.ts'
 import { resolveRoutes } from './route.ts'
 import { createControl } from './control.ts'
+import { createSight } from './sight.ts'
+import type { Corridor } from '../corridor.ts'
 import { createSim } from './sim.ts'
 import { createSignalLights } from './lights.ts'
 import type { IslandObstacle, SimVehicle, TrafficMap } from './types.ts'
@@ -62,7 +64,7 @@ export function createTraffic(
   scene: T.Object3D,
   fleet: Fleet,
   network: RoadNetwork,
-  { clock, islands }: { clock: { hour: number }; islands?: IslandObstacle[] },
+  { clock, islands, corridor }: { clock: { hour: number }; islands?: IslandObstacle[]; corridor?: Corridor },
 ) {
   scene.add(fleet)
   fleet.userData.noSpot = true
@@ -75,6 +77,9 @@ export function createTraffic(
   let sim = createSim(graph, routes, control, tune, tune.seed, lineDistance)
   const signals = createSignalLights(scene, graph, control)
   const beams = createBeams(scene, POOL)
+  const sight = corridor && createSight(corridor, VEHICLE_LOD.range)
+  /** Metres of the camera over the rails, as last drawn. */
+  let camera = 0
 
   /** One item per living vehicle, so that its paint and level of detail stay with it. */
   const items = new Map<number, { item: FleetItem; seed: number; frame: number }>()
@@ -110,7 +115,7 @@ export function createTraffic(
     const f = line6.frame(at)
     // Low keeps the full radius, so that nothing appears closer in; it has fewer vehicles.
     const radius = VEHICLE_LOD.range * Math.max(1, profile.cullScale)
-    sim.step(dt, t, { x: f.x, z: f.z, radius })
+    sim.step(dt, t, { x: f.x, z: f.z, radius, sees: sight && ((link) => sight(link, at, camera)) })
     signals.update(t, f.x, f.z, radius)
   }
 
@@ -139,6 +144,7 @@ export function createTraffic(
 
   /** Hands the vehicles the camera can see to the fleet. Call once the camera is set. */
   function present(view: View) {
+    camera = view.eye.y
     shown.length = 0
     frame++
     const minLod = shouldSkipLod0('medium', profile) ? 1 : 0

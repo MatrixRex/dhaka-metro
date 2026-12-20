@@ -46,7 +46,7 @@ export function cityStream(
   const treeline = createTreeline(scene, corridor, vehicles.trees)
   // The new road network has its own traffic; the old road modes keep the lane followers.
   const traffic = roadData
-    ? createDhakaTraffic(scene, vehicles.fleet, roadData.network, { clock, islands: roadData.islands })
+    ? createDhakaTraffic(scene, vehicles.fleet, roadData.network, { clock, islands: roadData.islands, corridor })
     : createTraffic(scene, corridor, vehicles.fleet)
   const chunks: Chunk[] = Array.from({ length: corridor.count }, (_, j) => ({ s: corridor.middle(j) }))
   const blocks = Array.from({ length: Math.ceil(corridor.count / BLOCK) }, (_, i) => {

@@ -23,6 +23,7 @@ New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behav
 ## Rules and traps
 - Left-hand traffic.
 - A junction circulates only when marked as a roundabout. Stands and kerb parking are along the kerb, mostly rickshaws; the front of a stand leaves first.
+- New traffic: only roads the train can see carry vehicles (`src/traffic/sight.ts`: rays from the line over a height grid of the mapped buildings, and under the deck). Junction short links are exempt. The Studio preview shows every road. New kinds of occluder belong there.
 - New traffic: the rear axle does not slip. It trails the centre of the vehicle, which follows the path (`place` in `src/traffic/sim.ts`), and a vehicle turns and shifts across the road only while rolling (`SWERVE`). Junction paths are bent off medians, footpaths and islands (`keepOnRoad` in `src/traffic/graph.ts`).
 - Wheels spin in the vehicle shader: vertex attribute `axle` (set in `Parts.wheels`) and instance attribute `travel`, in metres. Front wheels do not steer.
 - Old modes: vehicles appear, vanish or change type only out of sight (over 150 m or outside the frustum). A jump of more than 100 m refills at once.
