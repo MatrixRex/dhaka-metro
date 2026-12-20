@@ -1,6 +1,7 @@
 import glassDefaults from '../glass/params.json' with { type: 'json' }
 import waterDefaults from '../water/params.json' with { type: 'json' }
 import terrainDefaults from '../terrain/params.json' with { type: 'json' }
+import architectureDefaults from '../architecture/params.json' with { type: 'json' }
 import envDefaults from '../env/params.json' with { type: 'json' }
 import reflectionsDefaults from '../reflections/params.json' with { type: 'json' }
 import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
@@ -52,6 +53,33 @@ export interface TerrainParams {
   roughDust: number
 }
 
+export interface ArchitectureParams {
+  tilePlaster: number
+  tileConcrete: number
+  tileBrick: number
+  tileMetal: number
+  weather: number
+  rainStrength: number
+  rainScale: number
+  grimeHeight: number
+  grimeStrength: number
+  panelStrength: number
+  panelScale: number
+  tintVar: number
+  weatherMin: number
+  weatherMax: number
+  rainMin: number
+  rainMax: number
+  normalStrength: number
+  microStrength: number
+  normalFadeStart: number
+  normalFadeEnd: number
+  roughPlaster: number
+  roughConcrete: number
+  roughBrick: number
+  roughMetal: number
+}
+
 export interface EnvParams {
   cloudCover: number
   fogDensity: number
@@ -90,6 +118,7 @@ export interface ConfigMap {
   glass: GlassParams
   water: WaterParams
   terrain: TerrainParams
+  architecture: ArchitectureParams
   env: EnvParams
   reflections: ReflectionsParams
   lodClasses: LodClassesParams
@@ -420,6 +449,38 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'roughDust', label: 'Dust Roughness', folder: 'Surface & Normals', type: 'number', min: 0.5, max: 1, step: 0.01 },
     ],
   },
+  architecture: {
+    name: 'architecture',
+    label: 'Architecture',
+    file: 'src/architecture/params.json',
+    defaults: deepClone(architectureDefaults) as ArchitectureParams,
+    params: [
+      { path: 'tilePlaster', label: 'Plaster Tile', folder: 'Tile Scale', type: 'number', min: 1.0, max: 8.0, step: 0.1, unit: 'm' },
+      { path: 'tileConcrete', label: 'Concrete Tile', folder: 'Tile Scale', type: 'number', min: 1.0, max: 8.0, step: 0.1, unit: 'm' },
+      { path: 'tileBrick', label: 'Brick Tile', folder: 'Tile Scale', type: 'number', min: 1.0, max: 6.0, step: 0.1, unit: 'm' },
+      { path: 'tileMetal', label: 'Metal Tile', folder: 'Tile Scale', type: 'number', min: 0.8, max: 8.0, step: 0.1, unit: 'm' },
+      { path: 'weather', label: 'Weathering', folder: 'Weathering', type: 'number', min: 0, max: 1.5, step: 0.02 },
+      { path: 'rainStrength', label: 'Rain Streaks', folder: 'Weathering', type: 'number', min: 0, max: 1.5, step: 0.02 },
+      { path: 'rainScale', label: 'Streak Scale', folder: 'Weathering', type: 'number', min: 0.4, max: 3.0, step: 0.05 },
+      { path: 'grimeHeight', label: 'Grime Height', folder: 'Weathering', type: 'number', min: 0.5, max: 8.0, step: 0.1, unit: 'm' },
+      { path: 'grimeStrength', label: 'Base Grime', folder: 'Weathering', type: 'number', min: 0, max: 1.5, step: 0.02 },
+      { path: 'panelStrength', label: 'Panel Variation', folder: 'Weathering', type: 'number', min: 0, max: 0.8, step: 0.02 },
+      { path: 'panelScale', label: 'Panel Scale', folder: 'Weathering', type: 'number', min: 6, max: 40, step: 1, unit: 'm' },
+      { path: 'tintVar', label: 'Per-Building Tint', folder: 'Weathering', type: 'number', min: 0, max: 0.25, step: 0.005 },
+      { path: 'weatherMin', label: 'Weathering Min', folder: 'Per Building', type: 'number', min: 0, max: 2, step: 0.05 },
+      { path: 'weatherMax', label: 'Weathering Max', folder: 'Per Building', type: 'number', min: 0, max: 2, step: 0.05 },
+      { path: 'rainMin', label: 'Rain Streaks Min', folder: 'Per Building', type: 'number', min: 0, max: 2, step: 0.05 },
+      { path: 'rainMax', label: 'Rain Streaks Max', folder: 'Per Building', type: 'number', min: 0, max: 2, step: 0.05 },
+      { path: 'normalStrength', label: 'Normal Strength', folder: 'Surface & Normals', type: 'number', min: 0, max: 2.0, step: 0.05 },
+      { path: 'microStrength', label: 'Micro Normal', folder: 'Surface & Normals', type: 'number', min: 0, max: 1.0, step: 0.02 },
+      { path: 'normalFadeStart', label: 'Normal Fade Start', folder: 'Surface & Normals', type: 'number', min: 5, max: 120, step: 1, unit: 'm' },
+      { path: 'normalFadeEnd', label: 'Normal Fade End', folder: 'Surface & Normals', type: 'number', min: 20, max: 250, step: 5, unit: 'm' },
+      { path: 'roughPlaster', label: 'Plaster Rough', folder: 'Roughness', type: 'number', min: 0.4, max: 1.0, step: 0.01 },
+      { path: 'roughConcrete', label: 'Concrete Rough', folder: 'Roughness', type: 'number', min: 0.4, max: 1.0, step: 0.01 },
+      { path: 'roughBrick', label: 'Brick Rough', folder: 'Roughness', type: 'number', min: 0.4, max: 1.0, step: 0.01 },
+      { path: 'roughMetal', label: 'Metal Rough', folder: 'Roughness', type: 'number', min: 0.1, max: 0.95, step: 0.01 },
+    ],
+  },
   env: {
     name: 'env',
     label: 'Environment',
@@ -559,6 +620,7 @@ if (import.meta.hot) {
       '../glass/params.json',
       '../water/params.json',
       '../terrain/params.json',
+      '../architecture/params.json',
       '../env/params.json',
       '../reflections/params.json',
       '../lod/classes.json',

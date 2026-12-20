@@ -4,7 +4,23 @@
 // (no real lights, as in src/nightlight.ts). Glass, signs and self-lit displays are three more.
 // "move" is the surface material plus a vertex stage that animates escalator steps and clock
 // hands from two shared uniforms, set once a frame by `setTime` (no per-object updates).
+//
+// Core architectural surfaces (concrete, brick, plaster, painted metal/steel/marking) use the
+// shared 1K architecture master shader (src/architecture/material.ts) with world-locked
+// weathering (atmosphere.uOrigin) and mask-driven roughness breakup.
 import * as T from 'three'
+import { assetUrl } from '../assets'
+import {
+  ARCH_GLSL_PARS,
+  ARCH_LAYER,
+  applyArchitectureParams,
+  createArchitectureUniforms,
+  getArchitectureTextures,
+  type ArchitectureUniforms,
+} from '../architecture/material'
+import { registerLiveObject } from '../editor/live'
+import { attachHotCompile } from '../editor/shader-hot'
+import type { ArchitectureParams } from '../editor/schemas'
 import { createStationTextures, LAYER, type StationTextures } from './textures'
 import type { MatKey } from './geom'
 
@@ -46,15 +62,15 @@ export interface StationMaterials extends Record<MatKey, T.Material> {
 
 // part id → layer, tile (m), roughness, metalness, normal strength (order = PART in geom.ts)
 const PARTS: [number, number, number, number, number][] = [
-  [LAYER.concrete, 2.4, 0.9, 0, 0.55], // concrete
-  [LAYER.brick, 0.96, 0.86, 0, 0.8], // brick
+  [LAYER.concrete, 2.8, 0.91, 0, 0.85], // concrete (master shader)
+  [LAYER.brick, 2.0, 0.89, 0, 1.15], // brick (master shader)
   [LAYER.granite, 1.2, 0.3, 0, 0.35], // granite
   [LAYER.tactile, 0.3, 0.62, 0, 0.9], // tactile
   [LAYER.guide, 0.3, 0.62, 0, 0.9], // guide
   [LAYER.corrugated, 1.0, 0.42, 0.25, 0.9], // roof (top)
   [LAYER.corrugated, 1.0, 0.6, 0.15, 0.8], // deck (soffit sheeting)
-  [LAYER.brushed, 1.0, 0.24, 0.45, 0.3], // steel
-  [LAYER.paint, 2.0, 0.48, 0.05, 0.2], // paint
+  [LAYER.brushed, 2.0, 0.28, 0.45, 0.45], // steel (master shader metal)
+  [LAYER.paint, 2.0, 0.46, 0.05, 0.35], // paint (master shader metal)
   [LAYER.ceramic, 1.2, 0.2, 0, 0.6], // tile
   [LAYER.baffle, 1.2, 0.45, 0.4, 0.7], // baffle
   [LAYER.paver, 1.2, 0.92, 0, 0.7], // paver
@@ -63,8 +79,8 @@ const PARTS: [number, number, number, number, number][] = [
   [LAYER.paint, 2.0, 0.8, 0, 0.1], // rubber
   [LAYER.grass, 3.0, 1.0, 0, 0.6], // grass
   [LAYER.paint, 2.0, 0.5, 0, 0], // lamp
-  [LAYER.plaster, 2.0, 0.85, 0, 0.3], // plaster
-  [LAYER.paint, 2.0, 0.7, 0, 0.1], // marking
+  [LAYER.plaster, 2.4, 0.88, 0, 0.65], // plaster (master shader)
+  [LAYER.paint, 2.0, 0.7, 0, 0.15], // marking (master shader metal)
   [LAYER.paint, 2.0, 0.9, 0, 0], // dark
   [LAYER.paint, 2.0, 0.1, 0.35, 0], // window
   [LAYER.corrugated, 1.0, 0.55, 0.04, 0.9], // sheet (painted, matt)
@@ -90,11 +106,7 @@ vSNormal = normalize(mat3(modelMatrix) * objectNormal);
 vSUv = uv;
 `
 
-// Moving geometry (see Ctx.moving). Escalator steps ride a chain path in the escalator's frame
-// (z along the rise, y up), the same as vertical.ts: hidden under the lower comb plate from
-// z = 0.4, flat to the bottom curve at z = 1.6, up at 30 degrees through the rise H, flat across
-// the top comb, and back to the start once fully under the top plate (path length a whole
-// number of pitches, so the wrap is invisible). Clock hands turn clockwise in the face's plane.
+// Moving geometry (see Ctx.moving). Escalator steps ride a chain path in the escalator's frame.
 const MOVE_PARS = /* glsl */ `
 attribute vec4 aMoveA;
 attribute vec4 aMoveB;
@@ -110,7 +122,6 @@ void mvApply(inout vec3 p, inout vec3 n) {
   int kind = int(aMoveA.x + 0.5);
   if (kind == 1) {
     float H = aMoveA.w;
-    // same chain length as escalator() in vertical.ts
     float S = ceil((2.4 + 2.0 * H) / ${STEP_PITCH.toFixed(2)} - 1e-3) * ${STEP_PITCH.toFixed(2)};
     float s = mod(aMoveA.y + aMoveA.z * uEscShift, S);
     vec2 q = mvPath(s, H);
@@ -133,6 +144,7 @@ uniform sampler2DArray uNormal;
 uniform float uNight;
 uniform float uWeather;
 uniform vec3 uLamp;
+uniform float uStationBaseY;
 varying float vSPart;
 varying float vSLit;
 varying vec3 vSWorld;
@@ -144,33 +156,69 @@ const float S_ROUGH[${PARTS.length}] = ${arr(2)};
 const float S_METAL[${PARTS.length}] = ${arr(3)};
 const float S_NORM[${PARTS.length}] = ${arr(4)};
 int sPart() { return int(clamp(floor(vSPart + 0.5), 0.0, ${(PARTS.length - 1).toFixed(1)})); }
-vec2 sUv() { return vSUv / S_TILE[sPart()]; }
-float sHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+// Maps station part ids to the shared 1K architecture master shader layer (0..3), or -1.
+float sArchLayer(int p) {
+  if (p == 17) return ${ARCH_LAYER.plaster.toFixed(1)};   // plaster
+  if (p == 0)  return ${ARCH_LAYER.concrete.toFixed(1)};  // concrete
+  if (p == 1)  return ${ARCH_LAYER.brick.toFixed(1)};     // brick
+  if (p == 7 || p == 8 || p == 18) return ${ARCH_LAYER.metal.toFixed(1)}; // steel / paint / marking
+  return -1.0;
+}
+vec2 sUv() {
+  int p = sPart();
+  float al = sArchLayer(p);
+  float tile = al >= 0.0 ? archLayerTile(al) : S_TILE[p];
+  return vSUv / max(tile, 0.2);
+}
+
+ArchWeather sArchW;
+float sArchFade = 0.0;
+float sHasArchW = 0.0;
+float sArchL = -1.0;
 
 vec4 sShade(vec3 col) {
   int p = sPart();
   vec2 uv = sUv();
-  vec3 tex = pow(texture(uAlbedo, vec3(uv, S_LAYER[p])).rgb, vec3(2.2));
+  sArchL = sArchLayer(p);
+  sHasArchW = 0.0;
+  float dist = length(vViewPosition);
+  sArchFade = 1.0 - smoothstep(uArchFadeStart, max(uArchFadeEnd, uArchFadeStart + 1.0), dist);
+
+  vec3 tex;
+  if (sArchL >= 0.0) {
+    // 1K sRGB DataArrayTexture: hardware-decoded to linear with correct mipmaps.
+    tex = texture(uArchColor, vec3(uv, sArchL)).rgb;
+    // Station brick vertices are light (#f2e6df); tint neutral brick to Dhaka terracotta.
+    if (p == 1) tex *= vec3(0.68, 0.30, 0.20);
+  } else {
+    tex = pow(texture(uAlbedo, vec3(uv, S_LAYER[p])).rgb, vec3(2.2));
+  }
   vec3 base = tex * col;
-  if (p == ${16}) base = col;
-  if (p == ${19}) base = col * 0.2;
-  // roof lights: dull from outside and after dark, the daylight is added as emission
+  if (p == 16) base = col;
+  if (p == 19) base = col * 0.2;
   if (p == 22) base = col * 0.3;
+
   vec3 N = normalize(vSNormal);
-  // Weathering on outdoor concrete, brick, paint and roofing: rain runs and stains,
-  // projected along the wall so that they stay vertical whatever the UVs.
-  if ((p == 0 || p == 1 || p == 8 || p == 5 || p == 11 || p == 12) && vSLit < 0.5) {
-    float along = dot(vSWorld.xz, vec2(N.z, -N.x));
-    vec2 q = mix(vec2(along, vSWorld.y), vSWorld.xz, abs(N.y));
-    vec3 w1 = texture(uAlbedo, vec3(q / vec2(5.5, 6.5), ${LAYER.wear.toFixed(1)})).rgb;
-    vec3 w2 = texture(uAlbedo, vec3(q / vec2(3.1, 9.0) + 0.37, ${LAYER.wear.toFixed(1)})).rgb;
-    float vertical = 1.0 - abs(N.y);
-    float g = (w1.r * 0.9 + w2.r * 0.5) * vertical + w1.g * 0.45 + w2.b * 0.35;
-    if (N.y < -0.5) g += 0.25;
-    if (p == 5) g *= 0.45;
-    base *= 1.0 - uWeather * clamp(g, 0.0, 0.7) * vec3(0.55, 0.58, 0.6);
+  // Outdoor architectural surfaces receive world-locked weathering (zero swimming on origin moves).
+  if ((p == 0 || p == 1 || p == 8 || p == 5 || p == 11 || p == 12 || p == 17) && vSLit < 0.5) {
+    float wallY = vSWorld.y - uStationBaseY;
+    float wScale = (p == 5) ? 0.45 : (p == 11 || p == 12 ? 0.6 : 0.85);
+    float under = 0.25 + 0.55 * smoothstep(2.0, 14.0, max(wallY, 0.0));
+    sArchW = archEvalWeather(vSWorld, uOrigin, wallY, N, 1.0, under, 0.29, wScale * max(uWeather / 0.65, 0.0), 0.0);
+    sHasArchW = 1.0;
+    base = archApplyWeather(base, sArchW, 1.0);
   }
   return vec4(base, 1.0);
+}
+
+float sRough() {
+  int p = sPart();
+  float r = sArchL >= 0.0 ? archLayerRough(sArchL) : S_ROUGH[p];
+  if (p == 7) r = 0.28; // brushed stainless stays crisp
+  if (p == 18) r = 0.72; // painted markings
+  if (sHasArchW > 0.5) return archComputeRough(r, sArchW, sArchFade);
+  return r;
 }
 
 vec3 sPerturb(vec3 N, vec3 pos, vec2 uv, vec3 nTex, float strength) {
@@ -187,8 +235,14 @@ vec3 sPerturb(vec3 N, vec3 pos, vec2 uv, vec3 nTex, float strength) {
 }
 `
 
-export function createStationMaterials(atlas: T.Texture | null = null): StationMaterials {
+export function createStationMaterials(
+  atlas: T.Texture | null = null,
+  options: { baseY?: number } = {},
+): StationMaterials {
   const textures = createStationTextures()
+  const archBundle = getArchitectureTextures((file) => assetUrl('./materials/architecture/' + file))
+  const archUniforms = createArchitectureUniforms(archBundle)
+  const uStationBaseY = { value: options.baseY ?? -14 }
   const look: StationLook = {
     night: { value: 0 },
     weather: { value: 0.65 },
@@ -199,12 +253,14 @@ export function createStationMaterials(atlas: T.Texture | null = null): StationM
 
   const shaded = (moving: boolean) => {
     const surface = new T.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.9, metalness: 0 })
-    surface.onBeforeCompile = (shader) => {
+    attachHotCompile('architecture', surface, moving ? 'station-move-v4' : 'station-surface-v4', (shader) => {
       shader.uniforms.uAlbedo = { value: textures.albedo }
       shader.uniforms.uNormal = { value: textures.normal }
       shader.uniforms.uNight = look.night
       shader.uniforms.uWeather = look.weather
       shader.uniforms.uLamp = look.lampColor
+      shader.uniforms.uStationBaseY = uStationBaseY
+      Object.assign(shader.uniforms, archUniforms)
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\n' + VERT_PARS)
         .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + VERT_BODY)
@@ -217,18 +273,29 @@ export function createStationMaterials(atlas: T.Texture | null = null): StationM
           .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed = mvPos;')
       }
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\n' + FRAG_PARS)
+        .replace('#include <common>', '#include <common>\n' + ARCH_GLSL_PARS + '\n' + FRAG_PARS)
         .replace('#include <color_fragment>', 'diffuseColor = sShade(vColor.rgb);')
-        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = S_ROUGH[sPart()];')
+        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = sRough();')
         .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = S_METAL[sPart()];')
         .replace(
           '#include <normal_fragment_maps>',
           /* glsl */ `#include <normal_fragment_maps>
   {
-    float ns = S_NORM[sPart()];
-    if (ns > 0.001) {
-      vec3 nTex = texture(uNormal, vec3(sUv(), S_LAYER[sPart()])).xyz * 2.0 - 1.0;
-      vec3 wN = sPerturb(normalize(vSNormal), vSWorld, sUv(), nTex, ns);
+    float ns = S_NORM[sPart()] * uArchNormalStr * sArchFade;
+    if (ns > 0.005) {
+      vec2 nUv = sUv();
+      vec3 nTex;
+      if (sArchL >= 0.0) {
+        vec4 nSamp = texture(uArchNormal, vec3(nUv, sArchL));
+        nTex = nSamp.xyz * 2.0 - 1.0;
+        float microFade = sArchFade * (1.0 - smoothstep(0.0, uArchFadeStart, length(vViewPosition))) * uArchMicroStr;
+        if (microFade > 0.005) {
+          nTex.xy += vec2(dFdx(nSamp.a), dFdy(nSamp.a)) * microFade * 14.0;
+        }
+      } else {
+        nTex = texture(uNormal, vec3(nUv, S_LAYER[sPart()])).xyz * 2.0 - 1.0;
+      }
+      vec3 wN = sPerturb(normalize(vSNormal), vSWorld, nUv, nTex, ns);
       normal = normalize((viewMatrix * vec4(wN, 0.0)).xyz);
     }
   }`,
@@ -237,18 +304,18 @@ export function createStationMaterials(atlas: T.Texture | null = null): StationM
           '#include <emissivemap_fragment>',
           /* glsl */ `#include <emissivemap_fragment>
   {
-    // Lamps glow day and night; lit interiors get the station's own light as a fill term.
     if (sPart() == 16) totalEmissiveRadiance += vColor.rgb * uLamp * (1.2 + 3.0 * uNight);
-    // opaque windows stand in for a lit interior after dark
     if (sPart() == 20) totalEmissiveRadiance += vec3(1.0, 0.82, 0.56) * uNight * (0.04 + 0.16 * vSLit);
-    // roof lights let the daylight through: bright from below by day, dark at night
     if (sPart() == 22) totalEmissiveRadiance += vColor.rgb * (1.5 * (1.0 - uNight) + 0.03);
     float fill = sPart() == 20 || sPart() == 22 ? 0.0 : vSLit * (0.12 + 0.55 * uNight);
     totalEmissiveRadiance += diffuseColor.rgb * uLamp * fill;
   }`,
         )
-    }
-    surface.customProgramCacheKey = () => (moving ? 'station-move-v2' : 'station-surface-v2')
+    })
+    surface.userData.archUniforms = archUniforms
+    registerLiveObject('architecture', surface, (_m, p: ArchitectureParams) => {
+      applyArchitectureParams(archUniforms, p)
+    })
     return surface
   }
   const surface = shaded(false)
@@ -281,7 +348,16 @@ export function createStationMaterials(atlas: T.Texture | null = null): StationM
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -2,
   })
-  const glow = new T.MeshBasicMaterial({ color: 0xffffff, vertexColors: true, map: atlas, side: T.DoubleSide, alphaTest: 0.5, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 })
+  const glow = new T.MeshBasicMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    map: atlas,
+    side: T.DoubleSide,
+    alphaTest: 0.5,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+  })
 
   const clones = new Set<Record<MatKey, T.Material>>()
   const lit = (s: T.MeshStandardMaterial, g: T.MeshBasicMaterial, v: number) => {
@@ -305,7 +381,6 @@ export function createStationMaterials(atlas: T.Texture | null = null): StationM
     setTime(t: number) {
       const TAU = Math.PI * 2
       const mod = (a: number, b: number) => ((a % b) + b) % b
-      // the second hand steps once a second; minute and hour hands sweep
       look.hands.value.set((mod(t / 3600, 12) / 12) * TAU, (mod(t / 60, 60) / 60) * TAU, (Math.floor(mod(t, 60)) / 60) * TAU)
       look.escShift.value = mod(t * ESC_SPEED, STEP_PITCH)
     },

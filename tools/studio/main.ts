@@ -54,6 +54,14 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/terrain.ts'),
   },
   {
+    id: 'architecture',
+    group: 'Shaders',
+    label: 'Architecture',
+    summary: 'Layered plaster, concrete, brick & painted metal master shader',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/architecture.ts'),
+  },
+  {
     id: 'viaduct',
     group: 'World & Infra',
     label: 'Viaduct Kit',

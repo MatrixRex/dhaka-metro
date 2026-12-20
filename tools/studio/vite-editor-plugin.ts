@@ -27,6 +27,7 @@ const CONFIG_FILES: Record<string, string> = {
   glass: 'src/glass/params.json',
   water: 'src/water/params.json',
   terrain: 'src/terrain/params.json',
+  architecture: 'src/architecture/params.json',
   env: 'src/env/params.json',
   reflections: 'src/reflections/params.json',
   lodClasses: 'src/lod/classes.json',

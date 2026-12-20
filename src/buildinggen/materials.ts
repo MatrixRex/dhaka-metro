@@ -2,11 +2,30 @@
 // far box) get custom GLSL injected so every building and every part shares one material and
 // batched geometry needs very few draw calls.
 //
+// Core architectural surfaces (plaster, concrete, brick, painted metal) use the shared 1K
+// architecture master shader (src/architecture/material.ts): sRGB DataArrayTexture + OpenGL
+// normal map + generated architectural weathering (under-sill rain streaks, rising base grime,
+// broad wall-panel variation, per-building tint) + mask-driven roughness breakup.
+// Specialty parts (shutters, signs, tiles, grilles, tin, wood, plastic, roof, ACP panel) keep
+// their procedural uAlbedo/uNormal layers while sharing the same master weathering & roughness.
+//
 // Per-vertex inputs:
 //   color  albedo tint (linear)            aPart  part id (see geom.PART)
-//   aAO    baked occlusion 0..1            aSeed  per-part random (curtain / lit room / grille hue)
+//   aAO    baked occlusion 0..1            aSeed  per-part random (curtain / lit room / tint)
 //   aExtra (aspect for glass, under-sill rain-stain weight)
 import * as T from 'three'
+import { assetUrl } from '../assets'
+import {
+  ARCH_GLSL_PARS,
+  ARCH_LAYER,
+  applyArchitectureParams,
+  createArchitectureUniforms,
+  getArchitectureTextures,
+  type ArchitectureUniforms,
+} from '../architecture/material'
+import { registerLiveObject } from '../editor/live'
+import { attachHotCompile } from '../editor/shader-hot'
+import type { ArchitectureParams } from '../editor/schemas'
 import { createBuildingTextures, LAYER, setTextureAnisotropy, type BuildingTextures } from './textures'
 
 export interface BuildingLook {
@@ -68,10 +87,22 @@ float bNoise(vec2 p) {
   float d = bHash2(i + vec2(1.0, 1.0));
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
+// Returns architecture master shader layer (0..3) or -1 if part uses specialty procedural layer.
+float bArchLayer(float p) {
+  if (p < 0.5) return ${ARCH_LAYER.plaster.toFixed(1)};   // plaster
+  if (p < 1.5) return ${ARCH_LAYER.concrete.toFixed(1)};  // concrete
+  if (p < 2.5) return ${ARCH_LAYER.plaster.toFixed(1)};   // trim (painted plaster)
+  if (p > 3.5 && p < 4.5) return ${ARCH_LAYER.metal.toFixed(1)};    // metal
+  if (p > 6.5 && p < 7.5) return ${ARCH_LAYER.brick.toFixed(1)};    // brick
+  if (p > 13.5 && p < 14.5) return ${ARCH_LAYER.concrete.toFixed(1)}; // void
+  if (p > 14.5 && p < 15.5) return ${ARCH_LAYER.plaster.toFixed(1)};  // paint
+  if (p == 17.0) return ${ARCH_LAYER.concrete.toFixed(1)};             // roof (1K concrete + stains/patches)
+  return -1.0;
+}
 float bLayer(float p) {
   if (p < 0.5) return ${LAYER.plaster.toFixed(1)};
   if (p < 1.5) return ${LAYER.concrete.toFixed(1)};
-  if (p < 2.5) return ${LAYER.paint.toFixed(1)};
+  if (p < 2.5) return ${LAYER.plaster.toFixed(1)};
   if (p < 3.5) return ${LAYER.plaster.toFixed(1)};
   if (p < 4.5) return ${LAYER.metal.toFixed(1)};
   if (p < 5.5) return ${LAYER.shutter.toFixed(1)};
@@ -120,7 +151,6 @@ vec3 bInterior(vec2 uv, vec3 wp, vec3 wn, float aspect, float seed, float isFlat
   float shade = 0.7;
   if (t > tz - 0.002) {
     col = wallC;
-    // wardrobe / picture silhouette on the back wall
     vec2 q = vec2((hit.x - 0.5 * asp) / max(asp, 0.3), hit.y - 0.45);
     float pic = step(abs(q.x), 0.17) * step(abs(q.y), 0.2);
     float door = step(abs((hit.x - 0.2 * asp) / asp), 0.13) * step(hit.y, 0.72);
@@ -139,7 +169,6 @@ vec3 bInterior(vec2 uv, vec3 wp, vec3 wn, float aspect, float seed, float isFlat
     }
   }
   shade *= 0.55 + 0.45 * smoothstep(0.0, 0.85, hit.y);
-  // half-drawn curtains at the window edges
   float curtainW = mix(0.06, 0.36, h2);
   float side = uv.x < curtainW ? uv.x / curtainW : (uv.x > 1.0 - curtainW ? (1.0 - uv.x) / curtainW : 0.0);
   float folds = 0.78 + 0.22 * sin(uv.x * 95.0 + h3 * 20.0);
@@ -147,14 +176,11 @@ vec3 bInterior(vec2 uv, vec3 wp, vec3 wn, float aspect, float seed, float isFlat
   curtainC = mix(curtainC, vec3(0.46, 0.3, 0.28), step(0.72, h1));
   float cv = smoothstep(0.0, 0.06, side) * step(0.001, side);
   col = mix(col, curtainC * folds, cv * 0.95);
-  // lit vs dark rooms
   float lit = step(0.74, h3);
   vec3 tint = mix(vec3(0.5, 0.58, 0.74), vec3(1.05, 0.88, 0.6), lit);
   col *= shade * tint;
-  // glass sheen (kept subtle so windows read as dark glass, not sky panels)
   float fres = pow(1.0 - clamp(dz, 0.0, 1.0), 5.0);
   col = mix(col * 0.62, uSky * 0.72, fres * 0.32 + 0.052);
-  // A tinted shop or office pane reflects the horizon and the opposing roof line.
   if (vBPart > 15.5) {
     vec3 refl = reflect(-V, wn);
     float skyline = bNoise(vec2(dot(refl, T) * 19.0, 2.0)) * 0.28;
@@ -168,7 +194,6 @@ vec3 bInterior(vec2 uv, vec3 wp, vec3 wn, float aspect, float seed, float isFlat
     col += vec3(0.11, 0.12, 0.12) * blind + vec3(0.45, 0.55, 0.49) * strip;
     col *= mix(0.28, 1.0, smoothstep(0.008, 0.035, min(uv.x, 1.0 - uv.x)));
   }
-  // painted frame for the flat LOD (no frame geometry there)
   if (isFlat > 0.5) {
     float bx = min(uv.x, 1.0 - uv.x) * asp;
     float by = min(uv.y, 1.0 - uv.y);
@@ -188,63 +213,59 @@ vec3 bGlow(vec3 albedo) {
   if (bHash(vBSeed * 9.13 + 2.7) > uLitFraction * shop) return vec3(0.0);
   float h = bHash(vBSeed * 4.71 + 0.9);
   vec3 tint = h < 0.55 ? vec3(1.0, 0.52, 0.18) : h < 0.82 ? vec3(1.0, 0.74, 0.42) : vec3(0.62, 0.8, 1.0);
-  // The room behind shows through, so a lit pane is not a flat card.
   float room = 0.55 + 1.3 * dot(albedo, vec3(0.33));
   return tint * (0.45 + 0.65 * bHash(vBSeed * 2.31 + 0.4)) * room * uWindows * 0.75;
 }
 
+ArchWeather bArchW;
+float bArchFade = 0.0;
+float bHasArchW = 0.0;
+vec2 bArchUv = vec2(0.0);
+float bArchL = -1.0;
+
 vec4 bShade() {
   vec3 wp = vBWorld + uOffset;
   float part = floor(vBPart + 0.5);
+  float archDist = length(vViewPosition);
+  bArchFade = 1.0 - smoothstep(uArchFadeStart, max(uArchFadeEnd, uArchFadeStart + 1.0), archDist);
+  bHasArchW = 0.0;
+  bArchL = bArchLayer(part);
+
   vec4 result = vec4(vBColor.rgb * 0.65, 1.0);
   if (part == 3.0 || part == 12.0 || part == 16.0) {
     float aspect = vBExtra.x > 0.01 ? vBExtra.x : 1.0;
     vec3 c = bInterior(vBUv, vBWorld, normalize(vBWNormal), aspect, vBSeed, part == 12.0 ? 1.0 : 0.0);
     result = vec4(c * mix(0.65, 1.0, vBAO), 1.0);
   } else if (part != 14.0) {
-    float layer = bLayer(part);
-    vec4 tex = texture(uAlbedo, vec3(vBUv, layer));
-    vec3 texC = pow(tex.rgb, vec3(2.2));
+    vec2 seedOff = archHash2(vBSeed + 0.19) * vec2(0.37, 0.29);
+    vec3 texC;
+    float texA = 1.0;
+    if (bArchL >= 0.0) {
+      bArchUv = vBUv + seedOff;
+      // 1K sRGB DataArrayTexture: hardware-decoded to linear with correct mip filtering.
+      texC = texture(uArchColor, vec3(bArchUv, bArchL)).rgb;
+    } else {
+      float layer = bLayer(part);
+      vec4 tex = texture(uAlbedo, vec3(vBUv, layer));
+      texC = pow(tex.rgb, vec3(2.2));
+      texA = tex.a;
+    }
     vec3 base = texC * vBColor;
-    if (part == 7.0) base = mix(base, vec3(0.52, 0.45, 0.38), smoothstep(0.93, 1.0, tex.r) * 0.72);
     vec3 N = normalize(vBWNormal);
-    float upf = smoothstep(0.45, 0.9, N.y);
-    float w = uWeather;
-
-    // baked occlusion darkens + tints slightly warm
     float ao = clamp(vBAO, 0.0, 1.0);
-    float occl = 1.0 - ao;
-    base *= mix(1.0, ao, 0.9) * mix(vec3(1.0), vec3(1.05, 1.0, 0.92), occl * 0.6);
+    float wScale = (part == 11.0 || part == 6.0) ? 0.55 : (part == 18.0 ? 0.65 : 1.0);
+    bArchW = archEvalWeather(vBWorld, uOrigin, wp.y, N, ao, vBExtra.y, vBSeed, wScale * max(uWeather / 0.6, 0.0), 0.0);
+    bHasArchW = 1.0;
+    base = archApplyWeather(base, bArchW, ao);
 
-    // Project masks along the wall tangent. Height is in metres above the building base.
-    float along = dot(wp.xz, vec2(N.z, -N.x));
-    vec2 p = mix(vec2(along, wp.y), wp.xz, abs(N.y));
-    vec2 offset = vec2(fract(vBSeed * 0.713), fract(vBSeed * 0.371));
-    vec3 stains = texture(uAlbedo, vec3(p / vec2(6.5, 5.2) + offset, ${LAYER.wear.toFixed(1)})).rgb;
-    vec3 rain = texture(uAlbedo, vec3(p / vec2(3.2, 7.5) + 0.41 + offset, ${LAYER.wear.toFixed(1)})).rgb;
-    float blotch = stains.g * 0.74 + rain.g * 0.32;
-    float vertical = 1.0 - abs(N.y);
-    float run = (rain.r + stains.r * 0.45) * vertical * (0.55 + 2.6 * vBExtra.y + 1.5 * occl);
-    float feet = (1.0 - smoothstep(0.05, 1.25 + blotch, wp.y)) * (0.32 + 2.5 * stains.b);
-    float grime = clamp(blotch * (0.58 + occl) + run + feet + stains.b, 0.0, 0.85);
-    base *= 1.0 - w * grime * vec3(0.87, 0.92, 0.96);
-    if (part == 0.0 || part == 2.0 || part == 15.0) {
-      float chip = smoothstep(0.51, 0.67, blotch + rain.b * 0.6 + occl * 0.27);
-      vec3 under = texture(uAlbedo, vec3(vBUv * 1.37, ${LAYER.concrete.toFixed(1)})).rgb;
-      base = mix(base, under * vec3(0.36, 0.32, 0.28), chip * w);
-    }
-
-    // dust / sun bleach on upward faces
-    base = mix(base, base * vec3(1.09, 1.06, 0.99), upf * 0.5);
-    // Dust lies thickest on the crown and thins toward the edges (aExtra.x: 1 crown, 0 edge).
+    // Dust lies thickest on the crown of corrugated roofs and thins toward edges.
     if (part == 19.0) {
-      float patchy = bNoise(wp.xz * 0.9) * 0.65 + bNoise(wp.xz * 4.3) * 0.35;
       float crown = smoothstep(0.0, 1.0, vBExtra.x);
-      float cover = mix(0.08, 0.95, crown) * (0.8 + 0.4 * patchy) * (0.55 + 0.45 * w) * step(0.0, N.y);
-      vec3 dust = mix(vec3(0.23, 0.18, 0.125), vec3(0.4, 0.33, 0.235), patchy) * (0.8 + 0.25 * tex.r);
-      base = mix(base, dust, clamp(cover, 0.0, 0.96));
+      float cover = mix(0.08, 0.92, crown) * (0.65 + 0.35 * uWeather) * step(0.0, N.y);
+      vec3 dust = mix(vec3(0.24, 0.19, 0.13), vec3(0.39, 0.32, 0.23), crown);
+      base = mix(base, dust, clamp(cover, 0.0, 0.95));
     }
-    result = vec4(base, tex.a);
+    result = vec4(base, texA);
   }
   return result;
 }
@@ -253,44 +274,45 @@ float bRough() {
   float p = floor(vBPart + 0.5);
   if (p == 16.0) return 0.16;
   if (p == 19.0) return mix(0.55, 0.97, vBExtra.x);
-  float r = 0.9;
-  if (p > 0.5 && p < 1.5) r = 0.93;
-  else if (p > 1.5 && p < 2.5) r = 0.62;
-  else if (p > 2.5 && p < 3.5) r = 0.1;
-  else if (p > 3.5 && p < 4.5) r = 0.5;
+  float r = 0.88;
+  if (bArchL >= 0.0) {
+    r = archLayerRough(bArchL);
+    if (p == 2.0) r = max(0.52, r - 0.10); // painted trim slightly smoother
+    if (p == 15.0) r = max(0.56, r - 0.18); // facade accent paint satin
+  } else if (p > 2.5 && p < 3.5) r = 0.1;
   else if (p > 4.5 && p < 5.5) r = 0.58;
   else if (p > 5.5 && p < 6.5) r = 0.55;
-  else if (p > 6.5 && p < 7.5) r = 0.92;
   else if (p > 7.5 && p < 8.5) r = 0.32;
   else if (p > 8.5 && p < 9.5) r = 0.5;
   else if (p > 9.5 && p < 10.5) r = 0.72;
   else if (p > 10.5 && p < 11.5) r = 0.55;
   else if (p > 11.5 && p < 12.5) r = 0.08;
   else if (p > 12.5 && p < 13.5) r = 0.5;
-  vec3 wp = vBWorld + uOffset;
-  float g = bNoise(wp.xz * 1.3 + wp.y * 0.7);
-  return clamp(r + (g - 0.5) * 0.2 * uWeather, 0.04, 1.0);
+  else if (p == 17.0) r = 0.94;
+  else if (p == 18.0) r = 0.38;
+  if (bHasArchW > 0.5) return archComputeRough(r, bArchW, bArchFade);
+  return r;
 }
 
 float bMetal() {
   float p = floor(vBPart + 0.5);
-  return (p > 3.5 && p < 4.5) || (p > 8.5 && p < 9.5) || (p > 4.5 && p < 5.5) ? 0.22 : 0.0;
+  return (p > 3.5 && p < 4.5) || (p > 8.5 && p < 9.5) || (p > 4.5 && p < 5.5) ? 0.28 : 0.0;
 }
 
 float bNStrength() {
   float p = floor(vBPart + 0.5);
-  if (p > 0.5 && p < 1.5) return 0.6;
-  if (p > 6.5 && p < 7.5) return 0.75;
+  if (p > 0.5 && p < 1.5) return 0.9;
+  if (p > 6.5 && p < 7.5) return 1.15;
   if (p > 4.5 && p < 5.5) return 0.8;
   if (p > 8.5 && p < 9.5) return 0.7;
-  if (p > 3.5 && p < 4.5) return 0.4;
+  if (p > 3.5 && p < 4.5) return 0.45;
   if (p > 2.5 && p < 3.5) return 0.0;
   if (p > 11.5 && p < 13.5) return 0.0;
   if (p == 17.0 || p == 18.0) return 0.4;
   if (p == 19.0) return 1.0;
-  if (p > 13.5) return 0.0;
+  if (p > 13.5 && p != 15.0) return 0.0;
   if (p > 5.5 && p < 6.5) return 0.25;
-  return 0.38;
+  return 0.65;
 }
 
 vec3 bPerturb(vec3 N, vec3 p, vec2 uv, vec3 nTex, float strength) {
@@ -303,8 +325,7 @@ vec3 bPerturb(vec3 N, vec3 p, vec2 uv, vec3 nTex, float strength) {
   vec3 T = dp2perp * du1.x + dp1perp * du2.x;
   vec3 B = dp2perp * du1.y + dp1perp * du2.y;
   float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-12);
-  vec3 wn = normalize(T * (invmax * nTex.x * strength) + B * (invmax * nTex.y * strength) + N * max(nTex.z, 0.05));
-  return wn;
+  return normalize(T * (invmax * nTex.x * strength) + B * (invmax * nTex.y * strength) + N * max(nTex.z, 0.05));
 }
 `
 
@@ -335,11 +356,12 @@ vBExtra = aExtra;
 `
 
 function injectVertex(shader: T.WebGLProgramParametersWithUniforms) {
-  shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\n' + GLSL_VERT_PARS).replace('#include <begin_vertex>', '#include <begin_vertex>\n' + GLSL_VERT_BODY)
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\n' + GLSL_VERT_PARS)
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + GLSL_VERT_BODY)
 }
 
 const GLSL_FAR = /* glsl */ `
-uniform sampler2DArray uAlbedo;
 uniform float uWeather;
 uniform vec3 uOffset;
 uniform float uWindows, uLitFraction;
@@ -352,27 +374,24 @@ flat varying float vBSeed;
 varying vec2 vBExtra;
 
 float fHash(float n) { return fract(sin(n * 12.9898 + 4.1414) * 43758.5453); }
-float fHash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float fNoise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = p - i;
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(fHash2(i), fHash2(i + vec2(1.0, 0.0)), f.x), mix(fHash2(i + vec2(0.0, 1.0)), fHash2(i + vec2(1.0, 1.0)), f.x), f.y);
-}
 
+ArchWeather fArchW;
 vec4 fShade() {
   vec3 N = normalize(vBWNormal);
-  float tex = pow(texture(uAlbedo, vec3(vBUv, ${LAYER.paint.toFixed(1)})).rgb.r, 2.2) * 0.78;
-  vec3 base = vBColor * tex;
   float y = vBWorld.y + uOffset.y;
   float height = vBExtra.y;
+  // Shared 1K plaster map (already linear sRGB decoded) with gentle world-locked variation.
+  vec3 plaster = texture(uArchColor, vec3(vBUv * 0.65, ${ARCH_LAYER.plaster.toFixed(1)})).rgb;
+  vec3 base = vBColor * plaster;
+  float floorH = 3.2;
   if (N.y > 0.6) {
-    // roof: dust-grey, slightly darker than walls
-    base = mix(base, vec3(0.34, 0.32, 0.29), 0.72);
+    // Far roof: neutral concrete base + large water stains, and ponding rings.
+    vec3 conc = texture(uArchColor, vec3(vBUv * 0.55, ${ARCH_LAYER.concrete.toFixed(1)})).rgb;
+    base = mix(vBColor, vec3(0.46, 0.44, 0.40), 0.72) * conc;
   } else {
     float hcol = vBUv.x * 1.6;
     float bay = 3.3;
-    float floorH = vBExtra.x;
+    floorH = max(vBExtra.x, 2.6);
     float cu = hcol / bay;
     float cv = (y - vBPart) / floorH;
     float iu = floor(cu);
@@ -385,7 +404,6 @@ vec4 fShade() {
     float lit = step(0.93, ws);
     vec3 glassC = mix(vec3(0.035, 0.05, 0.07), vec3(0.12, 0.14, 0.16), fv);
     glassC = mix(glassC, vec3(0.75, 0.6, 0.36), lit * 0.7);
-    // frame band around the window
     float fr = step(0.24, fu) * step(fu, 0.76) * step(0.27, fv) * step(fv, 0.81) * open - win;
     base = mix(base, vec3(0.52, 0.52, 0.5), clamp(fr, 0.0, 1.0) * 0.55);
     base = mix(base, glassC, win);
@@ -393,17 +411,15 @@ vec4 fShade() {
       float mullion = step(0.93, fract(cu * 3.0));
       base = mix(base, vec3(0.04, 0.18, 0.21) * (1.0 - 0.45 * mullion), step(fv, 0.72));
     }
-    // floor slab shadow line
     float slab = step(fv, 0.045) * open;
     base *= 1.0 - slab * 0.3;
-    // parapet band on top
     if (y < vBPart) base = mix(vec3(0.09, 0.11, 0.13), vBColor * 0.38, step(vBPart - 0.82, y));
     base *= mix(0.8, 1.0, step(0.12, height - y));
-    // grime streaks + base dirt
-    float n1 = fNoise(vec2(hcol * 0.9, y * 0.07));
-    base *= mix(1.0, 0.78 + 0.36 * n1, uWeather * 0.85);
-    base *= mix(0.62, 1.0, smoothstep(0.0, 7.0, y));
   }
+  // Far box seed is stored as seed / 65536 (for fGlow); scale it back up for unique building hashes.
+  float farSeed = mod(floor(vBSeed * 65536.0 + 0.5), 997.0) / 17.0; // same as near and mid
+  fArchW = archEvalWeather(vBWorld, uOrigin, y, N, 1.0, 0.0, farSeed, max(uWeather / 0.6, 0.0), height);
+  base = archApplyWeather(base, fArchW, 1.0);
   return vec4(base, 1.0);
 }
 
@@ -426,21 +442,28 @@ vec3 fGlow() {
 
 export function createBuildingMaterials(renderer?: T.WebGLRenderer, options: BuildingOptions = {}): BuildingMaterials {
   const textures = options.textures ?? createBuildingTextures()
+  const archBundle = getArchitectureTextures((file) => assetUrl('./materials/architecture/' + file))
+  const archUniforms = createArchitectureUniforms(archBundle)
   const night = {
     uWindows: options.windows ?? { value: 0 },
     uLitFraction: options.litFraction ?? { value: 0.35 },
     uOffset: options.offset ?? { value: new T.Vector3() },
   }
   if (renderer) {
-    const gl = renderer.getContext()
     const maxAniso = renderer.capabilities.getMaxAnisotropy()
     setTextureAnisotropy(textures, Math.min(8, maxAniso))
-    void gl
   }
   const look: BuildingLook = {
     weather: { value: 0.6 },
     sky: { value: new T.Color(0x9fb8d0) },
     sunDir: { value: new T.Vector3(0.5, 0.7, 0.4).normalize() },
+  }
+
+  const registerArchSync = (mat: T.MeshStandardMaterial) => {
+    mat.userData.archUniforms = archUniforms
+    registerLiveObject('architecture', mat, (_m, p: ArchitectureParams) => {
+      applyArchitectureParams(archUniforms, p)
+    })
   }
 
   const makeWall = (cutout: boolean): T.MeshStandardMaterial => {
@@ -452,15 +475,15 @@ export function createBuildingMaterials(renderer?: T.WebGLRenderer, options: Bui
       side: T.FrontSide,
       alphaTest: cutout ? 0.45 : 0,
     })
-    m.onBeforeCompile = (shader) => {
+    attachHotCompile('architecture', m, cutout ? 'bld-wall-cutout-v5' : 'bld-wall-v5', (shader) => {
       shader.uniforms.uAlbedo = { value: textures.albedo }
       shader.uniforms.uNormal = { value: textures.normal }
       shader.uniforms.uWeather = look.weather
       shader.uniforms.uSky = look.sky
-      Object.assign(shader.uniforms, night)
+      Object.assign(shader.uniforms, night, archUniforms)
       injectVertex(shader)
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\n' + GLSL_COMMON + GLSL_SHADE)
+        .replace('#include <common>', '#include <common>\n' + ARCH_GLSL_PARS + '\n' + GLSL_COMMON + GLSL_SHADE)
         .replace('#include <color_fragment>', 'diffuseColor = bShade();')
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += bGlow(diffuseColor.rgb);')
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = bRough();')
@@ -469,16 +492,28 @@ export function createBuildingMaterials(renderer?: T.WebGLRenderer, options: Bui
           '#include <normal_fragment_maps>',
           /* glsl */ `#include <normal_fragment_maps>
 {
-  float ns = bNStrength();
-  if (ns > 0.001) {
-    vec3 nTex = texture(uNormal, vec3(vBUv, bLayer(floor(vBPart + 0.5)))).xyz * 2.0 - 1.0;
-    vec3 wN = bPerturb(normalize(vBWNormal), vBWorld, vBUv, nTex, ns);
+  float ns = bNStrength() * uArchNormalStr * bArchFade;
+  if (ns > 0.005) {
+    vec3 nTex;
+    vec2 nUv = vBUv;
+    if (bArchL >= 0.0) {
+      nUv = bArchUv;
+      vec4 nSamp = texture(uArchNormal, vec3(nUv, bArchL));
+      nTex = nSamp.xyz * 2.0 - 1.0;
+      float microFade = bArchFade * (1.0 - smoothstep(0.0, uArchFadeStart, length(vViewPosition))) * uArchMicroStr;
+      if (microFade > 0.005) {
+        nTex.xy += vec2(dFdx(nSamp.a), dFdy(nSamp.a)) * microFade * 14.0;
+      }
+    } else {
+      nTex = texture(uNormal, vec3(vBUv, bLayer(floor(vBPart + 0.5)))).xyz * 2.0 - 1.0;
+    }
+    vec3 wN = bPerturb(normalize(vBWNormal), vBWorld, nUv, nTex, ns);
     normal = normalize((viewMatrix * vec4(wN, 0.0)).xyz);
   }
 }`,
         )
-    }
-    m.customProgramCacheKey = () => (cutout ? 'bld-wall-cutout-v3' : 'bld-wall-v3')
+    })
+    registerArchSync(m)
     return m
   }
 
@@ -489,27 +524,29 @@ export function createBuildingMaterials(renderer?: T.WebGLRenderer, options: Bui
   const cutoutDepth = new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking, alphaTest: 0.45 })
   cutoutDepth.onBeforeCompile = (shader) => {
     shader.uniforms.uAlbedo = { value: textures.albedo }
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vBUv;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvBUv = uv;')
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vBUv;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBUv = uv;')
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\nuniform sampler2DArray uAlbedo;\nvarying vec2 vBUv;`)
       .replace('#include <map_fragment>', `#include <map_fragment>\ndiffuseColor.a = texture(uAlbedo, vec3(vBUv, ${LAYER.grille.toFixed(1)})).a;`)
   }
   cutoutDepth.customProgramCacheKey = () => 'bld-cutout-depth-v1'
 
-  // far LOD: one box per building, window grid + grime drawn procedurally
+  // far LOD: one box per building, window grid + world-locked weathering in shader
   const far = new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0, vertexColors: true })
-  far.onBeforeCompile = (shader) => {
-    shader.uniforms.uAlbedo = { value: textures.albedo }
+  attachHotCompile('architecture', far, 'bld-far-v3', (shader) => {
     shader.uniforms.uWeather = look.weather
-    Object.assign(shader.uniforms, night)
+    Object.assign(shader.uniforms, night, archUniforms)
     injectVertex(shader)
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\n' + GLSL_FAR)
+      .replace('#include <common>', '#include <common>\n' + ARCH_GLSL_PARS + '\n' + GLSL_FAR)
       .replace('#include <color_fragment>', 'diffuseColor = fShade();')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = archComputeRough(0.90, fArchW, 0.0);')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += fGlow();')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = 0.0;')
-  }
-  far.customProgramCacheKey = () => 'bld-far-v1'
+  })
+  registerArchSync(far)
 
   return {
     wall,

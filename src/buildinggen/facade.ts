@@ -14,6 +14,9 @@ import { Rng, hashSeed } from './rng'
 const col = (hex: string) => new T.Color(hex)
 const shade = (c: T.Color, k: number) => c.clone().multiplyScalar(k)
 
+/** The value a building weathers by. Uses the 16 bits the far box carries, so every LOD agrees. */
+const buildingSeed = (seed: number) => ((seed & 0xffff) % 997) / 17
+
 interface Edge {
   a: FootprintPoint
   b: FootprintPoint
@@ -136,7 +139,7 @@ function pickPalette(fam: Family, rng: Rng): Pal {
 // ---------------------------------------------------------------- helpers
 
 function emitPanel(kit: Kit, f: Frame, L: number, v0: number, v1: number, ops: Op[], thickness: number, style: Style, revealAO?: number): void {
-  style = cloneStyle(style, { seed: (kit.seed % 997) / 17 })
+  style = cloneStyle(style, { seed: buildingSeed(kit.seed) })
   const sub = new Frame(f.toWorld(0, v0, 0), f.right, f.up, f.n)
   kit.mb.frame = sub
   kit.cut.frame = sub
@@ -687,9 +690,10 @@ function buildRoof(ctx: Ctx, poly: FootprintPoint[], edges: Edge[], o: RoofOpts)
   const upF = Frame.identity()
   kit.mb.frame = upF
   kit.cut.frame = upF
-  const roofS = makeStyle(shade(pal.concrete, 0.94), ctx.type === 'shop-strip' ? PART.tin : PART.roof, 1)
-  const parapetS = makeStyle(ctx.type === 'brick-infill' || ctx.type === 'glass-panel' ? shade(pal.concrete, 0.96) : ctx.type === 'tiled-grille' ? pal.wall : pal.wall, ctx.type === 'tiled-grille' ? PART.tile : PART.plaster, 1)
-  const copingS = makeStyle(shade(pal.concrete, 1.06), PART.concrete, 1)
+  const bSeed = buildingSeed(ctx.seed)
+  const roofS = makeStyle(shade(pal.concrete, 0.94), ctx.type === 'shop-strip' ? PART.tin : PART.roof, 1, bSeed)
+  const parapetS = makeStyle(ctx.type === 'brick-infill' || ctx.type === 'glass-panel' ? shade(pal.concrete, 0.96) : ctx.type === 'tiled-grille' ? pal.wall : pal.wall, ctx.type === 'tiled-grille' ? PART.tile : PART.plaster, 1, bSeed)
+  const copingS = makeStyle(shade(pal.concrete, 1.06), PART.concrete, 1, bSeed)
 
   // roof slab (triangulated footprint)
   const contour = poly.map((p) => new T.Vector2(p.x, p.z))
@@ -946,6 +950,7 @@ export function buildLodGeometry(spec: BuildingSpec, detail: Detail): LodGeometr
 
   const mb = new MeshBuilder()
   const cut = new MeshBuilder(true)
+  mb.buildingSeed = cut.buildingSeed = buildingSeed(seed)
   const kit: Kit = { mb, cut, detail, rng, seed }
   const ctx: Ctx = { kit, fam, dims, pal, type: spec.type, seed, frontEdge, edgeCount: n, serviceEdge, blankEdge, rng }
 
@@ -1092,7 +1097,7 @@ export function buildFarGeometry(spec: BuildingSpec, fam: Family, roofY: number,
     tris = []
   }
   const up = new T.Vector3(0, 1, 0)
-  const rs = makeStyle(wallColour, PART.paint, 1, seed)
+  const rs = makeStyle(wallColour, PART.paint, 1, seed / 65536)
   rs.under = H
   for (const t of tris) {
     const A = new T.Vector3(poly[t[0]].x, H, poly[t[0]].z)

@@ -159,6 +159,8 @@ export class MeshBuilder {
   private part: number[] = []
   private ao: number[] = []
   private seed: number[] = []
+  /** Given to every part without a seed of its own, so one building weathers as one. */
+  buildingSeed = 0
   private extra: number[] = []
   private occlTag: number[] = []
   private idx: number[] = []
@@ -185,7 +187,7 @@ export class MeshBuilder {
     this.col.push(s.color.r, s.color.g, s.color.b)
     this.part.push(s.part)
     this.ao.push(Math.max(0, Math.min(1, s.ao * aoMul)))
-    this.seed.push(s.seed)
+    this.seed.push(s.seed || this.buildingSeed)
     this.extra.push(extraX, s.under)
     this.occlTag.push(s.occl)
     return i
