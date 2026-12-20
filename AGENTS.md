@@ -49,7 +49,7 @@ Every generator and model ships with levels of detail, built together with it.
    | `small` | bins, bollards, benches, manholes, people | under 30 | over 30 | none | 100 |
    | `detail` | decals, litter, cracks, bolts, wires' fittings | under 40 | over 40 | none | 80 |
 
-4. **Numbers live in JSON**, in the system's `lod.json`, per class: `{ "small": { "switch": [30], "cull": 100, "hysteresis": 0.1 } }`, where `switch[i]` is where `LODi` hands over. Never hardcode them (see the parameter rule below).
+4. **Use the shared LOD system in `src/lod/`.** Register each item with `LodController` under its `lodClass`; its levels, bounds, hysteresis and shadows are handled there. The numbers live in `src/lod/classes.json`, with per-quality scaling in `src/lod/quality.json`. Do not write your own switching code or add another `lod.json`.
 5. **No visible switch.** A level keeps the silhouette, colour, brightness and pivot of the one above, so it cannot jump or shift. Use 10% hysteresis. Fade out small items and decals before removing them.
 6. **Each step is cheaper:** about 40% of the triangles of the level above or fewer. Far levels also drop shadow casting, separate materials and draw calls. Bake what disappears (window frames, markings) into colour or the shader.
 7. **Report** triangles and draw calls for each level.
