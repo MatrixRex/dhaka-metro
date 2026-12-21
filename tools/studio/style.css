@@ -1130,7 +1130,7 @@ kbd {
   display: none;
 }
 
-/* World Map tool palette, over the map. */
+/* World Map tool palette: a vertical toolbar on the left edge of the map. */
 .worldmap-toolbox {
   position: absolute;
   left: 12px;
@@ -1138,37 +1138,33 @@ kbd {
   z-index: 4;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-width: min(460px, 60%);
-  padding: 8px;
+  gap: 4px;
+  width: 132px;
+  padding: 6px;
   border-radius: 8px;
   background: rgba(20, 22, 27, 0.88);
   color: #e5e7eb;
   font: 11px/1.3 var(--font-mono);
 }
 
-.worldmap-toolbox .wm-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
 .worldmap-toolbox .wm-buttons {
   display: flex;
-  gap: 4px;
+  flex-direction: column;
+  gap: 3px;
 }
 
 .worldmap-toolbox .wm-btn {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 8px;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.05);
   color: inherit;
   font: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
@@ -1182,33 +1178,125 @@ kbd {
 }
 
 .worldmap-toolbox kbd {
+  min-width: 16px;
   padding: 0 4px;
   border-radius: 3px;
   background: rgba(255, 255, 255, 0.14);
   font: inherit;
   font-weight: 700;
+  text-align: center;
+}
+
+.worldmap-toolbox .wm-sep {
+  height: 1px;
+  margin: 2px 0;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.worldmap-toolbox .wm-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #9aa3ae;
 }
 
 .worldmap-toolbox .wm-type {
-  flex: 1;
+  width: 100%;
   min-width: 0;
   padding: 3px 4px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 6px;
   background: #1b1e24;
-  color: inherit;
+  color: #e5e7eb;
   font: inherit;
-}
-
-.worldmap-toolbox .wm-hint {
-  color: #9aa3ae;
-  white-space: normal;
-}
-
-.worldmap-toolbox .wm-hint:empty {
-  display: none;
 }
 
 .worldmap-toolbox [hidden] {
   display: none;
+}
+
+/* The active tool's hint: one line at the bottom of the map, above the cursor readout. */
+.worldmap-hint {
+  position: absolute;
+  left: 12px;
+  bottom: 90px;
+  z-index: 3;
+  max-width: calc(100% - 24px);
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(20, 22, 27, 0.85);
+  color: #c9ccd3;
+  font: 11px/1.4 var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.worldmap-hint[hidden] {
+  display: none;
+}
+
+/* The "?" popover with the controls of the active tool, beside the toolbar. */
+.worldmap-help {
+  position: absolute;
+  left: 156px;
+  top: 48px;
+  z-index: 5;
+  width: min(320px, calc(100% - 180px));
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(20, 22, 27, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e5e7eb;
+  font: 11px/1.4 var(--font-mono);
+}
+
+.worldmap-help ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+}
+
+.worldmap-help li + li {
+  margin-top: 3px;
+}
+
+.worldmap-help[hidden] {
+  display: none;
+}
+
+/* The legend of the map drawing, in the inspector. */
+.wm-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 8px 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #c9d1d9;
+}
+
+.wm-legend h4 {
+  margin: 6px 0 0;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #8b95a1;
+}
+
+.wm-legend .wm-lg {
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  gap: 8px;
+  align-items: start;
+}
+
+.wm-legend .wm-lg svg {
+  width: 26px;
+  height: 16px;
+  overflow: visible;
+}
+
+.wm-legend .wm-lg b {
+  color: #e5e7eb;
+  font-weight: 600;
 }

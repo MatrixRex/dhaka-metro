@@ -123,7 +123,7 @@ The **World Map** adapter (`tools/studio/adapters/worldmap.ts`, code in `tools/s
 
 ### Tools and hotkeys
 
-The palette sits over the map (top left). Hotkeys never use `h` or digits 1-9, which belong to the Studio shell.
+The palette is a vertical toolbar on the left edge of the map, under the title: one button per tool with its hotkey, then **Snap**, the **New** list (what the drawing tools make) and **Controls**. The active tool's one-line hint shows in a small chip at the bottom of the map; **Controls** (or `?`) opens a popover with the tool's full help, such as every select-tool gesture. Hotkeys never use `h` or digits 1-9, which belong to the Studio shell.
 
 | Key | Tool |
 |---|---|
@@ -133,6 +133,8 @@ The palette sits over the map (top left). Hotkeys never use `h` or digits 1-9, w
 | `T` | Tree: one click |
 | `L` | Line: a row of trees at the spacing in the "New" settings (default 8 m); Enter or double-click finishes |
 | `B` | Footbridge: hover a road, a bridge square to it is fitted from the baked road widths; click adds it |
+| `G` | View in game (see below) |
+| `?` | Show or hide the controls of the active tool |
 | `N` | Snapping on or off (corners, edges, right angles); hold Alt to skip it for one click |
 | `Ctrl+C` / `Ctrl+V` / `Ctrl+D` | Copy, paste at the pointer, duplicate 4 m away (one step, fresh ids; zones and footbridges too) |
 | `Ctrl+Z` / `Ctrl+Y` | Undo, redo |
@@ -143,6 +145,16 @@ What the polygon, rectangle, tree and line tools make is chosen in the **New** l
 ### Layers
 
 "Map data layers" turns each layer on or off and has a **lock** checkbox per editable layer (buildings, land cover and water, trees, building zones, footbridges): locked layers cannot be picked, box-selected or drawn on. Land cover is coloured by kind. Building zones are dashed outlines; **Zone lots (preview)** draws the lots the bake will make, and **Scattered trees (preview)** the trees it will scatter (from 0.3 px/m). Footbridges show the deck with stair marks; landmarks are read-only boxes.
+
+Each layer toggle has a tooltip that says what it shows. Some names are not obvious: **Streets (frozen, old)** are the old street pieces, still used for facade direction and the map view; **Road centrelines (map data)** are the editable road graph the solver builds roads from; **Road surfaces (last bake)** is the road geometry the last bake produced.
+
+### Legend
+
+The **Legend** folder in the inspector (open the first time, then as you left it) explains every line and fill: buildings, each land cover kind, trees, zones and their lot preview, scattered trees, roads, the track, stations, corridor band, chunk boundaries, footbridges, landmarks, error and warning markers, the selection, corner and edge handles, snap markers and the imagery. Its swatches are drawn from `tools/studio/worldmap/palette.ts`, the same colours the layers, previews and tools draw with: change a colour there and the map and legend change together. Add a line to `legend.ts` when a new layer is drawn.
+
+### View in game
+
+**View in game (G)** in the Map data folder opens the real game in a new tab at the chainage nearest to the cursor (hotkey `G`) or to the middle of the view (the button), with a free camera 45 m behind and 30 m above the spot, looking at it, at 15:30. The game shows the **last baked** map. With unsaved changes, or changes saved but not baked in this session, nothing opens: the note says so and offers **Save + bake, then view** (it refuses while the checks find errors) or **View the last bake anyway**. Dev only: the game reads `?chainage=<m>`, optionally `&x=<m>&z=<m>` (look at that map point) or `&side=<m>&height=<m>` (a spot beside the track), in `src/editor/url-view.ts`, loaded behind `import.meta.env.DEV`, so production builds have no trace of it. The camera is the game's free camera (`WASD`, `Q`/`E`, `V` to exit), so you can fly anywhere afterwards.
 
 ### Properties
 

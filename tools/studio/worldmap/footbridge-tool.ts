@@ -95,6 +95,6 @@ export function createFootbridgeTool(env: FootbridgeEnv): EditorTool {
       hover = null
       view.redraw()
     },
-    hint: () => 'Hover a road to fit a footbridge across it; click to place it. Stairs and roof are set in Properties.',
+    hint: () => 'Hover a road to fit a footbridge across it, click to place it.',
   }
 }

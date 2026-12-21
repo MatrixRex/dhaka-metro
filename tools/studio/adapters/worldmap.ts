@@ -16,8 +16,9 @@ import { createPreviews } from '../worldmap/previews'
 import { createProperties } from '../worldmap/properties'
 import { createSelectTool } from '../worldmap/select-tool'
 import { createToolbox } from '../worldmap/toolbox'
+import { createLegend } from '../worldmap/legend'
 import { createImagery, type ImagerySettings } from '../worldmap/tiles'
-import { DEFAULT_OUTLINES, OUTLINE_IDS, OUTLINE_LABELS, createOutlines, type OutlineId, type OutlineSettings } from '../worldmap/layers'
+import { DEFAULT_OUTLINES, OUTLINE_HINTS, OUTLINE_IDS, OUTLINE_LABELS, createOutlines, type OutlineId, type OutlineSettings } from '../worldmap/layers'
 import { createWorldMapView, type Camera } from '../worldmap/view'
 import type { LayerName } from '../../../src/worldmap/types.ts'
 import type { StudioAdapter } from './types'
@@ -179,6 +180,14 @@ export const adapter: StudioAdapter = {
     const bakeBtn = data.addButton({ title: 'Bake' })
     const showBtn = data.addButton({ title: 'Show where' })
     showBtn.hidden = true
+    const gameBtn = data.addButton({ title: 'View in game (G)' })
+    gameBtn.element.title = 'Opens the real game in a new tab at the cursor (hotkey G), or at the middle of the view from this button. The game shows the last baked map.'
+    const gameBakeBtn = data.addButton({ title: 'Save + bake, then view' })
+    const gameStaleBtn = data.addButton({ title: 'View the last bake anyway' })
+    gameBakeBtn.hidden = gameStaleBtn.hidden = true
+    let gameTarget: { s: number; x: number; z: number } | null = null
+    /** Saved to mapdata/ but not baked since, in this session. */
+    let unbaked = false
     let showAt: { x: number; z: number } | null = null
     let baking = false
     let issueAt = -1
@@ -209,6 +218,7 @@ export const adapter: StudioAdapter = {
       discardBtn.disabled = !store.dirty
       nextBtn.disabled = !store.issues.some((i) => Number.isFinite(i.x))
       bakeBtn.disabled = baking || store.dirty || errors > 0
+      gameBtn.disabled = baking
       bakeBtn.title = baking ? 'Baking…' : errors ? 'Bake (fix the errors first)' : store.dirty ? 'Bake (save first)' : 'Bake'
       panel.refresh()
     }
@@ -227,7 +237,9 @@ export const adapter: StudioAdapter = {
     redoBtn.on('click', redo)
     saveBtn.on('click', async () => {
       try {
-        say((await store.save()) ? 'Saved.' : 'Nothing to save.')
+        const saved = await store.save()
+        if (saved) unbaked = true
+        say(saved ? 'Saved.' : 'Nothing to save.')
       } catch (err) {
         say(err instanceof SaveError || err instanceof Error ? err.message : String(err), true)
       }
@@ -248,7 +260,8 @@ export const adapter: StudioAdapter = {
       view.centreOn(issue.x, issue.z, Math.max(view.cam.scale, 1))
       say(`${issue.level} ${issueAt + 1}/${list.length} · ${issue.layer} ${issue.id}: ${issue.msg}`, issue.level === 'error')
     })
-    bakeBtn.on('click', async () => {
+    async function bake(): Promise<boolean> {
+      let ok = false
       baking = true
       showBtn.hidden = true
       say('Baking: checking, packing the corridor and solving the roads…')
@@ -282,15 +295,87 @@ export const adapter: StudioAdapter = {
             cachedRoads = await loadRoads(`/route/roads.bin.gz?t=${Date.now()}`)
             outline.setNetwork(cachedRoads)
           }
+          unbaked = false
+          ok = true
         }
       } catch (err) {
         say(`Bake failed: ${err instanceof Error ? err.message : String(err)}`, true)
       }
       baking = false
       uiStale = true
-    })
+      return ok
+    }
+    bakeBtn.on('click', () => void bake())
     showBtn.on('click', () => {
       if (showAt) view.centreOn(showAt.x, showAt.z, Math.max(view.cam.scale, 0.8))
+    })
+
+    /** The chainage nearest to a map point, to the metre. */
+    function chainageOf(x: number, z: number) {
+      let at = 0,
+        best = Infinity
+      const near = (s: number) => {
+        const f = line6.frame(s)
+        const d = (f.x - x) ** 2 + (f.z - z) ** 2
+        if (d < best) {
+          best = d
+          at = s
+        }
+      }
+      for (let s = 0; s <= line6.length; s += 25) near(s)
+      const mid = at
+      for (let s = Math.max(0, mid - 25); s <= Math.min(line6.length, mid + 25); s += 1) near(s)
+      return at
+    }
+    const gameUrl = (t: { s: number; x: number; z: number }) =>
+      `/?chainage=${Math.round(t.s)}&x=${t.x.toFixed(1)}&z=${t.z.toFixed(1)}&hour=15.5&timespeed=0`
+    function openGame(t: { s: number; x: number; z: number }, win: Window | null = null) {
+      gameBakeBtn.hidden = gameStaleBtn.hidden = true
+      const url = gameUrl(t)
+      if (win && !win.closed) win.location.href = url
+      else window.open(url, '_blank')
+      say(`Opened the game at ${Math.round(t.s)} m (the last baked map).`)
+    }
+    /** Opens the game where the cursor is (hotkey) or at the middle of the view (button). */
+    function viewInGame(useCursor: boolean) {
+      const p = (useCursor && view.cursor) || { x: view.cam.x, z: view.cam.z }
+      const t = { x: p.x, z: p.z, s: chainageOf(p.x, p.z) }
+      const errors = store.errors.length
+      if (store.dirty || unbaked) {
+        gameTarget = t
+        const why = store.dirty ? 'You have unsaved changes' : 'The saved changes have not been baked'
+        gameBakeBtn.hidden = false
+        gameStaleBtn.hidden = false
+        gameBakeBtn.disabled = errors > 0
+        say(
+          `${why}: the game shows the last baked map, without them.` +
+            (errors ? `\n${plural(errors, 'error')} stop the bake: fix them first.` : '\nSave + bake first, or view the old bake.'),
+          errors > 0,
+        )
+        return
+      }
+      openGame(t)
+    }
+    gameBtn.on('click', () => viewInGame(false))
+    gameStaleBtn.on('click', () => gameTarget && openGame(gameTarget))
+    gameBakeBtn.on('click', async () => {
+      const t = gameTarget
+      if (!t) return
+      if (store.errors.length) return say(`${plural(store.errors.length, 'error')} stop the bake: fix them first.`, true)
+      // Opened now, while the click still counts, and pointed at the game once the bake is done.
+      const win = window.open('about:blank', '_blank')
+      try {
+        if (store.dirty) {
+          await store.save()
+          unbaked = true
+        }
+      } catch (err) {
+        win?.close()
+        say(err instanceof Error ? err.message : String(err), true)
+        return
+      }
+      if (await bake()) openGame(t, win)
+      else win?.close()
     })
 
     const onKey = (e: KeyboardEvent) => {
@@ -308,7 +393,10 @@ export const adapter: StudioAdapter = {
         else return
         e.preventDefault()
       } else if (e.altKey) return
-      else if (k === 'delete' || k === 'backspace') {
+      else if (k === 'g' && !e.shiftKey) {
+        viewInGame(true)
+        e.preventDefault()
+      } else if (k === 'delete' || k === 'backspace') {
         if (select.deleteSelected()) {
           e.preventDefault()
           say(`Deleted: ${store.history.nextUndo.label.replace(/^Delete /, '')}`)
@@ -355,8 +443,17 @@ export const adapter: StudioAdapter = {
 
     const map = panel.addFolder({ title: 'Map data layers', expanded: true })
     layersFolder = map
-    for (const id of OUTLINE_IDS) map.addBinding(outlines, id, { label: OUTLINE_LABELS[id] }).on('change', change)
-    for (const id of LOCKABLE) map.addBinding(locks, id, { label: LOCK_LABELS[id] }).on('change', change)
+    for (const id of OUTLINE_IDS) {
+      const b = map.addBinding(outlines, id, { label: OUTLINE_LABELS[id] })
+      b.on('change', change)
+      b.element.title = OUTLINE_HINTS[id]
+    }
+    for (const id of LOCKABLE) {
+      const b = map.addBinding(locks, id, { label: LOCK_LABELS[id] })
+      b.on('change', change)
+      b.element.title = 'Locked layers cannot be picked, box-selected or drawn on.'
+    }
+    createLegend(panel)
 
     panel.addBinding(state, 'keys', { label: 'View', readonly: true })
     showOffset()

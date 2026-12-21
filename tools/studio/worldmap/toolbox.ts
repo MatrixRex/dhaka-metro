@@ -25,6 +25,8 @@ export interface EditorTool extends MapTool {
   /** Returns true when it used the key. */
   keyDown?(e: KeyboardEvent): boolean
   hint?(): string
+  /** Lines of help for the "?" popover. */
+  help?: string[]
 }
 
 export type ToolboxEnv = {
@@ -50,8 +52,6 @@ export function createToolbox(env: ToolboxEnv) {
 
   const bar = document.createElement('div')
   bar.className = 'worldmap-toolbox'
-  const row = document.createElement('div')
-  row.className = 'wm-row'
   const buttons = document.createElement('div')
   buttons.className = 'wm-buttons'
   const typeSelect = document.createElement('select')
@@ -61,16 +61,43 @@ export function createToolbox(env: ToolboxEnv) {
   const snapBtn = document.createElement('button')
   snapBtn.className = 'wm-btn'
   snapBtn.type = 'button'
-  const hintEl = document.createElement('div')
-  hintEl.className = 'wm-hint'
-  row.append(buttons, snapBtn)
-  const typeRow = document.createElement('div')
+  const helpBtn = document.createElement('button')
+  helpBtn.className = 'wm-btn wm-help-btn'
+  helpBtn.type = 'button'
+  helpBtn.innerHTML = '<kbd>?</kbd>Controls'
+  helpBtn.title = 'What the active tool can do'
+  const helpEl = document.createElement('div')
+  helpEl.className = 'worldmap-help'
+  helpEl.hidden = true
+  const typeRow = document.createElement('label')
   typeRow.className = 'wm-row'
   const typeLabel = document.createElement('span')
   typeLabel.textContent = 'New'
   typeRow.append(typeLabel, typeSelect)
-  bar.append(row, typeRow, hintEl)
-  view.host.appendChild(bar)
+  const sep = document.createElement('div')
+  sep.className = 'wm-sep'
+  bar.append(buttons, sep, snapBtn, typeRow, helpBtn)
+  // The active tool's hint: one line at the bottom of the map, above the cursor readout.
+  const hintEl = document.createElement('div')
+  hintEl.className = 'worldmap-hint'
+  view.host.append(bar, helpEl, hintEl)
+
+  function showHelp(on: boolean) {
+    const lines = active.help ?? (active.hint ? [active.hint()] : [])
+    helpEl.hidden = !on || !lines.length
+    helpBtn.classList.toggle('is-active', !helpEl.hidden)
+    if (helpEl.hidden) return
+    helpEl.replaceChildren()
+    const title = document.createElement('b')
+    title.textContent = `${active.label} (${active.key.toUpperCase()})`
+    const list = document.createElement('ul')
+    for (const line of lines) list.appendChild(Object.assign(document.createElement('li'), { textContent: line }))
+    helpEl.append(title, list)
+  }
+  helpBtn.addEventListener('click', () => {
+    showHelp(helpEl.hidden)
+    helpBtn.blur()
+  })
 
   const buttonOf = new Map<string, HTMLButtonElement>()
   function register(tool: EditorTool) {
@@ -79,6 +106,7 @@ export function createToolbox(env: ToolboxEnv) {
     b.className = 'wm-btn'
     b.type = 'button'
     b.title = `${tool.label} (${tool.key.toUpperCase()})`
+    b.dataset.tool = tool.id
     b.innerHTML = `<kbd>${tool.key.toUpperCase()}</kbd>${tool.label}`
     b.addEventListener('click', () => {
       setActive(tool)
@@ -99,6 +127,7 @@ export function createToolbox(env: ToolboxEnv) {
     snapBtn.title = 'Snap to corners, edges and right angles (N). Hold Alt to snap off for one click.'
     if (typeSelect.value !== factory.type.id) typeSelect.value = factory.type.id
     typeRow.hidden = !TOOL_SHAPE[active.id]
+    if (!helpEl.hidden) showHelp(true)
     view.redraw()
   }
 
@@ -186,7 +215,10 @@ export function createToolbox(env: ToolboxEnv) {
     /** Call every frame: keeps the hint line current. */
     update() {
       const text = active.hint?.() ?? ''
-      if (text !== shownHint) hintEl.textContent = shownHint = text
+      if (text !== shownHint) {
+        hintEl.textContent = hintEl.title = shownHint = text
+        hintEl.hidden = !text
+      }
     },
     /** Offers a key press to the active tool and the palette; true when it was used. */
     keyDown(e: KeyboardEvent): boolean {
@@ -208,6 +240,10 @@ export function createToolbox(env: ToolboxEnv) {
       }
       if (e.altKey) return false
       if (active.keyDown?.(e)) return true
+      if (k === '?') {
+        showHelp(helpEl.hidden)
+        return true
+      }
       if (e.shiftKey) return false
       if (k === 'escape' && active !== select.tool) {
         setActive(select.tool)
@@ -227,6 +263,8 @@ export function createToolbox(env: ToolboxEnv) {
     dispose() {
       active.deactivate()
       bar.remove()
+      helpEl.remove()
+      hintEl.remove()
     },
   }
 }

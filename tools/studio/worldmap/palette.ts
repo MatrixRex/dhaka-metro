@@ -1,0 +1,35 @@
+// The colours of everything the World Map draws. The drawing code (layers, previews, select and
+// draw tools) and the legend both read these, so the legend cannot drift from the map.
+export const RANK_COLOUR = ['#ffd23f', '#ffb347', '#7fd0ff', '#b0b8c4', '#8a93a0']
+
+export type FillStroke = { fill: string; stroke: string }
+
+export const PALETTE = {
+  cover: {
+    green: { fill: 'rgba(80,170,90,0.14)', stroke: 'rgba(110,200,120,0.55)' },
+    bare: { fill: 'rgba(205,170,105,0.18)', stroke: 'rgba(220,185,120,0.65)' },
+    scrub: { fill: 'rgba(150,170,60,0.18)', stroke: 'rgba(180,200,85,0.65)' },
+    paved: { fill: 'rgba(170,176,188,0.16)', stroke: 'rgba(200,205,215,0.65)' },
+  } as Record<'green' | 'bare' | 'scrub' | 'paved', FillStroke>,
+  water: { fill: 'rgba(60,130,220,0.25)', stroke: '#4aa3ff' } as FillStroke,
+  building: { fill: 'rgba(255,160,70,0.14)', stroke: 'rgba(255,190,110,0.85)' } as FillStroke,
+  zone: { fill: 'rgba(190,120,255,0.10)', stroke: 'rgba(205,150,255,0.9)' } as FillStroke,
+  zoneLot: { fill: 'rgba(190,120,255,0.10)', stroke: 'rgba(205,150,255,0.95)' } as FillStroke,
+  tree: 'rgba(95,211,107,0.9)',
+  scatteredTree: 'rgba(140,240,150,0.8)',
+  footbridge: { fill: 'rgba(255,230,90,0.25)', stroke: '#ffe45c' } as FillStroke,
+  landmark: { fill: 'rgba(255,120,200,0.14)', stroke: '#ff8fd6' } as FillStroke,
+  roadLine: '#4de3c4',
+  roadNodeFill: '#0d1b18',
+  track: '#3d8bfd',
+  station: { fill: '#3d8bfd', stroke: '#ffffff', label: '#9ec5ff' },
+  band: 'rgba(255,255,255,0.55)',
+  chunk: { line: 'rgba(255,90,200,0.7)', label: '#ff9be0' },
+  issueError: { fill: 'rgba(255,59,48,0.3)', stroke: '#ff3b30' } as FillStroke,
+  issueWarning: { fill: 'rgba(255,194,71,0.18)', stroke: '#ffc247' } as FillStroke,
+  selection: { accent: '#00e5ff', fill: 'rgba(0,229,255,0.16)', outline: 'rgba(10,12,15,0.9)' },
+  handle: { vertex: '#ffffff', edge: 'rgba(255,255,255,0.55)', outline: '#0a0c0f' },
+  snap: { vertex: '#ffd23f', edge: '#00e5ff', ortho: '#7dff7a', none: '#ffffff' },
+  /** Dashed outline of a polygon being drawn. */
+  drawing: '#ffd23f',
+}

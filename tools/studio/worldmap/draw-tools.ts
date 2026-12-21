@@ -8,6 +8,7 @@ import type { SnapKind, SnapOptions } from '../../../src/worldmap/snap.ts'
 import type { LayerName } from '../../../src/worldmap/types.ts'
 import { rowPoints } from './factory'
 import type { Factory, FeatureType } from './factory'
+import { PALETTE } from './palette'
 import type { Edit, MapStore } from './store'
 import type { EditorTool, SnapState } from './toolbox'
 import type { DrawContext, Point, WorldMapView } from './view'
@@ -26,7 +27,7 @@ export function snapAt(store: MapStore, snapOn: boolean, scale: number, at: Poin
   return { x: r1(s.x), z: r1(s.z), kind: s.kind }
 }
 
-const SNAP_COLOUR: Record<SnapKind, string> = { vertex: '#ffd23f', edge: '#00e5ff', ortho: '#7dff7a', none: '#ffffff' }
+const SNAP_COLOUR: Record<SnapKind, string> = PALETTE.snap
 
 /** A marker at the snapped point: ring for a vertex, diamond for an edge, square for a right angle. */
 export function drawSnapMarker(g: DrawContext, s: Snapped) {
@@ -227,7 +228,7 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
         return true
       },
       hint: () =>
-        pts.length ? `${pts.length / 2} points. Click adds, Enter or double-click finishes, Backspace removes the last, Esc cancels. Alt turns snapping off.` : `Click to start a ${factory.type.label.toLowerCase()}.`,
+        pts.length ? `${pts.length / 2} points. Click adds, Enter finishes, Backspace undoes a point, Esc cancels` : `Click to start a ${factory.type.label.toLowerCase()}.`,
     }
   }
 
@@ -435,7 +436,7 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
         } else return false
         return true
       },
-      hint: () => (pts.length ? `${pts.length / 2} points, a tree every ${factory.defaults.row.spacing} m. Enter or double-click finishes, Backspace removes the last, Esc cancels.` : 'Click to start a row of trees.'),
+      hint: () => (pts.length ? `${pts.length / 2} points, a tree every ${factory.defaults.row.spacing} m, Enter finishes, Esc cancels` : 'Click to start a row of trees.'),
     }
   }
 

@@ -699,7 +699,7 @@ async function init() {
   $('load').remove()
   if (import.meta.env.DEV) {
     import('./editor/sync').then((m) => m.startSync())
-    import('./editor/overlay').then((m) => m.mountDevOverlay({ world, sim }))
+    import('./editor/overlay').then((m) => m.mountDevOverlay({ world, sim })).then(() => import('./editor/url-view')).then((m) => m.applyUrlView(world, sim))
   }
   selfDrive()
   requestAnimationFrame(frame)

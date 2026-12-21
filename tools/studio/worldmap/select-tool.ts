@@ -8,6 +8,7 @@ import type { LayerName, Ring } from '../../../src/worldmap/types.ts'
 import { EDITABLE, translate } from './clipboard'
 import { drawSnapMarker, snapAt } from './draw-tools'
 import type { Snapped } from './draw-tools'
+import { PALETTE } from './palette'
 import type { MapStore } from './store'
 import type { EditorTool, SnapState } from './toolbox'
 import type { MapLayer, Point, WorldMapView } from './view'
@@ -295,14 +296,23 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     deactivate() {
       cancel()
     },
-    hint: () => 'Click selects, Shift-click adds. Drag empty ground to box-select. Drag a selection to move it. Drag a corner or edge middle to reshape; Ctrl-click a corner deletes it. Alt turns snapping off.',
+    hint: () => 'Click selects, Shift adds, drag a box to select more. ? shows all controls.',
+    help: [
+      'Click selects a feature; Shift-click adds it to the selection.',
+      'Drag empty ground to box-select (features fully inside).',
+      'Drag a selection to move all of it.',
+      'Drag a white square (corner) to reshape; drag a pale diamond (edge middle) to add a corner.',
+      'Ctrl-click a corner, or Delete on a clicked corner, removes it (never below 3 points).',
+      'Hold Alt to skip snapping for one drag.',
+      'Ctrl+C / Ctrl+V / Ctrl+D copy, paste and duplicate; Ctrl+Z / Ctrl+Y undo and redo; Delete removes the selection.',
+    ],
   }
 
   const layer: MapLayer = {
     id: 'selection',
     draw(g) {
       const { ctx } = g
-      const accent = '#00e5ff'
+      const accent = PALETTE.selection.accent
       if (selection.length) {
         ctx.lineJoin = 'round'
         const shapes = new Path2D()
@@ -348,14 +358,14 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
             }
           }
         })
-        ctx.fillStyle = 'rgba(0,229,255,0.16)'
+        ctx.fillStyle = PALETTE.selection.fill
         ctx.fill(shapes)
         for (const [path, outer, inner] of [
           [shapes, 4.5, 2],
           [lines, 6, 3],
           [dots, 4.5, 2],
         ] as [Path2D, number, number][]) {
-          ctx.strokeStyle = 'rgba(10,12,15,0.9)'
+          ctx.strokeStyle = PALETTE.selection.outline
           ctx.lineWidth = outer * g.px
           ctx.stroke(path)
           ctx.strokeStyle = accent
@@ -367,7 +377,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         if (s && pf && selection.length === 1) {
           const h = (HANDLE_PX * g.px) / 2
           ctx.lineWidth = g.px
-          ctx.strokeStyle = '#0a0c0f'
+          ctx.strokeStyle = PALETTE.handle.outline
           ringsOf(s.layer, pf).forEach((ring, k) => {
             const n = ring.length / 2
             for (let i = 0; i < n; i++) {
@@ -375,7 +385,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
                 z = ring[2 * i + 1]
               if (x < g.lo.x - h || x > g.hi.x + h || z < g.lo.z - h || z > g.hi.z + h) continue
               const active = activeVertex?.ring === k && activeVertex.vertex === i
-              ctx.fillStyle = active ? accent : '#fff'
+              ctx.fillStyle = active ? accent : PALETTE.handle.vertex
               ctx.fillRect(x - h, z - h, h * 2, h * 2)
               ctx.strokeRect(x - h, z - h, h * 2, h * 2)
               const j = (i + 1) % n
@@ -383,7 +393,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
                 mz = (z + ring[2 * j + 1]) / 2
               if (Math.hypot(ring[2 * j] - x, ring[2 * j + 1] - z) * g.cam.scale < 16) continue
               const m = h * 0.7
-              ctx.fillStyle = 'rgba(255,255,255,0.55)'
+              ctx.fillStyle = PALETTE.handle.edge
               ctx.beginPath()
               ctx.moveTo(mx, mz - m)
               ctx.lineTo(mx + m, mz)

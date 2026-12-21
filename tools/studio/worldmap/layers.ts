@@ -12,6 +12,7 @@ import type { LayerName } from '../../../src/worldmap/types.ts'
 import type { DrawContext, MapLayer, WorldMapView } from './view'
 import type { Change, MapStore } from './store'
 import { deckCorners, stairMarks } from './footbridge-geom'
+import { PALETTE, RANK_COLOUR } from './palette'
 
 export const OUTLINE_IDS = [
   'green',
@@ -45,13 +46,33 @@ export const OUTLINE_LABELS: Record<OutlineId, string> = {
   footbridges: 'Footbridges',
   landmarks: 'Landmarks',
   roadEdges: 'Road surfaces (last bake)',
-  roads: 'Streets (frozen)',
+  roads: 'Streets (frozen, old)',
   roadLines: 'Road centrelines (map data)',
   issues: 'Issue markers',
   band: '300 m corridor band',
   chunks: 'Chunk boundaries',
   track: 'Track centreline',
   stations: 'Stations',
+}
+/** A plain-English line for each layer toggle (its tooltip). */
+export const OUTLINE_HINTS: Record<OutlineId, string> = {
+  green: 'Grass, bare ground, scrub and paved areas of the map data, coloured by kind.',
+  water: 'Ponds, canals and rivers of the map data.',
+  buildings: 'Building footprints of the map data; the bake turns them into buildings.',
+  zones: 'Dashed areas the bake fills with generated buildings (lots).',
+  zoneLots: 'Dashed lots the bake will make inside each building zone.',
+  scatter: 'Trees the bake will scatter over areas that have trees per hectare. Shown from 0.3 px/m.',
+  trees: 'One dot per tree planted by hand (the tree and line tools). Shown from 0.3 px/m.',
+  footbridges: 'Pedestrian bridges over roads: the deck with stair marks.',
+  landmarks: 'Boxes of the landmark buildings (read-only).',
+  roadEdges: 'Road geometry produced by the last bake (kerb lines by road class), not the editable data. Use it to check the solver result.',
+  roads: 'Old street pieces. They are no longer the road source but still give facades their direction and are drawn in the map view.',
+  roadLines: 'The editable road graph (centre lines and junction nodes) the road solver builds roads from.',
+  issues: 'Red circles: errors that stop the bake. Amber circles: warnings.',
+  band: 'The 300 m either side of the track that the game builds.',
+  chunks: 'Where the game streams the world in pieces, labelled with the chainage in metres.',
+  track: 'The metro line centre line.',
+  stations: 'The sixteen stations.',
 }
 export const DEFAULT_OUTLINES: OutlineSettings = {
   green: true,
@@ -74,7 +95,6 @@ export const DEFAULT_OUTLINES: OutlineSettings = {
 }
 
 const REACH = 300
-const RANK_COLOUR = ['#ffd23f', '#ffb347', '#7fd0ff', '#b0b8c4', '#8a93a0']
 const CELL = 512
 
 /** 0 full detail, 1 and 2 drop small rings and thin the rest as the view zooms out. */
@@ -275,7 +295,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     id: 'trees',
     draw(g) {
       if (!settings.trees || g.cam.scale < 0.3) return
-      g.ctx.fillStyle = 'rgba(95,211,107,0.9)'
+      g.ctx.fillStyle = PALETTE.tree
       for (const cell of grids.trees.visible(g))
         g.ctx.fill(
           grids.trees.path(cell, 't', (path, f) => {
@@ -315,7 +335,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       if (!settings.roadLines) return
       const { ctx } = g
       const lvl = level(g.cam.scale)
-      ctx.strokeStyle = '#4de3c4'
+      ctx.strokeStyle = PALETTE.roadLine
       ctx.lineWidth = 1.6 * g.px
       for (const cell of grids.roads.visible(g))
         ctx.stroke(
@@ -325,8 +345,8 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
           }),
         )
       if (g.cam.scale >= 0.3) {
-        ctx.fillStyle = '#0d1b18'
-        ctx.strokeStyle = '#4de3c4'
+        ctx.fillStyle = PALETTE.roadNodeFill
+        ctx.strokeStyle = PALETTE.roadLine
         ctx.lineWidth = 1.2 * g.px
         const r = 3 * g.px
         ctx.beginPath()
@@ -435,8 +455,9 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
           ctx.arc(i.x, i.z, r, 0, Math.PI * 2)
         }
         ctx.lineWidth = (warning ? 1.5 : 2.5) * g.px
-        ctx.strokeStyle = warning ? '#ffc247' : '#ff3b30'
-        ctx.fillStyle = warning ? 'rgba(255,194,71,0.18)' : 'rgba(255,59,48,0.3)'
+        const c = warning ? PALETTE.issueWarning : PALETTE.issueError
+        ctx.strokeStyle = c.stroke
+        ctx.fillStyle = c.fill
         ctx.fill()
         ctx.stroke()
       }
@@ -477,17 +498,17 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
 
   const layers: MapLayer[] = [
     ringsLayer('green', grids.areas, [
-      { name: 'green', fill: 'rgba(80,170,90,0.14)', stroke: 'rgba(110,200,120,0.55)', accept: (f) => f.kind === 'green' },
-      { name: 'bare', fill: 'rgba(205,170,105,0.18)', stroke: 'rgba(220,185,120,0.65)', accept: (f) => f.kind === 'bare' },
-      { name: 'scrub', fill: 'rgba(150,170,60,0.18)', stroke: 'rgba(180,200,85,0.65)', accept: (f) => f.kind === 'scrub' },
-      { name: 'paved', fill: 'rgba(170,176,188,0.16)', stroke: 'rgba(200,205,215,0.65)', accept: (f) => f.kind === 'paved' },
+      { name: 'green', ...PALETTE.cover.green, accept: (f) => f.kind === 'green' },
+      { name: 'bare', ...PALETTE.cover.bare, accept: (f) => f.kind === 'bare' },
+      { name: 'scrub', ...PALETTE.cover.scrub, accept: (f) => f.kind === 'scrub' },
+      { name: 'paved', ...PALETTE.cover.paved, accept: (f) => f.kind === 'paved' },
     ]),
-    ringsLayer('water', grids.areas, [{ name: 'water', fill: 'rgba(60,130,220,0.25)', stroke: '#4aa3ff', accept: (f) => f.kind === 'water' }]),
-    ringsLayer('buildings', grids.buildings, [{ name: 'b', fill: 'rgba(255,160,70,0.14)', stroke: 'rgba(255,190,110,0.85)', accept: () => true }]),
-    ringsLayer('zones', grids.zones, [{ name: 'z', fill: 'rgba(190,120,255,0.10)', stroke: 'rgba(205,150,255,0.9)', accept: () => true, dash: 8 }]),
+    ringsLayer('water', grids.areas, [{ name: 'water', ...PALETTE.water, accept: (f) => f.kind === 'water' }]),
+    ringsLayer('buildings', grids.buildings, [{ name: 'b', ...PALETTE.building, accept: () => true }]),
+    ringsLayer('zones', grids.zones, [{ name: 'z', ...PALETTE.zone, accept: () => true, dash: 8 }]),
     trees,
-    boxesLayer('footbridges', grids.footbridges, bridgeCorners, 'rgba(255,230,90,0.25)', '#ffe45c', undefined, bridgeStairs),
-    boxesLayer('landmarks', grids.landmarks, landmarkCorners, 'rgba(255,120,200,0.14)', '#ff8fd6', (f) => f.kind),
+    boxesLayer('footbridges', grids.footbridges, bridgeCorners, PALETTE.footbridge.fill, PALETTE.footbridge.stroke, undefined, bridgeStairs),
+    boxesLayer('landmarks', grids.landmarks, landmarkCorners, PALETTE.landmark.fill, PALETTE.landmark.stroke, (f) => f.kind),
     roadEdges,
     streets,
     roadLines,
@@ -496,7 +517,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       id: 'band',
       draw(g) {
         if (!settings.band) return
-        g.ctx.strokeStyle = 'rgba(255,255,255,0.55)'
+        g.ctx.strokeStyle = PALETTE.band
         g.ctx.lineWidth = g.px
         g.ctx.setLineDash([8 * g.px, 6 * g.px])
         g.ctx.stroke(bandLeft)
@@ -508,7 +529,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       draw(g) {
         if (!settings.chunks) return
         const { ctx } = g
-        ctx.strokeStyle = 'rgba(255,90,200,0.7)'
+        ctx.strokeStyle = PALETTE.chunk.line
         ctx.lineWidth = g.px
         const every = CHUNK * g.cam.scale > 40 ? 1 : Math.max(1, Math.round(1000 / CHUNK))
         const labelEvery = CHUNK * g.cam.scale > 60 ? 1 : every
@@ -523,7 +544,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
           ctx.moveTo(f.x - rx, f.z - rz)
           ctx.lineTo(f.x + rx, f.z + rz)
           ctx.stroke()
-          if (j % labelEvery === 0 && g.cam.scale > 0.03) g.label(`${Math.round(START + j * CHUNK)} m`, f.x + rx, f.z + rz, { fill: '#ff9be0', size: 10 })
+          if (j % labelEvery === 0 && g.cam.scale > 0.03) g.label(`${Math.round(START + j * CHUNK)} m`, f.x + rx, f.z + rz, { fill: PALETTE.chunk.label, size: 10 })
         }
       },
     },
@@ -531,7 +552,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       id: 'track',
       draw(g) {
         if (!settings.track) return
-        g.ctx.strokeStyle = '#3d8bfd'
+        g.ctx.strokeStyle = PALETTE.track
         g.ctx.lineWidth = 2.5 * g.px
         g.ctx.stroke(track)
       },
@@ -545,12 +566,12 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
           const f = line6.frame(station.at)
           ctx.beginPath()
           ctx.arc(f.x, f.z, 5 * g.px, 0, Math.PI * 2)
-          ctx.fillStyle = '#3d8bfd'
+          ctx.fillStyle = PALETTE.station.fill
           ctx.fill()
           ctx.lineWidth = 1.5 * g.px
-          ctx.strokeStyle = '#fff'
+          ctx.strokeStyle = PALETTE.station.stroke
           ctx.stroke()
-          if (g.cam.scale > 0.04) g.label(station.en, f.x, f.z, { dy: -14, fill: '#9ec5ff', size: 12 })
+          if (g.cam.scale > 0.04) g.label(station.en, f.x, f.z, { dy: -14, fill: PALETTE.station.label, size: 12 })
         }
       },
     },

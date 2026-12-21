@@ -9,6 +9,7 @@ import type { Lot } from '../../../src/worldmap/zones.ts'
 import type { Area } from '../../../src/worldmap/types.ts'
 import { key } from '../../../src/worldmap/spatial.ts'
 import type { OutlineSettings } from './layers'
+import { PALETTE } from './palette'
 import type { MapStore } from './store'
 import type { MapLayer, WorldMapView } from './view'
 
@@ -137,8 +138,8 @@ export function createPreviews(view: WorldMapView, store: MapStore, settings: Ou
     draw(g) {
       if (!settings.zoneLots) return
       const { ctx } = g
-      ctx.strokeStyle = 'rgba(205,150,255,0.95)'
-      ctx.fillStyle = 'rgba(190,120,255,0.10)'
+      ctx.strokeStyle = PALETTE.zoneLot.stroke
+      ctx.fillStyle = PALETTE.zoneLot.fill
       ctx.lineWidth = g.px
       ctx.setLineDash([4 * g.px, 3 * g.px])
       for (const [id, e] of zones) {
@@ -157,7 +158,7 @@ export function createPreviews(view: WorldMapView, store: MapStore, settings: Ou
     draw(g) {
       if (!settings.scatter || g.cam.scale < MIN_SCALE) return
       const { ctx } = g
-      ctx.fillStyle = 'rgba(140,240,150,0.8)'
+      ctx.fillStyle = PALETTE.scatteredTree
       for (const a of store.state.areas.features) {
         if (!hasTrees(a) || store.hidden.has(key('areas', a.id))) continue
         const box = store.boxFor('areas', a)
