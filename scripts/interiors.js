@@ -40,6 +40,8 @@ export async function bake(night = false) {
   for (const [row, z] of interiorOffsets.entries()) {
     cube.position.set(0, 2.54, z)
     cube.updateMatrixWorld(true)
+    // The saloon picks its detail level, and the car it fills, from the camera.
+    train.updateLod(cube.children[0])
     for (const [side, camera] of cube.children.entries()) {
       renderer.render(scene, camera)
       ctx.drawImage(renderer.domElement, side * size, row * size, size, size)

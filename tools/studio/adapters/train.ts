@@ -7,13 +7,14 @@ import { returnFrame } from '../../../src/return-track'
 import { buildConfigFolder } from '../../../src/editor/panel'
 import { Sim } from '../../../src/sim'
 import { reflect } from '../../../src/nightlight'
+import { trainBevelUniforms } from '../../../src/train-bevel'
 import type { StudioAdapter } from './types'
 
 export const adapter: StudioAdapter = {
   id: 'train',
   label: 'Train',
   group: 'Assets',
-  summary: 'MRT Line 6 exterior and driving cab',
+  summary: 'MRT Line 6 exterior, driving cab and passenger saloon',
   async mount(stage, panel) {
     const glass = new T.MeshStandardMaterial({
       color: 0x284147,
@@ -93,8 +94,22 @@ export const adapter: StudioAdapter = {
       .addBinding(state, 'lod', { label: 'Detail', options: { Automatic: -1, LOD0: 0, LOD1: 1, LOD2: 2 } })
       .on('change', () => {
         train.controller.forceLod = state.lod < 0 ? null : (state.lod as 0 | 1 | 2)
+        if (train.saloon) train.saloon.controller.forceLod = train.controller.forceLod
       })
+    // The Studio train stands still: the ride test feeds the strap pendulums from the cab
+    // controls instead (notch to acceleration, speed to track shake).
+    const ride = { on: false, lateral: 0 }
+    const saloonFolder = panel.addFolder({ title: 'Saloon ride test', expanded: false })
+    saloonFolder.addBinding(ride, 'on', { label: 'Drive straps' })
+    saloonFolder.addBinding(ride, 'lateral', { label: 'Curve (m/s²)', min: -1.2, max: 1.2, step: 0.05 })
     const surfaces = buildConfigFolder(panel, 'reflections', { expanded: false })
+    // Rolled edges on exterior, cab and saloon (src/train-bevel.ts). Train Width is the train's
+    // band; the other sliders are shared with every bevelled master.
+    const bevel = buildConfigFolder(panel, 'bevel', { expanded: false })
+    const bevelView = { band: false }
+    bevel.folder.addBinding(bevelView, 'band', { label: 'Show bevel band' }).on('change', () => {
+      trainBevelUniforms.uBevelDebug.value = bevelView.band ? 1 : 0
+    })
     return {
       presets: [
         { label: 'Approach', eye: [-5, 2.6, -6], target: [0, 2.12, 2.1], fov: 42 },
@@ -108,6 +123,13 @@ export const adapter: StudioAdapter = {
         { label: 'Partition', eye: [0.32, 2.28, 0.426], target: [0.12, 2.183, 2.31], fov: 71 },
         { label: 'Seat', eye: [0.964, 2.54, 0.904], target: [-0.365, 2.114, 1.672], fov: 66 },
         { label: 'Cab face', eye: [0, 2.12, -6], target: [0, 2, 0], fov: 40 },
+        { label: 'Saloon', eye: [0, 2.54, 4.35], target: [0.25, 2.27, 8], fov: 73 },
+        { label: 'Saloon bench', eye: [-0.55, 2.2, 8.6], target: [1.2, 1.7, 10.6], fov: 62 },
+        { label: 'Saloon door', eye: [1.1, 2.6, 8.1], target: [-1.43, 2.45, 7.75], fov: 64 },
+        { label: 'Saloon straps', eye: [0.2, 2.75, 9.0], target: [0.8, 2.85, 11], fov: 55 },
+        { label: 'Saloon ceiling', eye: [0, 1.9, 9], target: [0, 3.3, 12.5], fov: 70 },
+        { label: 'Saloon gangway', eye: [0.3, 2.3, 16.5], target: [0, 2.1, 20], fov: 66 },
+        { label: 'Saloon window', eye: [-4.2, 2.4, 9.2], target: [0, 2.3, 10.4], fov: 46 },
         { label: 'Platform', eye: [-4.7, 2.3, 2.9], target: [0, 2.28, 3.4], fov: 46 },
         { label: 'Bogie', eye: [-4, 0.65, 1.3], target: [0, 0.65, 3], fov: 36 },
         { label: 'Collector', eye: [-4.2, 5.6, 27.3], target: [0, 4.3, 30], fov: 39 },
@@ -118,13 +140,26 @@ export const adapter: StudioAdapter = {
         { label: 'Whole set', eye: [-74, 16, 4], target: [0, 2, 51], fov: 49 },
       ],
       update() {
+        if (train.saloon) {
+          const t = train.saloon.test
+          t.on = ride.on
+          t.speed = sim.speed
+          t.lateral = ride.lateral
+          t.accel = sim.notch > 0 ? 0.25 * sim.notch : sim.notch === -8 ? -1.3 : 0.15 * sim.notch
+          // tools/train/saloon-shots.mjs holds a fixed acceleration for its swing stills.
+          const hold = (window as { __saloonHold?: { accel: number; lateral: number } | null }).__saloonHold
+          if (hold) Object.assign(t, { on: true, speed: 50 }, hold)
+        }
         cab.update(sim, stage.camera.aspect)
         train.updateLod(stage.camera)
         cab.video(stage.renderer, stage.scene, stage.camera, train.cars)
       },
       dispose() {
         controls.dispose()
+        saloonFolder.dispose()
         surfaces.dispose()
+        bevel.dispose()
+        trainBevelUniforms.uBevelDebug.value = 0
         train.dispose()
       },
     }

@@ -265,7 +265,10 @@ export function bakeBevel(
       for (let c = 0; c < 3; c++) {
         const from = corner(t, c)
         const to = vcount + i * 3 + c
-        for (let k = 0; k < size; k++) arr[to * size + k] = a.getComponent(from, k)
+        // Raw values: getComponent() denormalizes, which zeroes normalized integer attributes
+        // (vertex colours, AO) on the copied vertices.
+        for (let k = 0; k < size; k++)
+          arr[to * size + k] = (a as T.BufferAttribute).isBufferAttribute ? a.array[from * size + k] : a.getComponent(from, k)
       }
     })
     out.setAttribute(name, new T.BufferAttribute(arr, size, a.normalized))

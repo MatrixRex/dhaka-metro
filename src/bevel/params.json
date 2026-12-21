@@ -2,5 +2,8 @@
   "width": 0.03,
   "strength": 1,
   "profile": 1.4,
-  "minPixels": 2
+  "minPixels": 2,
+  "trainWidth": 0.01,
+  "trainFadeStart": 2,
+  "trainFadeEnd": 8
 }

@@ -136,7 +136,7 @@ try {
       train.group.updateMatrixWorld(true)
       for (const i of [1, 4]) {
         const collector = train.cars[i].getObjectByName('Collector links').parent
-        const shoe = collector.children.find((o) => o.geometry?.type === 'BoxGeometry')
+        const shoe = collector.children.find((o) => o.name === 'Carbon contact pair')
         const top = new T.Box3().setFromObject(shoe).max.y
         maxGap = Math.max(maxGap, Math.abs(top - height))
         if (Math.abs(shoe.getWorldPosition(new T.Vector3()).z - (i * 20 + 10.19 - 120)) > 1e-5)

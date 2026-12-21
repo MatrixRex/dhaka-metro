@@ -7,9 +7,11 @@ import { LED_BLACK, ledGrid, ledInk } from './ledtext'
 import { articulate } from './consist'
 import { LodController, resolveClassRule } from './lod/index'
 import { patchTree, reflect } from './nightlight'
+import { bevelGeometry, chainBevelTree } from './train-bevel'
 import { wear } from './collector'
 import { pantograph, type Contact } from './pantograph'
 import { trainEnvUniforms, trainReflect, reflectionConfig } from './reflections/shared'
+import type { SaloonRig } from './saloon'
 
 // Load once, before the synchronous factory is used by the game, Studio and probe baker.
 const url = assetUrl('./train/mrt6.glb')
@@ -23,6 +25,33 @@ scene.traverse((o) => {
     parts.push(o)
   }
 })
+
+// The saloon ceiling (src/saloon.ts, 3.72 m) rises through the head-rail box that build.py
+// runs the length of each car (3.288-3.534), so its underside and top are folded flat
+// against the car end: away in trailers, and kept only over the driver's cab in cab cars, up
+// to the saloon bulkhead (tools/train/saloon.py SPLIT). Its sides stay behind the liner.
+const PARTITION = 2.38
+for (const part of parts) {
+  const kind = /^(Trailer|Cab)_RunningGear_LOD\d$/.exec(part.name)?.[1]
+  if (!kind) continue
+  const g = part.geometry
+  const p = g.attributes.position
+  const n = g.attributes.normal
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i)
+    const under = n.getY(i) < -0.5 && y > 3.284 && y < 3.32
+    const over = n.getY(i) > 0.5 && y > 3.49 && y < 3.54
+    if ((!under && !over) || Math.abs(p.getX(i)) > 1.436) continue
+    p.setZ(i, kind === 'Cab' ? Math.min(p.getZ(i), PARTITION) : 0.15)
+  }
+  p.needsUpdate = true
+  g.computeBoundingBox()
+  g.computeBoundingSphere()
+}
+
+// Finishes that get the fake bevel (src/train-bevel.ts). Not glass, lamps, LED faces, or the
+// Graphics/Number decals, which lie flat on the body with no edges of their own.
+const BEVELLED = new Set(['Stainless', 'Enamel', 'Plant', 'RunningGear', 'Rubber'])
 
 // Fan axes on the two roof units, as built by tools/train/build.py.
 const FANS = [6.512, 13.488].flatMap((z) => [z + 0.505, z + 1.47])
@@ -161,9 +190,14 @@ function windscreen(glass: T.Material) {
 export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: T.Object3D[]) {
   windscreen(glass)
   const source = new T.Group()
-  if (fittings.length) source.add(...fittings)
+  // The saloon is mounted on the cars as instanced levels; other fittings are merged.
+  const rig = fittings.find((f) => f.userData.saloon)?.userData.saloon as SaloonRig | undefined
+  const merged = fittings.filter((f) => !f.userData.saloon)
+  if (merged.length) source.add(...merged)
   const train = articulate(source, [])
   patchTree(train.group, { interior: 'attribute', station: true })
+  const saloon = rig?.mount(train.cars)
+  if (saloon) train.group.add(saloon.group)
   const exterior = new T.Group()
   exterior.name = 'MRT 6 exterior'
   const controller = new LodController()
@@ -181,6 +215,7 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
       collector.group.position.z = i * 20
       car.add(collector.group)
       patchTree(collector.group, { station: true })
+      chainBevelTree(collector.group, 'train-bevel', () => false)
     }
     if (i === 0 || i === 5) {
       const material = halo(i === 5)
@@ -284,7 +319,8 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
     const separate = name === 'Lamp' || name === 'Number'
     for (const list of separate ? members.map((c) => [c]) : [members]) {
       const at = part === 'Rotor' ? FANS.map((z) => new T.Vector3(0, FAN_Y, z)) : [new T.Vector3()]
-      const mesh = new T.InstancedMesh(src.geometry, finish(src.material, list[0].i, part), list.length * at.length)
+      const geometry = level < 2 && BEVELLED.has(name) ? bevelGeometry(src.geometry, src.name) : src.geometry
+      const mesh = new T.InstancedMesh(geometry, finish(src.material, list[0].i, part), list.length * at.length)
       mesh.name = src.name
       mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
       mesh.castShadow =
@@ -309,6 +345,8 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
     }
   }
   patchTree(exterior, { station: true })
+  // Rolled edges come from the bevel sub shader, chained after the night patch.
+  chainBevelTree(exterior, 'train-bevel', (m) => !BEVELLED.has(m.name.replace(/\d+$|Pedestal$/, '')))
   train.group.add(exterior)
   const local = new T.Matrix4(),
     matrix = new T.Matrix4(),
@@ -355,8 +393,10 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
     ...train,
     controller,
     exterior,
+    saloon,
     setNorthbound() {
       displays.setNorthbound()
+      saloon?.setNorthbound()
     },
     setWire(contact: Contact, k = 0) {
       wire = contact
@@ -367,6 +407,7 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
       const next = 0.751 * T.MathUtils.clamp(fraction, 0, 1)
       if (next === doors) return
       doors = next
+      saloon?.setDoors(doors)
       refresh()
     },
     place(...args: Parameters<typeof train.place>) {
@@ -387,10 +428,12 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
         const hit = wire(p, inverse, 10.19, track)
         collector.pose(hit.y, hit.x)
       }
+      saloon?.placed(s, origin)
       refresh()
     },
     updateLod(camera: T.Camera) {
       controller.update(camera)
+      saloon?.update(camera)
       const selection = cars.reduce((key, c) => key * 3 + c.levels.findIndex((l) => l.visible), 0)
       if (last !== selection) refresh()
       const max = resolveClassRule('large').shadowMaxLod
@@ -402,6 +445,7 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
     },
     dispose() {
       controller.dispose()
+      saloon?.dispose()
       train.bellows.dispose()
       for (const c of cars) c.collector?.dispose()
       for (const m of finishes.values()) {

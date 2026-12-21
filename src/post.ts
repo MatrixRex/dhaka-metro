@@ -373,11 +373,14 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     camera.updateMatrixWorld()
     if (ao) {
       const c = ao.configuration
-      const radius = view.inside ? 0.7 : 2.4
+      // Inside a car the far wall, seats and ceiling are all within a long radius, and its
+      // sparse samples, denoised, print a cloudy blotch over every flat liner. A short radius
+      // keeps only the contact shadow in corners, under rails and round fittings.
+      const radius = view.inside ? 0.28 : 2.4
       if (c.aoRadius !== radius) {
         c.aoRadius = radius
-        c.distanceFalloff = view.inside ? 0.5 : 1.6
-        c.intensity = view.inside ? 2.2 : 2.6
+        c.distanceFalloff = view.inside ? 0.25 : 1.6
+        c.intensity = view.inside ? 1.6 : 2.6
       }
     }
     moveBlur(view)

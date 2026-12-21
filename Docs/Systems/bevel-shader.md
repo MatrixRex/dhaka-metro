@@ -55,6 +55,12 @@ own hot-reload scope so a reload of either shader keeps both; `src/architecture/
 
 ## Rules and limits
 
+- Two fades multiply. The pixel fade (`minPixels`) removes the band when it is only a pixel or
+  two wide. The distance fade (`uBevelFadeStart` / `uBevelFadeEnd`, view-space depth in metres)
+  removes it by distance; end <= 0 turns it off, which is the default in `bevelUniforms`, so the
+  architecture is unchanged. Where the combined weight is 0 the shader returns before the edge
+  loop, so faded fragments only pay for the screen derivatives.
+
 - Bake **LOD0/LOD1 only**. Far LODs skip it; the fade already hides it there.
 - Cost: 20 bytes per vertex, and every triangle near a hard edge gets its own 3 vertices (a box
   goes from 24 to 36). Smooth curved surfaces stay shared. `bakeBevel` returns `stats`.
@@ -69,6 +75,19 @@ own hot-reload scope so a reload of either shader keeps both; `src/architecture/
 - Widths over ~3 cm start to read as a fake. Round those in geometry.
 - The band is a normal change only: it needs a light and a highlight to show. At a flat overcast
   hour on a rough surface it is subtle, by design.
+
+## Where it is used
+
+- Architecture master (`createArchitectureMaterial({ bevel: true })`), width `width` (3 cm).
+- The MRT 6 train: exterior, driving cab and passenger saloon, through `src/train-bevel.ts`,
+  with its own width `trainWidth` (1 cm) in `trainBevelUniforms` and the other sliders shared.
+  The exterior (`trainBevelUniforms`) also fades by view depth, `trainFadeStart` 2 m to
+  `trainFadeEnd` 8 m; the cab and saloon (`trainInteriorBevelUniforms`) do not.
+  It bakes with `maxWidth` 0.04, drops the vertices the bake leaves unused, and leaves back faces
+  alone. Details and costs: [tools/train/README.md](../../tools/train/README.md).
+
+The bake copies attributes by raw value, so normalized integer attributes (vertex colour, AO)
+survive on the copied vertices; `getComponent()` would have zeroed them.
 
 ## Not done yet
 

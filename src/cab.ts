@@ -5,6 +5,7 @@ import { night, patchTree, reflect } from './nightlight'
 import { type Sim, stations } from './sim'
 import { cabCameras } from './cab-cctv'
 import { deskLighting, screenSurface } from './cab-shader'
+import { bevelGeometry, chainBevelTree } from './train-bevel'
 
 const url = assetUrl('./train/cab.glb')
 const { scene } = await new GLTFLoader().loadAsync(
@@ -269,6 +270,14 @@ scene.traverse((o) => {
   if (o instanceof T.Mesh && !o.name.startsWith('Driving_')) o.material = o.material.clone()
 })
 
+// Rolled edges on the desk, controller and panels come from the bevel sub shader
+// (src/train-bevel.ts). Not the LCDs, the lamp lenses, or the printed labels, which are flat
+// decals over the plates.
+const BEVELLED = new Set(['CabCloth', 'CabEnamel', 'CabGrip', 'CabMetal', 'CabPlate', 'CabVinyl'])
+scene.traverse((o) => {
+  if (o instanceof T.Mesh && BEVELLED.has(o.material.name)) o.geometry = bevelGeometry(o.geometry, o.name)
+})
+
 export function createCab(onboard?: T.IUniform<boolean>) {
   const group = scene.clone()
   group.name = 'Driving cab'
@@ -297,6 +306,7 @@ export function createCab(onboard?: T.IUniform<boolean>) {
     }
   })
   patchTree(group, { interior: 'always', cabin: 0.48, station: true })
+  chainBevelTree(group, 'cab-bevel', (m) => !BEVELLED.has(m.name))
 
   function update(s: Sim, aspect = 16 / 9) {
     for (const mesh of handles) mesh.rotation.x = mesh.userData.notchAngles[s.notch + 8]

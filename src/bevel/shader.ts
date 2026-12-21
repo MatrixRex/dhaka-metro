@@ -25,13 +25,32 @@ export const bevelUniforms = {
   uBevelMinPx: { value: bevelDefaults.minPixels },
   /** 0 = shaded, 1 = show the bevel band (red convex, blue concave) for debugging. */
   uBevelDebug: { value: 0 },
+  /** Camera-distance fade (view-space depth, metres): full until start, gone by end. End <= 0 = no distance fade
+   *  (the default here, so the architecture keeps its look). */
+  uBevelFadeStart: { value: 0 },
+  uBevelFadeEnd: { value: 0 },
 }
+
+/** The train's own sets (src/train-bevel.ts): its narrower width, every other slider shared.
+ *  The exterior also fades by camera distance, so it only shows close up; the cab and saloon
+ *  are always seen close and keep it (the pixel-width fade still applies). */
+const trainWidth = { value: bevelDefaults.trainWidth }
+export const trainBevelUniforms = {
+  ...bevelUniforms,
+  uBevelWidth: trainWidth,
+  uBevelFadeStart: { value: bevelDefaults.trainFadeStart },
+  uBevelFadeEnd: { value: bevelDefaults.trainFadeEnd },
+}
+export const trainInteriorBevelUniforms = { ...bevelUniforms, uBevelWidth: trainWidth }
 
 export function applyBevelParams(p: BevelParams) {
   bevelUniforms.uBevelWidth.value = p.width
   bevelUniforms.uBevelStrength.value = p.strength
   bevelUniforms.uBevelProfile.value = p.profile
   bevelUniforms.uBevelMinPx.value = p.minPixels
+  trainBevelUniforms.uBevelWidth.value = p.trainWidth
+  trainBevelUniforms.uBevelFadeStart.value = p.trainFadeStart
+  trainBevelUniforms.uBevelFadeEnd.value = p.trainFadeEnd
 }
 registerLiveHandler('bevel', applyBevelParams)
 
@@ -57,6 +76,8 @@ uniform float uBevelStrength;
 uniform float uBevelProfile;
 uniform float uBevelMinPx;
 uniform float uBevelDebug;
+uniform float uBevelFadeStart;
+uniform float uBevelFadeEnd;
 varying vec4 vBevelD;
 varying vec4 vBevelA;
 
@@ -75,6 +96,12 @@ vec3 bevelNormal(vec3 N, vec3 P) {
   // Gone when the band is under a pixel or two wide: no shimmer at distance.
   float px = max(max(length(dp1), length(dp2)), 1e-5);
   float vis = smoothstep(0.5 * uBevelMinPx, 2.0 * uBevelMinPx, uBevelWidth / px) * uBevelStrength;
+  if (uBevelFadeEnd > 0.0) vis *= 1.0 - smoothstep(uBevelFadeStart, uBevelFadeEnd, -P.z);
+  // Faded out (far away or under a pixel or two): skip the edge loop entirely.
+  if (vis <= 0.0) {
+    bevelMark = 0.0;
+    return N;
+  }
   float w = max(uBevelWidth, 1e-4);
 
   vec3 acc = N;
@@ -101,8 +128,8 @@ vec3 bevelNormal(vec3 N, vec3 P) {
  * Adds the bevel to a MeshStandardMaterial shader. Call after the master's own replacements.
  * Returns nothing; `bevelUniforms` are attached by reference.
  */
-export function compileBevel(shader: T.WebGLProgramParametersWithUniforms) {
-  Object.assign(shader.uniforms, bevelUniforms)
+export function compileBevel(shader: T.WebGLProgramParametersWithUniforms, uniforms: typeof bevelUniforms = bevelUniforms) {
+  Object.assign(shader.uniforms, uniforms)
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', '#include <common>' + VERTEX_PARS)
     .replace('#include <begin_vertex>', '#include <begin_vertex>' + VERTEX_MAIN)

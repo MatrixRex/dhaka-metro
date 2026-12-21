@@ -83,6 +83,11 @@ export interface ArchitectureParams {
 
 export interface BevelParams {
   width: number
+  /** The train's narrower band (exterior, cab and saloon). */
+  trainWidth: number
+  /** Train exterior camera-distance fade (view depth, metres). */
+  trainFadeStart: number
+  trainFadeEnd: number
   strength: number
   profile: number
   minPixels: number
@@ -109,6 +114,21 @@ export interface ReflectionsParams {
   paintClearcoat: number
   enamelStationFill: number
   windscreenDust: number
+  deskLight: number
+  lcdGlass: number
+  lcdGrid: number
+  lcdBacklight: number
+  saloonLight: number
+  saloonDay: number
+  saloonGloss: number
+  saloonBounce: number
+  saloonScreens: number
+  strapSwing: number
+  strapDamping: number
+  strapShake: number
+  saloonLod0: number
+  saloonLod1: number
+  saloonCull: number
   steelIntensity: number
   roofIntensity: number
   metalIntensity: number
@@ -127,6 +147,7 @@ export interface ConfigMap {
   water: WaterParams
   terrain: TerrainParams
   architecture: ArchitectureParams
+  bevel: BevelParams
   env: EnvParams
   reflections: ReflectionsParams
   lodClasses: LodClassesParams
@@ -142,7 +163,6 @@ function isPlainObject(value: unknown): value is Record<string, any> {
 
 export function deepClone<T>(value: T): T {
   if (value === null || typeof value !== 'object') return value
-  bevel: BevelParams
   if (Array.isArray(value)) return value.map((item) => deepClone(item)) as T
   const out: Record<string, any> = {}
   for (const key of Object.keys(value as Record<string, any>)) {
@@ -490,6 +510,22 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'roughMetal', label: 'Metal Rough', folder: 'Roughness', type: 'number', min: 0.1, max: 0.95, step: 0.01 },
     ],
   },
+  bevel: {
+    name: 'bevel',
+    label: 'Bevel (sub shader)',
+    file: 'src/bevel/params.json',
+    note: 'Shared by every master shader that uses the bevel. Needs bakeBevel() geometry.',
+    defaults: deepClone(bevelDefaults) as BevelParams,
+    params: [
+      { path: 'width', label: 'Bevel Width', folder: 'Bevel', type: 'number', min: 0.005, max: 0.15, step: 0.005, unit: 'm', description: 'Width of the rounded band on each face, in metres. Under ~3 cm is shader-only; larger should be real geometry.' },
+      { path: 'trainWidth', label: 'Train Width', folder: 'Bevel', type: 'number', min: 0.002, max: 0.03, step: 0.001, unit: 'm', description: 'Band width on the train (exterior, driving cab, saloon), whose edges are finer than buildings.' },
+      { path: 'trainFadeStart', label: 'Train Fade From', folder: 'Bevel', type: 'number', min: 0, max: 30, step: 0.5, unit: 'm', description: 'Train exterior: full bevel up to this view depth. The cab and saloon do not fade by distance.' },
+      { path: 'trainFadeEnd', label: 'Train Fade To', folder: 'Bevel', type: 'number', min: 0.5, max: 60, step: 0.5, unit: 'm', description: 'Train exterior: no bevel, and no bevel cost, beyond this view depth.' },
+      { path: 'strength', label: 'Strength', folder: 'Bevel', type: 'number', min: 0, max: 1.5, step: 0.05, description: '1 rolls the normal to the edge bisector; above 1 over-rounds.' },
+      { path: 'profile', label: 'Profile', folder: 'Bevel', type: 'number', min: 0.5, max: 4, step: 0.1, description: 'Falloff power: low is a wide soft roll-off, high is a tight edge catch-light.' },
+      { path: 'minPixels', label: 'Fade Under', folder: 'Bevel', type: 'number', min: 0.5, max: 6, step: 0.1, unit: 'px', description: 'The band fades out when it is only a few pixels wide, so far edges do not shimmer.' },
+    ],
+  },
   env: {
     name: 'env',
     label: 'Environment',
@@ -505,19 +541,6 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
     ],
   },
   lodClasses: {
-  bevel: {
-    name: 'bevel',
-    label: 'Bevel (sub shader)',
-    file: 'src/bevel/params.json',
-    note: 'Shared by every master shader that uses the bevel. Needs bakeBevel() geometry.',
-    defaults: deepClone(bevelDefaults) as BevelParams,
-    params: [
-      { path: 'width', label: 'Bevel Width', folder: 'Bevel', type: 'number', min: 0.005, max: 0.15, step: 0.005, unit: 'm', description: 'Width of the rounded band on each face, in metres. Under ~3 cm is shader-only; larger should be real geometry.' },
-      { path: 'strength', label: 'Strength', folder: 'Bevel', type: 'number', min: 0, max: 1.5, step: 0.05, description: '1 rolls the normal to the edge bisector; above 1 over-rounds.' },
-      { path: 'profile', label: 'Profile', folder: 'Bevel', type: 'number', min: 0.5, max: 4, step: 0.1, description: 'Falloff power: low is a wide soft roll-off, high is a tight edge catch-light.' },
-      { path: 'minPixels', label: 'Fade Under', folder: 'Bevel', type: 'number', min: 0.5, max: 6, step: 0.1, unit: 'px', description: 'The band fades out when it is only a few pixels wide, so far edges do not shimmer.' },
-    ],
-  },
     name: 'lodClasses',
     label: 'LOD Classes & Overrides',
     file: 'src/lod/classes.json',
@@ -600,6 +623,21 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'paintClearcoat', label: 'Paint Clearcoat', folder: 'Surfaces', type: 'number', min: 0, max: 2, step: 0.05 },
       { path: 'enamelStationFill', label: 'Paint under station lights', folder: 'Surfaces', type: 'number', min: 0, max: 3, step: 0.05 },
       { path: 'windscreenDust', label: 'Windscreen dust', folder: 'Surfaces', type: 'number', min: 0, max: 0.3, step: 0.005 },
+      { path: 'deskLight', label: 'Desk lighting', folder: 'Driving cab', type: 'number', min: 0, max: 2, step: 0.01 },
+      { path: 'lcdGlass', label: 'LCD reflection', folder: 'Driving cab', type: 'number', min: 0, max: 1, step: 0.01 },
+      { path: 'lcdGrid', label: 'LCD pixel grid', folder: 'Driving cab', type: 'number', min: 0, max: 1, step: 0.01 },
+      { path: 'lcdBacklight', label: 'LCD backlight', folder: 'Driving cab', type: 'number', min: 0.2, max: 2, step: 0.01 },
+      { path: 'saloonLight', label: 'LED spill', folder: 'Saloon', type: 'number', min: 0, max: 12, step: 0.1 },
+      { path: 'saloonDay', label: 'LED spill by day', folder: 'Saloon', type: 'number', min: 0, max: 1, step: 0.01 },
+      { path: 'saloonGloss', label: 'LED highlights', folder: 'Saloon', type: 'number', min: 0, max: 3, step: 0.05 },
+      { path: 'saloonBounce', label: 'LED bounce', folder: 'Saloon', type: 'number', min: 0, max: 1, step: 0.01 },
+      { path: 'saloonScreens', label: 'Door screens', folder: 'Saloon', type: 'number', min: 0.2, max: 2, step: 0.01 },
+      { path: 'strapSwing', label: 'Strap swing', folder: 'Saloon', type: 'number', min: 0, max: 3, step: 0.05 },
+      { path: 'strapDamping', label: 'Strap damping', folder: 'Saloon', type: 'number', min: 0.2, max: 4, step: 0.05 },
+      { path: 'strapShake', label: 'Strap shake', folder: 'Saloon', type: 'number', min: 0, max: 3, step: 0.05 },
+      { path: 'saloonLod0', label: 'LOD0 within', folder: 'Saloon', type: 'number', min: 0, max: 20, step: 0.1, unit: 'm' },
+      { path: 'saloonLod1', label: 'LOD1 within', folder: 'Saloon', type: 'number', min: 5, max: 200, step: 1, unit: 'm' },
+      { path: 'saloonCull', label: 'Hidden beyond', folder: 'Saloon', type: 'number', min: 50, max: 800, step: 10, unit: 'm' },
       { path: 'steelIntensity', label: 'Steel Body', folder: 'Surfaces', type: 'number', min: 0, max: 2.5, step: 0.05 },
       { path: 'roofIntensity', label: 'Roof', folder: 'Surfaces', type: 'number', min: 0, max: 2, step: 0.05 },
       { path: 'metalIntensity', label: 'Trim Metal', folder: 'Surfaces', type: 'number', min: 0, max: 2, step: 0.05 },
@@ -643,6 +681,7 @@ if (import.meta.hot) {
       '../water/params.json',
       '../terrain/params.json',
       '../architecture/params.json',
+      '../bevel/params.json',
       '../env/params.json',
       '../reflections/params.json',
       '../lod/classes.json',
@@ -652,4 +691,3 @@ if (import.meta.hot) {
     () => {},
   )
 }
-      '../bevel/params.json',
