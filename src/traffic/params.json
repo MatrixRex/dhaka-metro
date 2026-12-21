@@ -40,7 +40,7 @@
   },
   "behaviour": {
     "reaction": [0.3, 1.2],
-    "uturn": 0.03,
+    "uturn": 0.008,
     "patience": [2, 6],
     "busDwell": [6, 15],
     "standChance": 0.75,

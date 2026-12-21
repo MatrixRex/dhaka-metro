@@ -25,7 +25,7 @@ import { resolveRoutes } from './route.ts'
 import { createControl } from './control.ts'
 import { createSight } from './sight.ts'
 import type { Corridor } from '../corridor.ts'
-import { createSim } from './sim.ts'
+import { createSimA as createSim } from './sim-a.ts'
 import { createSignalLights } from './lights.ts'
 import type { IslandObstacle, SimVehicle, TrafficMap } from './types.ts'
 

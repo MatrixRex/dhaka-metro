@@ -9,6 +9,7 @@ import type { RoadNetwork } from '../../src/roads/types'
 import { createControl } from '../../src/traffic/control.ts'
 import { resolveRoutes } from '../../src/traffic/route.ts'
 import { createSim } from '../../src/traffic/sim.ts'
+import { createSimA } from '../../src/traffic/sim-a.ts'
 import type { Control, Link, Sim, SimVehicle, TrafficGraph, TrafficMap, TrafficParams, VehicleInspect } from '../../src/traffic/types.ts'
 import { Fleet, loadVehicleMaterials, type FleetItem } from '../../src/vehiclegen/index.ts'
 import { SPECS, samplePalette } from '../../src/vehiclegen/specs.ts'
@@ -82,6 +83,8 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
   let sim: Sim | null = null
   let range = 300
   let pool = 300
+  let engineLabel = 'Prototype A'
+  let simMsAvg = 0
   let overlayWait = 0
   const colours = new Map<number, Pick<FleetItem, 'body' | 'stripe' | 'trim'>>()
   const items: FleetItem[] = []
@@ -411,13 +414,22 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
       return sim?.count ?? 0
     },
     /** Starts the traffic afresh around a new origin. */
-    build(nextGraph: TrafficGraph, map: TrafficMap, params: TrafficParams, x: number, z: number) {
+    build(
+      nextGraph: TrafficGraph,
+      map: TrafficMap,
+      params: TrafficParams,
+      x: number,
+      z: number,
+      engine: 'proto-a' | 'current' = 'proto-a',
+    ) {
       origin.x = x
       origin.z = z
       graph = nextGraph
       const routes = resolveRoutes(graph, map, params, params.seed)
       control = createControl(graph, routes, params)
-      sim = createSim(graph, routes, control, params, params.seed)
+      sim = engine === 'proto-a' ? createSimA(graph, routes, control, params, params.seed) : createSim(graph, routes, control, params, params.seed)
+      engineLabel = engine === 'proto-a' ? 'Prototype A' : 'Current'
+      simMsAvg = 0
       sim.recordHistory?.(true)
       range = params.range
       pool = params.pool
@@ -438,7 +450,10 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
       const focus = { x: origin.x + target.x, z: origin.z + target.z, radius: range, sees }
       // Small steps keep the follow-the-leader model stable at high time scales.
       const steps = Math.min(10, Math.ceil(dt / 0.1)) || 1
+      const t0 = performance.now()
       for (let i = 1; i <= steps; i++) sim.step(dt / steps, t - dt + (dt * i) / steps, focus)
+      const ms = (performance.now() - t0) / steps
+      simMsAvg = simMsAvg ? simMsAvg * 0.92 + ms * 0.08 : ms
       sun.copy(stage.getDayState().light).normalize()
       const hour = (t / 3600) % 24
       drawVehicles(hour < 6 || hour > 18)
@@ -453,7 +468,7 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
     showUnseen(on: boolean) {
       everything = on
     },
-    stats: () => `${lookingAt()} · ${sim?.count ?? 0} vehicles (pool ${pool})`,
+    stats: () => `${lookingAt()} · ${engineLabel} · ${simMsAvg.toFixed(2)} ms/step · ${sim?.count ?? 0} vehicles (pool ${pool})`,
     dispose() {
       sim = null
       for (const child of roads.children) (child as T.Mesh).geometry.dispose()

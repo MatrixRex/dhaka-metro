@@ -84,6 +84,7 @@ export const adapter: StudioAdapter = {
 
     const state = {
       mode: 'map' as 'map' | 'preview',
+      engine: 'proto-a' as 'proto-a' | 'current',
       station: (line6.stations.find((s) => s.en === 'Mirpur 10') ?? line6.stations[0]).at,
       chainage: 6900,
       hour: Math.round(stage.getHour() * 10) / 10,
@@ -580,7 +581,7 @@ export const adapter: StudioAdapter = {
         preview ??= await createPreview(stage, network, unseen)
         if (disposed) return
         const graph = buildTrafficGraph(network, store.map, config)
-        preview.build(graph, store.map, config, centre.x, centre.z)
+        preview.build(graph, store.map, config, centre.x, centre.z, state.engine)
         preview.showQueues(state.queues)
         preview.showUnseen(!state.onlySeen)
         built = store.revision
@@ -732,6 +733,14 @@ export const adapter: StudioAdapter = {
       view!.centreOn(line6.frame(line6.length / 2).x, line6.frame(line6.length / 2).z, 0.045)
     })
     const live = panel.addFolder({ title: 'Live traffic', expanded: true })
+    live
+      .addBinding(state, 'engine', {
+        label: 'Sim engine',
+        options: { 'Prototype A (Fast Dhaka)': 'proto-a', 'Current (Booking)': 'current' },
+      })
+      .on('change', () => {
+        if (state.mode === 'preview') void startPreview(true)
+      })
     live.addBinding(state, 'hour', { label: 'Time of day', min: 0, max: 23.9, step: 0.1 }).on('change', (ev) => {
       t = ev.value * 3600
       lastHour = ev.value
