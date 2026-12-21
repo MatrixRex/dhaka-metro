@@ -6,8 +6,11 @@ import type { Layers, LayerName, Ring } from './types.ts'
 export type Box = { x0: number; z0: number; x1: number; z1: number }
 /** A feature of a layer. */
 export type Target = { layer: LayerName; id: string }
-/** What a click found. handle is a vertex of the selected feature's ring. */
-export type Hit = Target & { handle?: { ring: number; vertex: number } }
+/**
+ * What a click found. handle is a vertex of the selected feature's ring, or with mid the middle of
+ * the edge that starts at that vertex.
+ */
+export type Hit = Target & { handle?: { ring: number; vertex: number; mid?: boolean } }
 
 export const key = (layer: LayerName, id: string) => `${layer}:${id}`
 
@@ -88,6 +91,17 @@ const ringBox = (rings: Ring[]): Box => {
   return b
 }
 
+/** The rings of a feature that has them: the rings of a building or area, the ring of a zone. */
+export function ringsOf(layer: LayerName, f: any): Ring[] {
+  if (layer === 'zones') return f?.ring ? [f.ring] : []
+  return layer === 'buildings' || layer === 'areas' ? (f?.rings ?? []) : []
+}
+
+/** The feature with these rings (a copy). */
+export function withRings<T>(layer: LayerName, f: T, rings: Ring[]): T {
+  return layer === 'zones' ? { ...f, ring: rings[0] } : { ...f, rings }
+}
+
 /** The points of a road from its first node to its last. */
 export function roadLine(
   state: Layers,
@@ -100,7 +114,19 @@ export function roadLine(
 }
 
 /** Layers that can be picked, drawn from the state. */
-const PICKABLE: LayerName[] = ['buildings', 'areas', 'trees', 'roadNodes', 'roads', 'streets']
+const PICKABLE: LayerName[] = ['buildings', 'areas', 'trees', 'roadNodes', 'roads', 'streets', 'zones', 'footbridges']
+
+/** The two ends of a footbridge's span: from the far side of its left footpath to the far side of its right. */
+export function footbridgeSpan(f: { x: number; z: number; dir: number; left: number; right: number; median: number; footLeft: number; footRight: number }): [[number, number], [number, number]] {
+  const dx = Math.cos(f.dir),
+    dz = Math.sin(f.dir)
+  const a = -(f.median / 2 + f.left + f.footLeft),
+    b = f.median / 2 + f.right + f.footRight
+  return [
+    [f.x + dx * a, f.z + dz * a],
+    [f.x + dx * b, f.z + dz * b],
+  ]
+}
 
 /** The bounding box of a feature, or null when it has no position (a road whose node is missing). */
 export function boxOf(layer: LayerName, f: any, nodes?: Map<string, { x: number; z: number }>): Box | null {
@@ -112,6 +138,13 @@ export function boxOf(layer: LayerName, f: any, nodes?: Map<string, { x: number;
     case 'roadNodes':
     case 'landmarks':
       return { x0: f.x, z0: f.z, x1: f.x, z1: f.z }
+    case 'zones':
+      return f.ring?.length ? ringBox([f.ring]) : null
+    case 'footbridges': {
+      const [a, b] = footbridgeSpan(f)
+      const w = (f.width ?? 0) / 2
+      return { x0: Math.min(a[0], b[0]) - w, z0: Math.min(a[1], b[1]) - w, x1: Math.max(a[0], b[0]) + w, z1: Math.max(a[1], b[1]) + w }
+    }
     case 'streets':
       return f.line?.length ? ringBox([f.line]) : null
     case 'roads': {
@@ -171,27 +204,44 @@ export type PickOptions = {
   selected?: Target | null
   /** Layers that are shown; the others are not picked. All when left out. */
   visible?: (layer: LayerName) => boolean
+  /** Looks a feature up; without it the layer is searched. */
+  get?: (layer: LayerName, id: string) => any
 }
 
 /**
- * What a click at (x, z) means. In priority: a vertex handle of the selected feature; the
+ * What a click at (x, z) means. In priority: a vertex handle, then an edge middle, of the selected feature; the
  * smallest building containing the point; a tree; the smallest area containing the point; a road
  * node; then roads and streets by their centre line. tol is in metres.
  */
 export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol: number, opts: PickOptions = {}): Hit | null {
   const shown = (layer: LayerName) => !opts.visible || opts.visible(layer)
   const sel = opts.selected
-  if (sel && (sel.layer === 'buildings' || sel.layer === 'areas')) {
-    const f = (state[sel.layer].features as any[]).find((g) => g.id === sel.id)
+  const feature = (layer: LayerName, id: string) => (opts.get ? opts.get(layer, id) : (state[layer].features as any[]).find((f) => f.id === id))
+  if (sel && (sel.layer === 'buildings' || sel.layer === 'areas' || sel.layer === 'zones')) {
+    const f = feature(sel.layer, sel.id)
     if (f) {
+      const rings = ringsOf(sel.layer, f)
       let best: Hit | null = null
       let bestD = tol
-      f.rings.forEach((ring: Ring, r: number) => {
+      rings.forEach((ring: Ring, r: number) => {
         for (let i = 0; i < ring.length; i += 2) {
           const d = Math.hypot(ring[i] - x, ring[i + 1] - z)
           if (d <= bestD) {
             bestD = d
             best = { layer: sel.layer, id: sel.id, handle: { ring: r, vertex: i / 2 } }
+          }
+        }
+      })
+      if (best) return best
+      // Edge middles come after the vertices, so a corner always wins over the edge next to it.
+      rings.forEach((ring: Ring, r: number) => {
+        const n = ring.length / 2
+        for (let i = 0; i < n; i++) {
+          const j = (i + 1) % n
+          const d = Math.hypot((ring[2 * i] + ring[2 * j]) / 2 - x, (ring[2 * i + 1] + ring[2 * j + 1]) / 2 - z)
+          if (d <= bestD) {
+            bestD = d
+            best = { layer: sel.layer, id: sel.id, handle: { ring: r, vertex: i, mid: true } }
           }
         }
       })
@@ -209,14 +259,14 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
     if (!ids) byLayer.set(layer, (ids = []))
     ids.push(k.slice(colon + 1))
   }
-  const feature = (layer: LayerName, id: string) => (state[layer].features as any[]).find((f) => f.id === id)
-  const smallest = (layer: 'buildings' | 'areas'): Hit | null => {
+  const smallest = (layer: 'buildings' | 'areas' | 'zones'): Hit | null => {
     let best: Hit | null = null
     let bestArea = Infinity
     for (const id of byLayer.get(layer) ?? []) {
       const f = feature(layer, id)
-      if (!f || !containing(f.rings, x, z, tol)) continue
-      const a = Math.abs(area(f.rings[0]))
+      const rings = f ? ringsOf(layer, f) : []
+      if (!rings.length || !containing(rings, x, z, tol)) continue
+      const a = Math.abs(area(rings[0]))
       if (a < bestArea) {
         bestArea = a
         best = { layer, id }
@@ -237,6 +287,21 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
     }
     return best
   }
+  const nearestBridge = (): Hit | null => {
+    let best: Hit | null = null
+    let bestD = tol
+    for (const id of byLayer.get('footbridges') ?? []) {
+      const f = feature('footbridges', id)
+      if (!f) continue
+      const [a, b] = footbridgeSpan(f)
+      const d = lineDistance(x, z, [a[0], a[1], b[0], b[1]], false) - f.width / 2
+      if (d <= bestD) {
+        bestD = d
+        best = { layer: 'footbridges', id }
+      }
+    }
+    return best
+  }
   const nearestLine = (layer: 'roads' | 'streets'): Hit | null => {
     let best: Hit | null = null
     let bestD = tol
@@ -253,5 +318,5 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
     }
     return best
   }
-  return smallest('buildings') ?? nearestPoint('trees') ?? smallest('areas') ?? nearestPoint('roadNodes') ?? nearestLine('roads') ?? nearestLine('streets')
+  return smallest('buildings') ?? nearestPoint('trees') ?? nearestBridge() ?? smallest('areas') ?? smallest('zones') ?? nearestPoint('roadNodes') ?? nearestLine('roads') ?? nearestLine('streets')
 }

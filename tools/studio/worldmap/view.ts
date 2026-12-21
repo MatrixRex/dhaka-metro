@@ -32,12 +32,13 @@ export interface MapLayer {
   draw(g: DrawContext): void
 }
 
-/** The left button when it is not panning. Phase 1 has none; later phases add editing here. */
+/** The left button when it is not panning. */
 export interface MapTool {
   cursor?: string
   pointerDown?(at: Point, ev: PointerEvent): boolean | void
   pointerMove?(at: Point, ev: PointerEvent): void
   pointerUp?(at: Point, ev: PointerEvent): void
+  dblClick?(at: Point, ev: MouseEvent): void
 }
 
 export function createWorldMapView(host: HTMLElement, initial: Camera) {
@@ -200,6 +201,9 @@ export function createWorldMapView(host: HTMLElement, initial: Camera) {
     }
     setCursor()
   }
+  canvas.addEventListener('dblclick', (e) => {
+    if (e.button === 0 && !space) tool?.dblClick?.(local(e), e)
+  })
   canvas.addEventListener('pointerup', release)
   canvas.addEventListener('pointercancel', release)
   canvas.addEventListener('pointerleave', () => {
@@ -243,6 +247,10 @@ export function createWorldMapView(host: HTMLElement, initial: Camera) {
     layers,
     host,
     world,
+    /** Where the pointer is over the map in metres, null when it is outside. */
+    get cursor(): Point | null {
+      return cursor
+    },
     setTool(next: MapTool | null) {
       tool = next
       setCursor()

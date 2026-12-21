@@ -1,13 +1,9 @@
 // Checks of the map data. Errors stop the bake; warnings are shown and left alone.
 import { PRESETS } from '../roads/presets.ts'
-import { line6 } from '../route.ts'
 import {
   CLEAR,
   CLIP,
   REACH,
-  START,
-  STATION_REACH,
-  STEP,
   VIADUCT,
   area,
   centroid,
@@ -16,47 +12,26 @@ import {
   chunkOfBuilding,
   chunkOfStreet,
   chunkOfTree,
-  inside,
   nearTrack,
-  samples,
 } from './layout.ts'
-import { LAYERS } from './types.ts'
+import { clearance, crosses, inRange, makeSite, treeOnLine } from './site.ts'
+import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, STAIRS, TREE_SPECIES } from './types.ts'
 import type { Layers, LayerFile, LayerName, Ring } from './types.ts'
+import { zoneLots } from './zones.ts'
+
+export { clearance, crosses, inRange, treeOnLine }
 
 export type Issue = { level: 'error' | 'warning'; layer: string; id: string; msg: string; x: number; z: number }
 
 /** The landmark kinds src/landmarks.ts can build. */
 export const LANDMARK_KINDS = ['stadium', 'conference', 'sonargaon', 'museum', 'curzon', 'mosque']
 
-/** Clearance thresholds sit this much inside the original, for coordinates stored to 0.1 m. */
-const SLACK = 0.1
 /** Two points closer than this are one. */
 const TOO_CLOSE = 0.05
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const isRing = (v: unknown): v is Ring => Array.isArray(v) && v.length % 2 === 0 && v.every(finite)
-
-function crosses(ring: Ring): boolean {
-  const n = ring.length / 2
-  for (let i = 0; i < n; i++)
-    for (let j = i + 2; j < n; j++) {
-      if (i === 0 && j === n - 1) continue
-      const ax = ring[2 * i],
-        az = ring[2 * i + 1]
-      const rx = ring[2 * ((i + 1) % n)] - ax,
-        rz = ring[2 * ((i + 1) % n) + 1] - az
-      const bx = ring[2 * j],
-        bz = ring[2 * j + 1]
-      const qx = ring[2 * ((j + 1) % n)] - bx,
-        qz = ring[2 * ((j + 1) % n) + 1] - bz
-      const den = rx * qz - rz * qx
-      if (Math.abs(den) < 1e-9) continue
-      const t = ((bx - ax) * qz - (bz - az) * qx) / den,
-        w = ((bx - ax) * rz - (bz - az) * rx) / den
-      if (t > 1e-6 && t < 1 - 1e-6 && w > 1e-6 && w < 1 - 1e-6) return true
-    }
-  return false
-}
+const oneOf = (list: readonly unknown[], v: unknown) => list.includes(v)
 
 class Report {
   issues: Issue[] = []
@@ -139,6 +114,7 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
         if (!finite(f.h) || f.h <= 0 || f.h > 150) r.error(id, `h ${f.h} is outside (0, 150]`)
         if (!Number.isInteger(f.style) || f.style < 0 || f.style > 6) r.error(id, `style ${f.style} is not 0-6`)
         if (!Number.isInteger(f.tint) || f.tint < 0 || f.tint > 9) r.error(id, `tint ${f.tint} is not 0-9`)
+        if (f.family !== undefined && !oneOf(BUILDING_FAMILIES, f.family)) r.error(id, `family ${JSON.stringify(f.family)} is not one of ${BUILDING_FAMILIES.join(', ')}`)
         if (!Array.isArray(f.rings) || !f.rings.length) {
           r.error(id, 'no rings')
           break
@@ -153,7 +129,14 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
         break
       }
       case 'areas': {
-        if (f.kind !== 'green' && f.kind !== 'water') r.error(id, `kind ${JSON.stringify(f.kind)} is not green or water`)
+        if (!oneOf(AREA_KINDS, f.kind)) r.error(id, `kind ${JSON.stringify(f.kind)} is not one of ${AREA_KINDS.join(', ')}`)
+        if (f.trees !== undefined) {
+          if (!Number.isInteger(f.trees) || f.trees < 0 || f.trees > 600) r.error(id, `trees ${f.trees} is not a whole number from 0 to 600 per hectare`)
+          else if (f.trees > 300) r.warn(id, `${f.trees} trees per hectare is very dense`)
+          if (f.kind === 'water' && f.trees > 0) r.error(id, 'trees on water')
+        }
+        if (f.species !== undefined && !oneOf(TREE_SPECIES, f.species)) r.error(id, `species ${JSON.stringify(f.species)} is not one of ${TREE_SPECIES.join(', ')}`)
+        if (f.seed !== undefined && !Number.isInteger(f.seed)) r.error(id, `seed ${f.seed} is not a whole number`)
         if (!Array.isArray(f.rings) || !f.rings.length) {
           r.error(id, 'no rings')
           break
@@ -164,6 +147,7 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
       case 'trees':
         if (!finite(f.x) || !finite(f.z)) r.error(id, 'x or z is not a finite number')
         if (typeof f.park !== 'boolean') r.error(id, 'park is not true or false')
+        if (f.species !== undefined && !oneOf(TREE_SPECIES, f.species)) r.error(id, `species ${JSON.stringify(f.species)} is not one of ${TREE_SPECIES.join(', ')}`)
         break
       case 'streets': {
         if (!Number.isInteger(f.rank) || f.rank < 0 || f.rank > 4) r.error(id, `rank ${f.rank} is not 0-4`)
@@ -202,67 +186,40 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
         for (const k of ['x', 'z', 'yaw', 'w', 'd', 'h', 's', 'dist'])
           if (!finite(f[k])) r.error(id, `${k} is not a finite number`, f.x, f.z)
         break
-      case 'zones':
-        checkRing(r, id, f.ring, 'ring')
+      case 'zones': {
+        if (f.kind !== 'buildings') r.error(id, `kind ${JSON.stringify(f.kind)} is not buildings`)
+        if (checkRing(r, id, f.ring, 'ring') && crosses(f.ring)) r.error(id, 'ring crosses itself', f.ring[0], f.ring[1])
+        const fl = f.floors
+        if (!Array.isArray(fl) || fl.length !== 2 || !Number.isInteger(fl[0]) || !Number.isInteger(fl[1]) || fl[0] < 1 || fl[1] > 24 || fl[0] > fl[1])
+          r.error(id, `floors ${JSON.stringify(fl)} is not [lowest, highest] whole numbers within 1-24`)
+        if (!finite(f.density) || f.density < 0 || f.density > 1) r.error(id, `density ${f.density} is outside 0-1`)
+        const lot = f.lot
+        if (!Array.isArray(lot) || lot.length !== 2 || !lot.every((v: unknown) => finite(v) && v >= 4 && v <= 60)) r.error(id, `lot ${JSON.stringify(lot)} is not [frontage, depth] within 4-60 m`)
+        if (!finite(f.gap) || f.gap < 0 || f.gap > 5) r.error(id, `gap ${f.gap} is outside 0-5 m`)
+        if (!Array.isArray(f.styles) || !f.styles.length || !f.styles.every((v: unknown) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 6))
+          r.error(id, `styles ${JSON.stringify(f.styles)} is not a list of whole numbers from 0 to 6`)
+        if (!Number.isInteger(f.seed)) r.error(id, `seed ${f.seed} is not a whole number`)
         break
-      case 'footbridges':
-        if (!isRing(f.line) || f.line.length < 4) r.error(id, 'line needs at least 2 points of finite numbers')
-        if (!finite(f.width) || f.width <= 0) r.error(id, 'width is not a positive number')
+      }
+      case 'footbridges': {
+        for (const k of ['x', 'z', 'dir']) if (!finite(f[k])) r.error(id, `${k} is not a finite number`, f.x, f.z)
+        const range = (k: string, lo: number, hi: number) => {
+          if (!finite(f[k]) || f[k] < lo || f[k] > hi) r.error(id, `${k} ${f[k]} is outside ${lo}-${hi}`, f.x, f.z)
+        }
+        range('left', 2, 20)
+        range('right', 2, 20)
+        range('median', 0, 10)
+        range('footLeft', 0.5, 8)
+        range('footRight', 0.5, 8)
+        range('width', 2.4, 3.8)
+        for (const k of ['stairsLeft', 'stairsRight']) if (!oneOf(STAIRS, f[k])) r.error(id, `${k} ${JSON.stringify(f[k])} is not one of ${STAIRS.join(', ')}`, f.x, f.z)
+        if (typeof f.roof !== 'boolean') r.error(id, 'roof is not true or false', f.x, f.z)
+        if (f.road !== undefined && typeof f.road !== 'string') r.error(id, 'road is not an id', f.x, f.z)
         break
+      }
     }
   }
   return r.issues
-}
-
-type StationBand = { at: number }
-const stations: StationBand[] = line6.stations
-
-/** Whether a building outline stands on the line or in a station: the clearance rules of the old bake. */
-export function clearance(outer: Ring, tall: number): { onLine: boolean; inStation: boolean } {
-  const c = centroid(outer)
-  const at = nearTrack(c[0], c[1])
-  const n = outer.length / 2
-  let radius = 0
-  for (let i = 0; i < n; i++) radius = Math.max(radius, Math.hypot(outer[2 * i] - c[0], outer[2 * i + 1] - c[1]))
-  let onLine = false,
-    inStation = false
-  if (at.d < radius + 30) {
-    for (let i = 0; i < n && !onLine; i++) {
-      const j = (i + 1) % n
-      const ax = outer[2 * i],
-        az = outer[2 * i + 1],
-        bx = outer[2 * j],
-        bz = outer[2 * j + 1]
-      const m = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az)))
-      for (let k = 0; k < m; k++) {
-        const q = nearTrack(ax + ((bx - ax) * k) / m, az + ((bz - az) * k) / m, 64)
-        const across = Math.abs(q.u - VIADUCT)
-        if (q.d < 40 && across < CLEAR - SLACK) onLine = true
-        if (q.d < 40 && across < STATION_REACH - SLACK && tall > 10 && stations.some((s) => q.s > s.at - 132 && q.s < s.at + 12))
-          inStation = true
-      }
-    }
-    // A footprint that the track runs right through may have no outline point close to it.
-    if (!onLine)
-      for (let k = Math.max(0, Math.floor((at.s - START - radius) / STEP)); k < samples.length; k++) {
-        if (START + k * STEP > at.s + radius) break
-        if (inside(samples[k][0], samples[k][1], outer)) onLine = true
-      }
-  }
-  return { onLine, inStation }
-}
-
-/** Whether a tree stands on the viaduct. */
-export function treeOnLine(x: number, z: number): boolean {
-  const at = nearTrack(x, z)
-  return at.d < 40 && Math.abs(at.u - VIADUCT) < CLEAR - SLACK
-}
-
-const I16 = 32767
-const inRange = (ring: Ring, ox: number, oz: number) => {
-  for (let i = 0; i < ring.length; i += 2)
-    if (Math.abs(Math.round((ring[i] - ox) * 10)) > I16 || Math.abs(Math.round((ring[i + 1] - oz) * 10)) > I16) return false
-  return true
 }
 
 /**
@@ -329,6 +286,48 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
     })
     if (cut) a.warn(f.id, 'reaches beyond the clip box of its chunk; the bake will cut it', f.rings[0][0], f.rings[0][1])
   }
+  for (const f of state.areas.features) {
+    if (!mine(f) || !finite(f.trees) || f.trees <= 0 || !f.rings?.length || !f.rings.every(isRing) || f.rings[0].length < 6) continue
+    const ha = (Math.abs(area(f.rings[0])) - f.rings.slice(1).reduce((sum, hole) => sum + Math.abs(area(hole)), 0)) / 10000
+    if (ha * f.trees > 5000) a.warn(f.id, `about ${Math.round(ha * f.trees)} scattered trees; the pack gets heavy above 5000`, f.rings[0][0], f.rings[0][1])
+  }
   issues.push(...a.issues)
+
+  const z = new Report('zones')
+  if (state.zones.features.length) {
+    const bad = new Set(issues.filter((i) => i.level === 'error' && i.layer === 'zones').map((i) => i.id))
+    try {
+      const site = makeSite(state)
+      for (const f of state.zones.features) {
+        if (bad.has(f.id)) continue
+        const lots = zoneLots(f, site)
+        if (mine(f) && !lots.length) z.warn(f.id, 'no lot fits: no buildings come out of this zone', f.ring[0], f.ring[1])
+      }
+    } catch (e) {
+      z.warn('-', 'zones could not be tried: ' + (e as Error).message)
+    }
+  }
+  issues.push(...z.issues)
+
+  const fb = new Report('footbridges')
+  for (const f of state.footbridges.features) {
+    if (!mine(f) || ![f.x, f.z, f.dir, f.left, f.right, f.median, f.footLeft, f.footRight].every(finite)) continue
+    const dx = Math.cos(f.dir),
+      dz = Math.sin(f.dir)
+    const from = -(f.median / 2 + f.left + f.footLeft),
+      to = f.median / 2 + f.right + f.footRight
+    const m = Math.max(1, Math.ceil((to - from) / 2))
+    for (let k = 0; k <= m; k++) {
+      const t = from + ((to - from) * k) / m
+      const px = f.x + dx * t,
+        pz = f.z + dz * t
+      const q = nearTrack(px, pz, 64)
+      if (q.d < 40 && Math.abs(q.u - VIADUCT) < CLEAR) {
+        fb.error(f.id, 'crosses the viaduct', px, pz)
+        break
+      }
+    }
+  }
+  issues.push(...fb.issues)
   return issues
 }

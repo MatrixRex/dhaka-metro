@@ -18,7 +18,7 @@ Derived from OpenStreetMap contributors, ODbL; frozen, never updated from the so
 | road-nodes.json | a road junction or end, `x`, `z` |
 | roads.json | a centreline from node `a` to node `b` with interior points `pts`, `spans` of road type and `sep` (gap to the paired carriageway) |
 | landmarks.json | a hand-built landmark site |
-| zones.json, footbridges.json | reserved, empty |
+| zones.json, footbridges.json | hand-drawn zones (expanded into buildings at bake) and footbridges (baked to src/footbridges.data.ts); empty until drawn |
 
 ## Format
 

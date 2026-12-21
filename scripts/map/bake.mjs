@@ -13,7 +13,7 @@ import { decodeCorridor } from '../../src/corridor.ts'
 import { decodeRoads } from '../../src/roads/network.ts'
 import { buildTrafficGraph, nearestJunction, onRoad } from '../../src/traffic/graph.ts'
 import { formatLayer, parseLayer } from '../../src/worldmap/format.ts'
-import { landmarksModule, packCorridor } from '../../src/worldmap/pack.ts'
+import { footbridgesModule, landmarksModule, packCorridor } from '../../src/worldmap/pack.ts'
 import { LAYERS, LAYER_NAMES } from '../../src/worldmap/types.ts'
 import { validateAll } from '../../src/worldmap/validate.ts'
 import { SettleError, solveRoads } from './roads-solve.mjs'
@@ -22,13 +22,18 @@ const check = process.argv.includes('--check')
 const json = process.argv.includes('--json')
 const CORRIDOR = 'public/route/corridor.bin.gz',
   ROADS = 'public/route/roads.bin.gz',
-  LANDMARKS = 'src/landmarks.data.ts'
+  LANDMARKS = 'src/landmarks.data.ts',
+  FOOTBRIDGES = 'src/footbridges.data.ts'
+/** The gzipped corridor must stay under this; above WARN_BYTES a warning is shown. */
+const MAX_BYTES = 1.5e6,
+  WARN_BYTES = 1.2e6
 
 const report = {
   ok: false,
   corridor: { changed: false, features: 0 },
   roads: { changed: false, edges: 0, junctions: 0, stats: {} },
   landmarks: { changed: false },
+  footbridges: { changed: false },
   marks: { checked: 0, warnings: [] },
   issues: [],
 }
@@ -86,10 +91,19 @@ for (const i of report.issues) if (Number.isNaN(i.x)) i.x = i.z = null
 
 // ---- corridor -------------------------------------------------------------------------------------
 const packed = packCorridor(state)
-report.corridor.features = packed.stats.buildings + packed.stats.streets + packed.stats.water + packed.stats.green + packed.stats.trees + packed.stats.parkTrees
+report.corridor.features = packed.stats.buildings + packed.stats.streets + packed.stats.water + packed.stats.green + packed.stats.trees + packed.stats.parkTrees + packed.stats.zoneBuildings + packed.stats.scatterTrees
 const oldCorridor = readRaw(CORRIDOR)
 report.corridor.changed = !same(packed.raw, oldCorridor)
 say('corridor:', packed.stats.chunks, 'chunks,', packed.raw.length, 'bytes,', report.corridor.changed ? 'CHANGED' : 'unchanged')
+say('generated:', packed.stats.zoneBuildings, 'zone buildings,', packed.stats.scatterTrees, 'scattered trees')
+const corridorGz = gzipSync(packed.raw, { level: 9 })
+say('corridor size:', corridorGz.length, 'bytes gzipped (limit', MAX_BYTES + ')')
+if (corridorGz.length > MAX_BYTES) fail('corridor', `the packed corridor is ${corridorGz.length} bytes gzipped, over the ${MAX_BYTES} limit`)
+if (corridorGz.length > WARN_BYTES) {
+  const msg = `the packed corridor is ${corridorGz.length} bytes gzipped, over ${WARN_BYTES}`
+  report.issues.push({ level: 'warning', layer: 'corridor', id: '-', msg, x: null, z: null })
+  say('WARNING corridor:', msg)
+}
 
 // ---- roads ----------------------------------------------------------------------------------------
 let solved
@@ -112,6 +126,11 @@ say('roads:', solved.stats.edges, 'edges,', solved.stats.junctions, 'junctions,'
 const landmarksText = landmarksModule(state.landmarks.features)
 report.landmarks.changed = !existsSync(LANDMARKS) || readFileSync(LANDMARKS, 'utf8') !== landmarksText
 say('landmarks:', state.landmarks.features.length, 'sites,', report.landmarks.changed ? 'CHANGED' : 'unchanged')
+
+// ---- footbridges ----------------------------------------------------------------------------------
+const footbridgesText = footbridgesModule(state.footbridges.features)
+report.footbridges.changed = !existsSync(FOOTBRIDGES) || readFileSync(FOOTBRIDGES, 'utf8') !== footbridgesText
+say('footbridges:', state.footbridges.features.length, 'sites,', report.footbridges.changed ? 'CHANGED' : 'unchanged')
 
 // ---- traffic marks --------------------------------------------------------------------------------
 // Hand-marked junctions of src/traffic/map.json must still find their junction, and not far from
@@ -142,15 +161,16 @@ for (const w of report.marks.warnings) say('WARNING mark:', w)
 say('traffic marks:', report.marks.checked, 'checked,', report.marks.warnings.length, 'warnings')
 
 // ---- write ----------------------------------------------------------------------------------------
-const pending = report.corridor.changed || report.roads.changed || report.landmarks.changed
+const pending = report.corridor.changed || report.roads.changed || report.landmarks.changed || report.footbridges.changed
 if (check) {
   say(pending ? 'map:check: the baked files are out of date; run npm run map:bake' : 'map:check: the baked files are up to date')
   report.ok = !pending
   finish(pending ? 1 : 0)
 }
-if (report.corridor.changed) await write(CORRIDOR, gzipSync(packed.raw, { level: 9 }))
+if (report.corridor.changed) await write(CORRIDOR, corridorGz)
 if (report.roads.changed) await write(ROADS, gzipSync(solved.raw, { level: 9 }))
 if (report.landmarks.changed) await write(LANDMARKS, landmarksText)
+if (report.footbridges.changed) await write(FOOTBRIDGES, footbridgesText)
 say(pending ? 'written.' : 'nothing to write.')
 report.ok = true
 finish(0)

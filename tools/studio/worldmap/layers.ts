@@ -6,17 +6,23 @@ import { widthsAlong } from '../../../src/roads/types.ts'
 import { line6 } from '../../../src/route'
 import { CHUNK, START, chunkLayout } from '../../../src/worldmap/layout.ts'
 import { extent, simplify } from '../../../src/worldmap/outline.ts'
-import { boxOf, roadLine } from '../../../src/worldmap/spatial.ts'
+import { boxOf, key, ringsOf, roadLine } from '../../../src/worldmap/spatial.ts'
 import type { Box } from '../../../src/worldmap/spatial.ts'
 import type { LayerName } from '../../../src/worldmap/types.ts'
 import type { DrawContext, MapLayer, WorldMapView } from './view'
 import type { Change, MapStore } from './store'
+import { deckCorners, stairMarks } from './footbridge-geom'
 
 export const OUTLINE_IDS = [
   'green',
   'water',
   'buildings',
+  'zones',
+  'zoneLots',
+  'scatter',
   'trees',
+  'footbridges',
+  'landmarks',
   'roadEdges',
   'roads',
   'roadLines',
@@ -29,10 +35,15 @@ export const OUTLINE_IDS = [
 export type OutlineId = (typeof OUTLINE_IDS)[number]
 export type OutlineSettings = Record<OutlineId, boolean>
 export const OUTLINE_LABELS: Record<OutlineId, string> = {
-  green: 'Green areas',
+  green: 'Land cover',
   water: 'Water',
   buildings: 'Buildings',
+  zones: 'Building zones',
+  zoneLots: 'Zone lots (preview)',
+  scatter: 'Scattered trees (preview)',
   trees: 'Trees (dots)',
+  footbridges: 'Footbridges',
+  landmarks: 'Landmarks',
   roadEdges: 'Road surfaces (last bake)',
   roads: 'Streets (frozen)',
   roadLines: 'Road centrelines (map data)',
@@ -46,7 +57,12 @@ export const DEFAULT_OUTLINES: OutlineSettings = {
   green: true,
   water: true,
   buildings: true,
+  zones: true,
+  zoneLots: true,
+  scatter: true,
   trees: false,
+  footbridges: true,
+  landmarks: true,
   roadEdges: true,
   roads: false,
   roadLines: true,
@@ -145,7 +161,7 @@ class Grid {
       path = new Path2D()
       for (const id of cell.ids) {
         const f = this.store.get(this.layer, id) as Feature | undefined
-        if (f && !this.store.hidden(this.layer, id)) build(path, f)
+        if (f && !this.store.hidden.has(key(this.layer, id))) build(path, f)
       }
       cell.paths.set(name, path)
     }
@@ -163,35 +179,96 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     streets: new Grid(store, 'streets'),
     roads: new Grid(store, 'roads'),
     roadNodes: new Grid(store, 'roadNodes'),
+    zones: new Grid(store, 'zones'),
+    footbridges: new Grid(store, 'footbridges'),
+    landmarks: new Grid(store, 'landmarks'),
   }
   const unsubscribe = store.subscribe((change) => {
     if (change.touched.length || change.reset) for (const grid of Object.values(grids)) grid.update(change)
     view.redraw()
   })
 
-  function ringsLayer(id: OutlineId, grid: Grid, fill: string, stroke: string, accept: (f: Feature) => boolean): MapLayer {
+  type Style = { name: string; fill: string; stroke: string; accept: (f: Feature) => boolean; dash?: number }
+  function ringsLayer(id: OutlineId, grid: Grid, styles: Style[]): MapLayer {
     return {
       id,
       draw(g) {
         if (!settings[id]) return
         const { ctx } = g
         const lvl = level(g.cam.scale)
+        ctx.lineWidth = g.px
+        for (const style of styles) {
+          ctx.fillStyle = style.fill
+          ctx.strokeStyle = style.stroke
+          ctx.setLineDash(style.dash ? [style.dash * g.px, style.dash * 0.6 * g.px] : [])
+          for (const cell of grid.visible(g)) {
+            const p = grid.path(cell, `${id}:${style.name}:${lvl}`, (path, f) => {
+              if (!style.accept(f)) return
+              for (const ring of ringsOf(grid.layer, f)) {
+                if (lvl && extent(ring) < MIN_RING[lvl]) continue
+                ringPath(path, lvl ? simplify(ring, TOLERANCE[lvl]) : ring, true)
+              }
+            })
+            ctx.fill(p)
+            ctx.stroke(p)
+          }
+        }
+        ctx.setLineDash([])
+      },
+    }
+  }
+
+  /** Oriented boxes: footbridge spans and landmark footprints. */
+  function boxesLayer(id: OutlineId, grid: Grid, corners: (f: Feature) => number[], fill: string, stroke: string, labelOf?: (f: Feature) => string, marks?: (f: Feature) => number[]): MapLayer {
+    return {
+      id,
+      draw(g) {
+        if (!settings[id]) return
+        const { ctx } = g
         ctx.fillStyle = fill
         ctx.strokeStyle = stroke
-        ctx.lineWidth = g.px
-        for (const cell of grid.visible(g)) {
-          const p = grid.path(cell, `${id}:${lvl}`, (path, f) => {
-            if (!accept(f)) return
-            for (const ring of f.rings as number[][]) {
-              if (lvl && extent(ring) < MIN_RING[lvl]) continue
-              ringPath(path, lvl ? simplify(ring, TOLERANCE[lvl]) : ring, true)
+        ctx.lineWidth = 1.5 * g.px
+        for (const cell of grid.visible(g, 12)) {
+          const p = grid.path(cell, `${id}:box`, (path, f) => {
+            ringPath(path, corners(f), true)
+            if (marks) {
+              const m = marks(f)
+              for (let i = 0; i < m.length; i += 4) {
+                path.moveTo(m[i], m[i + 1])
+                path.lineTo(m[i + 2], m[i + 3])
+              }
             }
           })
           ctx.fill(p)
           ctx.stroke(p)
         }
+        if (labelOf && g.cam.scale >= 0.3)
+          for (const cell of grid.visible(g, 12))
+            for (const fid of cell.ids) {
+              const f = store.get(grid.layer, fid) as Feature | undefined
+              if (f && !store.hidden.has(key(grid.layer, fid)) && f.x >= g.lo.x && f.x <= g.hi.x && f.z >= g.lo.z && f.z <= g.hi.z) g.label(labelOf(f), f.x, f.z, { size: 10, fill: stroke })
+            }
       },
     }
+  }
+  const bridgeCorners = (f: Feature) => deckCorners(f as any)
+  const bridgeStairs = (f: Feature) => stairMarks(f as any)
+  const landmarkCorners = (f: Feature) => {
+    // The landmark group turns about y by yaw: its local x runs to (cos, -sin), its local z to (sin, cos).
+    const c = Math.cos(f.yaw),
+      s = Math.sin(f.yaw)
+    const out: number[] = []
+    for (const [u, v] of [
+      [-1, -1],
+      [1, -1],
+      [1, 1],
+      [-1, 1],
+    ]) {
+      const lx = (u * f.w) / 2,
+        lz = (v * f.d) / 2
+      out.push(f.x + lx * c + lz * s, f.z - lx * s + lz * c)
+    }
+    return out
   }
 
   const trees: MapLayer = {
@@ -399,10 +476,18 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
   }
 
   const layers: MapLayer[] = [
-    ringsLayer('green', grids.areas, 'rgba(80,170,90,0.14)', 'rgba(110,200,120,0.55)', (f) => f.kind === 'green'),
-    ringsLayer('water', grids.areas, 'rgba(60,130,220,0.25)', '#4aa3ff', (f) => f.kind === 'water'),
-    ringsLayer('buildings', grids.buildings, 'rgba(255,160,70,0.14)', 'rgba(255,190,110,0.85)', () => true),
+    ringsLayer('green', grids.areas, [
+      { name: 'green', fill: 'rgba(80,170,90,0.14)', stroke: 'rgba(110,200,120,0.55)', accept: (f) => f.kind === 'green' },
+      { name: 'bare', fill: 'rgba(205,170,105,0.18)', stroke: 'rgba(220,185,120,0.65)', accept: (f) => f.kind === 'bare' },
+      { name: 'scrub', fill: 'rgba(150,170,60,0.18)', stroke: 'rgba(180,200,85,0.65)', accept: (f) => f.kind === 'scrub' },
+      { name: 'paved', fill: 'rgba(170,176,188,0.16)', stroke: 'rgba(200,205,215,0.65)', accept: (f) => f.kind === 'paved' },
+    ]),
+    ringsLayer('water', grids.areas, [{ name: 'water', fill: 'rgba(60,130,220,0.25)', stroke: '#4aa3ff', accept: (f) => f.kind === 'water' }]),
+    ringsLayer('buildings', grids.buildings, [{ name: 'b', fill: 'rgba(255,160,70,0.14)', stroke: 'rgba(255,190,110,0.85)', accept: () => true }]),
+    ringsLayer('zones', grids.zones, [{ name: 'z', fill: 'rgba(190,120,255,0.10)', stroke: 'rgba(205,150,255,0.9)', accept: () => true, dash: 8 }]),
     trees,
+    boxesLayer('footbridges', grids.footbridges, bridgeCorners, 'rgba(255,230,90,0.25)', '#ffe45c', undefined, bridgeStairs),
+    boxesLayer('landmarks', grids.landmarks, landmarkCorners, 'rgba(255,120,200,0.14)', '#ff8fd6', (f) => f.kind),
     roadEdges,
     streets,
     roadLines,

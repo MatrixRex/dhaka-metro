@@ -42,23 +42,39 @@ export const adapter: StudioAdapter = {
     ground.receiveShadow = true
     stage.adapterRoot.add(ground)
 
-    // Organic park polygon lying level on the ground (renderOrder 2, depthWrite false), matching src/city.ts.
-    const shape = new T.Shape()
-    const pts = 40
-    for (let i = 0; i < pts; i++) {
-      const a = (i / pts) * Math.PI * 2
-      const rx = 56 + 11 * Math.sin(a * 3 + 0.4) + 5 * Math.cos(a * 7)
-      const rz = 42 + 8 * Math.cos(a * 4 - 0.6) + 4 * Math.sin(a * 9)
-      const x = 44 + Math.cos(a) * rx
-      const y = -8 + Math.sin(a) * rz
-      if (i) shape.lineTo(x, y)
-      else shape.moveTo(x, y)
+    const bareMat = createTerrainMaterial({
+      variant: 'bare',
+      url: (file) => '/materials/terrain/' + file,
+      depthWrite: false,
+    })
+    const scrubMat = createTerrainMaterial({
+      variant: 'scrub',
+      url: (file) => '/materials/terrain/' + file,
+      depthWrite: false,
+    })
+
+    // Organic polygons lying level on the ground (depthWrite false), matching src/city.ts.
+    const patch = (name: string, material: T.Material, order: number, cx: number, cz: number, size: number) => {
+      const shape = new T.Shape()
+      const pts = 40
+      for (let i = 0; i < pts; i++) {
+        const a = (i / pts) * Math.PI * 2
+        const rx = (56 + 11 * Math.sin(a * 3 + 0.4) + 5 * Math.cos(a * 7)) * size
+        const rz = (42 + 8 * Math.cos(a * 4 - 0.6) + 4 * Math.sin(a * 9)) * size
+        const x = cx + Math.cos(a) * rx
+        const y = cz + Math.sin(a) * rz
+        if (i) shape.lineTo(x, y)
+        else shape.moveTo(x, y)
+      }
+      const mesh = new T.Mesh(new T.ShapeGeometry(shape).rotateX(-Math.PI / 2), material)
+      mesh.name = name
+      mesh.renderOrder = order
+      mesh.receiveShadow = true
+      stage.adapterRoot.add(mesh)
     }
-    const park = new T.Mesh(new T.ShapeGeometry(shape).rotateX(-Math.PI / 2), parkMat)
-    park.name = 'terrain-park'
-    park.renderOrder = 2
-    park.receiveShadow = true
-    stage.adapterRoot.add(park)
+    patch('terrain-park', parkMat, 2, 44, -8, 1)
+    patch('terrain-bare', bareMat, 1.8, 60, -130, 0.6)
+    patch('terrain-scrub', scrubMat, 1.9, -90, -130, 0.6)
 
     // Simple concrete road strip & viaduct pier shadow casters for real-world scale.
     const asphalt = new T.MeshStandardMaterial({ color: 0x3b3b39, roughness: 0.92, depthWrite: false })
@@ -105,7 +121,7 @@ export const adapter: StudioAdapter = {
 
     return {
       presets: PRESETS,
-      stats: () => `ground + park · 3 layers · ${loadedLabel}`,
+      stats: () => `ground + park + bare + scrub · 3 layers · ${loadedLabel}`,
       dispose() {
         configFolder.dispose()
       },

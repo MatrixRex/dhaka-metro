@@ -18,9 +18,11 @@ const rings = (v: number[][], dp: number) => '[' + v.map((r) => list(r, dp)).joi
 type Writer = (f: any) => string
 const writers: Record<string, Writer> = {
   buildings: (f) =>
-    `{"id":${str(f.id)},"h":${num(f.h, 1)},"style":${raw(f.style)},"tint":${raw(f.tint)},"rings":${rings(f.rings, 1)}}`,
-  areas: (f) => `{"id":${str(f.id)},"kind":${str(f.kind)},"rings":${rings(f.rings, 1)}}`,
-  trees: (f) => `{"id":${str(f.id)},"x":${num(f.x, 1)},"z":${num(f.z, 1)},"park":${f.park === true}}`,
+    `{"id":${str(f.id)},"h":${num(f.h, 1)},"style":${raw(f.style)},"tint":${raw(f.tint)}${f.family === undefined ? '' : ',"family":' + str(f.family)},"rings":${rings(f.rings, 1)}}`,
+  areas: (f) =>
+    `{"id":${str(f.id)},"kind":${str(f.kind)}${f.trees === undefined ? '' : ',"trees":' + raw(f.trees)}${f.species === undefined ? '' : ',"species":' + str(f.species)}${f.seed === undefined ? '' : ',"seed":' + raw(f.seed)},"rings":${rings(f.rings, 1)}}`,
+  trees: (f) =>
+    `{"id":${str(f.id)},"x":${num(f.x, 1)},"z":${num(f.z, 1)},"park":${f.park === true}${f.species === undefined ? '' : ',"species":' + str(f.species)}}`,
   streets: (f) =>
     `{"id":${str(f.id)},"rank":${raw(f.rank)},"width":${num(f.width, 1)},"line":${list(f.line, 1)}}`,
   'road-nodes': (f) => `{"id":${str(f.id)},"x":${num(f.x, 3)},"z":${num(f.z, 3)}}`,
@@ -39,8 +41,10 @@ const writers: Record<string, Writer> = {
   },
   landmarks: (f) =>
     `{"id":${str(f.id)},"kind":${str(f.kind)},"x":${num(f.x, 1)},"z":${num(f.z, 1)},"yaw":${num(f.yaw, 3)},"w":${num(f.w, 1)},"d":${num(f.d, 1)},"h":${num(f.h, 1)},"s":${num(f.s, 0)},"dist":${num(f.dist, 0)}}`,
-  zones: (f) => `{"id":${str(f.id)},"kind":${str(f.kind)},"ring":${list(f.ring, 1)}}`,
-  footbridges: (f) => `{"id":${str(f.id)},"line":${list(f.line, 1)},"width":${num(f.width, 1)}}`,
+  zones: (f) =>
+    `{"id":${str(f.id)},"kind":${str(f.kind)},"floors":${list(f.floors ?? [], 0)},"density":${num(f.density, 2)},"lot":${list(f.lot ?? [], 1)},"gap":${num(f.gap, 1)},"styles":${list(f.styles ?? [], 0)},"seed":${raw(f.seed)},"ring":${list(f.ring, 1)}}`,
+  footbridges: (f) =>
+    `{"id":${str(f.id)},"x":${num(f.x, 1)},"z":${num(f.z, 1)},"dir":${num(f.dir, 3)},"left":${num(f.left, 1)},"right":${num(f.right, 1)},"median":${num(f.median, 1)},"footLeft":${num(f.footLeft, 1)},"footRight":${num(f.footRight, 1)},"width":${num(f.width, 1)},"stairsLeft":${str(f.stairsLeft)},"stairsRight":${str(f.stairsRight)},"roof":${f.roof === true}${f.road === undefined ? '' : ',"road":' + str(f.road)}}`,
 }
 
 /** The canonical text of a layer file, ending in a newline. */

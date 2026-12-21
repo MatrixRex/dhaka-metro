@@ -2,11 +2,33 @@
 // server (/__editor/tiles/esri/z/x/y), which caches them on disk.
 import { Lru, tileRange, zoomFor } from '../../../src/worldmap/tiles.ts'
 import { tileRectENU } from '../../../src/worldmap/geo.ts'
+import { line6 } from '../../../src/route'
 import { ATTRIBUTION, type DrawContext, type MapLayer, type WorldMapView } from './view'
 
 const OFFSET_KEY = 'dhaka-studio.worldmap-offset.v1'
 const MAX_PARALLEL = 8
 const MAX_TILES_DRAWN = 400
+
+/** The dev server only serves imagery within this many metres of the track's bounding box. */
+const TILE_MARGIN = 600
+let trackBox: { x0: number; z0: number; x1: number; z1: number } | null = null
+
+/** Whether the tile lies outside what the server serves, worked out the same way as the server does. */
+export function outsideLine(z: number, x: number, y: number): boolean {
+  if (!trackBox) {
+    const box = { x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity }
+    for (let s = line6.start; s <= line6.length; s += 50) {
+      const f = line6.frame(s)
+      box.x0 = Math.min(box.x0, f.x)
+      box.x1 = Math.max(box.x1, f.x)
+      box.z0 = Math.min(box.z0, f.z)
+      box.z1 = Math.max(box.z1, f.z)
+    }
+    trackBox = box
+  }
+  const t = tileRectENU(z, x, y)
+  return t.x1 < trackBox.x0 - TILE_MARGIN || t.x0 > trackBox.x1 + TILE_MARGIN || t.z1 < trackBox.z0 - TILE_MARGIN || t.z0 > trackBox.z1 + TILE_MARGIN
+}
 
 export type ImagerySettings = { on: boolean; opacity: number; maxZoom: number }
 export type ImageryOffset = { dx: number; dz: number }
@@ -67,6 +89,7 @@ export function createImagery(view: WorldMapView, settings: ImagerySettings) {
   }
 
   function want(z: number, x: number, y: number, d: number) {
+    if (outsideLine(z, x, y)) return 'missing' as const
     const key = `${z}/${x}/${y}`
     const entry = cache.get(key)
     if (entry) return entry

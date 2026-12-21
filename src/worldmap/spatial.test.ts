@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { SpatialHash, buildHash, key, pick } from './spatial.ts'
+import { SpatialHash, boxOf, buildHash, key, pick, ringsOf, withRings } from './spatial.ts'
 import { LAYER_NAMES } from './types.ts'
 import type { Layers } from './types.ts'
 
@@ -80,4 +80,45 @@ test('pick: a handle of the selected feature comes first and hidden layers are s
   })
   assert.deepEqual(pick(s, h, 20.4, 19.8, 1), { layer: 'buildings', id: 'b2' })
   assert.deepEqual(pick(s, h, 15, 15, 1, { visible: (l) => l !== 'buildings' }), { layer: 'areas', id: 'a1' })
+})
+
+test('pick: the middle of an edge of the selected feature is a handle, after the vertices', () => {
+  const s = world()
+  const h = buildHash(s)
+  // b2 runs (10,10) (10,20) (20,20) (20,10): the edge from vertex 1 to 2 has its middle at (15, 20).
+  assert.deepEqual(pick(s, h, 15.2, 19.7, 1, { selected: { layer: 'buildings', id: 'b2' } }), {
+    layer: 'buildings',
+    id: 'b2',
+    handle: { ring: 0, vertex: 1, mid: true },
+  })
+  // Next to a vertex, the vertex wins.
+  assert.deepEqual(pick(s, h, 10.2, 20.2, 1, { selected: { layer: 'buildings', id: 'b2' } })?.handle, { ring: 0, vertex: 1 })
+})
+
+test('zones and footbridges are pickable and have boxes; get skips the search', () => {
+  const s = world()
+  s.zones.features = [{ id: 'z1', kind: 'buildings', floors: [2, 3], density: 1, lot: [10, 12], gap: 2, styles: [1], seed: 1, ring: [300, 300, 300, 340, 340, 340, 340, 300] }]
+  s.footbridges.features = [
+    { id: 'f1', x: 500, z: 500, dir: 0, left: 8, right: 8, median: 2, footLeft: 3, footRight: 3, width: 3, stairsLeft: 'both', stairsRight: 'both', roof: false },
+  ]
+  assert.deepEqual(boxOf('zones', s.zones.features[0]), { x0: 300, z0: 300, x1: 340, z1: 340 })
+  assert.deepEqual(boxOf('footbridges', s.footbridges.features[0]), { x0: 488 - 1.5, z0: 498.5, x1: 512 + 1.5, z1: 501.5 })
+  const h = buildHash(s)
+  assert.ok(h.has(key('zones', 'z1')) && h.has(key('footbridges', 'f1')))
+  assert.deepEqual(pick(s, h, 320, 320, 1), { layer: 'zones', id: 'z1' })
+  assert.deepEqual(pick(s, h, 505, 500.5, 1), { layer: 'footbridges', id: 'f1' })
+  assert.deepEqual(pick(s, h, 320, 320, 1, { selected: { layer: 'zones', id: 'z1' }, get: (layer, id) => (s[layer].features as any[]).find((f) => f.id === id) })?.id, 'z1')
+  const calls: string[] = []
+  pick(s, h, 320, 320, 1, { get: (layer, id) => (calls.push(layer + ':' + id), (s[layer].features as any[]).find((f) => f.id === id)) })
+  assert.deepEqual(calls, ['zones:z1'])
+})
+
+test('ringsOf and withRings read and write the ring of a zone', () => {
+  const zone = { id: 'z1', ring: [0, 0, 1, 1, 2, 0] }
+  assert.deepEqual(ringsOf('zones', zone), [[0, 0, 1, 1, 2, 0]])
+  assert.deepEqual(withRings('zones', zone, [[5, 5, 6, 6, 7, 5]]).ring, [5, 5, 6, 6, 7, 5])
+  const b = { id: 'b1', rings: [[0, 0, 1, 1, 2, 0]] }
+  assert.deepEqual(ringsOf('buildings', b), b.rings)
+  assert.deepEqual(withRings('buildings', b, [[9, 9, 8, 8, 7, 9]]).rings, [[9, 9, 8, 8, 7, 9]])
+  assert.deepEqual(ringsOf('trees', { id: 't1' }), [])
 })

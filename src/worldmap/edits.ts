@@ -34,6 +34,26 @@ export function applyOps(state: Layers, ops: readonly Op[]): void {
   }
 }
 
+/**
+ * Turns the wanted state of features into ops, applying them in order: a feature not in the layer is
+ * created (at the end), one that is there is set, and after null deletes it.
+ */
+export function applyEdits(state: Layers, edits: readonly { layer: LayerName; id: string; after: unknown | null }[]): Op[] {
+  const ops: Op[] = []
+  for (const e of edits) {
+    const features = list(state, e.layer)
+    const at = features.findIndex((f) => f.id === e.id)
+    const op: Op =
+      at < 0
+        ? { layer: e.layer, id: e.id, at: features.length, before: null, after: e.after }
+        : { layer: e.layer, id: e.id, at, before: features[at], after: e.after }
+    if (op.before === null && op.after === null) continue
+    applyOps(state, [op])
+    ops.push(op)
+  }
+  return ops
+}
+
 /** The ops that undo these: reversed, with before and after swapped. */
 export function invertOps(ops: readonly Op[]): Op[] {
   return ops

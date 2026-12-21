@@ -132,7 +132,7 @@ export function createTrees(
             if (g === 'carriageway' || g === 'median') continue
             if (g === 'footpath') y = GROUND + FOOTPATH_H
           }
-          const tree = planTree(x, z, f.param, at, models.sizes)
+          const tree = planTree(x, z, f.param & 1, at, models.sizes, (f.param >> 1) - 1)
           if (!tree) continue
           const asset = models.assets[tree.model]
           // A crown may brush a wall, but a tree beside one grows smaller, to a limit.

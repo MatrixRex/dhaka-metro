@@ -8,7 +8,8 @@ import { createTerrainMaterial } from './terrain/material'
 export const GROUND = -14
 const white = new T.Color('#ffffff'),
   marking = new T.Color('#d9d6c8'),
-  path = new T.Color('#aba392')
+  path = new T.Color('#aba392'),
+  concrete = new T.Color('#a29d92')
 
 /** A triangle list with its own vertex colours. */
 class Soup {
@@ -71,6 +72,8 @@ export function cityMeshes(
   asphalt.depthWrite = false
   const flat = new T.MeshLambertMaterial({ vertexColors: true, depthWrite: false })
   const parkMat = createTerrainMaterial({ variant: 'park', depthWrite: false })
+  const bareMat = createTerrainMaterial({ variant: 'bare', depthWrite: false })
+  const scrubMat = createTerrainMaterial({ variant: 'scrub', depthWrite: false })
   let bankMesh: T.Mesh | undefined
   const lakes: Polygon[] = []
   for (let j = 0; j < corridor.count; j++)
@@ -186,13 +189,28 @@ export function cityMeshes(
     const g = group(from),
       [ox, oz] = corridor.origin(from)
     const green = new Soup(),
+      bare = new Soup(),
+      scrub = new Soup(),
+      paved = new Soup(),
       blue = new Soup()
     for (let j = from; j < to; j++)
       for (const f of corridor.features(j))
-        if (f.kind === GREEN) green.cap(f.rings, ox, oz, GROUND, white)
-        else if (f.kind === WATER) blue.cap(f.rings, ox, oz, GROUND, white)
-    const lawn = green.mesh(g, parkMat, 2)
-    if (lawn) lawn.receiveShadow = true
+        if (f.kind === GREEN) {
+          // The cover of a green area: 0 park, 1 bare earth, 2 scrub, 3 paved.
+          if (f.param === 1) bare.cap(f.rings, ox, oz, GROUND, white)
+          else if (f.param === 2) scrub.cap(f.rings, ox, oz, GROUND, white)
+          else if (f.param === 3) paved.cap(f.rings, ox, oz, GROUND, concrete)
+          else green.cap(f.rings, ox, oz, GROUND, white)
+        } else if (f.kind === WATER) blue.cap(f.rings, ox, oz, GROUND, white)
+    for (const [soup, material, order] of [
+      [green, parkMat, 2],
+      [bare, bareMat, 1.8],
+      [scrub, scrubMat, 1.9],
+      [paved, flat, 1.7],
+    ] as const) {
+      const patch = soup.mesh(g, material, order)
+      if (patch) patch.receiveShadow = true
+    }
     const sheet = blue.mesh(g, water, 3)
     if (sheet) sheet.receiveShadow = true
     return g

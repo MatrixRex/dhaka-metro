@@ -1,30 +1,33 @@
-// The World Map's left button: pick a feature, then move it or one of its vertices. Dragging only
-// changes a preview; letting go commits one undoable step. Coordinates snap to 0.1 m.
-import { pick } from '../../../src/worldmap/spatial.ts'
+// The World Map's select tool: click or Shift-click to pick features, drag on empty ground to box-select,
+// drag a selected feature to move everything selected, drag a corner (or an edge middle, which adds a
+// corner) to reshape it. Dragging only changes previews; letting go commits one undoable step.
+// Coordinates are rounded to 0.1 m; corners snap to other features unless Alt is held.
+import { footbridgeSpan, pick, ringsOf, roadLine, withRings } from '../../../src/worldmap/spatial.ts'
 import type { Hit, Target } from '../../../src/worldmap/spatial.ts'
-import { roadLine } from '../../../src/worldmap/spatial.ts'
-import type { LayerName } from '../../../src/worldmap/types.ts'
+import type { LayerName, Ring } from '../../../src/worldmap/types.ts'
+import { EDITABLE, translate } from './clipboard'
+import { drawSnapMarker, snapAt } from './draw-tools'
+import type { Snapped } from './draw-tools'
 import type { MapStore } from './store'
-import type { MapLayer, MapTool, Point, WorldMapView } from './view'
+import type { EditorTool, SnapState } from './toolbox'
+import type { MapLayer, Point, WorldMapView } from './view'
 
-/** Layers whose features can be moved and deleted in this phase. */
-export const EDITABLE: ReadonlySet<LayerName> = new Set<LayerName>(['buildings', 'areas', 'trees'])
+export { EDITABLE }
 
 const PICK_PX = 7
 const HANDLE_PX = 6
-/** Pointer travel before a press on the selection becomes a drag. */
+/** Pointer travel before a press becomes a drag. */
 const DRAG_PX = 3
 const r1 = (v: number) => Math.round(v * 10) / 10
+const SNAP_LAYERS: LayerName[] = ['buildings', 'areas', 'zones']
 
 type Feature = { id: string } & Record<string, any>
-type Drag = {
-  hit: Hit
-  orig: Feature
-  at: Point
-  client: { x: number; y: number }
-  active: boolean
-  preview: Feature | null
-}
+type Handle = { ring: number; vertex: number; mid?: boolean }
+type Client = { x: number; y: number }
+type Drag =
+  | { kind: 'move'; at: Point; client: Client; active: boolean; clicked: Target; items: { target: Target; orig: Feature }[]; list: { target: Target; feature: Feature }[] | null }
+  | { kind: 'vertex'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; handle: Handle; preview: Feature | null; snap: Snapped | null }
+  | { kind: 'box'; at: Point; client: Client; active: boolean; to: Point; additive: boolean }
 
 const same = (a: Target | null | undefined, b: Target | null | undefined) => !!a && !!b && a.layer === b.layer && a.id === b.id
 
@@ -47,11 +50,15 @@ export function describe(store: MapStore, t: Target | null): string {
   if (!f) return `${KIND[t.layer]} ${t.id}`
   switch (t.layer) {
     case 'buildings':
-      return `${t.id} · building · h ${f.h} m · style ${f.style} · tint ${f.tint}`
+      return `${t.id} · building · h ${f.h} m · style ${f.style} · tint ${f.tint}${f.family ? ' · ' + f.family : ''}`
     case 'areas':
-      return `${t.id} · ${f.kind} area`
+      return `${t.id} · ${f.kind} area${f.trees ? ` · ${f.trees} trees/ha` : ''}`
     case 'trees':
-      return `${t.id} · ${f.park ? 'park' : 'street'} tree`
+      return `${t.id} · ${f.park ? 'park' : 'street'} tree${f.species ? ' · ' + f.species : ''}`
+    case 'zones':
+      return `${t.id} · zone · floors ${f.floors?.[0]}-${f.floors?.[1]} · density ${f.density}`
+    case 'footbridges':
+      return `${t.id} · footbridge · ${f.width} m wide`
     case 'roads':
       return `${t.id} · road · ${[...new Set((f.spans as { type: string }[]).map((s) => s.type))].join('/')}${f.spans[0]?.name ? ' · ' + f.spans[0].name : ''}`
     case 'streets':
@@ -61,48 +68,146 @@ export function describe(store: MapStore, t: Target | null): string {
   }
 }
 
-export function createSelectTool(view: WorldMapView, store: MapStore, visible: (layer: LayerName) => boolean) {
-  let selected: Target | null = null
-  let drag: Drag | null = null
-  const listeners = new Set<(t: Target | null) => void>()
+function describeAll(store: MapStore, list: readonly Target[]): string {
+  if (list.length <= 1) return describe(store, list[0] ?? null)
+  const counts = new Map<LayerName, number>()
+  for (const t of list) counts.set(t.layer, (counts.get(t.layer) ?? 0) + 1)
+  return `${list.length} features: ` + [...counts].map(([layer, n]) => `${n} ${KIND[layer]}${n === 1 ? '' : 's'}`).join(', ')
+}
 
-  function select(t: Target | null) {
-    if (same(t, selected)) return
-    selected = t
-    for (const fn of listeners) fn(selected)
+export type SelectEnv = {
+  /** Whether features of a layer can be picked: shown and not locked. */
+  pickable: (layer: LayerName) => boolean
+  snap: SnapState
+  say?: (text: string, bad?: boolean) => void
+}
+
+export function createSelectTool(view: WorldMapView, store: MapStore, env: SelectEnv) {
+  let selection: Target[] = []
+  let activeVertex: { ring: number; vertex: number } | null = null
+  let drag: Drag | null = null
+  const listeners = new Set<(t: readonly Target[]) => void>()
+
+  const sameList = (a: readonly Target[], b: readonly Target[]) => a.length === b.length && a.every((t, i) => same(t, b[i]))
+
+  function select(next: Target | readonly Target[] | null) {
+    const list = next ? (Array.isArray(next) ? [...(next as Target[])] : [next as Target]) : []
+    const seen = new Set<string>()
+    const clean = list.filter((t) => {
+      const k = `${t.layer}:${t.id}`
+      if (seen.has(k)) return false
+      seen.add(k)
+      return true
+    })
+    if (sameList(clean, selection)) return
+    selection = clean.map((t) => ({ layer: t.layer, id: t.id }))
+    activeVertex = null
+    for (const fn of listeners) fn(selection)
     view.redraw()
   }
 
-  // A feature that is gone (undone creation, discard) cannot stay selected.
+  // Features that are gone (undone creation, discard, deleted) cannot stay selected.
   store.subscribe(() => {
-    if (selected && !store.get(selected.layer, selected.id)) {
+    if (!selection.length) return
+    const left = selection.filter((t) => store.get(t.layer, t.id))
+    if (left.length !== selection.length) {
       if (drag) cancel()
-      select(null)
+      select(left)
     }
   })
 
-  function translated(f: Feature, layer: LayerName, dx: number, dz: number): Feature {
-    if (layer === 'trees') return { ...f, x: r1(f.x + dx), z: r1(f.z + dz) }
-    return { ...f, rings: (f.rings as number[][]).map((ring) => ring.map((v, i) => r1(v + (i % 2 ? dz : dx)))) }
-  }
+  const editable = (t: Target) => EDITABLE.has(t.layer) && env.pickable(t.layer)
 
   function cancel() {
     if (!drag) return
     drag = null
-    store.setPreview(null, null)
+    store.setPreviews(null)
     view.redraw()
   }
 
-  const tool: MapTool = {
+  /** The selected feature whose corners can be edited right now, or null. */
+  function single(): Target | null {
+    return selection.length === 1 && editable(selection[0]) ? selection[0] : null
+  }
+
+  function removeVertex(t: Target, at: { ring: number; vertex: number }): boolean {
+    const f = store.get(t.layer, t.id) as Feature | undefined
+    const rings = f ? ringsOf(t.layer, f) : []
+    const ring = rings[at.ring]
+    if (!f || !ring) return false
+    if (ring.length / 2 <= 3) {
+      env.say?.('A shape needs at least 3 corners.', true)
+      return false
+    }
+    const next = ring.slice()
+    next.splice(at.vertex * 2, 2)
+    activeVertex = null
+    return store.commit(`Delete a corner of ${t.id}`, [{ layer: t.layer, id: t.id, after: withRings(t.layer, f, rings.map((r, k) => (k === at.ring ? next : r))) }])
+  }
+
+  function box(a: Point, b: Point) {
+    return { x0: Math.min(a.x, b.x), z0: Math.min(a.z, b.z), x1: Math.max(a.x, b.x), z1: Math.max(a.z, b.z) }
+  }
+
+  function boxSelect(d: Extract<Drag, { kind: 'box' }>) {
+    const r = box(d.at, d.to)
+    const found: Target[] = []
+    for (const k of store.hash.query(r.x0, r.z0, r.x1, r.z1)) {
+      const colon = k.indexOf(':')
+      const layer = k.slice(0, colon) as LayerName
+      if (!EDITABLE.has(layer) || !env.pickable(layer)) continue
+      const id = k.slice(colon + 1)
+      const f = store.get(layer, id)
+      const b = f ? store.boxFor(layer, f) : null
+      if (b && b.x0 >= r.x0 && b.x1 <= r.x1 && b.z0 >= r.z0 && b.z1 <= r.z1) found.push({ layer, id })
+    }
+    if (d.additive) select([...selection, ...found])
+    else select(found)
+    return found.length
+  }
+
+  function startMove(clicked: Target, at: Point, client: Client): Drag {
+    const items = selection
+      .filter(editable)
+      .map((target) => ({ target, orig: store.get(target.layer, target.id) as Feature }))
+      .filter((i) => i.orig)
+    return { kind: 'move', at, client, active: false, clicked, items, list: null }
+  }
+
+  const tool: EditorTool = {
+    id: 'select',
+    label: 'Select',
+    key: 'v',
     cursor: 'default',
     pointerDown(at, ev) {
-      const hit = pick(store.state, store.hash, at.x, at.z, PICK_PX / view.cam.scale, { selected, visible })
-      const f = hit ? (store.get(hit.layer, hit.id) as Feature | undefined) : undefined
-      if (hit && f && EDITABLE.has(hit.layer) && same(hit, selected)) {
-        drag = { hit, orig: f, at, client: { x: ev.clientX, y: ev.clientY }, active: false, preview: null }
+      const sel = single()
+      const hit: Hit | null = pick(store.state, store.hash, at.x, at.z, PICK_PX / view.cam.scale, { selected: sel, visible: env.pickable, get: (l, id) => store.get(l, id) })
+      const client = { x: ev.clientX, y: ev.clientY }
+      if (hit?.handle && sel) {
+        const h = hit.handle
+        if (ev.ctrlKey && !h.mid) {
+          removeVertex(sel, h)
+          return
+        }
+        if (!h.mid) activeVertex = { ring: h.ring, vertex: h.vertex }
+        drag = { kind: 'vertex', at, client, active: false, target: sel, orig: store.get(sel.layer, sel.id) as Feature, handle: h, preview: null, snap: null }
+        view.redraw()
         return
       }
-      select(hit ? { layer: hit.layer, id: hit.id } : null)
+      if (hit) {
+        const target = { layer: hit.layer, id: hit.id }
+        if (ev.shiftKey) {
+          select(selection.some((t) => same(t, target)) ? selection.filter((t) => !same(t, target)) : [...selection, target])
+          return
+        }
+        if (selection.some((t) => same(t, target)) && editable(target)) {
+          drag = startMove(target, at, client)
+          return
+        }
+        select([target])
+        return
+      }
+      drag = { kind: 'box', at, client, active: false, to: at, additive: ev.shiftKey }
     },
     pointerMove(at, ev) {
       if (!drag) return
@@ -110,122 +215,232 @@ export function createSelectTool(view: WorldMapView, store: MapStore, visible: (
         if (Math.hypot(ev.clientX - drag.client.x, ev.clientY - drag.client.y) < DRAG_PX) return
         drag.active = true
       }
-      const { hit, orig } = drag
-      let next: Feature
-      if (hit.handle) {
-        const { ring, vertex } = hit.handle
-        next = {
-          ...orig,
-          rings: (orig.rings as number[][]).map((points, k) => {
-            if (k !== ring) return points
-            const copy = points.slice()
-            copy[vertex * 2] = r1(at.x)
-            copy[vertex * 2 + 1] = r1(at.z)
-            return copy
-          }),
-        }
-      } else next = translated(orig, hit.layer, r1(at.x - drag.at.x), r1(at.z - drag.at.z))
-      drag.preview = next
-      store.setPreview({ layer: hit.layer, id: hit.id }, next)
+      if (drag.kind === 'box') {
+        drag.to = at
+        view.redraw()
+        return
+      }
+      if (drag.kind === 'move') {
+        const dx = r1(at.x - drag.at.x),
+          dz = r1(at.z - drag.at.z)
+        drag.list = drag.items.map((i) => ({ target: i.target, feature: translate(i.target.layer, i.orig, dx, dz) }))
+        store.setPreviews(drag.list)
+        view.redraw()
+        return
+      }
+      const { target, orig, handle } = drag
+      const rings = ringsOf(target.layer, orig)
+      let vertex = handle.vertex
+      let source: Ring = rings[handle.ring]
+      if (handle.mid) {
+        // The first move of an edge middle adds a corner there, then drags it.
+        const n = source.length / 2
+        const j = (vertex + 1) % n
+        const mx = (source[2 * vertex] + source[2 * j]) / 2,
+          mz = (source[2 * vertex + 1] + source[2 * j + 1]) / 2
+        const grown = source.slice()
+        grown.splice((vertex + 1) * 2, 0, r1(mx), r1(mz))
+        source = grown
+        vertex += 1
+      }
+      const s = snapAt(store, env.snap.on, view.cam.scale, at, ev, {
+        vertex: true,
+        edge: true,
+        ortho: source.length / 2 >= 3,
+        prev: source.length / 2 >= 3 ? ([source[2 * ((vertex - 1 + source.length / 2) % (source.length / 2))], source[2 * ((vertex - 1 + source.length / 2) % (source.length / 2)) + 1]] as [number, number]) : undefined,
+        prevPrev:
+          source.length / 2 >= 3
+            ? ([source[2 * ((vertex - 2 + source.length / 2) % (source.length / 2))], source[2 * ((vertex - 2 + source.length / 2) % (source.length / 2)) + 1]] as [number, number])
+            : undefined,
+        layers: SNAP_LAYERS,
+        exclude: target,
+      })
+      const moved = source.slice()
+      moved[vertex * 2] = s.x
+      moved[vertex * 2 + 1] = s.z
+      drag.snap = s
+      drag.preview = withRings(target.layer, orig, rings.map((r, k) => (k === handle.ring ? moved : r)))
+      store.setPreviews([{ target, feature: drag.preview }])
       view.redraw()
     },
-    pointerUp() {
+    pointerUp(_at, ev) {
       if (!drag) return
-      const { hit, preview, orig } = drag
+      const d = drag
       drag = null
-      store.setPreview(null, null)
-      if (preview && JSON.stringify(preview) !== JSON.stringify(orig))
-        store.commit(hit.handle ? `Move a corner of ${hit.id}` : `Move ${KIND[hit.layer]} ${hit.id}`, [{ layer: hit.layer, id: hit.id, after: preview }])
+      if (d.kind === 'box') {
+        if (d.active) boxSelect(d)
+        else if (!d.additive) select([])
+        view.redraw()
+        return
+      }
+      if (d.kind === 'move') {
+        const list = d.list
+        store.setPreviews(null)
+        if (!d.active || !list) {
+          if (!ev.shiftKey && selection.length > 1) select([d.clicked])
+        } else {
+          const edits = list.filter((p, i) => JSON.stringify(p.feature) !== JSON.stringify(d.items[i].orig)).map((p) => ({ layer: p.target.layer, id: p.target.id, after: p.feature }))
+          if (edits.length) store.commit(edits.length === 1 ? `Move ${KIND[edits[0].layer]} ${edits[0].id}` : `Move ${edits.length} features`, edits)
+        }
+        view.redraw()
+        return
+      }
+      store.setPreviews(null)
+      if (d.preview && JSON.stringify(d.preview) !== JSON.stringify(d.orig))
+        store.commit(d.handle.mid ? `Add a corner to ${d.target.id}` : `Move a corner of ${d.target.id}`, [{ layer: d.target.layer, id: d.target.id, after: d.preview }])
       view.redraw()
     },
+    overlay() {},
+    activate() {},
+    deactivate() {
+      cancel()
+    },
+    hint: () => 'Click selects, Shift-click adds. Drag empty ground to box-select. Drag a selection to move it. Drag a corner or edge middle to reshape; Ctrl-click a corner deletes it. Alt turns snapping off.',
   }
 
   const layer: MapLayer = {
     id: 'selection',
     draw(g) {
-      if (!selected) return
       const { ctx } = g
-      const preview = store.preview && same(store.preview.target, selected) ? store.preview.feature : null
-      const f = (preview ?? store.get(selected.layer, selected.id)) as Feature | undefined
-      if (!f) return
-      ctx.lineJoin = 'round'
       const accent = '#00e5ff'
-      if (selected.layer === 'buildings' || selected.layer === 'areas') {
-        const path = new Path2D()
-        for (const ring of f.rings as number[][]) {
-          for (let i = 0; i < ring.length; i += 2) {
-            if (i) path.lineTo(ring[i], ring[i + 1])
-            else path.moveTo(ring[i], ring[i + 1])
+      if (selection.length) {
+        ctx.lineJoin = 'round'
+        const shapes = new Path2D()
+        const lines = new Path2D()
+        const dots = new Path2D()
+        const r = 8 * g.px
+        let primary: Feature | null = null
+        selection.forEach((t, n) => {
+          const f = (store.previewOf(t.layer, t.id) ?? store.get(t.layer, t.id)) as Feature | undefined
+          if (!f) return
+          if (n === selection.length - 1) primary = f
+          const rings = ringsOf(t.layer, f)
+          if (rings.length) {
+            for (const ring of rings) {
+              for (let i = 0; i < ring.length; i += 2) {
+                if (i) shapes.lineTo(ring[i], ring[i + 1])
+                else shapes.moveTo(ring[i], ring[i + 1])
+              }
+              shapes.closePath()
+            }
+          } else if (t.layer === 'footbridges') {
+            const [a, b] = footbridgeSpan(f as any)
+            const dx = b[0] - a[0],
+              dz = b[1] - a[1]
+            const len = Math.hypot(dx, dz) || 1
+            const nx = (-dz / len) * (f.width / 2),
+              nz = (dx / len) * (f.width / 2)
+            shapes.moveTo(a[0] + nx, a[1] + nz)
+            shapes.lineTo(b[0] + nx, b[1] + nz)
+            shapes.lineTo(b[0] - nx, b[1] - nz)
+            shapes.lineTo(a[0] - nx, a[1] - nz)
+            shapes.closePath()
+          } else {
+            const line: ArrayLike<number> | null = t.layer === 'streets' ? f.line : t.layer === 'roads' ? roadLine(store.state, f as any, store.nodes) : null
+            if (line) {
+              for (let i = 0; i < line.length; i += 2) {
+                if (i) lines.lineTo(line[i], line[i + 1])
+                else lines.moveTo(line[i], line[i + 1])
+              }
+            } else if (Number.isFinite(f.x)) {
+              dots.moveTo(f.x + r, f.z)
+              dots.arc(f.x, f.z, r, 0, Math.PI * 2)
+            }
           }
-          path.closePath()
-        }
+        })
         ctx.fillStyle = 'rgba(0,229,255,0.16)'
-        ctx.fill(path)
-        ctx.strokeStyle = 'rgba(10,12,15,0.9)'
-        ctx.lineWidth = 4.5 * g.px
-        ctx.stroke(path)
-        ctx.strokeStyle = accent
-        ctx.lineWidth = 2 * g.px
-        ctx.stroke(path)
-        const h = (HANDLE_PX * g.px) / 2
-        ctx.fillStyle = '#fff'
-        ctx.strokeStyle = '#0a0c0f'
-        ctx.lineWidth = g.px
-        for (const ring of f.rings as number[][])
-          for (let i = 0; i < ring.length; i += 2) {
-            if (ring[i] < g.lo.x - h || ring[i] > g.hi.x + h || ring[i + 1] < g.lo.z - h || ring[i + 1] > g.hi.z + h) continue
-            ctx.fillRect(ring[i] - h, ring[i + 1] - h, h * 2, h * 2)
-            ctx.strokeRect(ring[i] - h, ring[i + 1] - h, h * 2, h * 2)
-          }
-        return
-      }
-      const line: ArrayLike<number> | null =
-        selected.layer === 'streets' ? f.line : selected.layer === 'roads' ? roadLine(store.state, f as any, store.nodes) : null
-      if (line) {
-        ctx.beginPath()
-        for (let i = 0; i < line.length; i += 2) {
-          if (i) ctx.lineTo(line[i], line[i + 1])
-          else ctx.moveTo(line[i], line[i + 1])
+        ctx.fill(shapes)
+        for (const [path, outer, inner] of [
+          [shapes, 4.5, 2],
+          [lines, 6, 3],
+          [dots, 4.5, 2],
+        ] as [Path2D, number, number][]) {
+          ctx.strokeStyle = 'rgba(10,12,15,0.9)'
+          ctx.lineWidth = outer * g.px
+          ctx.stroke(path)
+          ctx.strokeStyle = accent
+          ctx.lineWidth = inner * g.px
+          ctx.stroke(path)
         }
-        ctx.strokeStyle = 'rgba(10,12,15,0.9)'
-        ctx.lineWidth = 6 * g.px
-        ctx.stroke()
-        ctx.strokeStyle = accent
-        ctx.lineWidth = 3 * g.px
-        ctx.stroke()
-        return
+        const s = single()
+        const pf = primary as Feature | null
+        if (s && pf && selection.length === 1) {
+          const h = (HANDLE_PX * g.px) / 2
+          ctx.lineWidth = g.px
+          ctx.strokeStyle = '#0a0c0f'
+          ringsOf(s.layer, pf).forEach((ring, k) => {
+            const n = ring.length / 2
+            for (let i = 0; i < n; i++) {
+              const x = ring[2 * i],
+                z = ring[2 * i + 1]
+              if (x < g.lo.x - h || x > g.hi.x + h || z < g.lo.z - h || z > g.hi.z + h) continue
+              const active = activeVertex?.ring === k && activeVertex.vertex === i
+              ctx.fillStyle = active ? accent : '#fff'
+              ctx.fillRect(x - h, z - h, h * 2, h * 2)
+              ctx.strokeRect(x - h, z - h, h * 2, h * 2)
+              const j = (i + 1) % n
+              const mx = (x + ring[2 * j]) / 2,
+                mz = (z + ring[2 * j + 1]) / 2
+              if (Math.hypot(ring[2 * j] - x, ring[2 * j + 1] - z) * g.cam.scale < 16) continue
+              const m = h * 0.7
+              ctx.fillStyle = 'rgba(255,255,255,0.55)'
+              ctx.beginPath()
+              ctx.moveTo(mx, mz - m)
+              ctx.lineTo(mx + m, mz)
+              ctx.lineTo(mx, mz + m)
+              ctx.lineTo(mx - m, mz)
+              ctx.closePath()
+              ctx.fill()
+              ctx.stroke()
+            }
+          })
+        }
       }
-      ctx.beginPath()
-      ctx.arc(f.x, f.z, 8 * g.px, 0, Math.PI * 2)
-      ctx.strokeStyle = 'rgba(10,12,15,0.9)'
-      ctx.lineWidth = 4.5 * g.px
-      ctx.stroke()
-      ctx.strokeStyle = accent
-      ctx.lineWidth = 2 * g.px
-      ctx.stroke()
+      if (drag?.kind === 'vertex' && drag.active && drag.snap) drawSnapMarker(g, drag.snap)
+      if (drag?.kind === 'box' && drag.active) {
+        const r = box(drag.at, drag.to)
+        ctx.fillStyle = 'rgba(0,229,255,0.08)'
+        ctx.fillRect(r.x0, r.z0, r.x1 - r.x0, r.z1 - r.z0)
+        ctx.strokeStyle = accent
+        ctx.lineWidth = g.px
+        ctx.setLineDash([6 * g.px, 4 * g.px])
+        ctx.strokeRect(r.x0, r.z0, r.x1 - r.x0, r.z1 - r.z0)
+        ctx.setLineDash([])
+      }
     },
   }
 
   return {
     tool,
     layer,
-    get selected() {
-      return selected
+    /** Everything selected; the last one is the primary. */
+    get selection(): readonly Target[] {
+      return selection
+    },
+    get selected(): Target | null {
+      return selection[selection.length - 1] ?? null
+    },
+    get activeVertex() {
+      return activeVertex
     },
     select,
     cancel,
-    describe: () => describe(store, selected),
-    onSelect(fn: (t: Target | null) => void) {
+    describe: () => describeAll(store, selection),
+    onSelect(fn: (t: readonly Target[]) => void) {
       listeners.add(fn)
       return () => void listeners.delete(fn)
     },
-    /** Deletes the selected feature when its layer can be edited; true when it did. */
+    /** Deletes the active corner, or else everything selected that can be edited, as one step; true when it did. */
     deleteSelected(): boolean {
-      if (!selected || !EDITABLE.has(selected.layer)) return false
-      const t = selected
+      const s = single()
+      if (s && activeVertex) return removeVertex(s, activeVertex)
+      const targets = selection.filter(editable)
+      if (!targets.length) return false
       cancel()
-      select(null)
-      return store.commit(`Delete ${KIND[t.layer]} ${t.id}`, [{ layer: t.layer, id: t.id, after: null }])
+      return store.commit(
+        targets.length === 1 ? `Delete ${KIND[targets[0].layer]} ${targets[0].id}` : `Delete ${targets.length} features`,
+        targets.map((t) => ({ layer: t.layer, id: t.id, after: null })),
+      )
     },
   }
 }

@@ -5,10 +5,11 @@ import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { build } from 'esbuild'
 import { BUILDING, TREE, loadCorridor } from './corridor.ts'
-import { planBuilding } from './buildingspec.ts'
+import { planBuilding, specBasics } from './buildingspec.ts'
 import { DECK_HALF, STATION_HALF, inStation } from './placement.ts'
 import { line6 } from './route.ts'
-import { MODELS, planTree, type TreeSize } from './treeplan.ts'
+import { MODELS, SPECIES, planTree, type TreeSize } from './treeplan.ts'
+import { BUILDING_FAMILIES, TREE_SPECIES } from './worldmap/types.ts'
 
 ;(globalThis as { metroFiles?: Record<string, string> }).metroFiles = {
   './route/corridor.bin.gz':
@@ -162,4 +163,46 @@ test('no generated building reaches into the viaduct or a station', async () => 
     }
   }
   console.log('compact buildings', close)
+})
+
+test('a mapped species is kept, and skipped where it does not fit', () => {
+  assert.deepEqual([...TREE_SPECIES], SPECIES)
+  const small = MODELS.map(() => ({ radius: 0.1, top: 1 }))
+  // A mango (species 0) too wide for the roadside; the debdaru (3) is narrow.
+  const wide = small.map((m, i) => (i < 2 ? { radius: 6, top: 8 } : m))
+  const s = 1000
+  const f = line6.frame(s)
+  const at = (lateral: number) => ({ x: f.x - f.dirZ * 2.15 - f.dirZ * lateral, z: f.z + f.dirX * 2.15 + f.dirX * lateral })
+  const far = at(200)
+  for (let k = 0; k < SPECIES.length; k++) {
+    const tree = planTree(far.x, far.z, 0, s, small, k)
+    assert.ok(tree && tree.model >> 1 === k, 'species ' + k)
+  }
+  const near = at(3)
+  assert.equal(planTree(near.x, near.z, 0, s, wide, 0), null)
+  const kept = planTree(near.x, near.z, 0, s, wide, 3)
+  assert.ok(kept && kept.model >> 1 === 3)
+  // Without a species the old choice stands, whatever the argument is left out or -1.
+  for (const lateral of [3, 12, 200]) {
+    const p = at(lateral)
+    assert.deepEqual(planTree(p.x, p.z, 1, s, wide), planTree(p.x, p.z, 1, s, wide, -1))
+  }
+})
+
+test('a mapped building family overrides the guess, old params are unchanged', async () => {
+  assert.deepEqual([...BUILDING_FAMILIES], (await generator()).FAMILY_IDS)
+  const rings = [new Float32Array([100, 200, 110, 200, 110, 210, 100, 210])]
+  for (let style = 0; style <= 6; style++)
+    for (const height of [3, 9, 20, 40]) {
+      const old = specBasics({ param: style, height, rings })
+      // The tint bits above the style change nothing.
+      assert.deepEqual(specBasics({ param: style + 8 * 5, height, rings }), old)
+    }
+  BUILDING_FAMILIES.forEach((name, i) => {
+    for (const style of [0, 4, 5]) {
+      const spec = specBasics({ param: style + 8 * 3 + 128 * (i + 1), height: 12, rings })
+      assert.equal(spec.type, name)
+      assert.equal(spec.floors, specBasics({ param: style, height: 12, rings }).floors)
+    }
+  })
 })

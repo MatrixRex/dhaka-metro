@@ -72,3 +72,57 @@ test('parseLayer refuses another layer and bad files', () => {
   assert.throws(() => parseLayer('{', 'trees'), /not valid JSON/)
   assert.throws(() => parseLayer('{"layer":"trees","version":2,"nextId":1,"features":[]}', 'trees'), /version/)
 })
+
+test('the new optional fields are written in a fixed place and read back to the same text', () => {
+  const b = formatLayer(file('buildings', [{ id: 'b1', h: 9.6, style: 2, tint: 7, family: 'ribbed', rings: [[0, 0, 0, 10, 10, 10]] }]))
+  assert.ok(b.includes('"tint":7,"family":"ribbed","rings":'), b)
+  const a = formatLayer(file('areas', [{ id: 'a1', kind: 'scrub', trees: 150, species: 'mango', seed: 7, rings: [[0, 0, 5, 0, 5, 5]] }]))
+  assert.ok(a.includes('"kind":"scrub","trees":150,"species":"mango","seed":7,"rings":'), a)
+  const t = formatLayer(file('trees', [{ id: 't1', x: 1, z: 2, park: true, species: 'coconut' }]))
+  assert.ok(t.includes('"park":true,"species":"coconut"}'), t)
+  const z = formatLayer(
+    file('zones', [{ id: 'z1', kind: 'buildings', floors: [2, 5], density: 0.456, lot: [10.04, 12], gap: 2, styles: [1, 3], seed: 42, ring: [0, 0, 0, 50, 50, 50] }]),
+  )
+  assert.ok(z.includes('"floors":[2,5],"density":0.46,"lot":[10,12],"gap":2,"styles":[1,3],"seed":42,"ring":[0,0,0,50,50,50]}'), z)
+  const f = formatLayer(
+    file('footbridges', [
+      {
+        id: 'f1',
+        x: 10.04,
+        z: 20,
+        dir: 1.57079,
+        left: 8,
+        right: 8.5,
+        median: 2,
+        footLeft: 3,
+        footRight: 3,
+        width: 3,
+        stairsLeft: 'both',
+        stairsRight: 'none',
+        roof: true,
+        road: 'r5',
+      },
+    ]),
+  )
+  assert.ok(f.includes('"x":10,"z":20,"dir":1.571,"left":8,"right":8.5,"median":2,"footLeft":3,"footRight":3,"width":3,"stairsLeft":"both","stairsRight":"none","roof":true,"road":"r5"}'), f)
+  const cases: [string, string][] = [
+    ['buildings', b],
+    ['areas', a],
+    ['trees', t],
+    ['zones', z],
+    ['footbridges', f],
+  ]
+  for (const [name, text] of cases) {
+    // The inputs above are already canonical, so reading and writing them again gives the same text.
+    assert.equal(formatLayer(parseLayer(text, name as 'buildings')), text, name + ' is canonical')
+  }
+})
+
+test('the text is unchanged when the new fields are absent', () => {
+  const b = formatLayer(file('buildings', [{ id: 'b1', h: 9.6, style: 2, tint: 7, rings: [[0, 0, 0, 10, 10, 10]] }]))
+  assert.ok(b.includes('{"id":"b1","h":9.6,"style":2,"tint":7,"rings":[[0,0,0,10,10,10]]}'), b)
+  const a = formatLayer(file('areas', [{ id: 'a1', kind: 'green', rings: [[0, 0, 5, 0, 5, 5]] }]))
+  assert.ok(a.includes('{"id":"a1","kind":"green","rings":[[0,0,5,0,5,5]]}'), a)
+  const t = formatLayer(file('trees', [{ id: 't1', x: 1, z: 2, park: false }]))
+  assert.ok(t.includes('{"id":"t1","x":1,"z":2,"park":false}'), t)
+})

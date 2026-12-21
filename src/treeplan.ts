@@ -45,20 +45,31 @@ export function treeFits(lateral: number, s: number, radius: number, top: number
   return top < stationHeadroom(s, gap)
 }
 
-/** The tree for the point (x, z) near chainage `hint`, or nothing where none fits. */
-export function planTree(x: number, z: number, park: number, hint: number, sizes: TreeSize[]): Planting | null {
+/**
+ * The tree for the point (x, z) near chainage `hint`, or nothing where none fits. A `species` of 0 or more
+ * (an index into SPECIES) is a fixed choice: it only shrinks to fit, and is skipped where it still does not.
+ */
+export function planTree(
+  x: number,
+  z: number,
+  park: number,
+  hint: number,
+  sizes: TreeSize[],
+  species = -1,
+): Planting | null {
   const { s } = nearestOnViaduct(x, z, hint)
   const f = line6.frame(s)
   const lateral = Math.hypot(x - f.x + f.dirZ * CENTRE, z - f.z - f.dirX * CENTRE)
   let r = hash(x * 0.731 + 3.1, z * 1.417 - 2.3)
   const mix = MIX[park ? 1 : 0]
-  let species = 0
-  while (species < mix.length - 1 && r >= mix[species]) r -= mix[species++]
+  let pick = 0
+  while (pick < mix.length - 1 && r >= mix[pick]) r -= mix[pick++]
+  const fixed = species >= 0 && species < SPECIES.length
   const variant = +(hash(x * 0.213 - 5, z * 0.377 + 9) < 0.5)
   const size = 0.85 + hash(x * 0.37, z * 0.91) * 0.3
   const rot = hash(x * 1.11 + 7, z * 0.53 - 4) * Math.PI * 2
   // A smaller tree of the same kind first, then the narrow debdaru.
-  for (const kind of [species, SPECIES.indexOf('debdaru')]) {
+  for (const kind of fixed ? [species] : [pick, SPECIES.indexOf('debdaru')]) {
     const model = kind * 2 + variant
     for (const shrink of [1, 0.88, 0.75]) {
       const scale = BASE[SPECIES[kind]] * size * shrink

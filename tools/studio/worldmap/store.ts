@@ -1,19 +1,23 @@
 // The map data in the browser: every mapdata/ layer loaded from the dev server, the edits made to
 // it with undo and redo, the issues the checks find, a draft kept in localStorage, and saving.
 // Data is only ever fetched, never imported, so saving a layer does not hot-reload anything.
-import { History, applyDraft, applyOps, diffSinceSave, invertOps } from '../../../src/worldmap/edits.ts'
+import { History, applyDraft, applyEdits, applyOps, diffSinceSave, invertOps } from '../../../src/worldmap/edits.ts'
 import type { Draft, Op } from '../../../src/worldmap/edits.ts'
 import { formatLayer, parseLayer } from '../../../src/worldmap/format.ts'
 import { SpatialHash, boxOf, fillHash, key } from '../../../src/worldmap/spatial.ts'
 import type { Box, Target } from '../../../src/worldmap/spatial.ts'
 import { LAYERS, LAYER_NAMES } from '../../../src/worldmap/types.ts'
 import type { Layers, LayerName } from '../../../src/worldmap/types.ts'
+import { makeSite } from '../../../src/worldmap/site.ts'
+import type { Site } from '../../../src/worldmap/site.ts'
 import { validateAll } from '../../../src/worldmap/validate.ts'
 import type { Issue } from '../../../src/worldmap/validate.ts'
 
 export const DRAFT_KEY = 'dhaka-studio.worldmap-draft.v1'
 const URL_MAP = '/__editor/mapdata'
 const SAVE_DELAY = 500
+const SITE_DELAY = 300
+const SITE_LAYERS: ReadonlySet<LayerName> = new Set<LayerName>(['buildings', 'roads', 'roadNodes', 'streets'])
 
 type AnyFeature = { id: string } & Record<string, unknown>
 type Revs = Partial<Record<LayerName, string>>
@@ -32,7 +36,7 @@ export class SaveError extends Error {
   }
 }
 
-/** A feature to set, or null to delete it. */
+/** A feature to set (created when its id is not in the layer yet), or null to delete it. */
 export type Edit = { layer: LayerName; id: string; after: AnyFeature | null }
 
 async function fetchLayer(name: LayerName) {
@@ -64,7 +68,13 @@ export async function createMapStore() {
   const listeners = new Set<(c: Change) => void>()
   /** Layers whose unsaved changes came from a restored draft and have no undo history. */
   const restoredLayers = new Set<LayerName>()
-  let preview: { target: Target; feature: AnyFeature } | null = null
+  /** The features being dragged, drawn from these instead of the data. */
+  const previews = new Map<string, { target: Target; feature: AnyFeature }>()
+  /** Keys (see spatial.key) of the features the layers must not draw because a preview is drawn instead. */
+  const hidden = new Set<string>()
+  let site: Site | null = null
+  let siteTimer = 0
+  let siteRev = 0
   let restored = ''
   let draftError = ''
 
@@ -156,19 +166,51 @@ export async function createMapStore() {
     }
     revalidate(ids)
     scheduleDraft()
+    if (ops.some((op) => SITE_LAYERS.has(op.layer))) staleSite()
     emit({ touched, reset: false })
   }
 
-  function setPreview(target: Target | null, feature: AnyFeature | null) {
-    const was = preview
-    preview = target && feature ? { target, feature } : null
+  /** The site cache is thrown away 300 ms after the last change to what it is made of. */
+  function staleSite(now = false) {
+    window.clearTimeout(siteTimer)
+    const drop = () => {
+      siteTimer = 0
+      site = null
+      siteRev++
+      emit({ touched: [], reset: false })
+    }
+    if (now) {
+      site = null
+      siteRev++
+    } else siteTimer = window.setTimeout(drop, SITE_DELAY)
+  }
+
+  /**
+   * Shows features as these copies instead of what is in the data (null clears). The layers are only
+   * told when the set of features changes; moving the copies is left to the caller's own redraw.
+   */
+  function setPreviews(list: { target: Target; feature: AnyFeature }[] | null) {
+    const next = new Map((list ?? []).map((p) => [key(p.target.layer, p.target.id), p]))
+    let changed = next.size !== previews.size
+    if (!changed) for (const k of next.keys()) if (!previews.has(k)) changed = true
+    const involved = changed ? [...previews.values(), ...next.values()].map((p) => p.target) : []
+    previews.clear()
+    hidden.clear()
+    for (const [k, p] of next) {
+      previews.set(k, p)
+      hidden.add(k)
+    }
+    if (!changed) return
+    const seen = new Set<string>()
     const boxes: Touched[] = []
-    const involved = [was?.target, preview?.target].filter((t, i, all): t is Target => !!t && all.findIndex((u) => u && u.id === t.id && u.layer === t.layer) === i)
-    if (!was !== !preview || (was && preview && (was.target.id !== preview.target.id || was.target.layer !== preview.target.layer)))
-      for (const t of involved) {
-        const f = index[t.layer].get(t.id)
-        boxes.push({ layer: t.layer, id: t.id, before: f ? boxFor(t.layer, f) : null, after: f ? boxFor(t.layer, f) : null })
-      }
+    for (const t of involved) {
+      const k = key(t.layer, t.id)
+      if (seen.has(k)) continue
+      seen.add(k)
+      const f = index[t.layer].get(t.id)
+      const box = f ? boxFor(t.layer, f) : null
+      boxes.push({ layer: t.layer, id: t.id, before: box, after: box })
+    }
     emit({ touched: boxes, reset: false })
   }
 
@@ -189,13 +231,35 @@ export async function createMapStore() {
       return issues.filter((i) => i.level === 'error')
     },
     sortedIssues,
-    get preview() {
-      return preview
+    setPreviews,
+    /** The preview copy of a feature, if it is being dragged. */
+    previewOf(layer: LayerName, id: string): AnyFeature | undefined {
+      return previews.get(key(layer, id))?.feature
     },
-    setPreview,
-    /** Whether the feature is hidden from the drawing because a preview is drawn instead. */
-    hidden(layer: LayerName, id: string) {
-      return !!preview && preview.target.layer === layer && preview.target.id === id
+    get previewCount() {
+      return previews.size
+    },
+    hidden,
+    boxFor,
+    /** The issues of one feature. */
+    issuesFor(id: string) {
+      return issues.filter((i) => i.id === id)
+    },
+    /** A fresh id for a new feature of the layer. Ids are never reused, so this is not undone. */
+    newId(layer: LayerName) {
+      const file = state[layer]
+      let n = file.nextId
+      while (index[layer].has(LAYERS[layer].prefix + n)) n++
+      file.nextId = n + 1
+      return LAYERS[layer].prefix + n
+    },
+    /** The buildings and roads as a Site, built when asked for and rebuilt 300 ms after they change. */
+    siteCache(): Site {
+      return (site ??= makeSite(state))
+    },
+    /** Counts how often the site cache was thrown away. */
+    get siteRev() {
+      return siteRev
     },
     get restored() {
       return restored
@@ -219,17 +283,9 @@ export async function createMapStore() {
       return () => void listeners.delete(fn)
     },
 
-    /** Applies edits as one undoable step. Each edit sets a feature or, with after null, deletes it. */
+    /** Applies edits as one undoable step. Each edit sets or creates a feature or, with after null, deletes it. */
     commit(label: string, edits: Edit[]) {
-      const ops: Op[] = []
-      for (const e of edits) {
-        const features = state[e.layer].features as AnyFeature[]
-        const at = features.findIndex((f) => f.id === e.id)
-        if (at < 0) continue
-        const op: Op = { layer: e.layer, id: e.id, at, before: features[at], after: e.after }
-        applyOps(state, [op])
-        ops.push(op)
-      }
+      const ops = applyEdits(state, edits)
       if (!ops.length) return false
       history.push(label, ops)
       applied(ops)
@@ -260,7 +316,9 @@ export async function createMapStore() {
       }
       history.clear()
       restoredLayers.clear()
-      preview = null
+      previews.clear()
+      hidden.clear()
+      staleSite(true)
       restored = ''
       hash.clear()
       fillHash(hash, state)

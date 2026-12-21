@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { History, MAX_TXNS, applyDraft, applyOps, diffSinceSave, invertOps } from './edits.ts'
+import { History, MAX_TXNS, applyDraft, applyEdits, applyOps, diffSinceSave, invertOps } from './edits.ts'
 import type { Op } from './edits.ts'
 import { LAYER_NAMES } from './types.ts'
 import type { Building, Layers, Tree } from './types.ts'
@@ -156,4 +156,24 @@ test('applyDraft reproduces the state and skips changes made on stale bases', ()
   assert.equal(again.skipped, 2)
   assert.equal(moved.trees.features.find((f) => f.id === 't1')!.x, 99)
   assert.ok(moved.trees.features.some((f) => f.id === 't9'))
+})
+
+test('applyEdits creates, sets and deletes in order, and invertOps undoes it', () => {
+  const s = sample()
+  const before = clone(s)
+  const ops = applyEdits(s, [
+    { layer: 'trees', id: 't9', after: tree(9) },
+    { layer: 'trees', id: 't1', after: { ...tree(1), x: 50 } },
+    { layer: 'trees', id: 't2', after: null },
+    { layer: 'trees', id: 't9', after: { ...tree(9), z: 7 } },
+    { layer: 'trees', id: 'nope', after: null },
+  ])
+  assert.equal(ops.length, 4, 'deleting what is not there is no op')
+  assert.deepEqual(ops[0], { layer: 'trees', id: 't9', at: 4, before: null, after: tree(9) })
+  assert.equal(ops[2].at, 1)
+  assert.deepEqual(s.trees.features.map((f) => f.id), ['t1', 't3', 't4', 't9'])
+  assert.equal(s.trees.features[0].x, 50)
+  assert.equal(s.trees.features[3].z, 7)
+  applyOps(s, invertOps(ops))
+  assert.deepEqual(s, before)
 })

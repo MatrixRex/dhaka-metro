@@ -5,6 +5,20 @@ export type Id = string
 /** Flat x, z pairs in metres, no repeated closing point. */
 export type Ring = number[]
 
+export const AREA_KINDS = ['green', 'water', 'bare', 'scrub', 'paved'] as const
+export type AreaKind = (typeof AREA_KINDS)[number]
+/** The param of a ground cover polygon in the corridor's green group (water has its own group). */
+export const COVER = { green: 0, bare: 1, scrub: 2, paved: 3 } as const
+/** In the order of SPECIES in src/treeplan.ts. */
+export const TREE_SPECIES = ['mango', 'krishnachura', 'raintree', 'debdaru', 'coconut'] as const
+export type TreeSpecies = (typeof TREE_SPECIES)[number]
+/** In the order of FAMILY_IDS in src/buildinggen/types.ts. */
+export const BUILDING_FAMILIES = ['shop-strip', 'shop-house', 'tiled-grille', 'ribbed', 'glass-panel', 'brick-infill'] as const
+export type BuildingFamily = (typeof BUILDING_FAMILIES)[number]
+/** How the stairs at one end of a footbridge run: back, forward, both ways, straight ahead, or none. */
+export const STAIRS = ['back', 'forward', 'both', 'ahead', 'none'] as const
+export type Stairs = (typeof STAIRS)[number]
+
 /** rings[0] is the outer ring, clockwise (negative shoelace in x, z); holes run the other way. */
 export type Building = {
   id: Id
@@ -14,11 +28,21 @@ export type Building = {
   style: number
   /** Wall tint 0-9. */
   tint: number
+  /** Building family, when set by hand. */
+  family?: BuildingFamily
   rings: Ring[]
 }
-export type Area = { id: Id; kind: 'green' | 'water'; rings: Ring[] }
+export type Area = {
+  id: Id
+  kind: AreaKind
+  /** Scattered trees per hectare. */
+  trees?: number
+  species?: TreeSpecies
+  seed?: number
+  rings: Ring[]
+}
 /** park: planted inside a park (bin param 1), otherwise a street tree (param 0). */
-export type Tree = { id: Id; x: number; z: number; park: boolean }
+export type Tree = { id: Id; x: number; z: number; park: boolean; species?: TreeSpecies }
 /** A frozen corridor road piece: rank 0-4 and width in metres. Read only. */
 export type Street = { id: Id; rank: number; width: number; line: Ring }
 
@@ -56,10 +80,45 @@ export type Landmark = {
   dist: number
 }
 
-/** Reserved, empty for now. */
-export type Zone = { id: Id; kind: string; ring: Ring }
-/** Reserved, empty for now. */
-export type Footbridge = { id: Id; line: Ring; width: number }
+/** A patch that is filled with generated buildings: rows of lots of lot[0] by lot[1] metres. */
+export type Zone = {
+  id: Id
+  kind: 'buildings'
+  /** Floors, lowest and highest. */
+  floors: [number, number]
+  /** Share of the lots that get a building, 0-1. */
+  density: number
+  /** Frontage and depth of a lot, metres. */
+  lot: [number, number]
+  /** Gap between lots, metres. */
+  gap: number
+  /** Facade styles to pick from, 0-6. */
+  styles: number[]
+  seed: number
+  ring: Ring
+}
+/**
+ * A footbridge over a road. x, z is the middle of the median; dir is the angle (rad) of the span, as
+ * (cos, sin) in x, z. Left is the side towards -dir, right towards +dir.
+ */
+export type Footbridge = {
+  id: Id
+  x: number
+  z: number
+  dir: number
+  /** Carriageway width left and right of the median, the median width, and the footpath either side. */
+  left: number
+  right: number
+  median: number
+  footLeft: number
+  footRight: number
+  /** Deck width, 2.4-3.8. */
+  width: number
+  stairsLeft: Stairs
+  stairsRight: Stairs
+  roof: boolean
+  road?: Id
+}
 
 export type LayerFile<T> = { layer: string; version: 1; nextId: number; features: T[] }
 

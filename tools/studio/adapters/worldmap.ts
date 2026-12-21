@@ -1,14 +1,23 @@
 // Studio Workbench adapter: World Map editor. Esri satellite imagery as a tracing backdrop with
-// the game's map data (mapdata/*.json) outlined on top. Buildings, areas and trees can be moved
-// and deleted with undo; saving writes the files and Bake packs them for the game.
+// the game's map data (mapdata/*.json) outlined on top. Buildings, areas, trees, zones and footbridges
+// are drawn, moved, reshaped, copied and deleted with undo; saving writes the files and Bake packs
+// them for the game.
 import { loadRoads } from '../../../src/roads/network.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { line6 } from '../../../src/route'
 import { MAX_ZOOM } from '../../../src/worldmap/tiles.ts'
 import { SaveError, createMapStore } from '../worldmap/store'
+import { createClipboard } from '../worldmap/clipboard'
+import { createFactory } from '../worldmap/factory'
+import type { FeatureType } from '../worldmap/factory'
+import { createRoadIndex } from '../worldmap/footbridge-geom'
+import { createFootbridgeTool } from '../worldmap/footbridge-tool'
+import { createPreviews } from '../worldmap/previews'
+import { createProperties } from '../worldmap/properties'
 import { createSelectTool } from '../worldmap/select-tool'
+import { createToolbox } from '../worldmap/toolbox'
 import { createImagery, type ImagerySettings } from '../worldmap/tiles'
-import { DEFAULT_OUTLINES, OUTLINE_IDS, OUTLINE_LABELS, createOutlines, type OutlineSettings } from '../worldmap/layers'
+import { DEFAULT_OUTLINES, OUTLINE_IDS, OUTLINE_LABELS, createOutlines, type OutlineId, type OutlineSettings } from '../worldmap/layers'
 import { createWorldMapView, type Camera } from '../worldmap/view'
 import type { LayerName } from '../../../src/worldmap/types.ts'
 import type { StudioAdapter } from './types'
@@ -17,6 +26,17 @@ const VIEW_KEY = 'dhaka-studio.worldmap-view.v1'
 const SETTINGS_KEY = 'dhaka-studio.worldmap-settings.v1'
 
 let cachedRoads: RoadNetwork | null = null
+
+/** Layers that can be locked so that clicks and boxes pass over them. */
+const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges'] as const
+const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
+  buildings: 'Lock buildings',
+  areas: 'Lock land cover and water',
+  trees: 'Lock trees',
+  zones: 'Lock building zones',
+  footbridges: 'Lock footbridges',
+}
+type Locks = Record<(typeof LOCKABLE)[number], boolean>
 
 function read<T>(key: string): Partial<T> | null {
   try {
@@ -56,15 +76,18 @@ export const adapter: StudioAdapter = {
       z: Number.isFinite(savedView?.z) ? savedView!.z! : mirpur.z,
       scale: Number.isFinite(savedView?.scale) ? savedView!.scale! : 0.5,
     }
-    const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings> }>(SETTINGS_KEY)
+    const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean }>(SETTINGS_KEY)
     const outlines: OutlineSettings = { ...DEFAULT_OUTLINES, ...saved?.layers }
     const imagerySettings: ImagerySettings = { on: true, opacity: 0.85, maxZoom: 18, ...saved?.imagery }
-    const persist = () => write(SETTINGS_KEY, { layers: outlines, imagery: imagerySettings })
+    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, ...saved?.locks }
+    const snap = { on: saved?.snap !== false }
+    const persist = () => write(SETTINGS_KEY, { layers: outlines, imagery: imagerySettings, locks, snap: snap.on })
 
     const host = stage.renderer.domElement.parentElement!
     const view = createWorldMapView(host, start)
     const imagery = createImagery(view, imagerySettings)
     const outline = createOutlines(view, store, network, outlines)
+    let layersFolder: { refresh(): void } | null = null
     const visible = (layer: LayerName) =>
       layer === 'buildings'
         ? outlines.buildings
@@ -72,12 +95,33 @@ export const adapter: StudioAdapter = {
           ? outlines.green || outlines.water
           : layer === 'trees'
             ? outlines.trees
-            : layer === 'streets'
-              ? outlines.roads
-              : outlines.roadLines
-    const select = createSelectTool(view, store, visible)
-    view.layers.push(imagery.layer, ...outline.layers, select.layer)
-    view.setTool(select.tool)
+            : layer === 'zones'
+              ? outlines.zones
+              : layer === 'footbridges'
+                ? outlines.footbridges
+                : layer === 'landmarks'
+                  ? outlines.landmarks
+                  : layer === 'streets'
+                    ? outlines.roads
+                    : outlines.roadLines
+    /** Shown and not locked: what clicks, boxes and snapping may find. */
+    const pickable = (layer: LayerName) => visible(layer) && !(locks as Partial<Record<LayerName, boolean>>)[layer]
+    /** Why the drawing tools cannot make this type now (its layer is locked); '' when they can. A hidden layer is shown instead. */
+    const blocked = (type: FeatureType) => {
+      const layer = type.layer as (typeof LOCKABLE)[number]
+      if (locks[layer]) return `${LOCK_LABELS[layer].replace('Lock', 'The')} layer is locked: unlock it in Map data layers first.`
+      const id: OutlineId = type.layer === 'areas' ? (type.kind === 'water' ? 'water' : 'green') : (type.layer as OutlineId)
+      if (!outlines[id]) {
+        outlines[id] = true
+        change()
+        layersFolder?.refresh()
+        say(`Showing ${OUTLINE_LABELS[id]}.`)
+      }
+      return ''
+    }
+    const previews = createPreviews(view, store, outlines)
+    const roads = createRoadIndex(() => cachedRoads!)
+    view.layers.push(imagery.layer, ...outline.layers, ...previews.layers)
 
     const state = {
       station: (line6.stations.find((s) => s.en === 'Mirpur 10') ?? line6.stations[0]).at,
@@ -113,6 +157,20 @@ export const adapter: StudioAdapter = {
       note.textContent = text
       note.style.color = bad ? '#ff6b61' : '#9aa3ae'
     }
+
+    const factory = createFactory(store)
+    const select = createSelectTool(view, store, { pickable, snap, say })
+    const clipboard = createClipboard(
+      store,
+      select,
+      () => view.cursor,
+      () => ({ x: view.cam.x, z: view.cam.z }),
+    )
+    view.layers.push(select.layer)
+    const toolbox = createToolbox({ view, store, select, factory, clipboard, snap, blocked, say, onSnapChange: persist })
+    toolbox.register(createFootbridgeTool({ view, store, index: roads, blocked, commit: toolbox.commit, say }))
+    const properties = createProperties(panel, store, select, factory, { previews, roads, say })
+
     const undoBtn = data.addButton({ title: 'Undo' })
     const redoBtn = data.addButton({ title: 'Redo' })
     const saveBtn = data.addButton({ title: 'Save' })
@@ -205,6 +263,7 @@ export const adapter: StudioAdapter = {
           corridor?: { changed: boolean; features: number }
           roads?: { changed: boolean; edges: number; junctions: number }
           landmarks?: { changed: boolean }
+          footbridges?: { changed: boolean }
           marks?: { warnings: string[] }
         }
         if (!report.ok) {
@@ -216,7 +275,7 @@ export const adapter: StudioAdapter = {
           const changed = (c?: { changed: boolean }) => (c?.changed ? 'changed' : 'unchanged')
           const warnings = report.marks?.warnings ?? []
           say(
-            `Baked. Corridor ${changed(report.corridor)} (${report.corridor?.features} features), roads ${changed(report.roads)} (${report.roads?.edges} edges, ${report.roads?.junctions} junctions), landmarks ${changed(report.landmarks)}.` +
+            `Baked. Corridor ${changed(report.corridor)} (${report.corridor?.features} features), roads ${changed(report.roads)} (${report.roads?.edges} edges, ${report.roads?.junctions} junctions), landmarks ${changed(report.landmarks)}, footbridges ${changed(report.footbridges)}.` +
               (warnings.length ? `\n${warnings.join('\n')}` : ''),
           )
           if (report.roads?.changed) {
@@ -237,6 +296,10 @@ export const adapter: StudioAdapter = {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
       if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return
+      if (toolbox.keyDown(e)) {
+        e.preventDefault()
+        return
+      }
       const k = e.key.toLowerCase()
       if (e.ctrlKey || e.metaKey) {
         if (e.altKey) return
@@ -291,7 +354,9 @@ export const adapter: StudioAdapter = {
     })
 
     const map = panel.addFolder({ title: 'Map data layers', expanded: true })
+    layersFolder = map
     for (const id of OUTLINE_IDS) map.addBinding(outlines, id, { label: OUTLINE_LABELS[id] }).on('change', change)
+    for (const id of LOCKABLE) map.addBinding(locks, id, { label: LOCK_LABELS[id] }).on('change', change)
 
     panel.addBinding(state, 'keys', { label: 'View', readonly: true })
     showOffset()
@@ -308,6 +373,7 @@ export const adapter: StudioAdapter = {
       save: () => store.save(),
       update(_dt, elapsed) {
         view.frame()
+        toolbox.update()
         if (uiStale && elapsed - uiShown > 0.2) {
           uiShown = elapsed
           refreshUi()
@@ -329,6 +395,9 @@ export const adapter: StudioAdapter = {
         window.removeEventListener('beforeunload', onHide)
         unsubscribe()
         outline.dispose()
+        properties.dispose()
+        previews.dispose()
+        toolbox.dispose()
         select.cancel()
         view.setTool(null)
         imagery.dispose()

@@ -43,6 +43,10 @@ export interface TerrainParams {
   groundDust: number
   parkGrass: number
   parkDust: number
+  bareGrass: number
+  bareDust: number
+  scrubGrass: number
+  scrubDust: number
   soilColor: string
   grassColor: string
   dustColor: string
@@ -467,6 +471,10 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'groundDust', label: 'Ground Dust', folder: 'Layer Mix', type: 'number', min: 0, max: 1, step: 0.02 },
       { path: 'parkGrass', label: 'Park Grass', folder: 'Layer Mix', type: 'number', min: 0, max: 1, step: 0.02 },
       { path: 'parkDust', label: 'Park Dust', folder: 'Layer Mix', type: 'number', min: 0, max: 1, step: 0.02 },
+      { path: 'bareGrass', label: 'Bare Grass', folder: 'Layer Mix', type: 'number', min: 0, max: 1, step: 0.02 },
+      { path: 'bareDust', label: 'Bare Dust', folder: 'Layer Mix', type: 'number', min: 0, max: 1, step: 0.02 },
+      { path: 'scrubGrass', label: 'Scrub Grass', folder: 'Layer Mix', type: 'number', min: 0, max: 1, step: 0.02 },
+      { path: 'scrubDust', label: 'Scrub Dust', folder: 'Layer Mix', type: 'number', min: 0, max: 1, step: 0.02 },
       { path: 'soilColor', label: 'Soil Tint', folder: 'Tints', type: 'color' },
       { path: 'grassColor', label: 'Grass Tint', folder: 'Tints', type: 'color' },
       { path: 'dustColor', label: 'Dust Tint', folder: 'Tints', type: 'color' },

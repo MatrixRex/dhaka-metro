@@ -74,3 +74,93 @@ test('bad ids, road types and spans are errors', () => {
   assert.match(text, /unknown road type/)
   assert.match(text, /first span|outside/)
 })
+
+const zoneOf = (over: Record<string, unknown> = {}) => {
+  const [x, z] = beside(4000, 120)
+  return { id: 'z1', kind: 'buildings', floors: [2, 5], density: 0.8, lot: [10, 12], gap: 2, styles: [1, 2], seed: 3, ring: [x - 40, z - 40, x - 40, z + 40, x + 40, z + 40, x + 40, z - 40], ...over } as any
+}
+const bridge = (over: Record<string, unknown> = {}) => {
+  const [x, z] = beside(4000, 120)
+  return { id: 'f1', x, z, dir: 0.5, left: 8, right: 8, median: 2, footLeft: 3, footRight: 3, width: 3, stairsLeft: 'both', stairsRight: 'back', roof: false, ...over } as any
+}
+
+test('a building family, area cover and tree fields are checked', () => {
+  const state = empty()
+  const [x, z] = beside(4000, 40)
+  state.buildings.features.push({ ...building('b1', x, z), family: 'ribbed' }, { ...building('b2', x + 30, z), family: 'castle' as any })
+  state.areas.features.push(
+    { id: 'a1', kind: 'scrub', trees: 150, species: 'mango', seed: 7, rings: [square(x, z + 100)] },
+    { id: 'a2', kind: 'water', trees: 10, rings: [square(x, z + 200)] },
+    { id: 'a3', kind: 'moor' as any, rings: [square(x, z + 300)] },
+    { id: 'a4', kind: 'green', trees: 700, species: 'oak' as any, seed: 1.5, rings: [square(x, z + 400)] },
+    { id: 'a5', kind: 'green', trees: 400, rings: [square(x, z + 500)] },
+  )
+  state.trees.features.push({ id: 't1', x, z: z + 60, park: false, species: 'coconut' }, { id: 't2', x, z: z + 62, park: false, species: 'pine' as any })
+  const e = errors(state)
+  const by = (id: string) => e.filter((i) => i.id === id).map((i) => i.msg).join('|')
+  assert.equal(by('b1'), '')
+  assert.match(by('b2'), /family/)
+  assert.equal(by('a1'), '')
+  assert.match(by('a2'), /trees on water/)
+  assert.match(by('a3'), /kind/)
+  assert.match(by('a4'), /trees 700/)
+  assert.match(by('a4'), /species/)
+  assert.match(by('a4'), /seed/)
+  assert.equal(by('a5'), '')
+  assert.ok(validateAll(state).some((i) => i.level === 'warning' && i.id === 'a5' && /dense/.test(i.msg)))
+  assert.equal(by('t1'), '')
+  assert.match(by('t2'), /species/)
+})
+
+test('zones: a good one is fine, bad numbers are errors, an empty one is a warning', () => {
+  const state = empty()
+  state.zones.features.push(zoneOf())
+  assert.deepEqual(errors(state), [])
+  assert.ok(!validateAll(state).some((i) => i.layer === 'zones'), 'it has lots')
+  for (const [over, re] of [
+    [{ floors: [0, 3] }, /floors/],
+    [{ floors: [5, 2] }, /floors/],
+    [{ floors: [2, 30] }, /floors/],
+    [{ density: 1.5 }, /density/],
+    [{ lot: [2, 12] }, /lot/],
+    [{ lot: [10, 80] }, /lot/],
+    [{ gap: 6 }, /gap/],
+    [{ styles: [9] }, /styles/],
+    [{ styles: [] }, /styles/],
+    [{ seed: 1.5 }, /seed/],
+    [{ ring: [0, 0, 10, 10, 0, 10, 10, 0] }, /crosses/],
+  ] as [Record<string, unknown>, RegExp][]) {
+    const bad = empty()
+    bad.zones.features.push(zoneOf(over))
+    assert.match(errors(bad).map((i) => i.msg).join('|'), re, JSON.stringify(over))
+  }
+  const none = empty()
+  none.zones.features.push(zoneOf({ density: 0 }))
+  assert.ok(validateAll(none).some((i) => i.level === 'warning' && i.layer === 'zones' && /no lot/.test(i.msg)))
+})
+
+test('footbridges: ranges, stairs and the viaduct', () => {
+  const state = empty()
+  state.footbridges.features.push(bridge())
+  assert.deepEqual(errors(state), [])
+  for (const [over, re] of [
+    [{ left: 1 }, /left/],
+    [{ right: 25 }, /right/],
+    [{ median: 11 }, /median/],
+    [{ footLeft: 0.2 }, /footLeft/],
+    [{ footRight: 9 }, /footRight/],
+    [{ width: 2 }, /width/],
+    [{ width: 4 }, /width/],
+    [{ stairsLeft: 'up' }, /stairsLeft/],
+    [{ x: NaN }, /x is not/],
+    [{ roof: 'yes' }, /roof/],
+  ] as [Record<string, unknown>, RegExp][]) {
+    const bad = empty()
+    bad.footbridges.features.push(bridge(over))
+    assert.match(errors(bad).map((i) => i.msg).join('|'), re, JSON.stringify(over))
+  }
+  const on = empty()
+  const [x, z] = beside(4000, 0)
+  on.footbridges.features.push(bridge({ x, z }))
+  assert.match(errors(on).map((i) => i.msg).join('|'), /crosses the viaduct/)
+})

@@ -29,10 +29,18 @@ import terrainDefaults from './params.json' with { type: 'json' }
 
 const LAYERS = ['soil', 'grass', 'dust'] as const
 
-export type TerrainVariant = 'ground' | 'park'
+export type TerrainVariant = 'ground' | 'park' | 'bare' | 'scrub'
+
+/** The grass and dust bias of one variant, from the tunable parameters. */
+function biasOf(p: TerrainParams, variant: TerrainVariant | undefined): [number, number] {
+  if (variant === 'park') return [p.parkGrass, p.parkDust]
+  if (variant === 'bare') return [p.bareGrass, p.bareDust]
+  if (variant === 'scrub') return [p.scrubGrass, p.scrubDust]
+  return [p.groundGrass, p.groundDust]
+}
 
 export type TerrainMaterialOptions = {
-  /** 'ground' is dusty urban Dhaka earth with scattered grass; 'park' is grass-weighted. */
+  /** 'ground' is dusty urban Dhaka earth with scattered grass; 'park' is grass-weighted; 'bare' is dust, 'scrub' rough grass. */
   variant?: TerrainVariant
   /** Resolves `<layer>-{color,normal,height}.webp` to a URL. */
   url?: (file: string) => string
@@ -477,15 +485,15 @@ export function compileTerrain(shader: T.WebGLProgramParametersWithUniforms) {
 
 function applyTerrainParams(mat: T.MeshStandardMaterial, p: TerrainParams) {
   const u = mat.userData.uniforms
-  const isPark = mat.userData.variant === 'park'
+  const [grass, dust] = biasOf(p, mat.userData.variant)
   u.uTerrainTileSize.value = p.tileSize
   u.uTerrainMacroScale.value = p.macroScale
   u.uTerrainMidScale.value = p.midScale
   u.uTerrainDetailScale.value = p.detailScale
   u.uTerrainAntiTiling.value = p.antiTiling
   u.uTerrainMacroVar.value = p.macroVariation
-  u.uTerrainGrassBias.value = isPark ? p.parkGrass : p.groundGrass
-  u.uTerrainDustBias.value = isPark ? p.parkDust : p.groundDust
+  u.uTerrainGrassBias.value = grass
+  u.uTerrainDustBias.value = dust
   u.uTerrainSoilTint.value.set(p.soilColor)
   u.uTerrainGrassTint.value.set(p.grassColor)
   u.uTerrainDustTint.value.set(p.dustColor)
@@ -509,6 +517,7 @@ export function createTerrainMaterial(options: TerrainMaterialOptions = {}) {
   const cacheKey = `${url('')}@${size}`
   const bundle = getTerrainTextures(url, size, cacheKey)
   const isPark = variant === 'park'
+  const [grassBias, dustBias] = biasOf(terrainDefaults, variant)
 
   const uniforms = {
     uTerrainColor: { value: bundle.colours },
@@ -520,8 +529,8 @@ export function createTerrainMaterial(options: TerrainMaterialOptions = {}) {
     uTerrainDetailScale: { value: terrainDefaults.detailScale },
     uTerrainAntiTiling: { value: terrainDefaults.antiTiling },
     uTerrainMacroVar: { value: terrainDefaults.macroVariation },
-    uTerrainGrassBias: { value: isPark ? terrainDefaults.parkGrass : terrainDefaults.groundGrass },
-    uTerrainDustBias: { value: isPark ? terrainDefaults.parkDust : terrainDefaults.groundDust },
+    uTerrainGrassBias: { value: grassBias },
+    uTerrainDustBias: { value: dustBias },
     uTerrainIsPark: { value: isPark ? 1 : 0 },
     uTerrainSoilTint: { value: new T.Color(terrainDefaults.soilColor) },
     uTerrainGrassTint: { value: new T.Color(terrainDefaults.grassColor) },
@@ -543,7 +552,7 @@ export function createTerrainMaterial(options: TerrainMaterialOptions = {}) {
     polygonOffsetFactor,
     polygonOffsetUnits,
   })
-  material.name = isPark ? 'terrain-park' : 'terrain'
+  material.name = variant === 'ground' ? 'terrain' : 'terrain-' + variant
   material.userData.variant = variant
   material.userData.uniforms = uniforms
   material.userData.ready = bundle.ready

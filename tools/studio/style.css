@@ -1129,3 +1129,86 @@ kbd {
 .worldmap-credit:empty {
   display: none;
 }
+
+/* World Map tool palette, over the map. */
+.worldmap-toolbox {
+  position: absolute;
+  left: 12px;
+  top: 48px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(460px, 60%);
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(20, 22, 27, 0.88);
+  color: #e5e7eb;
+  font: 11px/1.3 var(--font-mono);
+}
+
+.worldmap-toolbox .wm-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.worldmap-toolbox .wm-buttons {
+  display: flex;
+  gap: 4px;
+}
+
+.worldmap-toolbox .wm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.worldmap-toolbox .wm-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.worldmap-toolbox .wm-btn.is-active {
+  border-color: #00e5ff;
+  background: rgba(0, 229, 255, 0.18);
+}
+
+.worldmap-toolbox kbd {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.14);
+  font: inherit;
+  font-weight: 700;
+}
+
+.worldmap-toolbox .wm-type {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  background: #1b1e24;
+  color: inherit;
+  font: inherit;
+}
+
+.worldmap-toolbox .wm-hint {
+  color: #9aa3ae;
+  white-space: normal;
+}
+
+.worldmap-toolbox .wm-hint:empty {
+  display: none;
+}
+
+.worldmap-toolbox [hidden] {
+  display: none;
+}

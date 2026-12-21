@@ -117,6 +117,54 @@ Add an entry to `ADAPTERS`:
 
 ---
 
+## World Map editing
+
+The **World Map** adapter (`tools/studio/adapters/worldmap.ts`, code in `tools/studio/worldmap/`) edits the game's map data over Esri satellite imagery (a tracing backdrop only). **The files in `mapdata/` are the single source of the map**: the game's corridor, roads, landmarks and footbridges are baked from them (`npm run map:bake`) and nothing is fetched from any outside map service. Never re-import from or refer to an outside map source; fix the data here.
+
+### Tools and hotkeys
+
+The palette sits over the map (top left). Hotkeys never use `h` or digits 1-9, which belong to the Studio shell.
+
+| Key | Tool |
+|---|---|
+| `V` | Select: click, Shift-click adds, drag empty ground box-selects (features fully inside), drag a selection to move all of it, drag a corner to reshape, drag an edge middle to add a corner, Ctrl-click a corner or Delete on a clicked corner removes it (never below 3 points) |
+| `P` | Polygon: click adds a point, Enter or double-click finishes, Backspace removes the last point, Esc cancels |
+| `R` | Oriented rectangle: three clicks (one edge, then the depth) |
+| `T` | Tree: one click |
+| `L` | Line: a row of trees at the spacing in the "New" settings (default 8 m); Enter or double-click finishes |
+| `B` | Footbridge: hover a road, a bridge square to it is fitted from the baked road widths; click adds it |
+| `N` | Snapping on or off (corners, edges, right angles); hold Alt to skip it for one click |
+| `Ctrl+C` / `Ctrl+V` / `Ctrl+D` | Copy, paste at the pointer, duplicate 4 m away (one step, fresh ids; zones and footbridges too) |
+| `Ctrl+Z` / `Ctrl+Y` | Undo, redo |
+| `Delete` | Delete everything selected, as one step |
+
+What the polygon, rectangle, tree and line tools make is chosen in the **New** list: building, area (green, bare ground, scrub, paved, water), tree region (a green area with 150 trees per hectare), building zone, tree, tree row. Defaults for it are in the Properties folder when nothing is selected and are kept in `localStorage` (`dhaka-studio.worldmap-defaults.v1`). Drawing onto a hidden layer shows it; a **locked** layer refuses.
+
+### Layers
+
+"Map data layers" turns each layer on or off and has a **lock** checkbox per editable layer (buildings, land cover and water, trees, building zones, footbridges): locked layers cannot be picked, box-selected or drawn on. Land cover is coloured by kind. Building zones are dashed outlines; **Zone lots (preview)** draws the lots the bake will make, and **Scattered trees (preview)** the trees it will scatter (from 0.3 px/m). Footbridges show the deck with stair marks; landmarks are read-only boxes.
+
+### Properties
+
+The Properties folder follows the selection; an edit is one undo step on every selected feature of the layer (`Set h of 5 buildings`). It shows the checks (errors stop the bake) for the selected feature, the lot count of a zone with a **Convert to buildings** button (deletes the zone and adds its lots as buildings, one step), the estimated tree count of an area, and **Re-fit to road** for a footbridge.
+
+### Save and bake
+
+`Ctrl+S` or Save writes the changed layers to `mapdata/` (the dev server refuses if the files changed on disk or the checks find errors). Unsaved edits are kept in `localStorage` as a draft. **Bake** (or `npm run map:bake`) packs the data into `public/route/corridor.bin.gz`, `public/route/roads.bin.gz`, `src/landmarks.data.ts` and `src/footbridges.data.ts`; the report names which changed. Commit the data and the baked files together.
+
+### Files and encodings
+
+| File | Holds | Baked into |
+|---|---|---|
+| `buildings.json` | footprints, `h`, `style`, `tint`, optional `family` | corridor: param `style + 8*tint + 128*family` (family = index in `BUILDING_FAMILIES` + 1, 0 for automatic) |
+| `areas.json` | `kind` green / bare / scrub / paved / water, optional `trees` per hectare, `species`, `seed` | corridor: water is its own group; the others are green-group polygons with param `COVER[kind]` (green 0, bare 1, scrub 2, paved 3) |
+| `trees.json` | points, `park`, optional `species` | corridor tree groups: param `park (1) | 2*species`, species = index in `TREE_SPECIES` + 1, 0 for automatic |
+| `zones.json` | a ring, floors, density, lot size, gap, styles, seed | **expanded at bake** by `zoneLots` into buildings (not stored in the data) |
+| `footbridges.json` | `x`, `z` (middle of the median), `dir`, road widths, deck width, stairs, roof | `src/footbridges.data.ts`, built in the game by `src/footbridges.ts` |
+| `streets.json`, `road-nodes.json`, `roads.json`, `landmarks.json` | frozen street pieces, the road graph, landmark sites | corridor, `roads.bin.gz`, `src/landmarks.data.ts` |
+
+Scattered trees of an area come from `scatterTrees` at bake time, anchored to a world grid so that moving one corner only changes the trees near it. See `mapdata/README.md` for the file format.
+
 ## Production & Automation Rules
 
 - Keep `tweakpane` as a `devDependency`. Never import `src/editor/overlay.ts`, `src/editor/panel.ts`, or `tweakpane` unconditionally from game code — use `if (import.meta.env.DEV) { import(...) }`.

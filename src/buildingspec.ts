@@ -2,6 +2,7 @@
 // Pure, so that tests can load it.
 import { DECK_HALF, STATION_HALF, inStation } from './placement.ts'
 import { line6 } from './route.ts'
+import { BUILDING_FAMILIES } from './worldmap/types.ts'
 import type { BuildingSpec, FamilyId, FootprintPoint } from './buildinggen/types.ts'
 
 /** A mapped building: its rings in surveyed metres, outer first. */
@@ -26,7 +27,9 @@ export function specBasics({ param, height, rings }: Mapped) {
     style = param & 7
   const floors = Math.min(24, Math.max(1, Math.round((height - 0.8) / 3.2)))
   let type: FamilyId
-  if (style === 4) type = 'glass-panel'
+  const family = (param >> 7) & 7
+  if (family > 0 && family <= BUILDING_FAMILIES.length) type = BUILDING_FAMILIES[family - 1]
+  else if (style === 4) type = 'glass-panel'
   else if (style === 5) type = 'brick-infill'
   else if (style === 3 || style === 6) type = floors >= 5 ? 'ribbed' : 'brick-infill'
   else if (floors === 1) type = 'shop-strip'

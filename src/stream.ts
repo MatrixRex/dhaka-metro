@@ -8,6 +8,7 @@ import { createTraffic } from './traffic'
 import { createTraffic as createDhakaTraffic } from './traffic/index.ts'
 import type { IslandObstacle } from './traffic/types'
 import { createTrees } from './trees'
+import { createFootbridges } from './footbridges'
 import { createTreeline } from './treeline'
 import type { FleetKit, View } from './kits'
 import {
@@ -42,6 +43,7 @@ export function cityStream(
   if (build.banks) scene.add(build.banks)
   const buildings = createBuildings(scene, corridor, vehicles.buildings, vehicles.builders)
   createLandmarks(scene)
+  const footbridges = createFootbridges(scene, vehicles.buildings)
   const trees = createTrees(scene, corridor, vehicles.trees, roadData?.groundAt)
   const treeline = createTreeline(scene, corridor, vehicles.trees)
   // The new road network has its own traffic; the old road modes keep the lane followers.
@@ -143,6 +145,7 @@ export function cityStream(
     for (const b of blocks) b.group.visible = Math.abs(b.s - at) < view + 1500
     buildings.update(at, view)
     trees.update(at, view)
+    footbridges.update(at, view)
     treeline.update(at, view)
     traffic.update(at)
   }
@@ -151,7 +154,7 @@ export function cityStream(
   const moving = {
     present(view: View, dt = 0) {
       traffic.present(view)
-      return trees.present(view, dt)
+      return trees.present(view, dt) || footbridges.present(view.eye, dt)
     },
     setQuality(next: LodQualityProfile) {
       profile = next

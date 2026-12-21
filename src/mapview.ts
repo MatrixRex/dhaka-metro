@@ -410,7 +410,7 @@ function drawMini(canvas: HTMLCanvasElement, state: MapState) {
 // Full map: static base built once from the corridor.
 
 type RoadBucket = { rank: number; width: number; path: Path2D }
-type BaseMap = { water: Path2D; green: Path2D; roads: RoadBucket[]; junctions: Path2D; trackPath: Path2D }
+type BaseMap = { water: Path2D; green: Path2D; covers: Path2D[]; roads: RoadBucket[]; junctions: Path2D; trackPath: Path2D }
 
 let corridorSource: Corridor | null = null
 let roadsSource: RoadNetwork | null = null
@@ -420,6 +420,8 @@ function getBase(): BaseMap {
   if (baseCache) return baseCache
   const water = new Path2D()
   const green = new Path2D()
+  // Bare earth, scrub and paving, by the cover of a green area.
+  const covers = [new Path2D(), new Path2D(), new Path2D()]
   const junctions = new Path2D()
   const trackPath = new Path2D()
   const buckets = new Map<string, RoadBucket>()
@@ -438,7 +440,7 @@ function getBase(): BaseMap {
     for (let j = 0; j < corridor.count; j++) {
       for (const f of corridor.features(j)) {
         if (f.kind === WATER) addPolygons(water, f.rings)
-        else if (f.kind === GREEN) addPolygons(green, f.rings)
+        else if (f.kind === GREEN) addPolygons(f.param >= 1 && f.param <= 3 ? covers[f.param - 1] : green, f.rings)
         else if (!roadsSource && f.kind === ROAD && f.param <= 2) {
           const ring = f.rings[0]
           if (!ring || ring.length < 4) continue
@@ -481,7 +483,7 @@ function getBase(): BaseMap {
 
   // Minor roads first so arterials sit on top.
   const roads = [...buckets.values()].sort((a, b) => b.rank - a.rank)
-  baseCache = { water, green, roads, junctions, trackPath }
+  baseCache = { water, green, covers, roads, junctions, trackPath }
   return baseCache
 }
 
@@ -896,6 +898,10 @@ function drawView(v: View) {
   ctx.fill(base.water, 'evenodd')
   ctx.fillStyle = '#1d4a3a'
   ctx.fill(base.green, 'evenodd')
+  base.covers.forEach((path, i) => {
+    ctx.fillStyle = ['#4a4a3c', '#2c4634', '#3b4a52'][i]
+    ctx.fill(path, 'evenodd')
+  })
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
   for (const road of base.roads) {
