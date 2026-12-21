@@ -146,7 +146,7 @@ function windscreen(glass: T.Material) {
       if(vPane.z < .35 && gl_FrontFacing){
         vec2 p=vPane.xy;
         float r=p.x>.57 ? length(p-vec2(1.021,1.969)) :
-          min(length(p-vec2(-1.04,1.969)),length(p-vec2(-.46,1.969)));
+          min(length(p-vec2(-1.04,1.969)),length(p-vec2(-.50,1.969)));
         float edge = r - (p.x > 0.57 ? 0.91 : 1.048);
         float dirt=smoothstep(-.012,.016,edge)+.76*exp(-abs(edge+.024)*190.);
         gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(.44,.41,.36),dirt*uWindscreenDust);

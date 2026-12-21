@@ -1,7 +1,7 @@
 ﻿import * as T from 'three'
 import { createTrain } from '../../../src/train'
 import { createSaloon } from '../../../src/saloon'
-import { createCab } from '../../../src/cab'
+import { createCab, driver } from '../../../src/cab'
 import { frameAt } from '../../../src/stationbend'
 import { returnFrame } from '../../../src/return-track'
 import { buildConfigFolder } from '../../../src/editor/panel'
@@ -13,7 +13,7 @@ export const adapter: StudioAdapter = {
   id: 'train',
   label: 'Train',
   group: 'Assets',
-  summary: 'MRT Line 6 exterior',
+  summary: 'MRT Line 6 exterior and driving cab',
   async mount(stage, panel) {
     const glass = new T.MeshStandardMaterial({
       color: 0x284147,
@@ -29,7 +29,8 @@ export const adapter: StudioAdapter = {
       createTrain(glass, glass, createSaloon()),
     )
     const cab = createCab()
-    cab.update(new Sim())
+    const sim = new Sim()
+    cab.update(sim)
     train.cars[0].add(cab.group)
     const rear = cab.group.clone()
     rear.rotation.y = Math.PI
@@ -75,9 +76,17 @@ export const adapter: StudioAdapter = {
     pose()
     panel.addBinding(state, 'reverse', { label: 'Return track bend' }).on('change', pose)
     panel.addBinding(state, 'curve', { label: 'Sharpest curve' }).on('change', pose)
-    panel
-      .addBinding(state, 'doors', { label: 'Platform doors', min: 0, max: 1 })
-      .on('change', () => train.setDoors(state.doors))
+    panel.addBinding(state, 'doors', { label: 'Platform doors', min: 0, max: 1 }).on('change', () => {
+      sim.doors = state.doors
+      train.setDoors(state.doors)
+    })
+    const controls = panel.addFolder({ title: 'Driving cab' })
+    controls.addBinding(sim, 'speed', { label: 'Speed (km/h)', min: 0, max: 100, step: 1 })
+    controls.addBinding(sim, 'notch', { label: 'Notch', min: -8, max: 4, step: 1 })
+    controls.addBinding(sim, 'reverser', {
+      label: 'Reverser',
+      options: { Reverse: -1, Neutral: 0, Forward: 1 },
+    })
     panel.addBinding(state, 'height', { label: 'Wire height (m)', min: 4.85, max: 5.65 }).on('change', pose)
     panel.addBinding(state, 'stagger', { label: 'Stagger (m)', min: -0.45, max: 0.45 }).on('change', pose)
     panel
@@ -89,6 +98,15 @@ export const adapter: StudioAdapter = {
     return {
       presets: [
         { label: 'Approach', eye: [-5, 2.6, -6], target: [0, 2.12, 2.1], fov: 42 },
+        { label: 'Driver', eye: [...driver.eye], target: [...driver.target], fov: driver.fov },
+        { label: 'Door cameras', eye: [-0.782, 2.52, 1.115], target: [-0.782, 2.226, 0.562], fov: 30 },
+        { label: 'Master', eye: [-0.572, 2.414, 1.209], target: [-0.917, 2.09, 0.883], fov: 43 },
+        { label: 'Handset', eye: [-0.1, 2.24, 1.285], target: [0.173, 1.83, 0.943], fov: 49 },
+        { label: 'Desk', eye: [0.91, 2.753, 1.873], target: [-0.16, 2.27, 0.614], fov: 48 },
+        { label: 'Switches', eye: [-0.406, 2.536, 1.314], target: [-0.395, 2.062, 0.878], fov: 56 },
+        { label: 'Crew door', eye: [0.27, 2.348, 1.309], target: [-1.39, 2.214, 1.23], fov: 69 },
+        { label: 'Partition', eye: [0.32, 2.28, 0.426], target: [0.12, 2.183, 2.31], fov: 71 },
+        { label: 'Seat', eye: [0.964, 2.54, 0.904], target: [-0.365, 2.114, 1.672], fov: 66 },
         { label: 'Cab face', eye: [0, 2.12, -6], target: [0, 2, 0], fov: 40 },
         { label: 'Platform', eye: [-4.7, 2.3, 2.9], target: [0, 2.28, 3.4], fov: 46 },
         { label: 'Bogie', eye: [-4, 0.65, 1.3], target: [0, 0.65, 3], fov: 36 },
@@ -100,9 +118,12 @@ export const adapter: StudioAdapter = {
         { label: 'Whole set', eye: [-74, 16, 4], target: [0, 2, 51], fov: 49 },
       ],
       update() {
+        cab.update(sim, stage.camera.aspect)
         train.updateLod(stage.camera)
+        cab.video(stage.renderer, stage.scene, stage.camera, train.cars)
       },
       dispose() {
+        controls.dispose()
         surfaces.dispose()
         train.dispose()
       },

@@ -13,6 +13,7 @@ from pathlib import Path
 root = Path(__file__).parent
 sys.path.insert(0, str(root))
 from contact import check
+from nose_profile import EXIT_EDGES, GLASS_INSET, REVEAL, WINDSCREENS, front, pane_path, quarter_arc
 
 if not bpy.app.background:
     raise RuntimeError("Use a fresh background process")
@@ -274,8 +275,7 @@ def roof(s, a, z):
 
 
 def arc():
-    n = [12, 6, 5][lod]
-    return [i * pi / (2 * n) for i in range(n + 1)]
+    return quarter_arc(lod)
 
 
 def sides(cab):
@@ -494,12 +494,6 @@ def doors():
                     )
 
 
-def front(x, y):
-    # Tangent lead-in to the glazing plane, with the lower valance upright.
-    t = max(0, y - 1.69)
-    return (x, y, 0.026 + 0.16 * (t * t / 0.64 if t < 0.32 else t - 0.16))
-
-
 def offset(d):
     return lambda x, y: (x, y, front(x, y)[2] - d)
 
@@ -542,22 +536,10 @@ def nose():
     strip([front(x, brow(x)) for x in xs], [front(x, 2.01) for x in xs], green, ahead)
     strip([front(x, y) for x, y in hem], [(x, y, 0.994) for x, y in hem], rubber, (0, -1, 0), gear)
     panes = []
-    for s, center, w in [(-1, -0.372, 1.88), (1, 0.948, 0.72)]:
+    for s, center, w in WINDSCREENS:
 
         def path(d):
-            # Only the outer bottom corners have the large swept radius.
-            out = []
-            for k, (i, j) in enumerate([(1, 1), (-1, 1), (-1, -1), (1, -1)]):
-                r = max(0.012, (0.204 if i == s and j < 0 else 0.022) - d)
-                for t in angles:
-                    a = k * pi / 2 + t
-                    out.append(
-                        (
-                            center + i * (w / 2 - r - d) + r * cos(a),
-                            2.614 + j * (0.573 - r - d) + r * sin(a),
-                        )
-                    )
-            return out
+            return pane_path(s, center, w, angles, d)
 
         outer = path(0)
         panes.append(outer)
@@ -566,17 +548,19 @@ def nose():
             (outer, 0, "353a3c"),
             (path(0.018), 0.006, "121719"),
             (path(0.066), 0.004, black),
-            (path(0.079), -0.014, rubber),
+            (path(GLASS_INSET), -0.014, rubber),
         ]
         for (p, a, c), (q, b, _) in zip(rings, rings[1:]):
             strip([offset(a)(*u) for u in p], [offset(b)(*u) for u in q], c, ahead, gear, True)
-        inner = path(0.079)
+        inner = path(GLASS_INSET)
         plate(inner, [], offset(-0.014), ahead, "172a31", "Glazing")
         if lod < 2:
-            plate(outer, [inner], offset(-0.046), (0, 0, 1), black, gear)
+            plate(outer, [inner], offset(-REVEAL), (0, 0, 1), black, gear)
+            # The emergency door's reveal faces into the opening, right through to its cabin trim.
+            reveal = inner[::-1] if s > 0 else inner
             strip(
-                [offset(-0.014)(*u) for u in inner],
-                [offset(-0.046)(*u) for u in inner],
+                [offset(-0.014)(*u) for u in reveal],
+                [offset(-REVEAL)(*u) for u in reveal],
                 black,
                 mat=gear,
                 loop=True,
@@ -584,7 +568,7 @@ def nose():
     surround = [(x, 2.01) for x in xs] + [(i * half / 4, lintel) for i in range(4, -5, -1)]
     plate(surround, panes, front, ahead, green)
     if lod < 2:
-        plate(surround, panes, offset(-0.046), (0, 0, 1), iron, gear)
+        plate(surround, panes, offset(-REVEAL), (0, 0, 1), iron, gear)
     # Fillet from the face into the roof. Each row has a central chord, two
     # elliptical corners, then a straight run back to the first body station.
     from math import asin
@@ -796,25 +780,26 @@ def lights():
         ahead,
         "Destination",
     )
-    for x in [0.579, 1.323]:
+    for x in EXIT_EDGES:
         for a, b in zip([1.071, 1.69, 1.85, 2.01], [1.69, 1.85, 2.01, 3.197]):
             rod(front(x, a), front(x, b), 0.0055, black, 8)
     for y in [1.071, 3.197]:
-        rod(front(0.579, y), front(1.323, y), 0.005, black, 8)
-    for x in [-1.04, -0.46, 1.021]:
-        a = (x, 1.969)
-        b = (x + (0.422 if x < 0 else 0.141), 2.22 if x < 0 else 2.506)
-        rod(offset(-0.016)(*a), offset(0.057)(*a), 0.032, black, 18)
-        for d in [-1, 1]:
-            rod(
-                offset(0.043)(a[0] + 0.009 * d, a[1]),
-                offset(0.054)(b[0] + 0.009 * d, b[1]),
-                0.008,
-                black,
-                10,
-            )
-            c = (b[0] + d * (0.291 if x < 0 else 0.091), b[1] + d * (0.04 if x < 0 else 0.346))
-            rod(offset(0.052)(*b), offset(0.046)(*c), 0.012, black, 10)
+        rod(front(EXIT_EDGES[0], y), front(EXIT_EDGES[1], y), 0.005, black, 8)
+    # Rest positions taken from a front photo of car 6405: pivot, arm joint, blade ends.
+    # The two main blades lie almost flat across the lower glass, the door's stands up its outer edge.
+    for pivot, joint, *ends in [
+        ((-1.04, 1.969), (-0.66, 2.258), (-0.30, 2.357), (-0.82, 2.218)),
+        ((-0.50, 1.969), (-0.11, 2.264), (0.14, 2.33), (-0.32, 2.208)),
+        ((1.021, 1.969), (1.243, 2.62), (1.243, 2.90), (1.243, 2.18)),
+    ]:
+        rod(offset(-0.016)(*pivot), offset(0.04)(*pivot), 0.027, black, 36)  # pivot boss
+        rod(offset(0.04)(*pivot), offset(0.056)(*pivot), 0.015, iron, 24)  # spindle cap
+        rod(offset(0.043)(*pivot), offset(0.05)(*joint), 0.0065, black, 16)  # single slim arm
+        rod(offset(0.036)(*joint), offset(0.062)(*joint), 0.011, iron, 24)  # blade joint
+        rod(offset(0.05)(*ends[0]), offset(0.05)(*ends[1]), 0.0055, black, 12)  # carrier
+        rod(offset(0.028)(*ends[0]), offset(0.028)(*ends[1]), 0.004, black, 8)  # rubber
+        for q in [ends[0], joint, ends[1]]:
+            rod(offset(0.026)(*q), offset(0.052)(*q), 0.0035, black, 8)
     for x in [-0.585, 0.585]:
         box(x, 3.839, 1.278, 0.113, 0.119, 0.497, iron, gear)
         rod((x, 3.93, 1.254), (x, 3.93, 1.021), 0.076, trim, mat=gear)
@@ -1712,6 +1697,7 @@ for area in bpy.context.screen.areas:
         view.region_3d.view_rotation = Vector((5, -8, -1.45)).to_track_quat("-Z", "Y")
         view.shading.color_type = "VERTEX"
         view.overlay.show_overlays = False
-bpy.ops.file.pack_all()
-bpy.context.preferences.filepaths.save_version = 0
-bpy.ops.wm.save_as_mainfile(filepath=str(root / "MRT6.blend"), compress=True)
+if "--glb-only" not in sys.argv:
+    bpy.ops.file.pack_all()
+    bpy.context.preferences.filepaths.save_version = 0
+    bpy.ops.wm.save_as_mainfile(filepath=str(root / "MRT6.blend"), compress=True)

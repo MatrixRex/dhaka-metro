@@ -1,8 +1,10 @@
 ﻿import { chromium } from 'playwright'
 import { writeFileSync } from 'node:fs'
 const browser = await chromium.launch({ channel: 'chrome' })
+const cab = process.argv.includes('--cab')
 try {
-  const page = await browser.newPage({ viewport: { width: 1360, height: 850 } })
+  const viewport = cab ? { width: 1280, height: 720 } : { width: 1360, height: 850 }
+  const page = await browser.newPage({ viewport })
   page.on('pageerror', (e) => console.error(e.message))
   await page.routeWebSocket(/\?token=/, (socket) => socket.onMessage(() => {}))
   await page.goto((process.env.STUDIO ?? 'http://localhost:5173') + '/?hour=14&timespeed=0', {
@@ -11,7 +13,7 @@ try {
   await page.waitForSelector('#load', { state: 'detached', timeout: 180000 })
   await page.waitForFunction(() => window.__dev?.setHour)
   await page.keyboard.press('F2')
-  await page.keyboard.press('1')
+  await page.keyboard.press(cab ? '2' : '1')
   const data = await page.evaluate(async () => {
     const gl = document.querySelector('canvas').getContext('webgl2')
     const renderer = gl?.getExtension('WEBGL_debug_renderer_info')
@@ -29,7 +31,7 @@ try {
     }
   })
   console.log(data)
-  const path = 'Docs/Features/train/previews/pass3/' + process.argv[2]
+  const path = 'Docs/Features/train/previews/' + (cab ? 'cab/' : 'pass3/') + process.argv[2]
   writeFileSync(path + '.json', JSON.stringify(data, null, 2))
   await page.screenshot({ path: path + '.jpg', quality: 92 })
 } finally {

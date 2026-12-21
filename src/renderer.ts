@@ -77,6 +77,9 @@ export function createRenderer(scene: T.Scene, rig: Rig) {
               weight);
             env = mix(env, lamplit, night);
           }
+          // The forward laminated pane has an anti-reflective inner surface. Suppress
+          // the baked rear breaker panel image, especially against the night sky.
+          if (relative < 0.35) env *= mix(0.34, 0.025, night);
         } else if (uReflEnabled > 0.5) {
           env = sampleTrainEnv(surfacePosition, ray, 0.0) * uReflGlassReflectivity;
         } else {
