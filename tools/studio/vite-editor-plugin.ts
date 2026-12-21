@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   copyFileSync,
   existsSync,
@@ -16,6 +17,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import type { Plugin, ViteDevServer } from 'vite'
+import { formatLayer, parseLayer } from '../../src/worldmap/format.ts'
+import { tileRectENU } from '../../src/worldmap/geo.ts'
+import { LAYERS, LAYER_NAMES } from '../../src/worldmap/types.ts'
+import type { LayerFile, LayerName, Layers } from '../../src/worldmap/types.ts'
+import { validateAll } from '../../src/worldmap/validate.ts'
+import { line6 } from '../../src/route.ts'
 
 const VIRTUAL_TREE_ID = 'virtual:tree-assets'
 const RESOLVED_VIRTUAL_TREE_ID = '\0virtual:tree-assets'
@@ -80,6 +87,106 @@ function sendJson(res: ServerResponse, code: number, payload: unknown): void {
   send(res, code, JSON.stringify(payload), 'application/json')
 }
 
+// --- World Map tiles: Esri World Imagery, fetched on demand, cached on disk, dev server only. ---
+
+const TILE_MIN_ZOOM = 15
+const TILE_MAX_ZOOM = 19
+const TILE_MARGIN = 600
+const TILE_UPSTREAM = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile'
+const TILE_AGENT = 'dhaka-metro-studio/1.0'
+
+let trackBox: { x0: number; z0: number; x1: number; z1: number } | null = null
+function trackBounds() {
+  if (trackBox) return trackBox
+  const box = { x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity }
+  for (let s = line6.start; s <= line6.length; s += 50) {
+    const f = line6.frame(s)
+    box.x0 = Math.min(box.x0, f.x)
+    box.x1 = Math.max(box.x1, f.x)
+    box.z0 = Math.min(box.z0, f.z)
+    box.z1 = Math.max(box.z1, f.z)
+  }
+  return (trackBox = box)
+}
+
+const tileMissing = new Set<string>()
+const tileInflight = new Map<string, Promise<Buffer | null>>()
+const tileWaiting: (() => void)[] = []
+let tileActive = 0
+
+async function tileSlot<T>(run: () => Promise<T>): Promise<T> {
+  if (tileActive >= 4) await new Promise<void>((done) => tileWaiting.push(done))
+  tileActive++
+  try {
+    return await run()
+  } finally {
+    tileActive--
+    tileWaiting.shift()?.()
+  }
+}
+
+/** The tile as JPEG bytes, from the cache or Esri; null when Esri has none. */
+function loadTile(root: string, z: number, x: number, y: number): Promise<Buffer | null> {
+  const key = `${z}/${x}/${y}`
+  const file = resolve(root, '.cache/tiles/esri', String(z), String(x), `${y}.jpg`)
+  if (existsSync(file)) return Promise.resolve(readFileSync(file))
+  if (tileMissing.has(key)) return Promise.resolve(null)
+  let pending = tileInflight.get(key)
+  if (!pending) {
+    pending = tileSlot(async () => {
+      const response = await fetch(`${TILE_UPSTREAM}/${z}/${y}/${x}`, {
+        headers: { 'user-agent': TILE_AGENT },
+        signal: AbortSignal.timeout(20000),
+      })
+      if (response.status === 404) {
+        tileMissing.add(key)
+        return null
+      }
+      if (!response.ok) throw new Error(`Esri answered ${response.status}`)
+      const bytes = Buffer.from(await response.arrayBuffer())
+      mkdirSync(dirname(file), { recursive: true })
+      const part = `${file}.${process.pid}.tmp`
+      writeFileSync(part, bytes)
+      renameSync(part, file)
+      return bytes
+    }).finally(() => tileInflight.delete(key))
+    tileInflight.set(key, pending)
+  }
+  return pending
+}
+
+/** Answers GET /__editor/tiles/esri/:z/:x/:y; false when the path is not a tile request. */
+async function serveTile(root: string, pathname: string, res: ServerResponse): Promise<boolean> {
+  const match = /^\/__editor\/tiles\/esri\/(\d+)\/(\d+)\/(\d+)$/.exec(pathname)
+  if (!match) return false
+  const z = Math.max(TILE_MIN_ZOOM, Math.min(TILE_MAX_ZOOM, Number(match[1])))
+  const x = Number(match[2]),
+    y = Number(match[3])
+  const n = 2 ** z
+  if (x >= n || y >= n) {
+    sendJson(res, 400, { ok: false, error: 'tile out of range' })
+    return true
+  }
+  const t = tileRectENU(z, x, y)
+  const box = trackBounds()
+  if (t.x1 < box.x0 - TILE_MARGIN || t.x0 > box.x1 + TILE_MARGIN || t.z1 < box.z0 - TILE_MARGIN || t.z0 > box.z1 + TILE_MARGIN) {
+    sendJson(res, 403, { ok: false, error: 'outside the line' })
+    return true
+  }
+  try {
+    const bytes = await loadTile(root, z, x, y)
+    if (!bytes) {
+      sendJson(res, 404, { ok: false, error: 'no imagery' })
+      return true
+    }
+    res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400' })
+    res.end(bytes)
+  } catch (err) {
+    sendJson(res, 502, { ok: false, error: err instanceof Error ? err.message : String(err) })
+  }
+  return true
+}
+
 async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer | null> {
   const chunks: Buffer[] = []
   let total = 0
@@ -113,19 +220,146 @@ function runProcess(
   cwd: string,
   cmd: string,
   args: string[],
+  timeoutMs?: number,
 ): Promise<{ ok: boolean; out: string }> {
   return new Promise((done) => {
     const proc = spawn(cmd, args, { cwd, shell: false })
     let out = ''
+    const timer = timeoutMs
+      ? setTimeout(() => {
+          out += `\n[timed out after ${timeoutMs / 1000} s]`
+          proc.kill()
+        }, timeoutMs)
+      : undefined
     proc.stdout.on('data', (d: Buffer) => {
       out += d.toString()
     })
     proc.stderr.on('data', (d: Buffer) => {
       out += d.toString()
     })
-    proc.on('error', (e) => done({ ok: false, out: String(e) }))
-    proc.on('close', (code) => done({ ok: code === 0, out }))
+    proc.on('error', (e) => {
+      clearTimeout(timer)
+      done({ ok: false, out: String(e) })
+    })
+    proc.on('close', (code) => {
+      clearTimeout(timer)
+      done({ ok: code === 0, out })
+    })
   })
+}
+
+// --- World Map data: mapdata/*.json, written whole, layer by layer, all or nothing. ---
+
+const MAX_MAP_BYTES = 32e6
+const BAKE_TIMEOUT_MS = 300_000
+const MAX_ISSUES = 50
+
+type MapReply = { code: number; payload: unknown }
+
+/** First 16 hex digits of the sha1 of a layer file: what the editor sends back as `base`. */
+const mapRev = (text: string) => createHash('sha1').update(text).digest('hex').slice(0, 16)
+const mapFile = (root: string, name: LayerName) => resolve(root, 'mapdata', LAYERS[name].file)
+const isLayerName = (name: string): name is LayerName => Object.hasOwn(LAYERS, name)
+const lineOf = (line: string) => (line.endsWith(',') ? line.slice(0, -1) : line)
+
+/** The request body; whatever is past the limit is read and dropped so the answer still gets through. */
+async function readBodyLimited(req: IncomingMessage, maxBytes: number): Promise<Buffer | null> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += buf.length
+    if (total <= maxBytes) chunks.push(buf)
+  }
+  return total > maxBytes ? null : Buffer.concat(chunks)
+}
+
+function readMapDisk(root: string) {
+  const text = {} as Record<LayerName, string>
+  const state = {} as Layers
+  for (const name of LAYER_NAMES) {
+    text[name] = readFileSync(mapFile(root, name), 'utf8')
+    ;(state as Record<string, unknown>)[name] = parseLayer(text[name], name)
+  }
+  return { text, state }
+}
+
+function mapRevs(root: string) {
+  const layers: Record<string, string> = {}
+  for (const name of LAYER_NAMES) layers[name] = mapRev(readFileSync(mapFile(root, name), 'utf8'))
+  return layers
+}
+
+/** Checks a save against the files on disk and writes it. Nothing is written unless every layer passes. */
+function saveMapLayers(root: string, body: unknown): MapReply {
+  const sent = (body as { layers?: Record<string, { base?: unknown; file?: unknown }> } | null)?.layers
+  if (!sent || typeof sent !== 'object' || Array.isArray(sent) || !Object.keys(sent).length)
+    return { code: 400, payload: { ok: false, error: 'expected {layers:{name:{base,file}}}' } }
+  const names = Object.keys(sent)
+  for (const name of names) {
+    const entry = sent[name]
+    const file = entry?.file as { layer?: unknown; version?: unknown; features?: unknown } | undefined
+    if (!isLayerName(name)) return { code: 400, payload: { ok: false, error: `unknown layer ${name}` } }
+    if (typeof entry?.base !== 'string') return { code: 400, payload: { ok: false, error: `${name}: base is missing` } }
+    if (!file || file.layer !== LAYERS[name].layer || file.version !== 1 || !Array.isArray(file.features))
+      return { code: 400, payload: { ok: false, error: `${name}: not a layer file` } }
+  }
+  const { text: disk, state } = readMapDisk(root)
+  const conflicts = (names as LayerName[]).filter((name) => sent[name].base !== mapRev(disk[name]))
+  if (conflicts.length)
+    return {
+      code: 409,
+      payload: { ok: false, error: `${conflicts.join(', ')} changed on disk since it was loaded. Reload the map data.`, conflicts },
+    }
+
+  const merged: Layers = { ...state }
+  const out = {} as Record<LayerName, string>
+  const changed = new Set<string>()
+  for (const name of names as LayerName[]) {
+    try {
+      out[name] = formatLayer(sent[name].file as LayerFile<unknown>)
+      ;(merged as Record<string, unknown>)[name] = parseLayer(out[name], name)
+    } catch (err) {
+      return { code: 422, payload: { ok: false, error: `${name}: ${err instanceof Error ? err.message : String(err)}`, issues: [] } }
+    }
+    // Only features whose line differs from the file on disk get the expensive checks.
+    const before = new Set(disk[name].split('\n').map(lineOf))
+    for (const line of out[name].split('\n')) {
+      const id = /^\{"id":("(?:[^"\\]|\\.)*")/.exec(line)
+      if (id && !before.has(lineOf(line))) changed.add(JSON.parse(id[1]))
+    }
+  }
+  const errors = validateAll(merged, changed).filter((i) => i.level === 'error')
+  if (errors.length) {
+    const issues = errors.slice(0, MAX_ISSUES).map((i) => ({ ...i, x: Number.isNaN(i.x) ? null : i.x, z: Number.isNaN(i.z) ? null : i.z }))
+    const first = errors[0]
+    return {
+      code: 422,
+      payload: {
+        ok: false,
+        error: `${errors.length} ${errors.length === 1 ? 'error' : 'errors'} in the map data, nothing saved. ${first.layer} ${first.id}: ${first.msg}`,
+        issues,
+        total: errors.length,
+      },
+    }
+  }
+  const revs: Record<string, string> = {}
+  for (const name of names as LayerName[]) {
+    writeAtomic(mapFile(root, name), out[name])
+    revs[name] = mapRev(out[name])
+  }
+  return { code: 200, payload: { ok: true, revs } }
+}
+
+/** Runs scripts/map/bake.mjs and returns its report (the last line of its output). */
+async function bakeMapData(root: string): Promise<MapReply> {
+  const run = await runProcess(root, process.execPath, ['scripts/map/bake.mjs', '--json'], BAKE_TIMEOUT_MS)
+  const last = run.out.trim().split(/\r?\n/).pop() ?? ''
+  try {
+    return { code: 200, payload: JSON.parse(last) }
+  } catch {
+    return { code: 500, payload: { ok: false, error: 'The bake gave no report.', log: run.out.slice(-2000) } }
+  }
 }
 
 function archiveTexture(historyDir: string, slot: string, file: string): string {
@@ -164,6 +398,7 @@ function loadTreeAssetsModule(root: string): string {
 export function editorPlugin(): Plugin {
   let root = process.cwd()
   let busy = false
+  let mapBusy = false
 
   return {
     name: 'dhaka-metro-editor',
@@ -175,6 +410,7 @@ export function editorPlugin(): Plugin {
           watch: {
             ignored: [
               '**/Docs/**',
+              '**/mapdata/**',
               '**/__pycache__/**',
               '**/*.py',
               '**/*.log',
@@ -295,6 +531,59 @@ export function editorPlugin(): Plugin {
         const pathname = url.pathname
 
         try {
+          if (req.method === 'GET' && (await serveTile(root, pathname, res))) return
+
+          if (pathname === '/__editor/mapdata' || pathname.startsWith('/__editor/mapdata/')) {
+            const sub = pathname.slice('/__editor/mapdata'.length)
+            if (req.method === 'GET' && sub === '') {
+              sendJson(res, 200, { ok: true, layers: mapRevs(root) })
+              return
+            }
+            if (req.method === 'GET') {
+              const name = sub.slice(1)
+              if (!isLayerName(name)) {
+                sendJson(res, 404, { ok: false, error: 'unknown layer' })
+                return
+              }
+              const text = readFileSync(mapFile(root, name), 'utf8')
+              res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-map-rev': mapRev(text) })
+              res.end(text)
+              return
+            }
+            if (req.method === 'POST' && (sub === '' || sub === '/bake')) {
+              if (mapBusy) {
+                sendJson(res, 409, { ok: false, error: 'busy: a map save or bake is still running' })
+                return
+              }
+              mapBusy = true
+              try {
+                let reply: MapReply
+                if (sub === '/bake') reply = await bakeMapData(root)
+                else {
+                  const raw = await readBodyLimited(req, MAX_MAP_BYTES)
+                  if (raw === null) {
+                    sendJson(res, 413, { ok: false, error: 'payload too large' })
+                    return
+                  }
+                  let parsed: unknown
+                  try {
+                    parsed = JSON.parse(raw.toString('utf8'))
+                  } catch {
+                    sendJson(res, 400, { ok: false, error: 'invalid JSON' })
+                    return
+                  }
+                  reply = saveMapLayers(root, parsed)
+                }
+                sendJson(res, reply.code, reply.payload)
+              } finally {
+                mapBusy = false
+              }
+              return
+            }
+            sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            return
+          }
+
           if (req.method === 'GET' && pathname === '/__editor/configs') {
             const configs: Record<string, unknown> = {}
             for (const [name, relPath] of Object.entries(CONFIG_FILES)) {

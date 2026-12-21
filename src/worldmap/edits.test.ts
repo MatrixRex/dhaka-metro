@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { History, MAX_TXNS, applyDraft, applyOps, diffSinceSave, invertOps } from './edits.ts'
+import type { Op } from './edits.ts'
+import { LAYER_NAMES } from './types.ts'
+import type { Building, Layers, Tree } from './types.ts'
+
+function empty(): Layers {
+  const layers: Record<string, unknown> = {}
+  for (const name of LAYER_NAMES) layers[name] = { layer: name, version: 1, nextId: 1, features: [] }
+  return layers as unknown as Layers
+}
+const tree = (n: number, x = n, z = n): Tree => ({ id: 't' + n, x, z, park: false })
+const building = (n: number): Building => ({ id: 'b' + n, h: 10, style: 0, tint: 0, rings: [[0, 0, 0, 10, 10, 10, 10, 0]] })
+function sample(): Layers {
+  const s = empty()
+  s.trees.features = [tree(1), tree(2), tree(3), tree(4)]
+  s.trees.nextId = 5
+  s.buildings.features = [building(1), building(2)]
+  s.buildings.nextId = 3
+  return s
+}
+const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
+const move = (s: Layers, i: number, dx: number): Op => {
+  const before = s.trees.features[i]
+  return { layer: 'trees', id: before.id, at: i, before, after: { ...before, x: before.x + dx } }
+}
+const remove = (s: Layers, i: number): Op => ({ layer: 'trees', id: s.trees.features[i].id, at: i, before: s.trees.features[i], after: null })
+
+test('applyOps changes a feature and invertOps puts it back', () => {
+  const s = sample()
+  const ops = [move(s, 1, 5)]
+  applyOps(s, ops)
+  assert.equal(s.trees.features[1].x, 7)
+  applyOps(s, invertOps(ops))
+  assert.deepEqual(s, sample())
+})
+
+test('a deleted feature comes back at its old index', () => {
+  const s = sample()
+  const ops = [remove(s, 1)]
+  applyOps(s, ops)
+  assert.deepEqual(s.trees.features.map((f) => f.id), ['t1', 't3', 't4'])
+  applyOps(s, invertOps(ops))
+  assert.deepEqual(s.trees.features.map((f) => f.id), ['t1', 't2', 't3', 't4'])
+})
+
+test('several deletes in one transaction are undone in reverse order', () => {
+  const s = sample()
+  const first = remove(s, 1)
+  applyOps(s, [first])
+  const second = remove(s, 2)
+  applyOps(s, [second])
+  assert.deepEqual(s.trees.features.map((f) => f.id), ['t1', 't3'])
+  applyOps(s, invertOps([first, second]))
+  assert.deepEqual(s, sample())
+})
+
+test('a created feature is inserted and an inverted create deletes it', () => {
+  const s = sample()
+  const op: Op = { layer: 'trees', id: 't9', at: 4, before: null, after: tree(9) }
+  applyOps(s, [op])
+  assert.equal(s.trees.features.length, 5)
+  applyOps(s, invertOps([op]))
+  assert.equal(s.trees.features.length, 4)
+})
+
+test('applyOps throws for a feature that is not there', () => {
+  const s = sample()
+  assert.throws(() => applyOps(s, [{ layer: 'trees', id: 'nope', at: 0, before: tree(1), after: null }]))
+})
+
+test('history undoes and redoes, and a new change drops the redo stack', () => {
+  const h = new History()
+  h.push('a', [move(sample(), 0, 1)])
+  h.push('b', [move(sample(), 1, 1)])
+  assert.equal(h.undo()!.label, 'b')
+  assert.ok(h.canRedo)
+  assert.equal(h.redo()!.label, 'b')
+  h.undo()
+  h.push('c', [move(sample(), 2, 1)])
+  assert.equal(h.canRedo, false)
+  assert.equal(h.undo()!.label, 'c')
+  assert.equal(h.undo()!.label, 'a')
+  assert.equal(h.undo(), undefined)
+})
+
+test('history keeps 200 transactions', () => {
+  const h = new History()
+  for (let i = 0; i < MAX_TXNS + 30; i++) h.push('m' + i, [move(sample(), 0, 1)])
+  assert.equal(h.size, MAX_TXNS)
+  assert.equal(h.nextUndo.label, 'm229')
+  let n = 0
+  while (h.undo()) n++
+  assert.equal(n, MAX_TXNS)
+  // What fell off the end cannot be undone, so the layer is still not what was saved.
+  assert.ok(h.dirty('trees'))
+})
+
+test('dirty state per layer: newest applied serial against the serial saved', () => {
+  const h = new History()
+  assert.deepEqual(h.dirtyLayers(), [])
+  h.push('tree', [move(sample(), 0, 1)])
+  assert.deepEqual(h.dirtyLayers(), ['trees'])
+  h.markSaved(['trees'])
+  assert.deepEqual(h.dirtyLayers(), [])
+  h.push('again', [move(sample(), 0, 1)])
+  assert.ok(h.dirty('trees'))
+  h.undo()
+  assert.equal(h.dirty('trees'), false)
+  h.undo()
+  assert.ok(h.dirty('trees'), 'undone past the save')
+  h.redo()
+  assert.equal(h.dirty('trees'), false)
+  const b = building(1)
+  h.push('building', [{ layer: 'buildings', id: 'b1', at: 0, before: b, after: { ...b, h: 12 } }])
+  assert.deepEqual(h.dirtyLayers(), ['buildings'])
+})
+
+test('diffSinceSave lists changed, deleted and new features with their base', () => {
+  const base = sample()
+  const s = clone(base)
+  s.trees.features[0] = { ...s.trees.features[0], x: 50 }
+  s.trees.features.splice(2, 1)
+  s.trees.features.push(tree(9))
+  const draft = diffSinceSave(base, s)
+  assert.deepEqual(Object.keys(draft), ['trees'])
+  assert.deepEqual(draft.trees!.t1, { base: base.trees.features[0], now: s.trees.features[0] })
+  assert.deepEqual(draft.trees!.t3, { base: base.trees.features[2], now: null })
+  assert.deepEqual(draft.trees!.t9, { base: null, now: tree(9) })
+  assert.equal(Object.keys(draft.trees!).length, 3)
+  assert.deepEqual(diffSinceSave(base, clone(base)), {})
+})
+
+test('applyDraft reproduces the state and skips changes made on stale bases', () => {
+  const base = sample()
+  const s = clone(base)
+  s.trees.features[0] = { ...s.trees.features[0], x: 50 }
+  s.trees.features.splice(2, 1)
+  s.trees.features.push(tree(9))
+  const draft = diffSinceSave(base, s)
+
+  const fresh = clone(base)
+  const done = applyDraft(fresh, draft)
+  assert.deepEqual(done, { applied: 3, skipped: 0, layers: ['trees'] })
+  assert.deepEqual(fresh.trees.features.map((f) => f.id).sort(), ['t1', 't2', 't4', 't9'])
+  assert.equal(fresh.trees.features.find((f) => f.id === 't1')!.x, 50)
+  assert.equal(fresh.trees.nextId, 10)
+
+  // The disk moved on: t1 was saved elsewhere, t3 was deleted.
+  const moved = clone(base)
+  moved.trees.features[0] = { ...moved.trees.features[0], x: 99 }
+  moved.trees.features.splice(2, 1)
+  const again = applyDraft(moved, draft)
+  assert.equal(again.applied, 1)
+  assert.equal(again.skipped, 2)
+  assert.equal(moved.trees.features.find((f) => f.id === 't1')!.x, 99)
+  assert.ok(moved.trees.features.some((f) => f.id === 't9'))
+})

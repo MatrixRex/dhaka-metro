@@ -1,0 +1,487 @@
+// Outlines of the game's map data over the satellite imagery. The features come from the map
+// store; their paths are built per 512 m cell and cached as Path2D, so panning only strokes what
+// is on screen, and a change throws away only the cells it touched.
+import type { RoadNetwork } from '../../../src/roads/types.ts'
+import { widthsAlong } from '../../../src/roads/types.ts'
+import { line6 } from '../../../src/route'
+import { CHUNK, START, chunkLayout } from '../../../src/worldmap/layout.ts'
+import { extent, simplify } from '../../../src/worldmap/outline.ts'
+import { boxOf, roadLine } from '../../../src/worldmap/spatial.ts'
+import type { Box } from '../../../src/worldmap/spatial.ts'
+import type { LayerName } from '../../../src/worldmap/types.ts'
+import type { DrawContext, MapLayer, WorldMapView } from './view'
+import type { Change, MapStore } from './store'
+
+export const OUTLINE_IDS = [
+  'green',
+  'water',
+  'buildings',
+  'trees',
+  'roadEdges',
+  'roads',
+  'roadLines',
+  'issues',
+  'band',
+  'chunks',
+  'track',
+  'stations',
+] as const
+export type OutlineId = (typeof OUTLINE_IDS)[number]
+export type OutlineSettings = Record<OutlineId, boolean>
+export const OUTLINE_LABELS: Record<OutlineId, string> = {
+  green: 'Green areas',
+  water: 'Water',
+  buildings: 'Buildings',
+  trees: 'Trees (dots)',
+  roadEdges: 'Road surfaces (last bake)',
+  roads: 'Streets (frozen)',
+  roadLines: 'Road centrelines (map data)',
+  issues: 'Issue markers',
+  band: '300 m corridor band',
+  chunks: 'Chunk boundaries',
+  track: 'Track centreline',
+  stations: 'Stations',
+}
+export const DEFAULT_OUTLINES: OutlineSettings = {
+  green: true,
+  water: true,
+  buildings: true,
+  trees: false,
+  roadEdges: true,
+  roads: false,
+  roadLines: true,
+  issues: true,
+  band: true,
+  chunks: true,
+  track: true,
+  stations: true,
+}
+
+const REACH = 300
+const RANK_COLOUR = ['#ffd23f', '#ffb347', '#7fd0ff', '#b0b8c4', '#8a93a0']
+const CELL = 512
+
+/** 0 full detail, 1 and 2 drop small rings and thin the rest as the view zooms out. */
+const level = (scale: number) => (scale >= 0.5 ? 0 : scale >= 0.1 ? 1 : 2)
+const TOLERANCE = [0, 1.5, 6]
+const MIN_RING = [0, 4, 15]
+
+function ringPath(path: Path2D, ring: ArrayLike<number>, closed: boolean) {
+  for (let i = 0; i < ring.length; i += 2) {
+    if (i) path.lineTo(ring[i], ring[i + 1])
+    else path.moveTo(ring[i], ring[i + 1])
+  }
+  if (closed) path.closePath()
+}
+
+type Feature = { id: string } & Record<string, any>
+type Cell = { box: Box; ids: Set<string>; paths: Map<string, Path2D> }
+
+/** The features of one layer in 512 m cells, each in the cell of its box's centre. A cell's box grows to hold what it has. */
+class Grid {
+  readonly cells = new Map<string, Cell>()
+  private where = new Map<string, string>()
+  readonly layer: LayerName
+  private store: MapStore
+
+  constructor(store: MapStore, layer: LayerName) {
+    this.store = store
+    this.layer = layer
+    this.fill()
+  }
+
+  fill() {
+    this.cells.clear()
+    this.where.clear()
+    for (const f of this.store.state[this.layer].features as Feature[]) this.add(f)
+  }
+
+  private add(f: Feature) {
+    const box = boxOf(this.layer, f, this.store.nodes)
+    if (!box) return
+    const ck = `${Math.floor((box.x0 + box.x1) / 2 / CELL)},${Math.floor((box.z0 + box.z1) / 2 / CELL)}`
+    let cell = this.cells.get(ck)
+    if (!cell) this.cells.set(ck, (cell = { box: { ...box }, ids: new Set(), paths: new Map() }))
+    cell.box.x0 = Math.min(cell.box.x0, box.x0)
+    cell.box.z0 = Math.min(cell.box.z0, box.z0)
+    cell.box.x1 = Math.max(cell.box.x1, box.x1)
+    cell.box.z1 = Math.max(cell.box.z1, box.z1)
+    cell.ids.add(f.id)
+    cell.paths.clear()
+    this.where.set(f.id, ck)
+  }
+
+  private remove(id: string) {
+    const ck = this.where.get(id)
+    if (ck === undefined) return
+    const cell = this.cells.get(ck)
+    cell?.ids.delete(id)
+    cell?.paths.clear()
+    this.where.delete(id)
+  }
+
+  /** Re-files the features a change touched, which clears the paths of the cells they were in and are in. */
+  update(change: Change) {
+    if (change.reset) return this.fill()
+    for (const t of change.touched) {
+      if (t.layer !== this.layer) continue
+      this.remove(t.id)
+      const f = this.store.get(t.layer, t.id) as Feature | undefined
+      if (f) this.add(f)
+    }
+  }
+
+  visible(g: DrawContext, margin = 4): Cell[] {
+    const out: Cell[] = []
+    for (const c of this.cells.values())
+      if (c.box.x1 + margin >= g.lo.x && c.box.x0 - margin <= g.hi.x && c.box.z1 + margin >= g.lo.z && c.box.z0 - margin <= g.hi.z) out.push(c)
+    return out
+  }
+
+  /** The cell's cached path for a kind of drawing, built by `build` from the cell's features. */
+  path(cell: Cell, name: string, build: (path: Path2D, f: Feature) => void): Path2D {
+    let path = cell.paths.get(name)
+    if (!path) {
+      path = new Path2D()
+      for (const id of cell.ids) {
+        const f = this.store.get(this.layer, id) as Feature | undefined
+        if (f && !this.store.hidden(this.layer, id)) build(path, f)
+      }
+      cell.paths.set(name, path)
+    }
+    return path
+  }
+}
+
+export function createOutlines(view: WorldMapView, store: MapStore, initial: RoadNetwork, settings: OutlineSettings) {
+  let network = initial
+
+  const grids = {
+    buildings: new Grid(store, 'buildings'),
+    areas: new Grid(store, 'areas'),
+    trees: new Grid(store, 'trees'),
+    streets: new Grid(store, 'streets'),
+    roads: new Grid(store, 'roads'),
+    roadNodes: new Grid(store, 'roadNodes'),
+  }
+  const unsubscribe = store.subscribe((change) => {
+    if (change.touched.length || change.reset) for (const grid of Object.values(grids)) grid.update(change)
+    view.redraw()
+  })
+
+  function ringsLayer(id: OutlineId, grid: Grid, fill: string, stroke: string, accept: (f: Feature) => boolean): MapLayer {
+    return {
+      id,
+      draw(g) {
+        if (!settings[id]) return
+        const { ctx } = g
+        const lvl = level(g.cam.scale)
+        ctx.fillStyle = fill
+        ctx.strokeStyle = stroke
+        ctx.lineWidth = g.px
+        for (const cell of grid.visible(g)) {
+          const p = grid.path(cell, `${id}:${lvl}`, (path, f) => {
+            if (!accept(f)) return
+            for (const ring of f.rings as number[][]) {
+              if (lvl && extent(ring) < MIN_RING[lvl]) continue
+              ringPath(path, lvl ? simplify(ring, TOLERANCE[lvl]) : ring, true)
+            }
+          })
+          ctx.fill(p)
+          ctx.stroke(p)
+        }
+      },
+    }
+  }
+
+  const trees: MapLayer = {
+    id: 'trees',
+    draw(g) {
+      if (!settings.trees || g.cam.scale < 0.3) return
+      g.ctx.fillStyle = 'rgba(95,211,107,0.9)'
+      for (const cell of grids.trees.visible(g))
+        g.ctx.fill(
+          grids.trees.path(cell, 't', (path, f) => {
+            path.rect(f.x - 0.8, f.z - 0.8, 1.6, 1.6)
+          }),
+        )
+    },
+  }
+
+  /** Corridor streets by rank: the frozen pieces of the map data, which the roads data does not replace. */
+  const streets: MapLayer = {
+    id: 'roads',
+    draw(g) {
+      if (!settings.roads) return
+      const { ctx } = g
+      const lvl = level(g.cam.scale)
+      const maxRank = g.cam.scale < 0.1 ? 1 : g.cam.scale < 0.3 ? 3 : 4
+      ctx.lineWidth = 1.5 * g.px
+      const visible = grids.streets.visible(g)
+      for (let rank = maxRank; rank >= 0; rank--) {
+        ctx.strokeStyle = RANK_COLOUR[rank]
+        for (const cell of visible)
+          ctx.stroke(
+            grids.streets.path(cell, `s:${lvl}:${rank}`, (path, f) => {
+              if (f.rank !== rank) return
+              ringPath(path, lvl ? simplify(f.line, TOLERANCE[lvl]) : f.line, false)
+            }),
+          )
+      }
+    },
+  }
+
+  /** The centre lines of the roads data, with their junction nodes. */
+  const roadLines: MapLayer = {
+    id: 'roadLines',
+    draw(g) {
+      if (!settings.roadLines) return
+      const { ctx } = g
+      const lvl = level(g.cam.scale)
+      ctx.strokeStyle = '#4de3c4'
+      ctx.lineWidth = 1.6 * g.px
+      for (const cell of grids.roads.visible(g))
+        ctx.stroke(
+          grids.roads.path(cell, `r:${lvl}`, (path, f) => {
+            const line = roadLine(store.state, f as unknown as { a: string; b: string; pts: number[] }, store.nodes)
+            if (line) ringPath(path, lvl ? simplify(line, TOLERANCE[lvl]) : line, false)
+          }),
+        )
+      if (g.cam.scale >= 0.3) {
+        ctx.fillStyle = '#0d1b18'
+        ctx.strokeStyle = '#4de3c4'
+        ctx.lineWidth = 1.2 * g.px
+        const r = 3 * g.px
+        ctx.beginPath()
+        for (const cell of grids.roadNodes.visible(g))
+          for (const id of cell.ids) {
+            const n = store.get('roadNodes', id) as Feature | undefined
+            if (!n || n.x < g.lo.x || n.x > g.hi.x || n.z < g.lo.z || n.z > g.hi.z) continue
+            ctx.moveTo(n.x + r, n.z)
+            ctx.arc(n.x, n.z, r, 0, Math.PI * 2)
+          }
+        ctx.fill()
+        ctx.stroke()
+      }
+    },
+  }
+
+  // --- Road surfaces from the last bake, in 512 m cells ---
+
+  type EdgeCell = { x0: number; z0: number; ranks: Path2D[] }
+  let edgeCells: Map<string, EdgeCell> | null = null
+
+  function buildEdgeCells() {
+    const map = new Map<string, EdgeCell>()
+    const cellOf = (x: number, z: number) => {
+      const cx = Math.floor(x / CELL),
+        cz = Math.floor(z / CELL)
+      const key = `${cx},${cz}`
+      let c = map.get(key)
+      if (!c) map.set(key, (c = { x0: cx * CELL, z0: cz * CELL, ranks: Array.from({ length: 5 }, () => new Path2D()) }))
+      return c
+    }
+    for (const e of network.edges) {
+      const p = e.points
+      const n = p.length / 2
+      if (n < 2) continue
+      const w = widthsAlong(e)
+      const half = (i: number) => w[i].median / 2
+      const lines: number[][] = []
+      const offsets: ((i: number) => number)[] =
+        e.rank >= 4 ? [() => 0] : [(i) => half(i) + w[i].left, (i) => -(half(i) + w[i].right)]
+      if (e.rank < 4 && w[0].median > 0) offsets.push((i) => half(i), (i) => -half(i))
+      for (const offset of offsets) {
+        const line: number[] = []
+        for (let i = 0; i < n; i++) {
+          const a = Math.max(0, i - 1),
+            b = Math.min(n - 1, i + 1)
+          const tx = p[b * 2] - p[a * 2],
+            tz = p[b * 2 + 1] - p[a * 2 + 1]
+          const len = Math.hypot(tx, tz) || 1
+          const d = offset(i)
+          // Left of the point order is (tz, -tx).
+          line.push(p[i * 2] + (tz / len) * d, p[i * 2 + 1] - (tx / len) * d)
+        }
+        lines.push(line)
+      }
+      for (const line of lines) {
+        let cell: EdgeCell | null = null
+        for (let i = 2; i < line.length; i += 2) {
+          const next = cellOf(line[i], line[i + 1])
+          const path = next.ranks[Math.min(4, Math.max(0, e.rank))]
+          if (next !== cell) path.moveTo(line[i - 2], line[i - 1])
+          path.lineTo(line[i], line[i + 1])
+          cell = next
+        }
+      }
+    }
+    return map
+  }
+
+  const roadEdges: MapLayer = {
+    id: 'roadEdges',
+    draw(g) {
+      if (!settings.roadEdges) return
+      const all = (edgeCells ??= buildEdgeCells())
+      const { ctx } = g
+      const maxRank = g.cam.scale < 0.1 ? 1 : g.cam.scale < 0.3 ? 3 : 4
+      const margin = 60
+      const visible: EdgeCell[] = []
+      for (const c of all.values())
+        if (c.x0 + CELL + margin >= g.lo.x && c.x0 - margin <= g.hi.x && c.z0 + CELL + margin >= g.lo.z && c.z0 - margin <= g.hi.z) visible.push(c)
+      for (let rank = maxRank; rank >= 0; rank--) {
+        ctx.strokeStyle = RANK_COLOUR[rank]
+        ctx.lineWidth = (rank < 2 ? 1.4 : 1) * g.px
+        ctx.globalAlpha = rank >= 3 ? 0.7 : 1
+        for (const c of visible) ctx.stroke(c.ranks[rank])
+      }
+    },
+  }
+
+  // --- Issue markers ---
+
+  const issues: MapLayer = {
+    id: 'issues',
+    draw(g) {
+      if (!settings.issues) return
+      const { ctx } = g
+      const near = g.cam.scale >= 0.15
+      for (const warning of [true, false]) {
+        if (warning && !near) continue
+        ctx.beginPath()
+        for (const i of store.issues) {
+          if ((i.level === 'warning') !== warning || !Number.isFinite(i.x) || !Number.isFinite(i.z)) continue
+          if (i.x < g.lo.x || i.x > g.hi.x || i.z < g.lo.z || i.z > g.hi.z) continue
+          const r = (warning ? 5 : 8) * g.px
+          ctx.moveTo(i.x + r, i.z)
+          ctx.arc(i.x, i.z, r, 0, Math.PI * 2)
+        }
+        ctx.lineWidth = (warning ? 1.5 : 2.5) * g.px
+        ctx.strokeStyle = warning ? '#ffc247' : '#ff3b30'
+        ctx.fillStyle = warning ? 'rgba(255,194,71,0.18)' : 'rgba(255,59,48,0.3)'
+        ctx.fill()
+        ctx.stroke()
+      }
+    },
+  }
+
+  // --- The line ---
+
+  const track = new Path2D()
+  for (let s = line6.start; s <= line6.length; s += line6.step) {
+    const f = line6.frame(s)
+    if (s === line6.start) track.moveTo(f.x, f.z)
+    else track.lineTo(f.x, f.z)
+  }
+  const bandLeft = new Path2D(),
+    bandRight = new Path2D()
+  for (let s = line6.start; s <= line6.length; s += 20) {
+    const f = line6.frame(s)
+    // Right of travel is (-dirZ, dirX).
+    const rx = -f.dirZ * REACH,
+      rz = f.dirX * REACH
+    const first = s === line6.start
+    if (first) {
+      bandRight.moveTo(f.x + rx, f.z + rz)
+      bandLeft.moveTo(f.x - rx, f.z - rz)
+    } else {
+      bandRight.lineTo(f.x + rx, f.z + rz)
+      bandLeft.lineTo(f.x - rx, f.z - rz)
+    }
+  }
+
+  // Chunk boundaries as the bake lays them out (src/worldmap/layout.ts).
+  const chunkCount = chunkLayout().count
+  const chunkLine = (j: number) => {
+    const f = line6.frame(START + j * CHUNK)
+    return { f, rx: -f.dirZ * REACH, rz: f.dirX * REACH }
+  }
+
+  const layers: MapLayer[] = [
+    ringsLayer('green', grids.areas, 'rgba(80,170,90,0.14)', 'rgba(110,200,120,0.55)', (f) => f.kind === 'green'),
+    ringsLayer('water', grids.areas, 'rgba(60,130,220,0.25)', '#4aa3ff', (f) => f.kind === 'water'),
+    ringsLayer('buildings', grids.buildings, 'rgba(255,160,70,0.14)', 'rgba(255,190,110,0.85)', () => true),
+    trees,
+    roadEdges,
+    streets,
+    roadLines,
+    issues,
+    {
+      id: 'band',
+      draw(g) {
+        if (!settings.band) return
+        g.ctx.strokeStyle = 'rgba(255,255,255,0.55)'
+        g.ctx.lineWidth = g.px
+        g.ctx.setLineDash([8 * g.px, 6 * g.px])
+        g.ctx.stroke(bandLeft)
+        g.ctx.stroke(bandRight)
+      },
+    },
+    {
+      id: 'chunks',
+      draw(g) {
+        if (!settings.chunks) return
+        const { ctx } = g
+        ctx.strokeStyle = 'rgba(255,90,200,0.7)'
+        ctx.lineWidth = g.px
+        const every = CHUNK * g.cam.scale > 40 ? 1 : Math.max(1, Math.round(1000 / CHUNK))
+        const labelEvery = CHUNK * g.cam.scale > 60 ? 1 : every
+        for (let j = 0; j < chunkCount; j += every) {
+          const { f, rx, rz } = chunkLine(j)
+          const x0 = Math.min(f.x - rx, f.x + rx),
+            x1 = Math.max(f.x - rx, f.x + rx),
+            z0 = Math.min(f.z - rz, f.z + rz),
+            z1 = Math.max(f.z - rz, f.z + rz)
+          if (x1 < g.lo.x || x0 > g.hi.x || z1 < g.lo.z || z0 > g.hi.z) continue
+          ctx.beginPath()
+          ctx.moveTo(f.x - rx, f.z - rz)
+          ctx.lineTo(f.x + rx, f.z + rz)
+          ctx.stroke()
+          if (j % labelEvery === 0 && g.cam.scale > 0.03) g.label(`${Math.round(START + j * CHUNK)} m`, f.x + rx, f.z + rz, { fill: '#ff9be0', size: 10 })
+        }
+      },
+    },
+    {
+      id: 'track',
+      draw(g) {
+        if (!settings.track) return
+        g.ctx.strokeStyle = '#3d8bfd'
+        g.ctx.lineWidth = 2.5 * g.px
+        g.ctx.stroke(track)
+      },
+    },
+    {
+      id: 'stations',
+      draw(g) {
+        if (!settings.stations) return
+        const { ctx } = g
+        for (const station of line6.stations) {
+          const f = line6.frame(station.at)
+          ctx.beginPath()
+          ctx.arc(f.x, f.z, 5 * g.px, 0, Math.PI * 2)
+          ctx.fillStyle = '#3d8bfd'
+          ctx.fill()
+          ctx.lineWidth = 1.5 * g.px
+          ctx.strokeStyle = '#fff'
+          ctx.stroke()
+          if (g.cam.scale > 0.04) g.label(station.en, f.x, f.z, { dy: -14, fill: '#9ec5ff', size: 12 })
+        }
+      },
+    },
+  ]
+
+  return {
+    layers,
+    stats: () => `${chunkCount} chunks`,
+    /** Shows a freshly baked road network. */
+    setNetwork(next: RoadNetwork) {
+      network = next
+      edgeCells = null
+      view.redraw()
+    },
+    dispose() {
+      unsubscribe()
+    },
+  }
+}

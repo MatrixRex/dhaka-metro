@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { formatLayer, num, parseLayer } from './format.ts'
+import type { LayerFile } from './types.ts'
+
+test('num rounds to the decimals asked for, in the shortest form, without negative zero', () => {
+  assert.equal(num(12.3456, 1), '12.3')
+  assert.equal(num(12.35, 1), '12.4')
+  assert.equal(num(-0.04, 1), '0')
+  assert.equal(num(5, 3), '5')
+  assert.equal(num(0.1 + 0.2, 3), '0.3')
+  assert.equal(num(1234.5678, 3), '1234.568')
+  assert.equal(num(NaN, 1), 'null')
+})
+
+const file = <T>(layer: string, features: T[], nextId = features.length + 1): LayerFile<T> => ({ layer, version: 1, nextId, features })
+
+test('every layer writes one feature per line and reads back to the same text', () => {
+  const samples = {
+    buildings: file('buildings', [
+      { id: 'b1', h: 9.6, style: 2, tint: 7, rings: [[0, 0, 0, 10, 10, 10, 10, 0], [2, 2, 8, 2, 8, 8, 2, 8]] },
+      { id: 'b2', h: 12.8, style: 0, tint: 0, rings: [[20.5, 0, 20.5, 5, 25, 5]] },
+    ]),
+    areas: file('areas', [{ id: 'a1', kind: 'water', rings: [[0, 0, 5, 0, 5, 5]] }]),
+    trees: file('trees', [
+      { id: 't1', x: 1.5, z: -2.5, park: false },
+      { id: 't2', x: 3, z: 4, park: true },
+    ]),
+    streets: file('streets', [{ id: 's1', rank: 2, width: 5, line: [0, 0, 40, 0, 80, 3.5] }]),
+    'road-nodes': file('road-nodes', [
+      { id: 'n1', x: 1.234, z: -5.6 },
+      { id: 'n2', x: 100, z: 200.125 },
+    ]),
+    roads: file('roads', [
+      {
+        id: 'r1',
+        a: 'n1',
+        b: 'n2',
+        pts: [50.001, 60.5],
+        spans: [{ from: 0, type: 'primary', oneway: true, name: 'Road' }, { from: 2, type: 'primary', link: true }],
+        sep: [null, 12.5, null],
+      },
+      { id: 'r2', a: 'n2', b: 'n1', pts: [], spans: [{ from: 0, type: 'residential', metro: true }] },
+    ]),
+    landmarks: file('landmarks', [{ id: 'lm-museum', kind: 'museum', x: 1126.4, z: 4924.8, yaw: 1.571, w: 95.4, d: 97.3, h: 17, s: 15688, dist: 138 }], 1),
+    zones: file('zones', [], 1),
+    footbridges: file('footbridges', [], 1),
+  }
+  for (const [layer, data] of Object.entries(samples)) {
+    const name = (layer === 'road-nodes' ? 'roadNodes' : layer) as keyof typeof import('./types.ts').LAYERS
+    const text = formatLayer(data)
+    const lines = text.split('\n')
+    assert.equal(lines.length, data.features.length + 3, layer + ': header, one line per feature, closing line, newline')
+    assert.ok(text.endsWith(']}\n'))
+    const parsed = parseLayer(text, name)
+    assert.deepEqual(parsed.features, data.features)
+    assert.equal(formatLayer(parsed), text, layer + ' is canonical')
+  }
+})
+
+test('decimals are fixed per layer', () => {
+  const text = formatLayer(file('road-nodes', [{ id: 'n1', x: 1.23456, z: -0.0004 }]))
+  assert.ok(text.includes('"x":1.235,"z":0}'), text)
+  const b = formatLayer(file('buildings', [{ id: 'b1', h: 9.64, style: 1, tint: 1, rings: [[0.04, 0.06, 1.25, 0, 0, 1]] }]))
+  assert.ok(b.includes('"h":9.6,'), b)
+  assert.ok(b.includes('[[0,0.1,1.3,0,0,1]]'), b)
+})
+
+test('parseLayer refuses another layer and bad files', () => {
+  const text = formatLayer(file('trees', []))
+  assert.throws(() => parseLayer(text, 'buildings'), /layer is/)
+  assert.throws(() => parseLayer('{', 'trees'), /not valid JSON/)
+  assert.throws(() => parseLayer('{"layer":"trees","version":2,"nextId":1,"features":[]}', 'trees'), /version/)
+})

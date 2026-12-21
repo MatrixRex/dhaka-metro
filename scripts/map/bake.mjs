@@ -1,0 +1,156 @@
+// Pack mapdata/ into public/route/corridor.bin.gz, public/route/roads.bin.gz and src/landmarks.data.ts.
+//
+//   node scripts/map/bake.mjs [--check] [--json]
+//
+// --check writes nothing and exits 1 if anything would change or is wrong. --json prints a report
+// as the last line of stdout: {ok, corridor:{changed,features}, roads:{changed,edges,junctions,stats},
+// landmarks:{changed}, marks, issues, error?, stage?, where?}. Files are only written when every
+// stage succeeded, and only when their content (gunzipped) changed. The corridor goes first: the
+// road solver reads the building walls from the freshly packed corridor.
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { gunzipSync, gzipSync } from 'node:zlib'
+import { decodeCorridor } from '../../src/corridor.ts'
+import { decodeRoads } from '../../src/roads/network.ts'
+import { buildTrafficGraph, nearestJunction, onRoad } from '../../src/traffic/graph.ts'
+import { formatLayer, parseLayer } from '../../src/worldmap/format.ts'
+import { landmarksModule, packCorridor } from '../../src/worldmap/pack.ts'
+import { LAYERS, LAYER_NAMES } from '../../src/worldmap/types.ts'
+import { validateAll } from '../../src/worldmap/validate.ts'
+import { SettleError, solveRoads } from './roads-solve.mjs'
+
+const check = process.argv.includes('--check')
+const json = process.argv.includes('--json')
+const CORRIDOR = 'public/route/corridor.bin.gz',
+  ROADS = 'public/route/roads.bin.gz',
+  LANDMARKS = 'src/landmarks.data.ts'
+
+const report = {
+  ok: false,
+  corridor: { changed: false, features: 0 },
+  roads: { changed: false, edges: 0, junctions: 0, stats: {} },
+  landmarks: { changed: false },
+  marks: { checked: 0, warnings: [] },
+  issues: [],
+}
+const say = (...args) => console.log(...args)
+function finish(code) {
+  if (json) console.log(JSON.stringify(report))
+  process.exit(code)
+}
+function fail(stage, error, extra = {}) {
+  report.stage = stage
+  report.error = error
+  Object.assign(report, extra)
+  say('FAILED at', stage + ':', error)
+  finish(1)
+}
+const ab = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)
+const readRaw = (file) => (existsSync(file) ? gunzipSync(readFileSync(file)) : undefined)
+const same = (a, b) => a !== undefined && b !== undefined && Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0
+/** A dev server or scanner may hold the old file for a moment. */
+async function write(file, data) {
+  const temp = file + '.tmp'
+  for (let attempt = 0; ; attempt++)
+    try {
+      writeFileSync(temp, data)
+      renameSync(temp, file)
+      return
+    } catch (e) {
+      if (attempt > 9) throw e
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+}
+
+// ---- read and validate ----------------------------------------------------------------------------
+const state = {}
+for (const name of LAYER_NAMES) {
+  const file = 'mapdata/' + LAYERS[name].file
+  if (!existsSync(file)) fail('read', file + ' is missing')
+  const text = readFileSync(file, 'utf8')
+  try {
+    state[name] = parseLayer(text, name)
+  } catch (e) {
+    fail('read', e.message)
+  }
+  if (formatLayer(state[name]) !== text)
+    report.issues.push({ level: 'warning', layer: name, id: '-', msg: file + ' is not in canonical text; saving it from the editor fixes that', x: NaN, z: NaN })
+}
+report.issues.push(...validateAll(state))
+const errors = report.issues.filter((i) => i.level === 'error')
+for (const i of report.issues.slice(0, 60))
+  say(i.level.toUpperCase().padEnd(7), i.layer, i.id, i.msg, Number.isNaN(i.x) ? '' : `(${i.x.toFixed(1)}, ${i.z.toFixed(1)})`)
+say('validation:', errors.length, 'errors,', report.issues.length - errors.length, 'warnings')
+if (errors.length) fail('validate', errors.length + ' errors in the map data')
+// JSON has no NaN.
+for (const i of report.issues) if (Number.isNaN(i.x)) i.x = i.z = null
+
+// ---- corridor -------------------------------------------------------------------------------------
+const packed = packCorridor(state)
+report.corridor.features = packed.stats.buildings + packed.stats.streets + packed.stats.water + packed.stats.green + packed.stats.trees + packed.stats.parkTrees
+const oldCorridor = readRaw(CORRIDOR)
+report.corridor.changed = !same(packed.raw, oldCorridor)
+say('corridor:', packed.stats.chunks, 'chunks,', packed.raw.length, 'bytes,', report.corridor.changed ? 'CHANGED' : 'unchanged')
+
+// ---- roads ----------------------------------------------------------------------------------------
+let solved
+try {
+  solved = solveRoads(state.roadNodes, state.roads, decodeCorridor(ab(Buffer.from(packed.raw))))
+} catch (e) {
+  if (e instanceof SettleError) fail('roads', e.message, { where: e.where })
+  fail('roads', e.stack ?? String(e))
+}
+const oldRoads = readRaw(ROADS)
+report.roads = {
+  changed: !same(solved.raw, oldRoads),
+  edges: solved.stats.edges,
+  junctions: solved.stats.junctions,
+  stats: solved.stats,
+}
+say('roads:', solved.stats.edges, 'edges,', solved.stats.junctions, 'junctions,', solved.stats.profiles, 'profiles,', solved.stats.km.toFixed(1), 'km,', solved.raw.length, 'bytes,', report.roads.changed ? 'CHANGED' : 'unchanged')
+
+// ---- landmarks ------------------------------------------------------------------------------------
+const landmarksText = landmarksModule(state.landmarks.features)
+report.landmarks.changed = !existsSync(LANDMARKS) || readFileSync(LANDMARKS, 'utf8') !== landmarksText
+say('landmarks:', state.landmarks.features.length, 'sites,', report.landmarks.changed ? 'CHANGED' : 'unchanged')
+
+// ---- traffic marks --------------------------------------------------------------------------------
+// Hand-marked junctions of src/traffic/map.json must still find their junction, and not far from
+// where it was.
+try {
+  const map = JSON.parse(readFileSync('src/traffic/map.json', 'utf8'))
+  const params = JSON.parse(readFileSync('src/traffic/params.json', 'utf8'))
+  const network = decodeRoads(ab(Buffer.from(solved.raw)))
+  const graph = buildTrafficGraph(network, map, params)
+  const before = oldRoads ? buildTrafficGraph(decodeRoads(ab(oldRoads)), map, params) : undefined
+  for (const mark of map.junctions) {
+    report.marks.checked++
+    const j = nearestJunction(graph.junctions, mark.x, mark.z)
+    const was = before && nearestJunction(before.junctions, mark.x, mark.z)
+    const at = `(${mark.x}, ${mark.z})`
+    if (!j) report.marks.warnings.push(`junction mark ${at} has no junction within reach any more`)
+    else if (was && Math.hypot(j.x - was.x, j.z - was.z) > 5)
+      report.marks.warnings.push(`junction mark ${at}: its junction moved ${Math.hypot(j.x - was.x, j.z - was.z).toFixed(1)} m`)
+  }
+  for (const [x, z] of map.closed ?? []) {
+    report.marks.checked++
+    if (!network.edges.some((e) => onRoad(e, x, z))) report.marks.warnings.push(`closed road mark (${x}, ${z}) is no longer on a road`)
+  }
+} catch (e) {
+  fail('marks', e.stack ?? String(e))
+}
+for (const w of report.marks.warnings) say('WARNING mark:', w)
+say('traffic marks:', report.marks.checked, 'checked,', report.marks.warnings.length, 'warnings')
+
+// ---- write ----------------------------------------------------------------------------------------
+const pending = report.corridor.changed || report.roads.changed || report.landmarks.changed
+if (check) {
+  say(pending ? 'map:check: the baked files are out of date; run npm run map:bake' : 'map:check: the baked files are up to date')
+  report.ok = !pending
+  finish(pending ? 1 : 0)
+}
+if (report.corridor.changed) await write(CORRIDOR, gzipSync(packed.raw, { level: 9 }))
+if (report.roads.changed) await write(ROADS, gzipSync(solved.raw, { level: 9 }))
+if (report.landmarks.changed) await write(LANDMARKS, landmarksText)
+say(pending ? 'written.' : 'nothing to write.')
+report.ok = true
+finish(0)

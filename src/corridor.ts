@@ -25,6 +25,11 @@ export async function loadCorridor(url = './route/corridor.bin.gz'): Promise<Cor
   const magic = new Uint8Array(bytes, 0, 2)
   if (magic[0] === 0x1f && magic[1] === 0x8b)
     bytes = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+  return decodeCorridor(bytes)
+}
+
+/** The Corridor of a gunzipped corridor.bin. */
+export function decodeCorridor(bytes: ArrayBuffer): Corridor {
   const length = new DataView(bytes).getUint32(0, true)
   const header = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 4, length))) as {
     chunk: number

@@ -1,0 +1,8 @@
+{"layer":"landmarks","version":1,"nextId":1,"features":[
+{"id":"lm-museum","kind":"museum","x":1126.4,"z":4924.8,"yaw":1.571,"w":95.4,"d":97.3,"h":17,"s":15688,"dist":138},
+{"id":"lm-conference","kind":"conference","x":-209.3,"z":1415.7,"yaw":1.657,"w":138.1,"d":120.2,"h":27,"s":11434,"dist":135},
+{"id":"lm-sonargaon","kind":"sonargaon","x":1135.4,"z":3588.4,"yaw":-1.211,"w":66.3,"d":123.2,"h":56,"s":14327,"dist":108},
+{"id":"lm-mosque","kind":"mosque","x":2974.8,"z":5810.6,"yaw":-3.142,"w":107.3,"d":83.6,"h":38,"s":18192,"dist":80},
+{"id":"lm-curzon","kind":"curzon","x":1885.8,"z":6044,"yaw":3.14,"w":93.9,"d":47.6,"h":15.5,"s":17026,"dist":91},
+{"id":"lm-stadium","kind":"stadium","x":-1734.3,"z":-3287.8,"yaw":1.798,"w":80.1,"d":71.6,"h":31,"s":6464,"dist":96}
+]}

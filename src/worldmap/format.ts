@@ -1,0 +1,69 @@
+// Canonical text of a layer file: a fixed header line, then one feature per line with a fixed key
+// order and fixed decimals, so that a changed feature is a changed line in git.
+import { LAYERS } from './types.ts'
+import type { LayerFile, LayerName, Layers } from './types.ts'
+
+/** v rounded to dp places in its shortest form; no negative zero; null when not finite. */
+export function num(v: number, dp: number): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return 'null'
+  const k = 10 ** dp
+  const r = Math.round(v * k) / k
+  return String(r === 0 ? 0 : r)
+}
+const raw = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? String(v) : JSON.stringify(v ?? null))
+const str = (v: unknown) => JSON.stringify(v ?? null)
+const list = (v: number[], dp: number) => '[' + v.map((x) => num(x, dp)).join(',') + ']'
+const rings = (v: number[][], dp: number) => '[' + v.map((r) => list(r, dp)).join(',') + ']'
+
+type Writer = (f: any) => string
+const writers: Record<string, Writer> = {
+  buildings: (f) =>
+    `{"id":${str(f.id)},"h":${num(f.h, 1)},"style":${raw(f.style)},"tint":${raw(f.tint)},"rings":${rings(f.rings, 1)}}`,
+  areas: (f) => `{"id":${str(f.id)},"kind":${str(f.kind)},"rings":${rings(f.rings, 1)}}`,
+  trees: (f) => `{"id":${str(f.id)},"x":${num(f.x, 1)},"z":${num(f.z, 1)},"park":${f.park === true}}`,
+  streets: (f) =>
+    `{"id":${str(f.id)},"rank":${raw(f.rank)},"width":${num(f.width, 1)},"line":${list(f.line, 1)}}`,
+  'road-nodes': (f) => `{"id":${str(f.id)},"x":${num(f.x, 3)},"z":${num(f.z, 3)}}`,
+  roads: (f) => {
+    const spans = f.spans.map((s: any) => {
+      let t = `{"from":${raw(s.from)},"type":${str(s.type)}`
+      if (s.link) t += ',"link":true'
+      if (s.metro) t += ',"metro":true'
+      if (s.oneway) t += ',"oneway":true'
+      if (s.name) t += ',"name":' + str(s.name)
+      return t + '}'
+    })
+    let t = `{"id":${str(f.id)},"a":${str(f.a)},"b":${str(f.b)},"pts":${list(f.pts, 3)},"spans":[${spans.join(',')}]`
+    if (f.sep) t += ',"sep":[' + f.sep.map((v: number | null) => (v === null ? 'null' : num(v, 3))).join(',') + ']'
+    return t + '}'
+  },
+  landmarks: (f) =>
+    `{"id":${str(f.id)},"kind":${str(f.kind)},"x":${num(f.x, 1)},"z":${num(f.z, 1)},"yaw":${num(f.yaw, 3)},"w":${num(f.w, 1)},"d":${num(f.d, 1)},"h":${num(f.h, 1)},"s":${num(f.s, 0)},"dist":${num(f.dist, 0)}}`,
+  zones: (f) => `{"id":${str(f.id)},"kind":${str(f.kind)},"ring":${list(f.ring, 1)}}`,
+  footbridges: (f) => `{"id":${str(f.id)},"line":${list(f.line, 1)},"width":${num(f.width, 1)}}`,
+}
+
+/** The canonical text of a layer file, ending in a newline. */
+export function formatLayer(file: LayerFile<any>): string {
+  const write = writers[file.layer]
+  if (!write) throw new Error('Unknown layer ' + file.layer)
+  const head = `{"layer":${str(file.layer)},"version":1,"nextId":${raw(file.nextId)},"features":[`
+  const lines = file.features.map((f, i) => write(f) + (i < file.features.length - 1 ? ',' : ''))
+  return [head, ...lines, ']}', ''].join('\n')
+}
+
+/** Parse a layer file and check that it is the layer asked for. Throws on anything else. */
+export function parseLayer<N extends LayerName>(text: string, name: N): Layers[N] {
+  let data: unknown
+  try {
+    data = JSON.parse(text)
+  } catch (e) {
+    throw new Error(`${LAYERS[name].file}: not valid JSON (${(e as Error).message})`)
+  }
+  const file = data as LayerFile<unknown>
+  if (!file || typeof file !== 'object' || Array.isArray(file)) throw new Error(`${LAYERS[name].file}: not an object`)
+  if (file.layer !== LAYERS[name].layer) throw new Error(`${LAYERS[name].file}: layer is ${JSON.stringify(file.layer)}`)
+  if (file.version !== 1) throw new Error(`${LAYERS[name].file}: version ${JSON.stringify(file.version)} is not 1`)
+  if (!Array.isArray(file.features)) throw new Error(`${LAYERS[name].file}: features is not a list`)
+  return file as Layers[N]
+}

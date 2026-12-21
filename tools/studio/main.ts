@@ -102,6 +102,14 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/traffic.ts'),
   },
   {
+    id: 'worldmap',
+    group: 'World & Infra',
+    label: 'World Map',
+    summary: 'Satellite tracing backdrop with the map data outlined (read-only)',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/worldmap.ts'),
+  },
+  {
     id: 'fob',
     group: 'World & Infra',
     label: 'Overbridge',
