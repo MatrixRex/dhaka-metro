@@ -177,6 +177,31 @@ test('four-arm junction keeps flowing for 10 minutes, positions continuous', () 
   assert.ok((sim as unknown as { dropped: number }).dropped < 5)
 })
 
+test('the clock wrapping back (midnight, or the hour being set) does not freeze the junction', () => {
+  // All-green junction; the caller's clock jumps back an hour every 40 s, as a day clock wraps or is reset.
+  const sim = createSim(crossroads(), routes(), control(() => 'go', 30, 0.35), params, 5)
+  const crossed = new Set<number>()
+  const after = new Set<number>()
+  let longest = 0
+  const still = new Map<number, number>()
+  for (let i = 0; i < 9000; i++) {
+    const t = 3600 + i / 60 - Math.floor(i / 2400) * 3600
+    sim.step(1 / 60, t, { x: 0, z: 0, radius: 400 })
+    if (i % 6) continue
+    sim.forEach((v) => {
+      const s = !v.parked && v.speed < 0.1 && Math.hypot(v.x, v.z) < 14 ? (still.get(v.id) ?? 0) + 0.1 : 0
+      still.set(v.id, s)
+      longest = Math.max(longest, s)
+      if (Math.abs(v.x) < 8 && Math.abs(v.z) < 8) {
+        crossed.add(v.id)
+        if (i > 2400) after.add(v.id)
+      }
+    })
+  }
+  assert.ok(after.size > 30, `only ${after.size} crossed after the clock went back`)
+  assert.ok(longest < 30, `a vehicle stood ${longest.toFixed(1)} s in the box`)
+})
+
 test('deterministic from the seed', () => {
   const run = () => {
     const sim = createSim(crossroads(), routes(), control(() => 'go', 30), params, 4)

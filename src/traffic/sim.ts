@@ -39,11 +39,29 @@ const G_CELL = 12
 const G_BUCKETS = 2048
 const G_MASK = G_BUCKETS - 1
 const G_PAD = 1.2
-/** Conflict points in a junction box: path samples ahead of each crossing vehicle. */
-const SAMPLE = 1
-const SAMPLES = 64
-/** Gap kept short of a conflict point while giving way. */
-const YIELD_GAP = 1.2
+/**
+ * Booking the junction box: a vehicle enters only with a way through it booked in space and
+ * time against everyone else's, so nobody stops inside: crossing streams thread through each
+ * other's gaps, which reads as Dhaka's flowing chaos.
+ */
+const BK_STEP = 0.5 // metres between the samples of a booked way
+const BK_MAX = 240 // samples per booking (120 m of way)
+const BK_TIME = 0.3 // seconds kept clear either side of another booking (tight: drivers squeeze)
+const BK_PAD = 0.18 // metres kept clear around bodies
+const BK_SPOT = 1.5 // seconds a vehicle in the box keeps clear the spot where a later one stands
+const STAT_PAD = 0.06 // metres kept clear of a standing vehicle (it does not drift; neighbours at the line stand close)
+const BK_LAG = 1.2 // metres behind its plan before a vehicle books again
+const BK_RETRY = 0.25 // seconds between tries to book
+const BK_CHUNK = 8 // samples per piece of a way, for the coarse clash test
+const BK_NC = Math.ceil(BK_MAX / BK_CHUNK)
+const BK_LINES = 4 // ways across the box tried per booking
+const BK_FMAX = 4000 // clashes kept per way
+const BK_HOLDS = [0, 0.3, 0.6, 1, 1.5, 2, 2.75, 3.5, 4.5] // start delays a standing vehicle tries
+const BK_PACES = [1, 0.75, 0.55] // shares of its cruise a rolling vehicle tries
+/** A vehicle already in the box looks further ahead, so it always gets a slot that newcomers must leave it. */
+const BK_HOLDS_IN = [0, 0.3, 0.6, 1, 1.5, 2, 3, 4, 5.5, 7, 9, 12, 16]
+const BK_HOLD = 2.5 // seconds a vehicle that found no way on holds its spot before trying again
+const BK_TAIL = 10 // metres of exit road a booking reaches past the box, to space vehicles bound the same way
 /** A road this short between two junctions holds no queue: its end is never made to wait. */
 const INTERNAL = 30
 /** Road surface per vehicle when a road is as full as it is meant to get, m². */
@@ -106,17 +124,17 @@ type Vehicle = SimVehicle & {
   angle: number
   gone: number
   snap: boolean
-  /** Path ahead in the junction box, sampled every SAMPLE metres of path from the rear on (world x, z). */
-  px: Float32Array
-  pz: Float32Array
-  /** Unit heading of the path at each sample. */
-  ptx: Float32Array
-  ptz: Float32Array
-  /** Samples in px/pz, and the path distance q of the first. */
-  pn: number
-  pq0: number
-  /** Vehicle given way to at a conflict point in the box, or -1. */
+  /** Its booked way through the junction box (valid while committed). */
+  bk: Booking
+  /** Sim time of its next try to book. */
+  bkRetry: number
+  /** Booking version of the junction when its last try found no gap (-1: retry freely). */
+  bkSeen: number
+  /** Debug: the vehicle whose booking it last had to wait for, or -1. */
   yieldTo: number
+  /** How long it has been held touching the same stopped vehicle (pool index lockBy). */
+  lockT: number
+  lockBy: number
   /** Order of entering the junction box: the earlier has right of way at conflict points. */
   order: number
   /** Debug only (Studio inspector): why it is not entering, what held it this step, and by whom. Never read by the logic. */
@@ -132,6 +150,61 @@ type Vehicle = SimVehicle & {
 /** Debug only: one line of a vehicle's history; repeats of the same line are merged. */
 type HistEntry = { t0: number; t1: number; kind: string; text: string; by: number; n: number }
 const HIST_MAX = 40
+
+/**
+ * A booked way through a junction box: the body's pose every BK_STEP m of path and when it is
+ * there, and the speed plan behind it: from path distance qs at time t0, hold h s, go from v0
+ * to vc at a (signed) over t1 s and d1 m, then keep vc.
+ */
+type Booking = {
+  n: number
+  x: Float64Array
+  z: Float64Array
+  sn: Float64Array
+  cs: Float64Array
+  tIn: Float64Array
+  tOut: Float64Array
+  /** Bounding circles (body included) of each BK_CHUNK samples, and of the whole way. */
+  nc: number
+  cx: Float64Array
+  cz: Float64Array
+  cr: Float64Array
+  bx: number
+  bz: number
+  br: number
+  qs: number
+  t0: number
+  h: number
+  v0: number
+  vc: number
+  a: number
+  t1: number
+  d1: number
+}
+const newBooking = (): Booking => ({
+  n: 0,
+  x: new Float64Array(BK_MAX),
+  z: new Float64Array(BK_MAX),
+  sn: new Float64Array(BK_MAX),
+  cs: new Float64Array(BK_MAX),
+  tIn: new Float64Array(BK_MAX),
+  tOut: new Float64Array(BK_MAX),
+  nc: 0,
+  cx: new Float64Array(BK_NC),
+  cz: new Float64Array(BK_NC),
+  cr: new Float64Array(BK_NC),
+  bx: 0,
+  bz: 0,
+  br: 0,
+  qs: 0,
+  t0: 0,
+  h: 0,
+  v0: 0,
+  vc: 1,
+  a: 1,
+  t1: 0,
+  d1: 0,
+})
 /** Numbers dropped, so that "stop line (3.1 m)" and "stop line (2.9 m)" count as the same line. */
 const histKey = (s: string) => s.replace(/-?\d+(\.\d+)?/g, '#')
 
@@ -168,8 +241,11 @@ type LState = {
 type JState = {
   j: Junction
   inside: Vehicle[]
-  /** Inside the box or cleared to enter it: everyone the conflict-point checks weigh. */
-  part: Vehicle[]
+  /** Vehicles holding a booking through the box (everyone inside, and some still on their way to it). */
+  books: Vehicle[]
+  bkDirty: boolean
+  /** Bumped on every change of the bookings: a vehicle refused a booking only tries again after one. */
+  bkVer: number
   /** Committed vehicles per move index. */
   held: Int16Array
   total: number
@@ -314,7 +390,9 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     junctions.set(j.id, {
       j,
       inside: [],
-      part: [],
+      books: [],
+      bkDirty: true,
+      bkVer: 0,
       held: new Int16Array(j.moves.length),
       total: 0,
       cap: Math.max(4, Math.floor((j.radius * j.radius) / 10)),
@@ -376,7 +454,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       pi: i, id: 0, type: 'sedan', seed: 0, x: 0, z: 0, heading: 0, travel: 0, rx: 0, rz: 0, wSin: 0, wCos: 1, placed: false, speed: 0, braking: false, parked: false, steer: 0, lean: 0,
       alive: false, mode: DRIVE, ti: 0, link: 0, s: 0, u: 0, ut: 0, uv: 0, hl: 0, hw: 0, desired: 0, think: 0,
       react: 0, patience: 0, wait: 0, stuck: 0, next: -1, move: null, junction: null, committed: false, q: 0, uIn: 0,
-      uOut: 0, cursor: 1, dwell: 0, served: -1, slot: -1, stand: -1, pullingOut: false, pullU: 0, steerDir: 0, steerHold: 0, ux: new Float32Array(21), uz: new Float32Array(21), ucum: new Float32Array(21), uLen: 0, angle: 0, gone: 0, snap: false, px: new Float32Array(SAMPLES), pz: new Float32Array(SAMPLES), ptx: new Float32Array(SAMPLES), ptz: new Float32Array(SAMPLES), pn: 0, pq0: 0, yieldTo: -1, order: 0, why: '', whyBy: -1, limit: '', limitBy: -1, hist: [], hKey: ['', '', '', '', ''],
+      uOut: 0, cursor: 1, dwell: 0, served: -1, slot: -1, stand: -1, pullingOut: false, pullU: 0, steerDir: 0, steerHold: 0, ux: new Float32Array(21), uz: new Float32Array(21), ucum: new Float32Array(21), uLen: 0, angle: 0, gone: 0, snap: false, bk: newBooking(), bkRetry: 0, bkSeen: -1, yieldTo: -1, lockT: 0, lockBy: -1, order: 0, why: '', whyBy: -1, limit: '', limitBy: -1, hist: [], hKey: ['', '', '', '', ''],
     })
 
   // Zero-allocation uniform 2D spatial hash grid of live vehicles.
@@ -423,6 +501,9 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
   }
   /** Debug only: the vehicle the last failed 2D placement check touched. */
   let lastHit = -1
+  let lastHitPi = -1
+  /** The vehicle being placed has been held touching for a while: it may pull away even while turning a little. */
+  let pullAway = false
   function gHitsAny(
     selfPi: number,
     x: number,
@@ -453,6 +534,9 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
           const o = pool[idx]
           if (!o.alive) continue
           if (!obbOverlap(x, z, sin, cos, hl, hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw, pad)) continue
+          // Only what is in front holds a vehicle back: something centred behind its rear half (a rear corner swinging past
+          // in a turn, a neighbour it scrapes pulling away) never does, so two touching vehicles cannot lock.
+          if (allowEscape && (o.x - x) * sin + (o.z - z) * cos < -0.5 * hl) continue
           // Never weld vehicles that are still physically separated or moving apart (exact SAT depth).
           if (allowEscape) {
             const newD = obbDepth(x, z, sin, cos, hl, hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw)
@@ -465,8 +549,12 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
             const ndx = o.x - x,
               ndz = o.z - z
             if (fwd < -hl * 0.25 && ndx * ndx + ndz * ndz > odx * odx + odz * odz + 1e-4 && newD < 0.08) continue
+            // Stuck a while and pulling away from what it touches (centres part), even if turning a little: let
+            // it go, or two touching vehicles lock each other forever.
+            if (pullAway && newD < 0.08 && newD < oldD + 0.02 && ndx * ndx + ndz * ndz > odx * odx + odz * odz + 1e-4) continue
           }
           lastHit = o.id
+          lastHitPi = idx
           return true
         }
       }
@@ -511,7 +599,13 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
 
   let boxOrder = 0
   /** Debug only: time of the last step, for the inspector's signal. */
+  /**
+   * Two clocks. wallT is the caller's clock (time of day: signals and demand read it); it may jump or wrap at
+   * midnight. Everything the sim times itself (bookings, retries, waits, history) runs on lastT, which only moves
+   * forward by the steps taken: a booking made before a jump back would otherwise start hours in the future.
+   */
   let lastT = 0
+  let wallT = 0
   let recording = false
   const pa: Point = { x: 0, z: 0, tx: 0, tz: 0 }
   const pb: Point = { x: 0, z: 0, tx: 0, tz: 0 }
@@ -713,7 +807,13 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     links[v.next].coming--
     v.committed = false
     v.yieldTo = -1
-    v.pn = 0
+    const books = v.junction.books
+    const i = books.indexOf(v)
+    if (i >= 0) {
+      books.splice(i, 1)
+      v.junction.bkDirty = true
+      v.junction.bkVer++
+    }
   }
 
   /** Frees the vehicle; the caller takes it out of whichever list holds it. */
@@ -940,7 +1040,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
 
   const QGAP = 0.7
   const busyness = (L: LState, t: number) =>
-    clamp(control.demand(L.link.id, t) / (params.demand.rankPerSecond[Math.min(3, L.link.rank)] || 1), 0, 1)
+    clamp(control.demand(L.link.id, wallT) / (params.demand.rankPerSecond[Math.min(3, L.link.rank)] || 1), 0, 1)
 
   /** Shares the pool among the live links: big roads near the line first, a few for every other. */
   function allocate(t: number) {
@@ -1023,7 +1123,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     const reserve = params.pool * 0.98
     // Without any demand there is no share to keep to, and only the queue is made.
     const want = busyness(L, t) > 0 ? Math.round(L.target) : Infinity
-    const queue = Math.min(k.length, control.queue(k.id, t))
+    const queue = Math.min(k.length, control.queue(k.id, wallT))
     let misses = 0
     while (queue > 4 && used < reserve && L.list.length < want && misses < 6) {
       const ti = pickType(L)
@@ -1172,7 +1272,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       let fed = false
       for (const p of L.preds) if (links[p].active) fed = true
       if (fed || (L.target > 0 && holds(L) >= L.target)) continue
-      L.inflow = Math.min(2, L.inflow + control.demand(L.link.id, t) * dt)
+      L.inflow = Math.min(2, L.inflow + control.demand(L.link.id, wallT) * dt)
       if (L.inflow < 1) continue
       const k = L.link
       const ti = pickType(L)
@@ -1349,13 +1449,17 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
   // ---- junctions --------------------------------------------------------------
 
   /** Offset across the exit link this vehicle would take, or NaN if there is no room there. */
-  function exitOffset(v: Vehicle) {
-    if (v.next < 0) return NaN
+  /** Exit offsets with room for v, best first (at most BK_LINES); returns how many. */
+  function exitOffsets(v: Vehicle, outs: number[]) {
+    outs.length = 0
+    if (v.next < 0) return 0
     const from = links[v.link].link
     const Lo = links[v.next]
     const out = Lo.link
     limits(from, from.length, v.hw, false, v.hl)
     const frac = hi > lo ? clamp((v.u - lo) / (hi - lo), 0, 1) : 0.5
+    const fromLo = lo,
+      fromHi = hi
     limits(out, 0, v.hw, false, v.hl)
     const a = out.shared ? Math.max(lo, Math.min(v.hw + HARD, hi)) : lo
     // Keep heavy vehicles away from kerbside bays near the exit mouth so their front swing clears parked vehicles.
@@ -1369,23 +1473,46 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     } else if (v.move && v.move.turn !== 'straight' && v.hl > 2.5 && b - a > 1.2) {
       want = Math.max(want, a + 0.6)
     }
-    if (!Lo.active) return canEnter(Lo, v.hw) ? want : NaN
-    if (!canEnter(Lo, v.hw)) return NaN
+    if (!Lo.active) {
+      if (canEnter(Lo, v.hw)) outs.push(want)
+      return outs.length
+    }
+    if (!canEnter(Lo, v.hw)) return 0
+    // Vehicles abreast of v at the line keep their side of it through the box: lines that cross a neighbour's
+    // run through its body while it still stands there, and two such neighbours each wait for the other forever.
+    let uMin = -Infinity,
+      uMax = Infinity
+    const Lf = links[v.link]
+    for (let i = 0; i < Lf.list.length; i++) {
+      const o = Lf.list[i]
+      if (o === v || o.next !== v.next || Math.abs(o.s - v.s) > v.hl + o.hl + 0.5) continue
+      // Booked: its line is set. Waiting too: both keep to their own side of the midway between their natural lines.
+      const oU = o.committed
+        ? o.uOut
+        : (a + (b - a) * (fromHi > fromLo ? clamp((o.u - fromLo) / (fromHi - fromLo), 0, 1) : 0.5) + a + (b - a) * frac) / 2
+      const gap = o.committed ? (v.hw + o.hw) * 0.5 : 0.05
+      if (o.u < v.u) uMin = Math.max(uMin, oU + gap)
+      else uMax = Math.min(uMax, oU - gap)
+    }
     const shifts = [0, -1.2, 1.2, -2.4, 2.4, -3.5, 3.5]
     const tried: number[] = []
     for (let c = 0; c < shifts.length; c++) {
       const u = clamp(want + shifts[c], a, b)
+      if (u <= uMin || u >= uMax) continue
       if (tried.some((prev) => Math.abs(prev - u) < 0.15)) continue
       tried.push(u)
       // Those already in the box for this part of the road will take the room first.
+      // Room on the exit for v, everyone booked that way before it, and a little more: a slow exit
+      // fills up, and whoever is in the box when it does is stuck there. Better to wait at the line.
       let taken = 0
-      for (const o of v.junction!.inside)
-        if (o.next === v.next && Math.abs(o.uOut - u) < v.hw + o.hw + HARD) taken += o.hl * 2
+      for (const o of v.junction!.books)
+        if (o !== v && o.next === v.next && Math.abs(o.uOut - u) < v.hw + o.hw + HARD) taken += o.hl * 2 + 1
+      const need = v.hl * 2 + taken + 4
       let ok = true
       for (let i = 0; i < Lo.list.length; i++) {
         const o = Lo.list[i]
-        if (o.s - 6 > v.hl * 2 + taken) break
-        if (o.speed < 1 && o.s - o.hl < v.hl * 2 + taken && Math.abs(o.u - u) < v.hw + o.hw + HARD) {
+        if (o.s - 6 > need) break
+        if (o.speed < 3 && o.s - o.hl < need && Math.abs(o.u - u) < v.hw + o.hw + HARD) {
           ok = false
           break
         }
@@ -1401,10 +1528,12 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
           }
         }
       }
-      if (ok) return u
+      if (ok && outs.push(u) >= BK_LINES) break
     }
-    return NaN
+    return outs.length
   }
+  const exitOne: number[] = []
+  const exitOffset = (v: Vehicle) => (exitOffsets(v, exitOne) ? exitOne[0] : NaN)
 
   /** Records why a vehicle may not enter yet, for the inspector; always false. */
   function refuse(v: Vehicle, why: string, by = -1) {
@@ -1413,187 +1542,519 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     return false
   }
 
-  function tryCommit(v: Vehicle, dt: number, t: number) {
+  function tryCommit(v: Vehicle, t: number) {
     const js = v.junction!,
       m = v.move
     if (!m || v.next < 0) return refuse(v, 'no route onward')
-    const bypass = ignoresSignal(links[v.link])
-    const signal = bypass ? 'go' : control.signal(js.j.id, links[v.link].arm, t)
+    const L = links[v.link]
+    const signal = ignoresSignal(L) ? 'go' : control.signal(js.j.id, L.arm, wallT)
     if (signal === 'stop' || (signal === 'creep' && hash(v.seed, Math.floor(t / 20), 9) > 0.35))
       return refuse(v, signal === 'stop' ? 'red light' : 'amber: driver waits')
-    const atLine = links[v.link].link.length - v.s - v.hl < stopBack(links[v.link]) + 1.5
-    if (atLine && v.speed < 0.3) v.wait += dt
-    if (js.total >= (bypass ? js.cap * 2 : js.cap)) return refuse(v, `junction full (${js.total} cleared)`)
-    // No whole-move locks: crossing streams interleave inside the box and give way at the
-    // conflict points themselves (see giveWay), which reads as Dhaka's nosing-in chaos.
-    // Right/U-turns yield to oncoming green straight/left traffic, and busy arms yield to avoid starvation.
-    const blockedInLink = (L: LState, idx: number, o: Vehicle) => {
-      const list = L.list
-      for (let j = idx + 1; j < list.length; j++) {
-        const q = list[j]
-        if (q.s - o.s > o.hl + q.hl + 4) break
-        if (Math.abs(q.u - o.u) < o.hw + q.hw + HARD) return true
-      }
-      return false
-    }
-    const myL = links[v.link]
-    let myArmWait = v.wait
-    for (let k = myL.list.length - 1; k >= 0; k--) {
-      const o = myL.list[k]
-      if (myL.link.length - o.s > 12) break
-      if (
-        o.mode === DRIVE &&
-        o.move?.id === m.id &&
-        !o.committed &&
-        o.speed < 0.4 &&
-        o.wait > myArmWait &&
-        !blockedInLink(myL, k, o)
-      ) {
-        myArmWait = o.wait
-      }
-    }
-    const myIsRightOrU = m.turn === 'right' || m.turn === 'uturn'
-    for (const cid of m.conflicts) {
-      const ci = js.moveIndex.get(cid)
-      if (ci === undefined) continue
-      const cm = js.j.moves[ci]
-      const cIn = js.j.arms[cm.from].in
-      if (cIn < 0 || cIn === v.link) continue
-      const cL = links[cIn]
-      if (!cL.active) continue
-      const cSig = ignoresSignal(cL) ? 'go' : control.signal(js.j.id, cm.from, t)
-      if (cSig !== 'go') continue
-      let maxWait = -1
-      const cBack = stopBack(cL)
-      for (let k = cL.list.length - 1; k >= 0; k--) {
-        const o = cL.list[k]
-        if (cL.link.length - o.s > cBack + 10) break
-        if (cL.link.length - (o.s + o.hl) >= cBack + 2.5) continue
-        if (
-          o.mode === DRIVE &&
-          o.move?.id === cid &&
-          !o.committed &&
-          o.speed < 0.4 &&
-          o.wait > 0.3 &&
-          o.wait > maxWait &&
-          !blockedInLink(cL, k, o) &&
-          !Number.isNaN(exitOffset(o))
-        ) {
-          maxWait = o.wait
-        }
-      }
-      if (maxWait < 0) continue
-      if (myIsRightOrU && (cm.turn === 'straight' || cm.turn === 'left') && maxWait > 0.3 && myArmWait < 8)
-        return refuse(v, `${m.turn} turn yields to oncoming ${cm.turn} waiting on arm ${cm.from}`)
-      if (maxWait > (myIsRightOrU ? 6 : 12) && maxWait > myArmWait + 2)
-        return refuse(v, `lets arm ${cm.from} go: waited ${maxWait.toFixed(0)} s (this arm ${myArmWait.toFixed(0)} s)`)
-    }
-    // Feed narrow shared lanes one vehicle at a time through the junction to avoid box wedges.
-    if (links[v.next].link.shared && js.inside.some((o) => o.next === v.next)) return refuse(v, 'narrow exit: one at a time, another is on its way in')
-    const u = exitOffset(v)
-    if (Number.isNaN(u)) {
-      if (v.wait > v.patience * 4 && js.byArm[links[v.link].arm].length > 1) {
+    // Narrow shared lanes take one vehicle at a time through the junction, so the box never wedges.
+    if (links[v.next].link.shared && js.books.some((o) => o !== v && o.next === v.next)) return refuse(v, 'narrow exit: one at a time')
+    if (!exitOffsets(v, exits)) {
+      // Long shut out of its exit: it goes elsewhere instead.
+      if (v.wait > v.patience * 8 && js.byArm[L.arm].length > 1) {
         plan(v, m)
         v.wait = v.patience * 2
       }
       return refuse(v, 'no room on the exit road')
     }
-    // Prevent two vehicles from the same arm (already inside or committed at the mouth)
-    // from crossing paths or pinching inside the box, including parallel multi-arm exits.
-    const exitLeftRank = (move: Move) => {
-      if (move.turn === 'uturn') return -2000
-      const inArm = js.j.arms[move.from]
-      const outArm = js.j.arms[move.to]
-      const cw = ((outArm.bearing - (inArm.bearing + 180) + 540) % 360) - 180
-      return -cw
+    v.bkSeen = -1
+    if (!book(v, js, t, exits.length)) {
+      v.bkSeen = js.bkVer
+      return refuse(v, bkBy >= 0 ? 'no gap in the box yet' : 'no clear way across', bkBy)
     }
-    const leftProj = (move: Move) => {
-      const inArm = js.j.arms[move.from]
-      const outArm = js.j.arms[move.to]
-      const inRad = (inArm.bearing * Math.PI) / 180
-      return (outArm.x - inArm.x) * Math.cos(inRad) + (outArm.z - inArm.z) * Math.sin(inRad)
-    }
-    const conflictsSameArm = (o: Vehicle, oU: number) => {
-      if (!o.move) return false
-      if (o.move.to === m.to) return (v.u > oU && u < o.uOut) || (v.u < oU && u > o.uOut)
-      let myRank = exitLeftRank(m)
-      let oRank = exitLeftRank(o.move)
-      if (m.turn !== 'uturn' && o.move.turn !== 'uturn' && Math.abs(myRank - oRank) < 5) {
-        myRank = leftProj(m)
-        oRank = leftProj(o.move)
-      }
-      return (v.u > oU && myRank < oRank) || (v.u < oU && myRank > oRank)
-    }
-    for (const o of js.inside) {
-      // Never let two vehicles in the box converge onto the same exit lane strip (leave 0.6 m for cross-arm merges).
-      // Also block against any vehicle stopped in that exit strip regardless of q.
-      const mergeGap = o.link === v.link ? 1.5 : 12.0
-      const mergeLat = o.link === v.link ? HARD + 0.15 : 0.6
-      if (o.next === v.next && Math.abs(o.uOut - u) < v.hw + o.hw + mergeLat && (o.speed < 0.5 || o.q < v.hl + o.hl + mergeGap)) {
-        return refuse(v, o.speed < 0.5 ? 'exit strip: vehicle in the box is stopped there' : 'exit strip: vehicle just ahead in the box', o.id)
-      }
-      if (o.link !== v.link) continue
-      if (conflictsSameArm(o, o.uIn)) {
-        if (v.wait > v.patience * 2 && js.byArm[links[v.link].arm].length > 1) {
-          plan(v, m)
-          v.wait = v.patience
-        }
-        return refuse(v, 'would cross the path of a vehicle from this arm in the box', o.id)
-      }
-      // Keep spacing in the same entry lane strip instead of stalling the whole wide carriageway.
-      const sameLane = Math.abs(v.u - o.uIn) < v.hw + o.hw + HARD + 0.3
-      if (sameLane && (o.speed < 0.3 || o.q < v.hl + o.hl + 1.5)) return refuse(v, 'same lane: vehicle ahead just entered or stopped in the box', o.id)
-      if (o.hl > 2.5 && o.move?.turn !== 'straight' && Math.abs(v.u - o.uIn) < v.hw + o.hw + 1.5 && o.q < o.hl * 2 + v.hl + 2.0)
-        return refuse(v, 'long vehicle from this arm is still turning', o.id)
-    }
-    for (const o of links[v.link].list) {
-      if (o === v || !o.committed) continue
-      // Don't let two vehicles on the same arm commit simultaneously into overlapping exit strips / turning arcs.
-      if (o.next === v.next && Math.abs(o.uOut - u) < v.hw + o.hw + 0.6) return refuse(v, 'cleared neighbour on this arm takes the same exit strip', o.id)
-      if (o.hl > 2.5 && o.move?.turn !== 'straight' && Math.abs(v.u - o.u) < v.hw + o.hw + 1.5) return refuse(v, 'cleared long vehicle beside it is turning', o.id)
-      if (conflictsSameArm(o, o.u)) {
-        if (v.wait > v.patience * 2 && js.byArm[links[v.link].arm].length > 1) {
-          plan(v, m)
-          v.wait = v.patience
-        }
-        return refuse(v, 'would cross the path of a cleared neighbour on this arm', o.id)
-      }
-    }
-    v.uOut = u
     v.committed = true
-    v.why = 'cleared to enter'
-    v.whyBy = -1
     v.order = ++boxOrder
-    v.uIn = v.u
-    v.uLen = 0
-    v.yieldTo = -1
-    // Driver already waited at the line; start rolling immediately once committed
-    // and give stoppedShort a full window to accelerate instead of uncommitting next tick.
-    v.react = 0
-    v.stuck = 0
     js.held[js.moveIndex.get(m.id)!]++
     js.total++
     const to = links[v.next]
     to.comingHw = to.coming++ ? Math.max(to.comingHw, v.hw) : v.hw
     v.wait = 0
+    v.stuck = 0
     return true
   }
 
-  /** Collects and samples, per junction, the vehicles inside the box or cleared to enter it. */
-  function gatherParts() {
-    for (const js of junctions.values()) {
-      if (!js.inside.length && !js.total) {
-        js.part.length = 0
-        continue
-      }
-      js.part.length = 0
-      for (const v of js.inside) js.part.push(v)
-      for (const arm of js.j.arms) {
-        if (arm.in < 0 || !links[arm.in].active) continue
-        for (const v of links[arm.in].list) if (v.committed && v.mode === DRIVE) js.part.push(v)
-      }
-      for (const v of js.part) sampleAhead(v)
+  // ---- booking the junction box -------------------------------------------------
+
+  const exits: number[] = []
+  /** The ways tried in one booking: samples (world centre, heading, path q) and their clashes. */
+  const lx = new Float64Array(BK_LINES * BK_MAX),
+    lz = new Float64Array(BK_LINES * BK_MAX),
+    lsn = new Float64Array(BK_LINES * BK_MAX),
+    lcs = new Float64Array(BK_LINES * BK_MAX),
+    lq = new Float64Array(BK_LINES * BK_MAX)
+  const ln = new Int32Array(BK_LINES)
+  /** Clash: sample index on the way, the time window it must keep out of, and whose booking it is. */
+  const fI = new Int32Array(BK_LINES * BK_FMAX),
+    fA = new Float64Array(BK_LINES * BK_FMAX),
+    fB = new Float64Array(BK_LINES * BK_FMAX),
+    fW = new Int32Array(BK_LINES * BK_FMAX)
+  const fn = new Int32Array(BK_LINES)
+  const lU = new Float64Array(BK_LINES)
+  /** Fastest a way can be planned: no faster than what goes ahead of it on the same exit strip. */
+  const lCap = new Float64Array(BK_LINES)
+  /** Standing vehicles near the box, which any way must miss outright. */
+  const stat: Vehicle[] = []
+  const statMark = new Int32Array(params.pool)
+  let statStamp = 0
+  const trial = newBooking()
+  /** Approaching vehicles whose bookings a vehicle already in the box overrides (they can still stop). */
+  const bumpMark = new Int32Array(params.pool)
+  let bumpStamp = 0
+  const canStopAtLine = (o: Vehicle) => {
+    const L = links[o.link]
+    return L.link.length - stopBack(L) - (o.s + o.hl) > (o.speed * o.speed) / (2 * RULE[o.ti].brake) + 0.3
+  }
+  /** Debug: whose booking (or standing body) last stopped a booking, or -1. */
+  let bkBy = -1
+  let bkNow = 0
+  const wpA: Point = { x: 0, z: 0, tx: 0, tz: 0 }
+  const wpB: Point = { x: 0, z: 0, tx: 0, tz: 0 }
+  const wpC: Point = { x: 0, z: 0, tx: 0, tz: 0 }
+
+  /** Steady speed through the box. */
+  function cruiseOf(v: Vehicle) {
+    const turn = v.move!.turn
+    const c = v.desired * (turn === 'straight' ? 0.85 : turn === 'uturn' ? 0.4 : 0.6)
+    return Math.max(1.5, turn === 'uturn' ? Math.min(c, 4) : c)
+  }
+
+  function setPlan(b: Booking, t: number, qs: number, h: number, v0: number, vc: number, ti: number) {
+    const r = RULE[ti]
+    b.t0 = t
+    b.qs = qs
+    b.h = h
+    b.v0 = v0
+    b.vc = vc
+    b.a = vc >= v0 ? r.accel : -r.brake * 0.6
+    b.t1 = Math.abs(vc - v0) / Math.abs(b.a)
+    b.d1 = ((v0 + vc) / 2) * b.t1
+  }
+
+  let planP = 0,
+    planV = 0
+  /** Where the plan has the vehicle at time t (path from qs, and speed). */
+  function planAt(b: Booking, t: number) {
+    const tau = t - b.t0 - b.h
+    if (tau <= 0) {
+      planP = 0
+      planV = b.h > 0 ? 0 : b.v0
+    } else if (tau < b.t1) {
+      planV = b.v0 + b.a * tau
+      planP = b.v0 * tau + 0.5 * b.a * tau * tau
+    } else {
+      planV = b.vc
+      planP = b.d1 + b.vc * (tau - b.t1)
     }
+  }
+
+  /** When the plan reaches path P from qs. */
+  function planTime(b: Booking, P: number) {
+    if (P <= 0) return b.t0 + b.h
+    let tau: number
+    if (P < b.d1) {
+      if (Math.abs(b.a) < 1e-6) tau = P / Math.max(0.05, b.v0)
+      else tau = (-b.v0 + Math.sqrt(Math.max(0, b.v0 * b.v0 + 2 * b.a * P))) / b.a
+    } else tau = b.t1 + (P - b.d1) / b.vc
+    return b.t0 + b.h + tau
+  }
+
+  /** No faster than whatever goes ahead of v on its exit strip, already on the exit road (bookings to it are spaced by their tails). */
+  function exitCap(v: Vehicle, js: JState) {
+    let cap = 1e9
+    const Lo = links[v.next]
+    for (const o of Lo.list) {
+      if (o.s - o.hl > 30) break
+      if (Math.abs(o.u - v.uOut) < v.hw + o.hw + HARD) cap = Math.min(cap, Math.max(1, o.speed + 0.5 + (o.s - o.hl) * 0.15))
+    }
+    return cap
+  }
+
+  /** Lays the way a turn takes once its ends (uIn, uOut) are chosen. */
+  function prepareTurn(v: Vehicle) {
+    v.uLen = 0
+    const turn = v.move!.turn
+    if ((turn === 'uturn' || turn === 'left') && !v.junction!.j.roundabout) buildDirectTurnPath(v)
+  }
+
+  /** World centre of v at path distance q on its way: approach road, box, then exit road. */
+  function wayPoint(v: Vehicle, q: number, out: Point) {
+    const len = moveLen(v)
+    if (q <= len) {
+      crossPoint(v, q, out)
+      return
+    }
+    const b = links[v.next].link
+    along(b.x, b.z, b.cum, Math.min(q - len, b.length), sp, 1)
+    out.x = sp.x + sp.tz * v.uOut
+    out.z = sp.z - sp.tx * v.uOut
+  }
+
+  /** Slow vehicles around the box that hold no booking through it here (queues, parked, stalled). */
+  function gatherStatic(v: Vehicle, js: JState) {
+    stat.length = 0
+    statStamp++
+    const j = js.j,
+      R = j.radius + 14
+    const x0 = Math.floor((j.x - R) / G_CELL),
+      x1 = Math.floor((j.x + R) / G_CELL)
+    const z0 = Math.floor((j.z - R) / G_CELL),
+      z1 = Math.floor((j.z + R) / G_CELL)
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const b = gHash(cx, cz)
+        if (gStamp[b] !== gCur) continue
+        for (let e = gHead[b]; e !== -1; e = gNext[e]) {
+          const idx = gItem[e]
+          if (idx === v.pi || statMark[idx] === statStamp) continue
+          statMark[idx] = statStamp
+          const o = pool[idx]
+          if (!o.alive || o.speed >= 1) continue
+          // In the box it is booked; on an approach it stands in the way until it rolls.
+          if (o.mode === CROSS && o.junction === js) continue
+          if ((o.x - j.x) ** 2 + (o.z - j.z) ** 2 > R * R) continue
+          stat.push(o)
+        }
+      }
+    }
+  }
+
+  /** My way's pieces, per way tried. */
+  const mcx = new Float64Array(BK_LINES * BK_NC),
+    mcz = new Float64Array(BK_LINES * BK_NC),
+    mcr = new Float64Array(BK_LINES * BK_NC)
+  let chunkX = 0,
+    chunkZ = 0,
+    chunkR = 0
+  /** Bounding circles of each BK_CHUNK samples (grown by reach) into cx/cz/cr at co; the whole way's into chunkX/Z/R. */
+  function chunkUp(x: Float64Array, z: Float64Array, off: number, n: number, reach: number, cx: Float64Array, cz: Float64Array, cr: Float64Array, co: number) {
+    let nc = 0,
+      sx = 0,
+      sz = 0
+    for (let i0 = 0; i0 < n; i0 += BK_CHUNK, nc++) {
+      const i1 = Math.min(n, i0 + BK_CHUNK)
+      let mx = 0,
+        mz = 0
+      for (let i = i0; i < i1; i++) {
+        mx += x[off + i]
+        mz += z[off + i]
+      }
+      mx /= i1 - i0
+      mz /= i1 - i0
+      let r2 = 0
+      for (let i = i0; i < i1; i++) r2 = Math.max(r2, (x[off + i] - mx) ** 2 + (z[off + i] - mz) ** 2)
+      cx[co + nc] = mx
+      cz[co + nc] = mz
+      cr[co + nc] = Math.sqrt(r2) + reach
+      sx += mx
+      sz += mz
+    }
+    chunkX = nc ? sx / nc : 0
+    chunkZ = nc ? sz / nc : 0
+    let br = 0
+    for (let c = 0; c < nc; c++) br = Math.max(br, Math.hypot(cx[co + c] - chunkX, cz[co + c] - chunkZ) + cr[co + c])
+    chunkR = br
+    return nc
+  }
+
+  /** Samples way li of v from qNow on and lists its clashes with others' bookings; false if something stands in it. */
+  function sampleWay(v: Vehicle, li: number, qNow: number, js: JState): boolean {
+    const len = moveLen(v)
+    const base = li * BK_MAX
+    // From where it is (or the last few metres of the approach): turns into the twin exit sweep over that bit.
+    const qa = Math.max(qNow, -v.hl - 6)
+    let n = 0
+    for (; n < BK_MAX; n++) {
+      const q = qa + n * BK_STEP
+      if (q - v.hl > len + BK_TAIL) break
+      wayPoint(v, q, wpC)
+      lx[base + n] = wpC.x
+      lz[base + n] = wpC.z
+      lq[base + n] = q
+    }
+    if (n < 2) return false
+    // Headings as the body really points: rear wheels trail a wheelbase behind on the way, so out of a
+    // turn the body is still angled across (evalPose's bicycle model).
+    const back = Math.max(1, Math.round(DIM[v.ti].wb / BK_STEP))
+    for (let i = 0; i < n; i++) {
+      let ax: number, az: number
+      if (i >= back) {
+        ax = lx[base + i - back]
+        az = lz[base + i - back]
+      } else {
+        wayPoint(v, lq[base + i] - back * BK_STEP, wpA)
+        ax = wpA.x
+        az = wpA.z
+      }
+      const bx = lx[base + i],
+        bz = lz[base + i]
+      let tx = bx - ax,
+        tz = bz - az
+      const l = Math.hypot(tx, tz)
+      if (l > 1e-4) {
+        tx /= l
+        tz /= l
+      } else {
+        tx = v.wSin
+        tz = v.wCos
+      }
+      lsn[base + i] = tx
+      lcs[base + i] = tz
+    }
+    ln[li] = n
+    fn[li] = 0
+    const myR = Math.hypot(v.hl, v.hw)
+    const co = li * BK_NC
+    const mc = chunkUp(lx, lz, base, n, myR + BK_PAD, mcx, mcz, mcr, co)
+    const wx = chunkX,
+      wz = chunkZ,
+      wr = chunkR
+    // Anything standing in the way shuts it, unless it is already alongside where v stands now.
+    for (const o of stat) {
+      const oR = Math.hypot(o.hl, o.hw)
+      if ((o.x - wx) ** 2 + (o.z - wz) ** 2 > (wr + oR) ** 2) continue
+      if (obbOverlap(v.x, v.z, v.wSin, v.wCos, v.hl, v.hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw, BK_PAD)) continue
+      const rr = myR + oR + STAT_PAD
+      for (let i = 0; i < n; i++) {
+        // Where v already stands is no way on: the 2D check minds that.
+        if (lq[base + i] <= qNow + 0.01) continue
+        const dx = o.x - lx[base + i],
+          dz = o.z - lz[base + i]
+        if (dx * dx + dz * dz > rr * rr) continue
+        if (obbOverlap(lx[base + i], lz[base + i], lsn[base + i], lcs[base + i], v.hl, v.hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw, STAT_PAD)) {
+          bkBy = o.id
+          return false
+        }
+      }
+    }
+    // Where its body would touch another booked body, and when that one is there: pieces first, then samples.
+    const fb = li * BK_FMAX
+    let f = 0
+    for (const o of js.books) {
+      if (o === v) continue
+      const b = o.bk
+      if (!b.nc || (b.bx - wx) ** 2 + (b.bz - wz) ** 2 > (b.br + wr) ** 2) continue
+      const rr = myR + Math.hypot(o.hl, o.hw) + BK_PAD
+      const bump = v.mode === CROSS && o.mode === DRIVE && canStopAtLine(o)
+      // Inside the box the first one in goes first, and anyone in goes before anyone still on its approach: the
+      // other's plan gives way, and where it stands now counts only for a moment (BK_SPOT).
+      const later = v.mode === CROSS && !bump && (o.mode === DRIVE || o.order > v.order)
+      for (let ci = 0; ci < mc; ci++) {
+        const ccx = mcx[co + ci],
+          ccz = mcz[co + ci],
+          ccr = mcr[co + ci]
+        if ((b.bx - ccx) ** 2 + (b.bz - ccz) ** 2 > (b.br + ccr) ** 2) continue
+        const i0 = ci * BK_CHUNK,
+          i1 = Math.min(n, i0 + BK_CHUNK)
+        for (let cj = 0; cj < b.nc; cj++) {
+          const rs = ccr + b.cr[cj]
+          if ((b.cx[cj] - ccx) ** 2 + (b.cz[cj] - ccz) ** 2 > rs * rs) continue
+          const j0 = cj * BK_CHUNK,
+            j1 = Math.min(b.n, j0 + BK_CHUNK)
+          for (let i = i0; i < i1; i++) {
+            const x = lx[base + i],
+              z = lz[base + i]
+            for (let j = j0; j < j1; j++) {
+              const dx = b.x[j] - x,
+                dz = b.z[j] - z
+              if (dx * dx + dz * dz > rr * rr) continue
+              if (!obbOverlap(x, z, lsn[base + i], lcs[base + i], v.hl, v.hw, b.x[j], b.z[j], b.sn[j], b.cs[j], o.hl, o.hw, BK_PAD)) continue
+              // Already in the box, v comes first: whoever has yet to reach the line and can stop, waits.
+              if (bump || (later && b.tIn[j] > bkNow + 0.05)) {
+                bumpMark[o.pi] = bumpStamp
+                continue
+              }
+              // Where a later one stands now, it is told to move on: v keeps it free only a moment, not until
+              // whenever that one planned to go (which waits on v: both would slide later forever).
+              const spot = later
+              if (spot) bumpMark[o.pi] = bumpStamp
+              if (f >= BK_FMAX) return false
+              fI[fb + f] = i
+              fA[fb + f] = b.tIn[j] - BK_TIME
+              fB[fb + f] = spot ? Math.min(b.tOut[j], bkNow + BK_SPOT) + BK_TIME : b.tOut[j] + BK_TIME
+              fW[fb + f] = o.id
+              f++
+            }
+          }
+        }
+      }
+    }
+    fn[li] = f
+    return true
+  }
+
+  /** Whether plan b keeps way li clear of every clash. Where v already stands, others must mind it. */
+  function wayClear(li: number, b: Booking, qNow: number, t: number) {
+    const base = li * BK_MAX,
+      fb = li * BK_FMAX
+    const half = BK_STEP / 2
+    for (let k = 0; k < fn[li]; k++) {
+      const P = lq[base + fI[fb + k]] - qNow
+      if (P - half <= 0) continue
+      const tin = planTime(b, P - half),
+        tout = planTime(b, P + half)
+      if (tin < fB[fb + k] && tout > fA[fb + k]) {
+        bkBy = fW[fb + k]
+        return false
+      }
+    }
+    return true
+  }
+
+  /**
+   * Books v a way through the box: the earliest plan (soonest start, then the preferred way) that
+   * clears every other booking and every standing vehicle. Before the box it may pick among
+   * nExits ways (exits[]); inside, it keeps the way it is on and only replans its speed.
+   */
+  function book(v: Vehicle, js: JState, t: number, nExits: number): boolean {
+    const inBox = v.mode === CROSS
+    const qNow = inBox ? v.q : v.s - links[v.link].link.length
+    bkBy = -1
+    bkNow = t
+    bumpStamp++
+    gatherStatic(v, js)
+    const lines = inBox ? 1 : Math.min(BK_LINES, nExits)
+    const uIn = v.u
+    let any = false
+    for (let li = 0; li < lines; li++) {
+      if (!inBox) {
+        v.uIn = uIn
+        v.uOut = lU[li] = exits[li]
+        prepareTurn(v)
+      }
+      lCap[li] = exitCap(v, js)
+      if (sampleWay(v, li, qNow, js)) any = true
+      else ln[li] = 0
+    }
+    if (!any) return false
+    const cruise = cruiseOf(v)
+    const rolling = v.speed > 0.8
+    // Already in the box, or long kept waiting at the line: it claims a slot however far off, and newcomers keep out of it.
+    const holds = inBox || v.wait > 3 ? BK_HOLDS_IN : BK_HOLDS
+    const opts = rolling ? BK_PACES.length : holds.length
+    for (let p = 0; p < opts; p++) {
+      for (let li = 0; li < lines; li++) {
+        if (!ln[li]) continue
+        const vc = Math.min(lCap[li], rolling ? Math.max(1, cruise * BK_PACES[p]) : cruise)
+        if (rolling) setPlan(trial, t, qNow, 0, v.speed, vc, v.ti)
+        else setPlan(trial, t, qNow, holds[p], p === 0 ? v.speed : 0, vc, v.ti)
+        if (!wayClear(li, trial, qNow, t)) continue
+        if (!inBox) {
+          v.uIn = uIn
+          v.uOut = lU[li]
+          prepareTurn(v)
+        }
+        writeBooking(v, li, trial, t)
+        if (inBox)
+          for (const o of js.books.slice())
+            if (bumpMark[o.pi] !== bumpStamp) continue
+            else if (o.mode === DRIVE && canStopAtLine(o)) {
+              uncommit(o)
+              refuse(o, 'stops for a vehicle already in the box', v.id)
+              o.bkRetry = t + BK_RETRY
+            } else {
+              // Came in after v: plans again around it right away.
+              o.bk.h = 1e9
+              o.bkRetry = t
+            }
+        if (!js.books.includes(v)) js.books.push(v)
+        js.bkDirty = true
+        js.bkVer++
+        v.react = 0
+        v.yieldTo = -1
+        v.why = trial.h > 0 ? `booked a way across; goes in ${trial.h.toFixed(1)} s` : trial.vc < cruise - 0.1 ? 'booked a way across, a little slower' : 'booked a way across'
+        v.whyBy = -1
+        return true
+      }
+    }
+    // Before the box the last tried way is left set up; put back the preferred one.
+    if (!inBox) {
+      v.uIn = uIn
+      v.uOut = lU[0]
+      prepareTurn(v)
+    }
+    return false
+  }
+
+  function writeBooking(v: Vehicle, li: number, p: Booking, t: number) {
+    const b = v.bk
+    b.qs = p.qs
+    b.t0 = p.t0
+    b.h = p.h
+    b.v0 = p.v0
+    b.vc = p.vc
+    b.a = p.a
+    b.t1 = p.t1
+    b.d1 = p.d1
+    const base = li * BK_MAX
+    const half = BK_STEP / 2
+    b.n = ln[li]
+    for (let i = 0; i < b.n; i++) {
+      b.x[i] = lx[base + i]
+      b.z[i] = lz[base + i]
+      b.sn[i] = lsn[base + i]
+      b.cs[i] = lcs[base + i]
+      const P = lq[base + i] - b.qs
+      b.tIn[i] = P - half <= 0 ? t : planTime(b, P - half)
+      b.tOut[i] = planTime(b, P + half)
+    }
+    chunkBooking(v)
+  }
+
+  function chunkBooking(v: Vehicle) {
+    const b = v.bk
+    b.nc = chunkUp(b.x, b.z, 0, b.n, Math.hypot(v.hl, v.hw) + BK_PAD, b.cx, b.cz, b.cr, 0)
+    b.bx = chunkX
+    b.bz = chunkZ
+    b.br = chunkR
+  }
+
+  /** No way on for now: v holds its spot (booked as standing there) and tries again soon. */
+  function holdSpot(v: Vehicle, t: number) {
+    const b = v.bk
+    const qNow = v.mode === CROSS ? v.q : v.s - links[v.link].link.length
+    setPlan(b, t, qNow, 1e9, 0, 1, v.ti)
+    b.n = 1
+    b.x[0] = v.x
+    b.z[0] = v.z
+    b.sn[0] = v.wSin
+    b.cs[0] = v.wCos
+    b.tIn[0] = t
+    b.tOut[0] = t + BK_HOLD
+    chunkBooking(v)
+    v.junction!.bkDirty = true
+    v.junction!.bkVer++
+    v.yieldTo = bkBy
+  }
+
+  /** Fallen behind its plan (something got in the way): plan again from where it is. */
+  function rebook(v: Vehicle, t: number) {
+    v.bkRetry = t + BK_RETRY
+    const js = v.junction!
+    if (v.mode === CROSS) {
+      if (!book(v, js, t, 1)) holdSpot(v, t)
+      return
+    }
+    if (exitOffsets(v, exits) && book(v, js, t, exits.length)) return
+    const L = links[v.link]
+    const front = v.s + v.hl
+    // Still able to stop at the line: give the booking up and queue there; otherwise hold on.
+    if (L.link.length - stopBack(L) - front > (v.speed * v.speed) / (2 * RULE[v.ti].brake) + 0.3) {
+      uncommit(v)
+      refuse(v, 'lost its gap; waits at the line', bkBy)
+    } else holdSpot(v, t)
+  }
+
+  /** Whether the nearest vehicle ahead in v's strip (on the link or just into the box) is booked through. */
+  function aheadBooked(L: LState, i: number, v: Vehicle) {
+    for (let j = i + 1; j < L.list.length; j++) {
+      const o = L.list[j]
+      if (o.s - o.hl - (v.s + v.hl) > 40) break
+      if (Math.abs(o.u - v.u) < v.hw + o.hw + HARD) return o.committed && o.speed > 1
+    }
+    return true
   }
 
   /** World position of a crossing vehicle's centre at path distance q, as evalPose aims it. */
@@ -1629,198 +2090,6 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
 
   const sp: Point = { x: 0, z: 0, tx: 0, tz: 0 }
   const sp2: Point = { x: 0, z: 0, tx: 0, tz: 0 }
-  /** Samples the rest of a crossing vehicle's path, from its rear on, for the conflict-point checks. */
-  function sampleAhead(v: Vehicle) {
-    const len = moveLen(v)
-    if (v.mode === DRIVE) {
-      v.uIn = v.u
-      v.q = v.s - links[v.link].link.length
-    }
-    // A grid fixed to the path, so a conflict point stays put while the vehicle closes on it.
-    v.pq0 = Math.floor((v.q - v.hl) / SAMPLE) * SAMPLE
-    let n = 0
-    for (; n < SAMPLES; n++) {
-      const q = v.pq0 + n * SAMPLE
-      if (q > len + SAMPLE) break
-      crossPoint(v, q, sp)
-      v.px[n] = sp.x
-      v.pz[n] = sp.z
-    }
-    v.pn = n
-    for (let k = 0; k < n; k++) {
-      const a = k > 0 ? k - 1 : 0,
-        b = k < n - 1 ? k + 1 : n - 1
-      const dx = v.px[b] - v.px[a],
-        dz = v.pz[b] - v.pz[a]
-      const l = Math.hypot(dx, dz)
-      v.ptx[k] = l > 1e-4 ? dx / l : v.wSin
-      v.ptz[k] = l > 1e-4 ? dz / l : v.wCos
-    }
-  }
-
-  /**
-   * How far v may advance before a conflict point it must give way at. Whoever entered the box
-   * first, cannot stop for it, or already stands in it goes; the other waits just short of it,
-   * mid-box if need be; merging into the same exit, the later one falls in behind. Vehicles
-   * from the same arm bound for other exits are kept apart when they commit.
-   */
-  function giveWay(v: Vehicle, js: JState) {
-    let cap = 1e9
-    let to = -1
-    const myBrake = RULE[v.ti].brake
-    const myStop = (v.speed * v.speed) / (2 * myBrake)
-    for (const o of js.part) {
-      if (o === v || (o.link === v.link && o.next !== v.next) || o.pn === 0) continue
-      // Two samples conflict when the bodies centred there would touch: each body's extent
-      // across the other path depends on the angle between them (side-on, a whole length).
-      const far = Math.max(Math.hypot(v.hl, v.hw) + o.hw, Math.hypot(o.hl, o.hw) + v.hw) + HARD + 0.45
-      const far2 = far * far
-      const touch = (a: number, b: number) => {
-        const dx = o.px[b] - v.px[a],
-          dz = o.pz[b] - v.pz[a]
-        const d2 = dx * dx + dz * dz
-        if (d2 > far2) return false
-        const c = Math.abs(v.ptx[a] * o.ptx[b] + v.ptz[a] * o.ptz[b]),
-          sn = Math.sqrt(Math.max(0, 1 - c * c))
-        const near = Math.max(v.hl * sn + v.hw * c + o.hw, o.hl * sn + o.hw * c + v.hw) + HARD + 0.45
-        return d2 < near * near
-      }
-      // First sample on my path whose body would touch the rest of o's path.
-      let mine = -1,
-        theirs = -1
-      for (let a = 0; a < v.pn && mine < 0; a++)
-        for (let b = 0; b < o.pn; b++)
-          if (touch(a, b)) {
-            mine = a
-            break
-          }
-      if (mine < 0) continue
-      // Where o meets that same point (paths can touch twice; both judge the first point on mine).
-      for (let b = 0; b < o.pn; b++)
-        if (touch(mine, b)) {
-          theirs = b
-          break
-        }
-      // How far each centre is from the conflict point (<= 0: already in it).
-      const dMe = v.pq0 + mine * SAMPLE - v.q
-      const dO = o.pq0 + theirs * SAMPLE - o.q
-      if (dMe <= 0) continue
-      // Right of way by box entry order keeps waits acyclic (no rings); physics overrides it:
-      // whoever already stands in the point, or cannot stop for it, goes.
-      const iCannot = v.speed > 0.5 && myStop > dMe,
-        theyCannot = o.speed > 0.5 && (o.speed * o.speed) / (2 * RULE[o.ti].brake) > dO
-      let theyGo: boolean
-      if (dO <= 0) theyGo = true
-      else if (iCannot !== theyCannot) theyGo = theyCannot
-      else theyGo = o.order < v.order
-      if (!theyGo) continue
-      const room = dMe - YIELD_GAP
-      if (room < cap) {
-        cap = room
-        to = o.id
-      }
-    }
-    v.yieldTo = to
-    return Math.max(0, cap)
-  }
-
-  /**
-   * boxRoom along the vehicle's own curved path in the box: how far it may advance before its
-   * body, placed on the path ahead, would touch another vehicle. A straight probe down the
-   * heading would catch vehicles beside a turn that give way clear of the actual path.
-   */
-  function pathRoom(v: Vehicle) {
-    const reach = 20
-    const first = Math.max(0, Math.ceil((v.q - v.pq0) / SAMPLE))
-    const last = Math.min(v.pn - 1, first + Math.ceil(reach / SAMPLE))
-    roomBy = -1
-    if (last <= first) return 1e9
-    const r = reach + v.hl + 4
-    const x0 = Math.floor((v.x - r) / G_CELL),
-      x1 = Math.floor((v.x + r) / G_CELL)
-    const z0 = Math.floor((v.z - r) / G_CELL),
-      z1 = Math.floor((v.z + r) / G_CELL)
-    let best = 1e9
-    for (let cx = x0; cx <= x1; cx++) {
-      for (let cz = z0; cz <= z1; cz++) {
-        const b = gHash(cx, cz)
-        if (gStamp[b] !== gCur) continue
-        for (let e = gHead[b]; e !== -1; e = gNext[e]) {
-          const idx = gItem[e]
-          if (idx === v.pi) continue
-          const o = pool[idx]
-          if (!o.alive) continue
-          // Same filters as boxRoom: queues on other approaches are not in the box.
-          if (o.mode === DRIVE && o.link !== v.next) continue
-          if (o.mode === DRIVE && o.link === v.next && Math.abs(o.u - v.uOut) >= v.hw + o.hw + HARD) continue
-          const reachO = Math.hypot(o.hl, o.hw)
-          // Already alongside where it stands now: the 2D placement check keeps them apart.
-          if (obbOverlap(v.x, v.z, v.wSin, v.wCos, v.hl, v.hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw, HARD)) continue
-          for (let a = first; a <= last; a++) {
-            const q = v.pq0 + a * SAMPLE
-            if (q - v.q >= best) break
-            const dx = o.x - v.px[a],
-              dz = o.z - v.pz[a]
-            const rr = v.hl + reachO + HARD + 0.5
-            if (dx * dx + dz * dz > rr * rr) continue
-            if (obbOverlap(v.px[a], v.pz[a], v.ptx[a], v.ptz[a], v.hl, v.hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw, HARD)) {
-              if (Math.max(0, q - SAMPLE - v.q) < best) roomBy = o.id
-              best = Math.min(best, Math.max(0, q - SAMPLE - v.q))
-              break
-            }
-          }
-        }
-      }
-    }
-    return best
-  }
-
-  /** How far the vehicle may advance without hitting any nearby vehicle in 2D (no ghosting). */
-  /** Debug only: the vehicle that set the last boxRoom/pathRoom result. */
-  let roomBy = -1
-  function boxRoom(v: Vehicle) {
-    roomBy = -1
-    const fx = v.wSin,
-      fz = v.wCos
-    const mine = DIM[v.ti]
-    const reach = 20
-    const x0 = Math.floor((v.x - reach) / G_CELL),
-      x1 = Math.floor((v.x + reach) / G_CELL)
-    const z0 = Math.floor((v.z - reach) / G_CELL),
-      z1 = Math.floor((v.z + reach) / G_CELL)
-    let best = 1e9
-    for (let cx = x0; cx <= x1; cx++) {
-      for (let cz = z0; cz <= z1; cz++) {
-        const b = gHash(cx, cz)
-        if (gStamp[b] !== gCur) continue
-        for (let e = gHead[b]; e !== -1; e = gNext[e]) {
-          const idx = gItem[e]
-          if (idx === v.pi) continue
-          const o = pool[idx]
-          if (!o.alive) continue
-          // Don't treat vehicles waiting on approach links (including same-link neighbours handled by room())
-          // as blocking our forward path; validateAndPlace still guards against real 2D OBB contact with every vehicle.
-          if (o.mode === DRIVE && o.link !== v.next) continue
-          if (v.mode === CROSS && o.mode === DRIVE && o.link === v.next && Math.abs(o.u - v.uOut) >= v.hw + o.hw + HARD) continue
-          const dx = o.x - v.x,
-            dz = o.z - v.z
-          const f = dx * fx + dz * fz
-          if (f <= 0 || f > reach) continue
-          const c = Math.abs(o.wCos * fz + o.wSin * fx),
-            s = Math.abs(o.wSin * fz - o.wCos * fx)
-          const d = DIM[o.ti]
-          if (Math.abs(dx * fz - dz * fx) >= mine.W / 2 + (s * d.L + c * d.W) / 2 + HARD) continue
-          const gap = f - mine.L / 2 - (c * d.L + s * d.W) / 2
-          // Skip vehicles sitting alongside/overlapping longitudinally (mirrors room()).
-          if (gap < -0.2) continue
-          if (gap < best) roomBy = o.id
-          best = Math.min(best, gap)
-        }
-      }
-    }
-    return best
-  }
-
   // ---- driving ----------------------------------------------------------------
 
   /** True while a vehicle is near the focus and on a road in sight; deadlocks only clear when false. */
@@ -1861,30 +2130,43 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     wallKind = ''
     wallBy = -1
 
+    // Booked through the junction ahead: it drives to its plan.
+    let planned = false,
+      sPlan = 0
     if (v.junction) {
       const front = v.s + v.hl
       const back = stopBack(L)
+      const sig = ignoresSignal(L) ? 'go' : control.signal(k.to, L.arm, wallT)
       if (v.committed) {
-        const stoppedShort = v.s < k.length - 0.2 && v.speed < 0.15 && v.stuck > 3.0 && v.yieldTo < 0
-        if (stoppedShort || (front < k.length - 1 && !ignoresSignal(L) && control.signal(k.to, L.arm, t) === 'stop')) {
+        // A light turning red stops it only while it can still stop at the line.
+        if (sig === 'stop' && k.length - back - front > (v.speed * v.speed) / (2 * r.brake) + 0.5) {
           uncommit(v)
-          refuse(v, stoppedShort ? 'clearance dropped: stalled at the line' : 'clearance dropped: light turned red')
+          refuse(v, 'booking dropped: light turned red')
+        } else {
+          planAt(v.bk, t)
+          if ((k.length + v.bk.qs + planP - v.s > BK_LAG || v.bk.h > 1e8) && t >= v.bkRetry) rebook(v, t)
+          if (v.committed) {
+            planAt(v.bk, t)
+            planned = true
+            sPlan = k.length + v.bk.qs + planP
+          }
         }
-      } else if (k.length - front < back + 2.8 && room(v.s, v.hl, v.hw, v.u, HARD) > Math.max(0, k.length - front - 0.5)) {
-        tryCommit(v, dt, t)
-      } else refuse(v, k.length - front < back + 2.8 ? 'at the line, but a vehicle is right ahead of it' : 'approaching the junction')
+      } else {
+        if (sig === 'go' && k.length - front < back + 1.5 && v.speed < 0.3) v.wait += dt
+        // Rolling, it asks early: with a gap in the box it never brakes for the line at all.
+        const ask = Math.max(back + 2.8, (v.speed * v.speed) / (2 * r.brake) + back + 3)
+        if (k.length - front >= ask) refuse(v, 'approaching the junction')
+        else if (!aheadBooked(L, i, v)) refuse(v, 'behind a vehicle that waits at the line')
+        // Found no gap last time: only worth another look once the bookings change, or after a second.
+        else if (t >= v.bkRetry && (v.bkSeen !== v.junction.bkVer || t >= v.bkRetry + 0.75) && !tryCommit(v, t))
+          v.bkRetry = t + BK_RETRY * (0.7 + 0.6 * rng())
+      }
       if (!v.committed) {
         wall = Math.max(0, k.length - front - back)
         wallKind = 'stop line'
         wallBy = -1
-      } else if (v.pn > 0) {
-        const gw = giveWay(v, v.junction)
-        if (gw < wall) {
-          wall = gw
-          wallKind = 'gives way at a conflict point'
-          wallBy = v.yieldTo
-        }
-      }    } else if (v.next < 0 && v.s + v.hl >= k.length) {
+      }
+    } else if (v.next < 0 && v.s + v.hl >= k.length) {
       v.gone = 1
       return
     }
@@ -1986,12 +2268,19 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       }
       v.ut = clamp(v.ut, lo, hi)
     }
+    if (planned) v.ut = v.uIn
 
     const squeezing = v.stuck > v.patience
     const soft = room(v.s, v.hl, v.hw, v.u, squeezing ? HARD : r.side)
     let target = Math.min(v.desired, Math.max(0, soft - (squeezing ? STOP_GAP : r.gap)) / r.headway)
     if (squeezing && soft > STOP_GAP + 0.05) target = Math.max(target, 0.4)
     if (wall < 1e8) target = Math.min(target, speedFor(v, wall))
+    // Booked, it keeps to its plan rather than a driving gap: the booking already spaced it, and the
+    // hard room below still stops it short of anything actually in the way.
+    if (planned) {
+      target = clamp(planV + 1.5 * (sPlan - v.s), 0, planV + 2)
+      v.react = 0
+    }
     const prevSpeed = v.speed
     accelerate(v, target, dt)
 
@@ -2002,12 +2291,8 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     const keep = leadKind === 1 ? STOP_GAP / 2 : turningOut || v.slot >= 0 ? 0.15 : leadKind === 2 ? PULL_OUT : STOP_GAP
     const lim = Math.max(0, Math.min(hard - keep, wall))
     if (ds > lim) ds = lim
-    let boxCap = 1e9
-    if (v.junction && v.committed && v.s + v.hl > k.length) {
-      boxCap = Math.max(0, boxRoom(v) - STOP_GAP)
-      ds = Math.min(ds, boxCap)
-    }
-    const boxBy = roomBy
+    // Never ahead of its plan: the booking only holds where the plan has it.
+    if (planned) ds = Math.min(ds, Math.max(0, sPlan + 0.3 - v.s))
 
     // Account for the vehicle's rotated corners near the kerb so a skewed nose eases straight
     // instead of clipping the kerb edge and freezing at speed = 0.
@@ -2043,12 +2328,16 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       u0 = v.u
     const speed0 = v.pullingOut ? Math.hypot(ds, du) / dt : ds / dt
     lastHit = -1
+    pullAway = v.lockT > 0.5
     const alpha = validateAndPlace(v, s0, u0, 0, s0 + ds, u0 + du, 0, speed0, dt)
+    pullAway = false
+    lockTrack(v, alpha, ds > 1e-3, dt)
     // Debug only: what held it this step.
     if (alpha < 0.99) setLimit(v, 'touching another vehicle (2D check)', lastHit)
     else if (v.speed > 0.3 && target >= v.desired - 0.05) setLimit(v, 'free', -1)
     else if (wall < 1e8 && wall <= hard - keep + 0.01) setLimit(v, `${wallKind} (${wall.toFixed(1)} m)`, wallBy)
-    else if (boxCap < 1e8 && boxCap <= ds + 0.01) setLimit(v, 'vehicle across its way in the box', boxBy)
+    else if (planned && v.bk.h > 1e8) setLimit(v, 'holds its spot: no way on yet', v.yieldTo)
+    else if (planned && v.speed <= planV + 0.05 && sPlan - v.s < 0.5) setLimit(v, 'on its booking', -1)
     else if (v.react > 0 && v.speed < 0.05) setLimit(v, 'reaction delay', -1)
     else setLimit(v, `vehicle ahead (${Math.max(0, hard).toFixed(1)} m)`, -1)
     ds *= alpha
@@ -2061,7 +2350,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     if (v.pullingOut && v.speed < 0.05 && Math.abs(v.u - v.ut) < 0.2) v.pullingOut = false
 
     // Held up by something other than a police officer or a chosen stop.
-    if (v.speed < 0.15 && !holding && (!v.junction || v.committed || ignoresSignal(L) || control.signal(k.to, L.arm, t) === 'go')) v.stuck += dt
+    if (v.speed < 0.15 && !holding && (!v.junction || v.committed || ignoresSignal(L) || control.signal(k.to, L.arm, wallT) === 'go')) v.stuck += dt
     else if (v.speed > 1) v.stuck = 0
     if (!v.pullingOut && v.speed < 0.15 && v.stuck > ASK_AFTER) moveOn(L, v)
     // Waiting behind other traffic is only a queue; deadlocks only clear out of sight.
@@ -2080,9 +2369,8 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     }
   }
 
-  function cross(v: Vehicle, dt: number, focus: Focus) {
-    const m = v.move!,
-      r = RULE[v.ti]
+  function cross(v: Vehicle, dt: number, t: number, focus: Focus) {
+    const r = RULE[v.ti]
     const len = moveLen(v)
     const Lo = links[v.next]
     nn = 0
@@ -2093,30 +2381,36 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       add(len + o.s, o.u, o.hl, o.hw, o.speed)
     }
     const ahead = room(v.q, v.hl, v.hw, v.uOut, HARD)
-    const box = v.pn > 0 ? pathRoom(v) : boxRoom(v)
-    const boxBy = roomBy
-    const free2 = Math.min(ahead, box, giveWay(v, v.junction!))
-    const turnSpeed = v.desired * (m.turn === 'straight' ? 0.85 : m.turn === 'uturn' ? 0.4 : 0.6)
-    let target = Math.min(m.turn === 'uturn' ? Math.min(turnSpeed, 4.0) : turnSpeed, Math.max(0, free2 - r.gap * 0.6) / r.headway)
-    if (free2 > STOP_GAP + 0.1) target = Math.max(target, 0.5)
+    planAt(v.bk, t)
+    if ((v.bk.qs + planP - v.q > BK_LAG || v.bk.h > 1e8) && t >= v.bkRetry) {
+      rebook(v, t)
+      planAt(v.bk, t)
+    }
+    const qPlan = v.bk.qs + planP
+    const lag = qPlan - v.q
+    // Booked through: it keeps to its plan, and only the exit queue or a body in the way holds it.
+    // The exit queue is only a hard stop: the booking already spaced it from whoever went that way first.
+    let target = clamp(planV + 1.5 * lag, 0, planV + 2)
+    target = Math.min(target, speedFor(v, ahead - STOP_GAP))
     const prevSpeed = v.speed
+    v.react = 0
     accelerate(v, target, dt)
     const q0 = v.q,
       u0 = v.u
-    let dq = Math.min(v.speed * dt, Math.max(0, free2 - STOP_GAP))
+    let dq = Math.min(v.speed * dt, Math.max(0, ahead - STOP_GAP), Math.max(0, qPlan + 0.3 - q0))
     const f1 = clamp((q0 + dq) / len, 0, 1)
     const u1 = v.uIn + (v.uOut - v.uIn) * f1 * f1 * (3 - 2 * f1)
     lastHit = -1
+    pullAway = v.lockT > 0.5
     const alpha = validateAndPlace(v, v.s, u0, q0, v.s, u1, q0 + dq, dq / dt, dt)
+    pullAway = false
+    lockTrack(v, alpha, dq > 1e-3, dt)
     // Debug only: what held it this step.
-    {
-      const gw = free2 === ahead ? 1e9 : free2
-      if (alpha < 0.99) setLimit(v, 'touching another vehicle (2D check)', lastHit)
-      else if (free2 >= 1e8 || v.speed > turnSpeed - 0.1) setLimit(v, 'free', -1)
-      else if (free2 === box && box < ahead) setLimit(v, `vehicle across its path (${box.toFixed(1)} m)`, boxBy)
-      else if (free2 === ahead) setLimit(v, `vehicle ahead on the exit (${ahead.toFixed(1)} m)`, -1)
-      else setLimit(v, `gives way at a conflict point (${gw.toFixed(1)} m)`, v.yieldTo)
-    }
+    if (alpha < 0.99) setLimit(v, 'touching another vehicle (2D check)', lastHit)
+    else if (v.bk.h > 1e8) setLimit(v, 'holds its spot: no way on yet', v.yieldTo)
+    else if (ahead < 1e8 && ahead - STOP_GAP < v.speed * dt + 0.5) setLimit(v, `vehicle ahead on the exit (${ahead.toFixed(1)} m)`, -1)
+    else if (lag > 0.5) setLimit(v, `behind its booking (${lag.toFixed(1)} m)`, -1)
+    else setLimit(v, 'on its booking', -1)
     dq *= alpha
     v.q = q0 + dq
     const f = clamp(v.q / len, 0, 1)
@@ -2152,11 +2446,8 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
           else {
             v.mode = CROSS
             v.q = v.s - L.link.length
-            v.uIn = v.u
-            if ((v.move!.turn === 'uturn' || v.move!.turn === 'left') && !v.junction!.j.roundabout) buildDirectTurnPath(v)
-            else v.uLen = 0
+            // The way through was laid when it was booked.
             v.cursor = 1
-            v.pn = 0
             v.junction!.inside.push(v)
           }
         } else {
@@ -2445,6 +2736,19 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
    * Validates the proposed 2D world pose against the spatial OBB grid and drivable road bounds.
    * When blocked, binary-searches alpha in [0, 1] (4 steps) to stop just before contact.
    */
+  /** Tracks how long v has wanted to move but been held by the same stopped vehicle (see pullAway). */
+  function lockTrack(v: Vehicle, alpha: number, wants: boolean, dt: number) {
+    if (!wants || alpha > 0.5 || lastHitPi < 0 || pool[lastHitPi].speed > 0.3) {
+      v.lockT = 0
+      return
+    }
+    if (v.lockBy !== lastHitPi) {
+      v.lockBy = lastHitPi
+      v.lockT = 0
+    }
+    v.lockT += dt
+  }
+
   function validateAndPlace(v: Vehicle, s0: number, u0: number, q0: number, s1: number, u1: number, q1: number, speed1: number, dt: number): number {
     if (v.snap) {
       evalPose(v, s1, u1, q1, speed1, dt, poseCand)
@@ -2569,6 +2873,8 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       js.inside.length = 0
       js.held.fill(0)
       js.total = 0
+      js.books.length = 0
+      js.bkDirty = true
     }
     for (const slot of slots) {
       slot.used = slot.claim = null
@@ -2662,7 +2968,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       v.uLen = keep.uLen
     }
     const js = v.junction
-    const signal = v.mode === DRIVE && js && k.to >= 0 ? (ignoresSignal(L) ? 'go' : control.signal(k.to, L.arm, lastT)) : null
+    const signal = v.mode === DRIVE && js && k.to >= 0 ? (ignoresSignal(L) ? 'go' : control.signal(k.to, L.arm, wallT)) : null
     const others: VehicleInspect['others'] = []
     for (const o of pool)
       if (o.alive && (o.id === v.whyBy || o.id === v.limitBy || o.id === v.yieldTo) && !others.some((x) => x.id === o.id))
@@ -2702,9 +3008,11 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
 
   const sim: Sim & { readonly dropped: number } = {
     step(dt, t, focus) {
-      lastT = t
+      wallT = t
       dt = Math.min(0.1, dt)
       if (!(dt > 0)) return
+      lastT += dt
+      t = lastT
       refreshIn -= dt
       if (refreshIn <= 0 || Math.hypot(focus.x - lastFx, focus.z - lastFz) > 8) {
         refreshIn = 0.5
@@ -2713,7 +3021,6 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       gBuild()
       for (let i = 0; i < pool.length; i++) pool[i].placed = false
       stands(dt)
-      gatherParts()
       for (const L of all) {
         if (!L.active) continue
         const list = L.list
@@ -2723,7 +3030,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
           if (v.mode === DRIVE) drive(L, i, v, dt, t, focus)
         }
       }
-      for (const js of junctions.values()) for (const v of js.inside) cross(v, dt, focus)
+      for (const js of junctions.values()) for (const v of js.inside) cross(v, dt, t, focus)
       transfers()
       inflow(dt, t)
       for (const v of pool) if (v.alive && !v.placed) place(v, dt)

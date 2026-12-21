@@ -703,7 +703,7 @@ export const adapter: StudioAdapter = {
         <p>Wait ${info.wait.toFixed(1)} s · stuck ${info.stuck.toFixed(1)} s · patience ${info.patience.toFixed(1)} s</p>
         <h3>${swatch(INSPECT_COLOURS.limit)}Held this step by</h3><p>${esc(info.limit || '–')}${vlink(info.limitBy)}</p>
         <h3>${swatch(INSPECT_COLOURS.why)}Junction entry</h3><p>${esc(info.why || '–')}${vlink(info.whyBy)}</p>
-        <h3>${swatch(INSPECT_COLOURS.yieldTo)}Gives way to</h3><p>${info.yieldTo >= 0 ? vlink(info.yieldTo) : '–'}</p>
+        <h3>${swatch(INSPECT_COLOURS.yieldTo)}Waiting on</h3><p>${info.yieldTo >= 0 ? vlink(info.yieldTo) : '–'}</p>
         <h3>History <span class="traffic-hint">(newest first, seconds ago)</span></h3>
         <div style="max-height:220px;overflow-y:auto;font-size:11px;line-height:1.45">${history(info)}</div>
         <p class="traffic-hint">${swatch(INSPECT_COLOURS.path)}chosen way ${swatch(INSPECT_COLOURS.box)}through the junction box ${swatch(INSPECT_COLOURS.me)}this vehicle. Click a #number to jump to it, or another vehicle in the view.</p>`
