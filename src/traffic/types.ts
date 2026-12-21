@@ -196,6 +196,50 @@ export type Sim = {
   /** The kerb strips kept for waiting vehicles. */
   bays(): { link: number; from: number; to: number; width: number }[]
   reset(): void
+  /** Debug only (Studio inspector): a vehicle's state, chosen path and who holds it up, or null. */
+  inspect?(id: number): VehicleInspect | null
+  /** Debug only: keep each vehicle's history for `inspect` (off by default; costs time every step). */
+  recordHistory?(on: boolean): void
+}
+export type VehicleInspect = {
+  id: number
+  type: VehicleType
+  mode: 'driving' | 'crossing' | 'parked'
+  speed: number
+  desired: number
+  /** Link it is on, metres along it and offset across it. */
+  link: number
+  s: number
+  u: number
+  junction: number
+  /** Signal for its approach, when it drives up to a junction. */
+  signal: Signal | null
+  move: { from: number; to: number; turn: string; q: number; length: number } | null
+  committed: boolean
+  /** Right of way at conflict points: the lower clears first. */
+  order: number
+  wait: number
+  stuck: number
+  patience: number
+  /** Why it may not enter the junction (or that it was cleared), and the vehicle concerned. */
+  why: string
+  whyBy: number
+  /** What held its speed this step, and the vehicle concerned. */
+  limit: string
+  limitBy: number
+  /** Vehicle it gives way to at a conflict point. */
+  yieldTo: number
+  /** Sim time of this read, to show history times as "seconds ago". */
+  now: number
+  /** Recent changes, oldest first: route and turn picks, mode, clearance, entry reasons and what held it.
+   * `n` counts merged repeats; `t0`..`t1` is when the line first and last held. */
+  history: { t0: number; t1: number; kind: string; text: string; by: number; n: number }[]
+  /** World x, z pairs from the vehicle along the way it has chosen, past the junction. */
+  path: number[]
+  /** World x, z pairs of the part of `path` inside the junction box. */
+  box: number[]
+  /** Other vehicles named above, where they are now. */
+  others: { id: number; x: number; z: number }[]
 }
 export type CreateSim = (
   graph: TrafficGraph,

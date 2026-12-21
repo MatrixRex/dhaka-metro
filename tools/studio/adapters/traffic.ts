@@ -13,7 +13,7 @@ import { loadCorridor } from '../../../src/corridor.ts'
 import { createSight } from '../../../src/traffic/sight.ts'
 import { onRoad } from '../../../src/traffic/graph.ts'
 import { armAt, compass, junctionName, createMapStore, emptyMap, hasArm, toggleArm, type ArmToggle } from '../traffic-model'
-import { createPreview } from '../traffic-preview'
+import { createPreview, INSPECT_COLOURS } from '../traffic-preview'
 import { STAND_LABEL, createMapView, type MapScene, type Marker, type Point } from '../traffic-view'
 import type { CameraPreset, StudioAdapter } from './types'
 
@@ -610,12 +610,103 @@ export const adapter: StudioAdapter = {
             alert(`Preview failed: ${err instanceof Error ? err.message : err}`)
           })
       } else if (preview) preview.root.visible = false
+      if (mode !== 'preview') inspectCard.hidden = true
     }
 
     function jump(s: number) {
       const f = line6.frame(s)
       view!.centreOn(f.x, f.z, Math.max(view!.view.scale, 0.8))
       if (state.mode === 'preview') setMode('preview')
+    }
+
+    // --- Vehicle inspector (live view): click a vehicle to see its chosen way and state ---
+
+    const inspectCard = document.createElement('div')
+    inspectCard.className = 'traffic-card traffic-inspect'
+    inspectCard.hidden = true
+    host.appendChild(inspectCard)
+    const canvas3d = stage.renderer.domElement
+    let downAt: { x: number; y: number } | null = null
+    let inspectWait = 0
+    const onDown = (e: PointerEvent) => {
+      downAt = e.button === 0 ? { x: e.clientX, y: e.clientY } : null
+    }
+    const onUp = (e: PointerEvent) => {
+      if (!downAt || state.mode !== 'preview' || !preview) return
+      const moved = Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y)
+      downAt = null
+      if (moved > 5) return
+      const r = canvas3d.getBoundingClientRect()
+      preview.select(preview.pick(e.clientX - r.left, e.clientY - r.top, r.width, r.height))
+      inspectWait = 0
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && preview && preview.selected >= 0) preview.select(-1)
+    }
+    canvas3d.addEventListener('pointerdown', onDown)
+    canvas3d.addEventListener('pointerup', onUp)
+    window.addEventListener('keydown', onKey)
+
+    const swatch = (colour: string) => `<i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${colour};margin-right:4px"></i>`
+    const vlink = (id: number) => (id >= 0 ? ` <a href="#" data-v="${id}" style="color:#93c5fd">#${id}</a>` : '')
+    const esc = (t: string) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!)
+    inspectCard.addEventListener('click', (e) => {
+      const a = (e.target as HTMLElement).closest('[data-v]') as HTMLElement | null
+      if (a) {
+        e.preventDefault()
+        preview?.select(+a.dataset.v!)
+        inspectWait = 0
+      } else if ((e.target as HTMLElement).closest('[data-close]')) preview?.select(-1)
+    })
+
+    const KIND_COLOURS: Record<string, string> = {
+      replan: '#ff5ad6',
+      route: INSPECT_COLOURS.path,
+      mode: '#e5e7eb',
+      clear: '#22e05a',
+      entry: INSPECT_COLOURS.why,
+      held: INSPECT_COLOURS.limit,
+    }
+    const KIND_LABELS: Record<string, string> = { replan: 'TURN', route: 'route', mode: 'mode', clear: 'clear', entry: 'entry', held: 'held' }
+    function history(info: NonNullable<ReturnType<NonNullable<typeof preview>['inspect']>>) {
+      if (!info.history.length) return '<p>–</p>'
+      return info.history
+        .slice()
+        .reverse()
+        .map((h) => {
+          const ago = (info.now - h.t0).toFixed(1)
+          const span = h.t1 - h.t0 > 0.15 ? ` · for ${(h.t1 - h.t0).toFixed(1)} s` : ''
+          const rep = h.n > 1 ? ` · ×${h.n}` : ''
+          const c = KIND_COLOURS[h.kind] ?? '#e5e7eb'
+          const label = h.kind === 'replan' ? `<b style="color:${c}">${KIND_LABELS[h.kind]}</b>` : `<span style="color:${c}">${KIND_LABELS[h.kind] ?? h.kind}</span>`
+          return `<div><span style="opacity:.6;display:inline-block;min-width:38px">-${ago}</span> ${label} ${esc(h.text)}${vlink(h.by)}<span style="opacity:.6">${span}${rep}</span></div>`
+        })
+        .join('')
+    }
+
+    let shownId = -1
+    function renderInspect() {
+      const info = state.mode === 'preview' && preview ? preview.inspect() : null
+      inspectCard.hidden = !info
+      if (!info) return
+      // Held still under the mouse, so the links in it stay clickable.
+      if (info.id === shownId && inspectCard.matches(':hover')) return
+      shownId = info.id
+      const sig = info.signal ? `<b style="color:${info.signal === 'go' ? '#22e05a' : info.signal === 'creep' ? '#ffb400' : '#ff2a1f'}">${info.signal}</b>` : '–'
+      const turn = info.move ? `arm ${info.move.from} → ${info.move.to}, ${info.move.turn}` : 'no junction ahead'
+      const prog = info.move && info.mode === 'crossing' ? ` · ${info.move.q.toFixed(1)} / ${info.move.length.toFixed(0)} m through the box` : info.move ? ` · ${(-info.move.q).toFixed(1)} m to the mouth` : ''
+      inspectCard.innerHTML = `
+        <div class="traffic-row" style="justify-content:space-between"><b>#${info.id} ${info.type}</b><button class="traffic-btn" data-close>Close (Esc)</button></div>
+        <p>${info.mode} · ${info.speed.toFixed(1)} / ${info.desired.toFixed(1)} m/s</p>
+        <p>${info.junction >= 0 ? `J${info.junction}` : ''} ${turn}${prog}</p>
+        <p>Signal: ${sig} · Cleared: <b>${info.committed ? `yes (order ${info.order})` : 'no'}</b></p>
+        <p>Wait ${info.wait.toFixed(1)} s · stuck ${info.stuck.toFixed(1)} s · patience ${info.patience.toFixed(1)} s</p>
+        <h3>${swatch(INSPECT_COLOURS.limit)}Held this step by</h3><p>${esc(info.limit || '–')}${vlink(info.limitBy)}</p>
+        <h3>${swatch(INSPECT_COLOURS.why)}Junction entry</h3><p>${esc(info.why || '–')}${vlink(info.whyBy)}</p>
+        <h3>${swatch(INSPECT_COLOURS.yieldTo)}Gives way to</h3><p>${info.yieldTo >= 0 ? vlink(info.yieldTo) : '–'}</p>
+        <h3>History <span class="traffic-hint">(newest first, seconds ago)</span></h3>
+        <div style="max-height:220px;overflow-y:auto;font-size:11px;line-height:1.45">${history(info)}</div>
+        <p class="traffic-hint">${swatch(INSPECT_COLOURS.path)}chosen way ${swatch(INSPECT_COLOURS.box)}through the junction box ${swatch(INSPECT_COLOURS.me)}this vehicle. Click a #number to jump to it, or another vehicle in the view.</p>`
     }
 
     // --- Panel ---
@@ -699,6 +790,10 @@ export const adapter: StudioAdapter = {
         const step = state.paused ? 0 : dt * state.speed
         t += step
         preview.update(step, t)
+        if (--inspectWait <= 0) {
+          inspectWait = 6
+          renderInspect()
+        }
       },
       stats() {
         return state.mode === 'preview'
@@ -719,6 +814,10 @@ export const adapter: StudioAdapter = {
         preview?.dispose()
         view!.dispose()
         card!.remove()
+        inspectCard.remove()
+        canvas3d.removeEventListener('pointerdown', onDown)
+        canvas3d.removeEventListener('pointerup', onUp)
+        window.removeEventListener('keydown', onKey)
       },
     }
   },

@@ -3,7 +3,7 @@
 // sidles into gaps. Junctions are crossed along Move.path. Only links near the focus exist.
 import { SPECS, mulberry32 } from '../vehiclegen/specs.ts'
 import type { VehicleType } from '../vehiclegen/types.ts'
-import { hash, type CreateSim, type Focus, type Junction, type Link, type Move, type Sim, type SimVehicle } from './types.ts'
+import { hash, type CreateSim, type Focus, type Junction, type Link, type Move, type Sim, type SimVehicle, type VehicleInspect } from './types.ts'
 
 const DRIVE = 0
 const CROSS = 1
@@ -119,7 +119,21 @@ type Vehicle = SimVehicle & {
   yieldTo: number
   /** Order of entering the junction box: the earlier has right of way at conflict points. */
   order: number
+  /** Debug only (Studio inspector): why it is not entering, what held it this step, and by whom. Never read by the logic. */
+  why: string
+  whyBy: number
+  limit: string
+  limitBy: number
+  /** Debug only: recent changes of the above, newest last (see record). */
+  hist: HistEntry[]
+  hKey: string[]
 }
+
+/** Debug only: one line of a vehicle's history; repeats of the same line are merged. */
+type HistEntry = { t0: number; t1: number; kind: string; text: string; by: number; n: number }
+const HIST_MAX = 40
+/** Numbers dropped, so that "stop line (3.1 m)" and "stop line (2.9 m)" count as the same line. */
+const histKey = (s: string) => s.replace(/-?\d+(\.\d+)?/g, '#')
 
 type LState = {
   link: Link
@@ -362,7 +376,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       pi: i, id: 0, type: 'sedan', seed: 0, x: 0, z: 0, heading: 0, travel: 0, rx: 0, rz: 0, wSin: 0, wCos: 1, placed: false, speed: 0, braking: false, parked: false, steer: 0, lean: 0,
       alive: false, mode: DRIVE, ti: 0, link: 0, s: 0, u: 0, ut: 0, uv: 0, hl: 0, hw: 0, desired: 0, think: 0,
       react: 0, patience: 0, wait: 0, stuck: 0, next: -1, move: null, junction: null, committed: false, q: 0, uIn: 0,
-      uOut: 0, cursor: 1, dwell: 0, served: -1, slot: -1, stand: -1, pullingOut: false, pullU: 0, steerDir: 0, steerHold: 0, ux: new Float32Array(21), uz: new Float32Array(21), ucum: new Float32Array(21), uLen: 0, angle: 0, gone: 0, snap: false, px: new Float32Array(SAMPLES), pz: new Float32Array(SAMPLES), ptx: new Float32Array(SAMPLES), ptz: new Float32Array(SAMPLES), pn: 0, pq0: 0, yieldTo: -1, order: 0,
+      uOut: 0, cursor: 1, dwell: 0, served: -1, slot: -1, stand: -1, pullingOut: false, pullU: 0, steerDir: 0, steerHold: 0, ux: new Float32Array(21), uz: new Float32Array(21), ucum: new Float32Array(21), uLen: 0, angle: 0, gone: 0, snap: false, px: new Float32Array(SAMPLES), pz: new Float32Array(SAMPLES), ptx: new Float32Array(SAMPLES), ptz: new Float32Array(SAMPLES), pn: 0, pq0: 0, yieldTo: -1, order: 0, why: '', whyBy: -1, limit: '', limitBy: -1, hist: [], hKey: ['', '', '', '', ''],
     })
 
   // Zero-allocation uniform 2D spatial hash grid of live vehicles.
@@ -407,6 +421,8 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       if (v.alive) gInsert(v)
     }
   }
+  /** Debug only: the vehicle the last failed 2D placement check touched. */
+  let lastHit = -1
   function gHitsAny(
     selfPi: number,
     x: number,
@@ -450,6 +466,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
               ndz = o.z - z
             if (fwd < -hl * 0.25 && ndx * ndx + ndz * ndz > odx * odx + odz * odz + 1e-4 && newD < 0.08) continue
           }
+          lastHit = o.id
           return true
         }
       }
@@ -493,6 +510,9 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
   }
 
   let boxOrder = 0
+  /** Debug only: time of the last step, for the inspector's signal. */
+  let lastT = 0
+  let recording = false
   const pa: Point = { x: 0, z: 0, tx: 0, tz: 0 }
   const pb: Point = { x: 0, z: 0, tx: 0, tz: 0 }
   const pc: Point = { x: 0, z: 0, tx: 0, tz: 0 }
@@ -662,6 +682,10 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     v.react = B.reaction[0] + rng() * (B.reaction[1] - B.reaction[0])
     v.patience = B.patience[0] + rng() * (B.patience[1] - B.patience[0])
     v.wait = v.stuck = v.dwell = v.q = v.gone = 0
+    v.hist.length = 0
+    v.hKey.fill('')
+    v.why = v.limit = ''
+    v.whyBy = v.limitBy = -1
     v.move = null
     v.junction = null
     v.committed = false
@@ -1382,16 +1406,24 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     return NaN
   }
 
+  /** Records why a vehicle may not enter yet, for the inspector; always false. */
+  function refuse(v: Vehicle, why: string, by = -1) {
+    v.why = why
+    v.whyBy = by
+    return false
+  }
+
   function tryCommit(v: Vehicle, dt: number, t: number) {
     const js = v.junction!,
       m = v.move
-    if (!m || v.next < 0) return false
+    if (!m || v.next < 0) return refuse(v, 'no route onward')
     const bypass = ignoresSignal(links[v.link])
     const signal = bypass ? 'go' : control.signal(js.j.id, links[v.link].arm, t)
-    if (signal === 'stop' || (signal === 'creep' && hash(v.seed, Math.floor(t / 20), 9) > 0.35)) return false
+    if (signal === 'stop' || (signal === 'creep' && hash(v.seed, Math.floor(t / 20), 9) > 0.35))
+      return refuse(v, signal === 'stop' ? 'red light' : 'amber: driver waits')
     const atLine = links[v.link].link.length - v.s - v.hl < stopBack(links[v.link]) + 1.5
     if (atLine && v.speed < 0.3) v.wait += dt
-    if (js.total >= (bypass ? js.cap * 2 : js.cap)) return false
+    if (js.total >= (bypass ? js.cap * 2 : js.cap)) return refuse(v, `junction full (${js.total} cleared)`)
     // No whole-move locks: crossing streams interleave inside the box and give way at the
     // conflict points themselves (see giveWay), which reads as Dhaka's nosing-in chaos.
     // Right/U-turns yield to oncoming green straight/left traffic, and busy arms yield to avoid starvation.
@@ -1451,18 +1483,20 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
         }
       }
       if (maxWait < 0) continue
-      if (myIsRightOrU && (cm.turn === 'straight' || cm.turn === 'left') && maxWait > 0.3 && myArmWait < 8) return false
-      if (maxWait > (myIsRightOrU ? 6 : 12) && maxWait > myArmWait + 2) return false
+      if (myIsRightOrU && (cm.turn === 'straight' || cm.turn === 'left') && maxWait > 0.3 && myArmWait < 8)
+        return refuse(v, `${m.turn} turn yields to oncoming ${cm.turn} waiting on arm ${cm.from}`)
+      if (maxWait > (myIsRightOrU ? 6 : 12) && maxWait > myArmWait + 2)
+        return refuse(v, `lets arm ${cm.from} go: waited ${maxWait.toFixed(0)} s (this arm ${myArmWait.toFixed(0)} s)`)
     }
     // Feed narrow shared lanes one vehicle at a time through the junction to avoid box wedges.
-    if (links[v.next].link.shared && js.inside.some((o) => o.next === v.next)) return false
+    if (links[v.next].link.shared && js.inside.some((o) => o.next === v.next)) return refuse(v, 'narrow exit: one at a time, another is on its way in')
     const u = exitOffset(v)
     if (Number.isNaN(u)) {
       if (v.wait > v.patience * 4 && js.byArm[links[v.link].arm].length > 1) {
         plan(v, m)
         v.wait = v.patience * 2
       }
-      return false
+      return refuse(v, 'no room on the exit road')
     }
     // Prevent two vehicles from the same arm (already inside or committed at the mouth)
     // from crossing paths or pinching inside the box, including parallel multi-arm exits.
@@ -1496,7 +1530,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       const mergeGap = o.link === v.link ? 1.5 : 12.0
       const mergeLat = o.link === v.link ? HARD + 0.15 : 0.6
       if (o.next === v.next && Math.abs(o.uOut - u) < v.hw + o.hw + mergeLat && (o.speed < 0.5 || o.q < v.hl + o.hl + mergeGap)) {
-        return false
+        return refuse(v, o.speed < 0.5 ? 'exit strip: vehicle in the box is stopped there' : 'exit strip: vehicle just ahead in the box', o.id)
       }
       if (o.link !== v.link) continue
       if (conflictsSameArm(o, o.uIn)) {
@@ -1504,28 +1538,31 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
           plan(v, m)
           v.wait = v.patience
         }
-        return false
+        return refuse(v, 'would cross the path of a vehicle from this arm in the box', o.id)
       }
       // Keep spacing in the same entry lane strip instead of stalling the whole wide carriageway.
       const sameLane = Math.abs(v.u - o.uIn) < v.hw + o.hw + HARD + 0.3
-      if (sameLane && (o.speed < 0.3 || o.q < v.hl + o.hl + 1.5)) return false
-      if (o.hl > 2.5 && o.move?.turn !== 'straight' && Math.abs(v.u - o.uIn) < v.hw + o.hw + 1.5 && o.q < o.hl * 2 + v.hl + 2.0) return false
+      if (sameLane && (o.speed < 0.3 || o.q < v.hl + o.hl + 1.5)) return refuse(v, 'same lane: vehicle ahead just entered or stopped in the box', o.id)
+      if (o.hl > 2.5 && o.move?.turn !== 'straight' && Math.abs(v.u - o.uIn) < v.hw + o.hw + 1.5 && o.q < o.hl * 2 + v.hl + 2.0)
+        return refuse(v, 'long vehicle from this arm is still turning', o.id)
     }
     for (const o of links[v.link].list) {
       if (o === v || !o.committed) continue
       // Don't let two vehicles on the same arm commit simultaneously into overlapping exit strips / turning arcs.
-      if (o.next === v.next && Math.abs(o.uOut - u) < v.hw + o.hw + 0.6) return false
-      if (o.hl > 2.5 && o.move?.turn !== 'straight' && Math.abs(v.u - o.u) < v.hw + o.hw + 1.5) return false
+      if (o.next === v.next && Math.abs(o.uOut - u) < v.hw + o.hw + 0.6) return refuse(v, 'cleared neighbour on this arm takes the same exit strip', o.id)
+      if (o.hl > 2.5 && o.move?.turn !== 'straight' && Math.abs(v.u - o.u) < v.hw + o.hw + 1.5) return refuse(v, 'cleared long vehicle beside it is turning', o.id)
       if (conflictsSameArm(o, o.u)) {
         if (v.wait > v.patience * 2 && js.byArm[links[v.link].arm].length > 1) {
           plan(v, m)
           v.wait = v.patience
         }
-        return false
+        return refuse(v, 'would cross the path of a cleared neighbour on this arm', o.id)
       }
     }
     v.uOut = u
     v.committed = true
+    v.why = 'cleared to enter'
+    v.whyBy = -1
     v.order = ++boxOrder
     v.uIn = v.u
     v.uLen = 0
@@ -1696,6 +1733,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     const reach = 20
     const first = Math.max(0, Math.ceil((v.q - v.pq0) / SAMPLE))
     const last = Math.min(v.pn - 1, first + Math.ceil(reach / SAMPLE))
+    roomBy = -1
     if (last <= first) return 1e9
     const r = reach + v.hl + 4
     const x0 = Math.floor((v.x - r) / G_CELL),
@@ -1726,6 +1764,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
             const rr = v.hl + reachO + HARD + 0.5
             if (dx * dx + dz * dz > rr * rr) continue
             if (obbOverlap(v.px[a], v.pz[a], v.ptx[a], v.ptz[a], v.hl, v.hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw, HARD)) {
+              if (Math.max(0, q - SAMPLE - v.q) < best) roomBy = o.id
               best = Math.min(best, Math.max(0, q - SAMPLE - v.q))
               break
             }
@@ -1737,7 +1776,10 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
   }
 
   /** How far the vehicle may advance without hitting any nearby vehicle in 2D (no ghosting). */
+  /** Debug only: the vehicle that set the last boxRoom/pathRoom result. */
+  let roomBy = -1
   function boxRoom(v: Vehicle) {
+    roomBy = -1
     const fx = v.wSin,
       fz = v.wCos
     const mine = DIM[v.ti]
@@ -1771,6 +1813,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
           const gap = f - mine.L / 2 - (c * d.L + s * d.W) / 2
           // Skip vehicles sitting alongside/overlapping longitudinally (mirrors room()).
           if (gap < -0.2) continue
+          if (gap < best) roomBy = o.id
           best = Math.min(best, gap)
         }
       }
@@ -1785,6 +1828,13 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     (v.x - focus.x) ** 2 + (v.z - focus.z) ** 2 < NEAR * NEAR && (!focus.sees || focus.sees(links[v.link].link))
 
   let wall = 1e9
+  /** Debug only: what set `wall`, and by whom. */
+  let wallKind = ''
+  let wallBy = -1
+  const setLimit = (v: Vehicle, limit: string, by: number) => {
+    v.limit = limit
+    v.limitBy = by
+  }
   function speedFor(v: Vehicle, d: number) {
     const r = RULE[v.ti]
     return d <= 0.05 ? 0 : Math.max(0.4, Math.sqrt(r.brake * d))
@@ -1808,19 +1858,33 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       r = RULE[v.ti]
     gather(L, i, v)
     wall = 1e9
+    wallKind = ''
+    wallBy = -1
 
     if (v.junction) {
       const front = v.s + v.hl
       const back = stopBack(L)
       if (v.committed) {
         const stoppedShort = v.s < k.length - 0.2 && v.speed < 0.15 && v.stuck > 3.0 && v.yieldTo < 0
-        if (stoppedShort || (front < k.length - 1 && !ignoresSignal(L) && control.signal(k.to, L.arm, t) === 'stop')) uncommit(v)
+        if (stoppedShort || (front < k.length - 1 && !ignoresSignal(L) && control.signal(k.to, L.arm, t) === 'stop')) {
+          uncommit(v)
+          refuse(v, stoppedShort ? 'clearance dropped: stalled at the line' : 'clearance dropped: light turned red')
+        }
       } else if (k.length - front < back + 2.8 && room(v.s, v.hl, v.hw, v.u, HARD) > Math.max(0, k.length - front - 0.5)) {
         tryCommit(v, dt, t)
-      }
-      if (!v.committed) wall = Math.max(0, k.length - front - back)
-      else if (v.pn > 0) wall = Math.min(wall, giveWay(v, v.junction))
-    } else if (v.next < 0 && v.s + v.hl >= k.length) {
+      } else refuse(v, k.length - front < back + 2.8 ? 'at the line, but a vehicle is right ahead of it' : 'approaching the junction')
+      if (!v.committed) {
+        wall = Math.max(0, k.length - front - back)
+        wallKind = 'stop line'
+        wallBy = -1
+      } else if (v.pn > 0) {
+        const gw = giveWay(v, v.junction)
+        if (gw < wall) {
+          wall = gw
+          wallKind = 'gives way at a conflict point'
+          wallBy = v.yieldTo
+        }
+      }    } else if (v.next < 0 && v.s + v.hl >= k.length) {
       v.gone = 1
       return
     }
@@ -1841,11 +1905,15 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
           if (v.dwell <= 0) v.dwell = B.busDwell[0] + rng() * (B.busDwell[1] - B.busDwell[0])
           v.dwell -= dt
           wall = Math.min(wall, 0)
+          wallKind = 'bus stop dwell'
           if (v.dwell <= 0) {
             v.served = n
             v.dwell = 0
           }
-        } else wall = Math.min(wall, d)
+        } else if (d < wall) {
+          wall = d
+          wallKind = 'bus stop ahead'
+        }
         break
       }
     }
@@ -1853,6 +1921,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       const slot = slots[v.slot]
       const d = slot.s - v.s
       holding = true
+      if (Math.max(0, d) < wall) wallKind = 'pulling into a stand'
       wall = Math.min(wall, Math.max(0, d))
       if (d < 0.5 && v.speed < 0.3) {
         const x = v.hl,
@@ -1933,7 +2002,12 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     const keep = leadKind === 1 ? STOP_GAP / 2 : turningOut || v.slot >= 0 ? 0.15 : leadKind === 2 ? PULL_OUT : STOP_GAP
     const lim = Math.max(0, Math.min(hard - keep, wall))
     if (ds > lim) ds = lim
-    if (v.junction && v.committed && v.s + v.hl > k.length) ds = Math.min(ds, Math.max(0, boxRoom(v) - STOP_GAP))
+    let boxCap = 1e9
+    if (v.junction && v.committed && v.s + v.hl > k.length) {
+      boxCap = Math.max(0, boxRoom(v) - STOP_GAP)
+      ds = Math.min(ds, boxCap)
+    }
+    const boxBy = roomBy
 
     // Account for the vehicle's rotated corners near the kerb so a skewed nose eases straight
     // instead of clipping the kerb edge and freezing at speed = 0.
@@ -1968,7 +2042,15 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     const s0 = v.s,
       u0 = v.u
     const speed0 = v.pullingOut ? Math.hypot(ds, du) / dt : ds / dt
+    lastHit = -1
     const alpha = validateAndPlace(v, s0, u0, 0, s0 + ds, u0 + du, 0, speed0, dt)
+    // Debug only: what held it this step.
+    if (alpha < 0.99) setLimit(v, 'touching another vehicle (2D check)', lastHit)
+    else if (v.speed > 0.3 && target >= v.desired - 0.05) setLimit(v, 'free', -1)
+    else if (wall < 1e8 && wall <= hard - keep + 0.01) setLimit(v, `${wallKind} (${wall.toFixed(1)} m)`, wallBy)
+    else if (boxCap < 1e8 && boxCap <= ds + 0.01) setLimit(v, 'vehicle across its way in the box', boxBy)
+    else if (v.react > 0 && v.speed < 0.05) setLimit(v, 'reaction delay', -1)
+    else setLimit(v, `vehicle ahead (${Math.max(0, hard).toFixed(1)} m)`, -1)
     ds *= alpha
     du = placedU - u0
     v.s = s0 + ds
@@ -2012,6 +2094,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     }
     const ahead = room(v.q, v.hl, v.hw, v.uOut, HARD)
     const box = v.pn > 0 ? pathRoom(v) : boxRoom(v)
+    const boxBy = roomBy
     const free2 = Math.min(ahead, box, giveWay(v, v.junction!))
     const turnSpeed = v.desired * (m.turn === 'straight' ? 0.85 : m.turn === 'uturn' ? 0.4 : 0.6)
     let target = Math.min(m.turn === 'uturn' ? Math.min(turnSpeed, 4.0) : turnSpeed, Math.max(0, free2 - r.gap * 0.6) / r.headway)
@@ -2023,7 +2106,17 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     let dq = Math.min(v.speed * dt, Math.max(0, free2 - STOP_GAP))
     const f1 = clamp((q0 + dq) / len, 0, 1)
     const u1 = v.uIn + (v.uOut - v.uIn) * f1 * f1 * (3 - 2 * f1)
+    lastHit = -1
     const alpha = validateAndPlace(v, v.s, u0, q0, v.s, u1, q0 + dq, dq / dt, dt)
+    // Debug only: what held it this step.
+    {
+      const gw = free2 === ahead ? 1e9 : free2
+      if (alpha < 0.99) setLimit(v, 'touching another vehicle (2D check)', lastHit)
+      else if (free2 >= 1e8 || v.speed > turnSpeed - 0.1) setLimit(v, 'free', -1)
+      else if (free2 === box && box < ahead) setLimit(v, `vehicle across its path (${box.toFixed(1)} m)`, boxBy)
+      else if (free2 === ahead) setLimit(v, `vehicle ahead on the exit (${ahead.toFixed(1)} m)`, -1)
+      else setLimit(v, `gives way at a conflict point (${gw.toFixed(1)} m)`, v.yieldTo)
+    }
     dq *= alpha
     v.q = q0 + dq
     const f = clamp(v.q / len, 0, 1)
@@ -2482,11 +2575,134 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       slot.timer = 0
     }
   }
+  /** Debug only: notes what changed in each vehicle this step (route, mode, clearance, reasons). Never read by the logic. */
+  function note(v: Vehicle, ch: number, key: string, kind: string, text: string, by: number, t: number) {
+    const last = v.hist[v.hist.length - 1]
+    if (v.hKey[ch] === key) {
+      if (last && last.kind === kind && histKey(last.text) === histKey(text)) last.t1 = t
+      return
+    }
+    v.hKey[ch] = key
+    // A line that comes straight back (A, B, A) is merged into its earlier copy rather than filling the list.
+    const prev = v.hist[v.hist.length - 2]
+    if (last && last.kind === kind && histKey(last.text) === histKey(text)) {
+      last.t1 = t
+      last.n++
+      return
+    }
+    if (prev && prev.kind === kind && histKey(prev.text) === histKey(text) && t - prev.t1 < 3) {
+      prev.t1 = t
+      prev.n++
+      return
+    }
+    if (v.hist.length >= HIST_MAX) v.hist.shift()
+    v.hist.push({ t0: t, t1: t, kind, text, by, n: 1 })
+  }
+  function record(t: number) {
+    for (const v of pool) {
+      if (!v.alive) continue
+      const m = v.move
+      const plan = m ? `${m.turn} to arm ${m.to}` : 'no turn picked'
+      const moveKey = `${v.link}|${m ? m.id : -1}`
+      if (v.hKey[0] !== moveKey) {
+        const sameLink = v.hKey[0].split('|')[0] === String(v.link)
+        const text = !v.hKey[0]
+          ? `appeared on link ${v.link}, plans ${plan}`
+          : sameLink && v.mode === DRIVE
+            ? `changed its mind: now ${plan}`
+            : `on link ${v.link}, plans ${plan}`
+        note(v, 0, moveKey, sameLink && v.hKey[0] ? 'replan' : 'route', text, -1, t)
+      }
+      const mode = v.mode === DRIVE ? 'driving' : v.mode === CROSS ? 'in the junction box' : 'parked'
+      note(v, 1, mode, 'mode', mode, -1, t)
+      note(v, 2, v.committed ? `c${v.order}` : 'n', 'clear', v.committed ? `cleared to enter (order ${v.order})` : 'not cleared', -1, t)
+      if (v.mode === DRIVE && v.why && !v.committed) note(v, 3, histKey(v.why) + v.whyBy, 'entry', v.why, v.whyBy, t)
+      if (v.limit) note(v, 4, histKey(v.limit) + v.limitBy, 'held', v.limit, v.limitBy, t)
+    }
+  }
+
+  /** Debug only (Studio inspector): reads state, never changes what a vehicle does. */
+  function inspect(id: number): VehicleInspect | null {
+    let v: Vehicle | null = null
+    for (const o of pool) if (o.alive && o.id === id) v = o
+    if (!v) return null
+    const L = links[v.link]
+    const k = L.link
+    const path: number[] = [v.x, v.z],
+      box: number[] = []
+    const p: Point = { x: 0, z: 0, tx: 0, tz: 0 }
+    const onLink = (link: Link, from: number, to: number, u: number) => {
+      for (let s = from; s <= to + 1e-3; s += 2) {
+        along(link.x, link.z, link.cum, Math.min(s, to), p, 1)
+        path.push(p.x + p.tz * u, p.z - p.tx * u)
+      }
+    }
+    if (v.mode !== CROSS) onLink(k, Math.min(v.s, k.length), k.length, v.u)
+    if (v.mode !== PARKED && v.move && v.junction && v.next >= 0 && links[v.next].active) {
+      // Not yet cleared: the exit offset is only chosen on clearance, so show where it would aim now.
+      const keep = { uIn: v.uIn, uOut: v.uOut, uLen: v.uLen }
+      if (v.mode === DRIVE) {
+        v.uIn = v.u
+        if (!v.committed) {
+          const u = exitOffset(v)
+          if (!Number.isNaN(u)) v.uOut = u
+          v.uLen = 0
+        }
+      }
+      const len = moveLen(v)
+      for (let q = v.mode === CROSS ? v.q : 0; q <= len + 1e-3; q += 1) {
+        crossPoint(v, Math.min(q, len), p)
+        path.push(p.x, p.z)
+        box.push(p.x, p.z)
+      }
+      const out = links[v.next].link
+      onLink(out, 0, Math.min(25, out.length), v.uOut)
+      v.uIn = keep.uIn
+      v.uOut = keep.uOut
+      v.uLen = keep.uLen
+    }
+    const js = v.junction
+    const signal = v.mode === DRIVE && js && k.to >= 0 ? (ignoresSignal(L) ? 'go' : control.signal(k.to, L.arm, lastT)) : null
+    const others: VehicleInspect['others'] = []
+    for (const o of pool)
+      if (o.alive && (o.id === v.whyBy || o.id === v.limitBy || o.id === v.yieldTo) && !others.some((x) => x.id === o.id))
+        others.push({ id: o.id, x: o.x, z: o.z })
+    return {
+      id: v.id,
+      type: TYPES[v.ti],
+      mode: v.mode === DRIVE ? 'driving' : v.mode === CROSS ? 'crossing' : 'parked',
+      speed: v.speed,
+      desired: v.desired,
+      link: k.id,
+      s: v.s,
+      u: v.u,
+      junction: js ? js.j.id : -1,
+      signal,
+      move: v.move ? { from: v.move.from, to: v.move.to, turn: v.move.turn, q: v.mode === CROSS ? v.q : v.s - k.length, length: moveLen(v) } : null,
+      committed: v.committed,
+      order: v.order,
+      wait: v.wait,
+      stuck: v.stuck,
+      patience: v.patience,
+      why: v.why,
+      whyBy: v.whyBy,
+      limit: v.limit,
+      limitBy: v.limitBy,
+      yieldTo: v.yieldTo,
+      now: lastT,
+      history: v.hist.map((h) => ({ ...h })),
+      path,
+      box,
+      others,
+    }
+  }
+
   layBays()
   reset()
 
   const sim: Sim & { readonly dropped: number } = {
     step(dt, t, focus) {
+      lastT = t
       dt = Math.min(0.1, dt)
       if (!(dt > 0)) return
       refreshIn -= dt
@@ -2511,6 +2727,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       transfers()
       inflow(dt, t)
       for (const v of pool) if (v.alive && !v.placed) place(v, dt)
+      if (recording) record(t)
     },
     forEach(visit) {
       for (const v of pool) if (v.alive) visit(v)
@@ -2523,6 +2740,10 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     },
     bays: () => all.flatMap((L) => L.bays.map((b) => ({ ...b, link: L.link.id }))),
     reset,
+    inspect,
+    recordHistory(on) {
+      recording = on
+    },
   }
   return sim
 }

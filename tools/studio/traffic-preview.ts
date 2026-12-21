@@ -9,7 +9,7 @@ import type { RoadNetwork } from '../../src/roads/types'
 import { createControl } from '../../src/traffic/control.ts'
 import { resolveRoutes } from '../../src/traffic/route.ts'
 import { createSim } from '../../src/traffic/sim.ts'
-import type { Control, Link, Sim, SimVehicle, TrafficGraph, TrafficMap, TrafficParams } from '../../src/traffic/types.ts'
+import type { Control, Link, Sim, SimVehicle, TrafficGraph, TrafficMap, TrafficParams, VehicleInspect } from '../../src/traffic/types.ts'
 import { Fleet, loadVehicleMaterials, type FleetItem } from '../../src/vehiclegen/index.ts'
 import { SPECS, samplePalette } from '../../src/vehiclegen/specs.ts'
 import type { StudioStage } from './adapters/types'
@@ -20,6 +20,9 @@ const ROAD_REACH = 700
 const ROAD_CHUNK = 250
 /** Road chunks this near the centre get the full kerbs and footpaths. */
 const ROAD_NEAR = 350
+/** Inspector colours: the chosen way, its part in the junction box, and lines to the vehicles involved. */
+export const INSPECT_COLOURS = { path: '#2ee6ff', box: '#ffd21f', limit: '#ff3b30', why: '#ff9f0a', yieldTo: '#d65bff', me: '#ffffff' }
+const PATH_MAX = 600
 const SIGNAL_COLOURS = { go: new T.Color('#22e05a'), creep: new T.Color('#ffb400'), stop: new T.Color('#ff2a1f') }
 
 export async function createPreview(stage: StudioStage, network: RoadNetwork, unseen: Set<number> = new Set()) {
@@ -53,7 +56,24 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
   bays.count = 0
   /** Whether roads the train never sees get traffic here as well. */
   let everything = false
-  root.add(roads, fleet, queues, bays, names)
+  // Inspector: the selected vehicle's chosen way and lines to whoever holds it up.
+  const inspected = new T.Group()
+  inspected.renderOrder = 20
+  const lineMat = (colour: string) => new T.LineBasicMaterial({ color: colour, depthTest: false, transparent: true, toneMapped: false, fog: false })
+  const pathLine = new T.Line(new T.BufferGeometry().setAttribute('position', new T.BufferAttribute(new Float32Array(PATH_MAX * 3), 3)), lineMat(INSPECT_COLOURS.path))
+  const boxLine = new T.Line(new T.BufferGeometry().setAttribute('position', new T.BufferAttribute(new Float32Array(PATH_MAX * 3), 3)), lineMat(INSPECT_COLOURS.box))
+  const links3 = new T.LineSegments(new T.BufferGeometry().setAttribute('position', new T.BufferAttribute(new Float32Array(6 * 3), 3)).setAttribute('color', new T.BufferAttribute(new Float32Array(6 * 3), 3)), new T.LineBasicMaterial({ vertexColors: true, depthTest: false, transparent: true, toneMapped: false, fog: false }))
+  const ringGeo = new T.RingGeometry(2.6, 3.1, 40).rotateX(-Math.PI / 2)
+  const ringMats = Object.fromEntries(Object.entries(INSPECT_COLOURS).map(([k, c]) => [k, new T.MeshBasicMaterial({ color: c, depthTest: false, transparent: true, side: T.DoubleSide, toneMapped: false, fog: false })])) as Record<keyof typeof INSPECT_COLOURS, T.MeshBasicMaterial>
+  const rings = (['me', 'limit', 'why', 'yieldTo'] as const).map((k) => new T.Mesh(ringGeo, ringMats[k]))
+  for (const o of [pathLine, boxLine, links3, ...rings]) {
+    o.frustumCulled = false
+    o.renderOrder = 20
+  }
+  inspected.add(pathLine, boxLine, links3, ...rings)
+  inspected.visible = false
+  let selected = -1
+  root.add(roads, fleet, queues, bays, names, inspected)
   root.visible = false
   stage.adapterRoot.add(root)
 
@@ -288,9 +308,105 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
     fleet.update(items)
   }
 
+  function setLine(line: T.Line, pts: number[]) {
+    const attr = line.geometry.getAttribute('position') as T.BufferAttribute
+    const n = Math.min(PATH_MAX, pts.length / 2)
+    for (let i = 0; i < n; i++) attr.setXYZ(i, pts[i * 2] - origin.x, 0.45, pts[i * 2 + 1] - origin.z)
+    attr.needsUpdate = true
+    line.geometry.setDrawRange(0, n)
+  }
+
+  /** Redraws the selected vehicle's way and links; null when it is gone. */
+  function drawInspect(): VehicleInspect | null {
+    const info = selected >= 0 ? (sim?.inspect?.(selected) ?? null) : null
+    inspected.visible = !!info
+    if (!info) return null
+    setLine(pathLine, info.path)
+    setLine(boxLine, info.box)
+    const [me, ...marks] = rings
+    me.position.set(info.path[0] - origin.x, 0.4, info.path[1] - origin.z)
+    const pos = links3.geometry.getAttribute('position') as T.BufferAttribute
+    const col = links3.geometry.getAttribute('color') as T.BufferAttribute
+    const c = new T.Color()
+    let n = 0
+    ;(['limit', 'why', 'yieldTo'] as const).forEach((kind, i) => {
+      const id = kind === 'limit' ? info.limitBy : kind === 'why' ? info.whyBy : info.yieldTo
+      const o = info.others.find((x) => x.id === id)
+      marks[i].visible = !!o
+      if (!o) return
+      marks[i].position.set(o.x - origin.x, 0.4 + i * 0.05, o.z - origin.z)
+      c.set(INSPECT_COLOURS[kind])
+      pos.setXYZ(n, info.path[0] - origin.x, 0.5, info.path[1] - origin.z)
+      pos.setXYZ(n + 1, o.x - origin.x, 0.5, o.z - origin.z)
+      col.setXYZ(n, c.r, c.g, c.b)
+      col.setXYZ(n + 1, c.r, c.g, c.b)
+      n += 2
+    })
+    pos.needsUpdate = col.needsUpdate = true
+    links3.geometry.setDrawRange(0, n)
+    return info
+  }
+
+  const ray = new T.Raycaster(),
+    ndc = new T.Vector2(),
+    ground = new T.Plane(new T.Vector3(0, 1, 0), 0),
+    hit = new T.Vector3(),
+    local = new T.Ray(),
+    rot = new T.Matrix4(),
+    box = new T.Box3()
+
   return {
     origin,
     root,
+    /** The vehicle under a click (canvas-relative pixels), or -1. */
+    pick(px: number, py: number, width: number, height: number) {
+      if (!sim) return -1
+      ndc.set((px / width) * 2 - 1, -(py / height) * 2 + 1)
+      ray.setFromCamera(ndc, stage.camera)
+      // The nearest vehicle body the ray passes through, so a tall bus is picked by its roof.
+      let best = -1,
+        d = Infinity
+      sim.forEach((v) => {
+        const { L, W, H } = SPECS[v.type].dims
+        local.copy(ray.ray)
+        local.origin.x -= v.x - origin.x
+        local.origin.z -= v.z - origin.z
+        rot.makeRotationY(-v.heading)
+        local.origin.applyMatrix4(rot)
+        local.direction.applyMatrix4(rot)
+        box.min.set(-W / 2, 0, -L / 2)
+        box.max.set(W / 2, H, L / 2)
+        if (local.intersectBox(box, hit)) {
+          const e = hit.distanceTo(local.origin)
+          if (e < d) {
+            d = e
+            best = v.id
+          }
+        }
+      })
+      if (best >= 0 || !ray.ray.intersectPlane(ground, hit)) return best
+      // Otherwise the nearest one to where the click meets the road.
+      const x = hit.x + origin.x,
+        z = hit.z + origin.z
+      let near = 4
+      sim.forEach((v) => {
+        const e = Math.hypot(v.x - x, v.z - z)
+        if (e < near) {
+          near = e
+          best = v.id
+        }
+      })
+      return best
+    },
+    select(id: number) {
+      selected = id
+      drawInspect()
+    },
+    get selected() {
+      return selected
+    },
+    /** Redraws the selection and returns its state, or null when nothing is selected or it is gone. */
+    inspect: drawInspect,
     get count() {
       return sim?.count ?? 0
     },
@@ -302,9 +418,12 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
       const routes = resolveRoutes(graph, map, params, params.seed)
       control = createControl(graph, routes, params)
       sim = createSim(graph, routes, control, params, params.seed)
+      sim.recordHistory?.(true)
       range = params.range
       pool = params.pool
       colours.clear()
+      selected = -1
+      inspected.visible = false
       buildRoads()
       buildLamps()
       buildNames()
@@ -346,7 +465,8 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
       bayMat.dispose()
       fleet.dispose()
       road.dispose()
-      for (const x of [lampGeo, lampMat, queueMat, queueGeo]) x.dispose()
+      for (const x of [lampGeo, lampMat, queueMat, queueGeo, ringGeo, pathLine.geometry, boxLine.geometry, links3.geometry]) x.dispose()
+      for (const m of [pathLine.material, boxLine.material, links3.material, ...Object.values(ringMats)]) (m as T.Material).dispose()
       for (const m of Object.values(materials)) {
         for (const uniform of Object.values(m.uniforms)) {
           if (uniform?.value instanceof T.Texture) uniform.value.dispose()
