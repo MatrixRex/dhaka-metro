@@ -3210,12 +3210,16 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
           const oInside = oFront > oEnterQ && oRear <= confOLast + vhw + 0.35
           if (vBefore) {
             const remO = moveLenOf(o) - qArr[o]
+            const oHasPrio = hasPriority(js, o, remO, v, remV)
+            // Break N-car open-space triangle deadlocks: if `o` is stationary (`stuck >= 2.5 s`) and has LOWER
+            // priority than `v`, `v` stops waiting 6 m short and drives through (physical OBB sweep still protects contact!).
+            const oYieldInside = oInside && (speedArr[o] > 0.25 || stuckArr[o] < 2.5 || oHasPrio)
             const oApproaching =
               !oInside &&
               oEnterQ - oFront < 24 &&
               (speedArr[o] > 0.2 || stuckArr[o] < 1.5) &&
-              !hasPriority(js, v, remV, o, remO)
-            if (oInside || oApproaching) {
+              oHasPrio
+            if (oYieldInside || oApproaching) {
               const stopQ = confVFirst - vhl - ohw - 0.5
               const cd = Math.max(0, stopQ - qArr[v])
               if (cd < boxAhead) {

@@ -449,7 +449,7 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
       const sees = everything ? undefined : (link: Link) => !unseen.has(link.edge)
       const focus = { x: origin.x + target.x, z: origin.z + target.z, radius: range, sees }
       // Small steps keep the follow-the-leader model stable at high time scales.
-      const steps = Math.min(10, Math.ceil(dt / 0.1)) || 1
+      const steps = Math.min(12, Math.ceil(dt / 0.05)) || 1
       const t0 = performance.now()
       for (let i = 1; i <= steps; i++) sim.step(dt / steps, t - dt + (dt * i) / steps, focus)
       const ms = (performance.now() - t0) / steps
