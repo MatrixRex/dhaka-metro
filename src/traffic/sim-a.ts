@@ -838,7 +838,8 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       const dot0 = dx * atx + dz * atz
       const dot3 = dx * btx + dz * btz
       const maxH = Math.max(0.4, span * 0.55)
-      h1 = clamp(dot0 > 0 ? Math.min(dot0 * 0.55, Math.max(1.0, dot3 * 0.85)) : span * 0.25, 0.4, maxH)
+      const minEntryH = Math.min(maxH, Math.max(2.8, hlArr[i] * 1.15))
+      h1 = clamp(dot0 > 0 ? Math.min(dot0 * 0.55, Math.max(minEntryH, dot3 * 0.85)) : Math.max(minEntryH, span * 0.25), minEntryH, maxH)
       h2 = clamp(dot3 > 0 ? Math.max(dot3 * 0.55, Math.min(dot3 * 0.95, dot0 * 0.55)) : span * 0.25, 0.4, maxH)
     }
     const c1x = p0x + atx * h1,
@@ -2045,8 +2046,8 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
         const oLen = moveLenOf(o)
         const oProgress = qArr[o] / oLen
         // Stale cross-arm vehicle from a now-red/creep phase still clearing the intersection center:
-        // let it drain past 72% of its curve (past the crossing zone, not parked at the far exit edge!)
-        if (oSig !== 'go' && oProgress < 0.72) {
+        // ignore vehicles not yet past their own entry edge (q < 8%) or already at their far exit (> 72%)
+        if (oSig !== 'go' && oProgress > 0.08 && oProgress < 0.72 && stuckArr[o] < 10) {
           whyStr[v] = 'letting previous phase clear box'
           whyBy[v] = idArr[o]
           return false
@@ -2057,8 +2058,9 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
           whyBy[v] = idArr[o]
           return false
         }
-        // Don't pile onto a conflicting vehicle stuck in the center of the box (ignore vehicles already at their exit edge!)
-        if (stuckArr[o] > 0.9 && oProgress < 0.70) {
+        // Don't pile onto a conflicting vehicle physically stuck in the center of the box
+        // (NEVER freeze our green wave just because a cross vehicle is peacefully zipper-yielding to us!)
+        if (stuckArr[o] > 2.5 && yieldToArr[o] < 0 && oProgress > 0.12 && oProgress < 0.70 && stuckArr[o] < 10) {
           whyStr[v] = 'letting waiting cross vehicle clear'
           whyBy[v] = idArr[o]
           return false
