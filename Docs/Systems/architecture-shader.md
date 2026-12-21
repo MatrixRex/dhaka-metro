@@ -131,4 +131,4 @@ Extra samplers bound by the master shader: **3** (`uArchColor`, `uArchNormal`, `
   still come from the legacy 256×256 procedural `uAlbedo`/`uNormal` arrays.
 - Stations currently apply a gentler uniform upper-wall streak weight because station geometry
   does not bake an explicit per-vertex `under`-sill attribute like `buildinggen`.
-- Shader bevels are intentionally out of scope for this task.
+- Shader bevels live in the separate bevel sub shader (`createArchitectureMaterial({ bevel: true })`, see `bevel-shader.md`); the building and station generators do not bake it yet.

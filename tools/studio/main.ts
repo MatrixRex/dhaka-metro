@@ -62,6 +62,14 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/architecture.ts'),
   },
   {
+    id: 'bevel',
+    group: 'Shaders',
+    label: 'Bevel',
+    summary: 'Fake bevel sub shader for hard edges, convex & concave',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/bevel.ts'),
+  },
+  {
     id: 'viaduct',
     group: 'World & Infra',
     label: 'Viaduct Kit',

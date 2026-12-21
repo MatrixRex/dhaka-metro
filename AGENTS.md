@@ -13,7 +13,7 @@ These apply to every generated mesh: buildings, stations, viaduct, roads, terrai
 ### Geometry
 
 - No two faces in the same plane and overlapping: they flicker (z-fighting). Trim one, or put it clearly in front. Flat ground layers may instead turn off depth writing and set a render order (`src/city.ts`).
-- Edges the eye gets close to are not razor sharp. Rounding over 3 cm is real geometry. Smaller bevels will be done in the shader, from each vertex's distance to the nearest hard edge; that shader is not built yet, so leave those edges hard for now.
+- Edges the eye gets close to are not razor sharp. Rounding over 3 cm is real geometry. Smaller bevels are done in the shader, from each vertex's distance to the nearest hard edge: run `bakeBevel()` (`src/bevel/bake.ts`) last and chain the bevel sub shader from the master material (`withBevel`). See [Docs/Systems/bevel-shader.md](Docs/Systems/bevel-shader.md).
 - Real-world scale in metres. UVs are in metres too, so one texture repeats at the same size everywhere. No stretched or mirrored patterns on curves.
 - Delete faces nobody can see (buried ends, undersides on the ground).
 - Winding faces outwards. Do not use `DoubleSide` to hide a winding mistake.

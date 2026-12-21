@@ -476,3 +476,4 @@ export function mountDevOverlay(ctx: { world: DevWorld; sim: any }): () => void 
     root.remove()
   }
 }
+    buildConfigFolder(shadersPage, 'bevel', { expanded: false, onStatus }),

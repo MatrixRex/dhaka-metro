@@ -2,6 +2,7 @@ import glassDefaults from '../glass/params.json' with { type: 'json' }
 import waterDefaults from '../water/params.json' with { type: 'json' }
 import terrainDefaults from '../terrain/params.json' with { type: 'json' }
 import architectureDefaults from '../architecture/params.json' with { type: 'json' }
+import bevelDefaults from '../bevel/params.json' with { type: 'json' }
 import envDefaults from '../env/params.json' with { type: 'json' }
 import reflectionsDefaults from '../reflections/params.json' with { type: 'json' }
 import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
@@ -80,6 +81,13 @@ export interface ArchitectureParams {
   roughMetal: number
 }
 
+export interface BevelParams {
+  width: number
+  strength: number
+  profile: number
+  minPixels: number
+}
+
 export interface EnvParams {
   cloudCover: number
   fogDensity: number
@@ -134,6 +142,7 @@ function isPlainObject(value: unknown): value is Record<string, any> {
 
 export function deepClone<T>(value: T): T {
   if (value === null || typeof value !== 'object') return value
+  bevel: BevelParams
   if (Array.isArray(value)) return value.map((item) => deepClone(item)) as T
   const out: Record<string, any> = {}
   for (const key of Object.keys(value as Record<string, any>)) {
@@ -496,6 +505,19 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
     ],
   },
   lodClasses: {
+  bevel: {
+    name: 'bevel',
+    label: 'Bevel (sub shader)',
+    file: 'src/bevel/params.json',
+    note: 'Shared by every master shader that uses the bevel. Needs bakeBevel() geometry.',
+    defaults: deepClone(bevelDefaults) as BevelParams,
+    params: [
+      { path: 'width', label: 'Bevel Width', folder: 'Bevel', type: 'number', min: 0.005, max: 0.15, step: 0.005, unit: 'm', description: 'Width of the rounded band on each face, in metres. Under ~3 cm is shader-only; larger should be real geometry.' },
+      { path: 'strength', label: 'Strength', folder: 'Bevel', type: 'number', min: 0, max: 1.5, step: 0.05, description: '1 rolls the normal to the edge bisector; above 1 over-rounds.' },
+      { path: 'profile', label: 'Profile', folder: 'Bevel', type: 'number', min: 0.5, max: 4, step: 0.1, description: 'Falloff power: low is a wide soft roll-off, high is a tight edge catch-light.' },
+      { path: 'minPixels', label: 'Fade Under', folder: 'Bevel', type: 'number', min: 0.5, max: 6, step: 0.1, unit: 'px', description: 'The band fades out when it is only a few pixels wide, so far edges do not shimmer.' },
+    ],
+  },
     name: 'lodClasses',
     label: 'LOD Classes & Overrides',
     file: 'src/lod/classes.json',
@@ -630,3 +652,4 @@ if (import.meta.hot) {
     () => {},
   )
 }
+      '../bevel/params.json',

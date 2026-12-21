@@ -3,6 +3,7 @@ export type ConfigName =
   | 'water'
   | 'terrain'
   | 'architecture'
+  | 'bevel'
   | 'env'
   | 'reflections'
   | 'lodClasses'

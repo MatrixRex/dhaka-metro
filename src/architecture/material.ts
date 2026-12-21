@@ -27,6 +27,7 @@ import { patch } from '../nightlight'
 import { registerLiveObject } from '../editor/live'
 import { acceptConfigHmr } from '../editor/store'
 import { attachHotCompile, reloadShaderScope } from '../editor/shader-hot'
+import { withBevel } from '../bevel/shader'
 import type { ArchitectureParams } from '../editor/schemas'
 import archDefaults from './params.json' with { type: 'json' }
 
@@ -604,6 +605,8 @@ export type ArchitectureMaterialOptions = {
   url?: (file: string) => string
   /** Optional texture resize (0 = native 1K/2K image size). */
   size?: number
+  /** Fake bevel on hard edges (src/bevel). The geometry must be run through bakeBevel(). */
+  bevel?: boolean
 }
 
 export function compileArchitecture(shader: T.WebGLProgramParametersWithUniforms) {
@@ -703,6 +706,7 @@ export function createArchitectureMaterial(options: ArchitectureMaterialOptions 
     weatherScale = 1,
     url = (file: string) => '/materials/architecture/' + file,
     size = 0,
+    bevel = false,
   } = options
 
   const bundle = getArchitectureTextures(url, size)
@@ -725,7 +729,9 @@ export function createArchitectureMaterial(options: ArchitectureMaterialOptions 
   material.userData.uniforms = { ...archUniforms, ...extraUniforms }
   material.userData.ready = bundle.ready
 
-  attachHotCompile('architecture', material, 'architecture', compileArchitecture)
+  // The bevel is its own scope so a hot reload of either shader keeps both.
+  if (bevel) attachHotCompile('architecture-bevel', material, 'architecture-bevel', withBevel(compileArchitecture))
+  else attachHotCompile('architecture', material, 'architecture', compileArchitecture)
   const hotCompile = material.onBeforeCompile
   material.onBeforeCompile = (shader, renderer) => {
     Object.assign(shader.uniforms, archUniforms, extraUniforms)
@@ -743,6 +749,11 @@ export function createArchitectureMaterial(options: ArchitectureMaterialOptions 
 if (import.meta.hot) {
   import.meta.hot.accept('./params.json', (m) => m && acceptConfigHmr('architecture', m))
   import.meta.hot.accept((mod) => {
-    if (mod?.compileArchitecture) reloadShaderScope('architecture', mod.compileArchitecture)
+    if (!mod?.compileArchitecture) return
+    reloadShaderScope('architecture', mod.compileArchitecture)
+    reloadShaderScope('architecture-bevel', withBevel(mod.compileArchitecture))
+  })
+  import.meta.hot.accept('../bevel/shader', (mod) => {
+    if (mod) reloadShaderScope('architecture-bevel', mod.withBevel(compileArchitecture))
   })
 }

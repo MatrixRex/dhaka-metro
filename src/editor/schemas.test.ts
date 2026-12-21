@@ -16,6 +16,7 @@ const ALL_CONFIGS: ConfigName[] = [
   'water',
   'terrain',
   'architecture',
+  'bevel',
   'env',
   'reflections',
   'lodClasses',
