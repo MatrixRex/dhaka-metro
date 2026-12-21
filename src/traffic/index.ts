@@ -137,6 +137,9 @@ export function createTraffic(
       damage: spec.maxDamage * R(),
       seed: v.seed % 997,
       lights: 1,
+      braking: 0,
+      steer: 0,
+      lean: 0,
     }
     for (const part of ['body', 'stripe', 'trim'] as const) colour.set(paint[part]).toArray(item[part])
     return item
@@ -162,6 +165,9 @@ export function createTraffic(
       item.heading = v.heading
       item.travel = v.travel
       item.lights = v.parked ? 0 : 1
+      item.braking = !v.parked && v.braking ? 1 : 0
+      item.steer = v.parked ? 0 : v.steer
+      item.lean = v.parked ? 0 : v.lean
       sphere.center.set(item.x, SURFACE + H / 2, item.z)
       sphere.radius = L * 0.6 + 1
       const d = sphere.center.distanceTo(view.eye)

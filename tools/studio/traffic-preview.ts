@@ -2,6 +2,7 @@
 // Everything sits relative to `origin`, so the camera stays near the world origin.
 import '@fontsource/noto-sans-bengali/bengali-700.css'
 import * as T from 'three'
+import { placeDecals, type Decal } from '../../src/roads/decals'
 import { createRoadMaterial } from '../../src/roads/material'
 import { buildRoadGeometry, splitRoads, toBufferGeometry, type RoadPart } from '../../src/roads/mesh'
 import type { RoadNetwork } from '../../src/roads/types'
@@ -66,13 +67,14 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
   const items: FleetItem[] = []
   const vec = (s: string) => new T.Color(s).toArray() as [number, number, number]
 
-  /** The game's own road meshes, for the chunks round the centre. */
+  /** The game's own road meshes and decals/markings, for the chunks round the centre. */
   function buildRoads() {
     for (const child of roads.children) (child as T.Mesh).geometry.dispose()
     roads.clear()
     const cell = (v: number) => Math.floor(v / ROAD_CHUNK)
     parts ??= [...splitRoads(network, (x, z) => cell(x) * 100003 + cell(z)).values()]
     road.setOrigin(origin)
+    const picked: Decal[] = []
     for (const part of parts) {
       const first = part.spans[0]
       const points = first ? network.edges[first.edge].points : network.junctions[part.junctions[0]].outline
@@ -87,7 +89,18 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
       m.position.set(x - origin.x, 0, z - origin.z)
       m.receiveShadow = true
       roads.add(m)
+      // Gather decals, markings and puddles inside the 768 m GPU grid wrap window.
+      if (d <= ROAD_NEAR + ROAD_CHUNK) {
+        for (const dec of placeDecals(network, { part })) {
+          if (Math.abs(dec.x - origin.x) <= 360 && Math.abs(dec.z - origin.z) <= 360) picked.push(dec)
+        }
+      }
     }
+    if (picked.length > 32767) {
+      picked.sort((a, b) => (a.x - origin.x) ** 2 + (a.z - origin.z) ** 2 - ((b.x - origin.x) ** 2 + (b.z - origin.z) ** 2))
+      picked.length = 32767
+    }
+    road.setDecals(picked)
   }
 
   /** A name floating over every crossing, the same size at any distance. */
@@ -265,6 +278,9 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
         weather: spec.defaultWeather,
         damage: spec.maxDamage * 0.3,
         lights: night && !v.parked ? 1 : 0,
+        braking: !v.parked && v.braking ? 1 : 0,
+        steer: v.parked ? 0 : v.steer,
+        lean: v.parked ? 0 : v.lean,
         distance,
       })
     })

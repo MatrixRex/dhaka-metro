@@ -23,7 +23,21 @@ export function buildVehicle(type: VehicleType, lod: Lod) {
   const surface = new T.BufferAttribute(new Float32Array(2 * data.cls.length), 2)
   data.cls.forEach((k, i) => surface.setXY(i, k, data.light[i]))
   g.setAttribute('surface', surface)
-  g.setAttribute('axle', new T.BufferAttribute(data.axle, 2))
+  // Pack rolling axle + steering pivot into one vec4 to stay under WebGL's 16-attribute limit.
+  const count = data.axle.length / 2
+  const pivot = new Float32Array(count * 4)
+  for (let i = 0; i < count; i++) {
+    const ar = data.axle[i * 2],
+      az = data.axle[i * 2 + 1]
+    const sx = data.steerPivot[i * 3],
+      sz = data.steerPivot[i * 3 + 1],
+      se = data.steerPivot[i * 3 + 2]
+    pivot[i * 4] = ar
+    pivot[i * 4 + 1] = se > 0.5 ? sz : az
+    pivot[i * 4 + 2] = sx
+    pivot[i * 4 + 3] = se
+  }
+  g.setAttribute('pivot', new T.BufferAttribute(pivot, 4))
   g.setIndex(new T.BufferAttribute(data.index, 1))
   return g
 }
@@ -156,8 +170,9 @@ export class Fleet extends T.Group {
     if (old) return old
     const g = geometry ?? buildVehicle(type, lod),
       n = this.contacts.instanceMatrix.count
-    for (const name of ['body', 'stripe', 'trim', 'condition', 'travel']) {
-      const size = name === 'condition' ? 4 : name === 'travel' ? 1 : 3
+    // motion packs (travel, braking, steer, lean) into one vec4 to stay within 16 vertex attributes.
+    for (const name of ['body', 'stripe', 'trim', 'condition', 'motion']) {
+      const size = name === 'condition' || name === 'motion' ? 4 : 3
       g.setAttribute(
         name,
         new T.InstancedBufferAttribute(new Float32Array(n * size), size).setUsage(T.DynamicDrawUsage),
@@ -217,7 +232,7 @@ export class Fleet extends T.Group {
       g.attributes.stripe.setXYZ(k, ...v.stripe)
       g.attributes.trim.setXYZ(k, ...v.trim)
       g.attributes.condition.setXYZW(k, v.weather, v.damage, v.seed, v.lights)
-      g.attributes.travel.setX(k, v.travel ?? 0)
+      g.attributes.motion.setXYZW(k, v.travel ?? 0, v.braking ?? 0, v.steer ?? 0, v.lean ?? 0)
       const { W, L } = SPECS[v.type].dims
       m.scale(scale.set(W * 1.38, 1, L * 1.19)).setPosition(v.x, v.y + 0.009, v.z)
       this.contacts.setMatrixAt(i, m)
@@ -228,7 +243,7 @@ export class Fleet extends T.Group {
       b.visible = b.count > 0
       if (!b.visible) continue
       upload(b.instanceMatrix, b.count)
-      for (const name of ['body', 'stripe', 'trim', 'condition', 'travel'])
+      for (const name of ['body', 'stripe', 'trim', 'condition', 'motion'])
         upload(b.geometry.attributes[name] as T.BufferAttribute, b.count)
     }
     if (this.warming) this.keepWarm()

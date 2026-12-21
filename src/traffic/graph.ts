@@ -358,9 +358,47 @@ function bendOnUse(move: Move, uin: number, uout: number, on: Ground) {
   Object.defineProperty(move, 'length', { get: () => lengthOf(get()), enumerable: true })
 }
 
+/** Downsamples a polyline to at most `segs` segments for fast conflict-band intersection checks. */
+function sampleCoarse(pts: Float32Array, segs = 6): Float32Array {
+  const n = pts.length / 2
+  if (n <= segs + 1) return pts
+  const out = new Float32Array((segs + 1) * 2)
+  for (let i = 0; i <= segs; i++) {
+    const idx = Math.round((i * (n - 1)) / segs)
+    out[i * 2] = pts[idx * 2]
+    out[i * 2 + 1] = pts[idx * 2 + 1]
+  }
+  return out
+}
+
+/** Smooth right-turning cubic directly in world space for a non-roundabout U-turn lane. */
+function uturnCubic(aP: V, tin: V, bP: V, tout: V, uIn: number, uOut: number, radius: number, segs?: number): Float32Array {
+  const lin: V = [tin[1], -tin[0]]
+  const lout: V = [tout[1], -tout[0]]
+  const p0 = add(aP, lin, uIn)
+  const p3 = add(bP, lout, uOut)
+  const span = Math.hypot(p3[0] - p0[0], p3[1] - p0[1])
+  const h = Math.max(2.5, Math.min(Math.max(4, radius * 0.85), span * 0.65))
+  const c1 = add(p0, tin, h)
+  const c2 = add(p3, tout, -h)
+  if (segs !== undefined) {
+    const out = new Float32Array((segs + 1) * 2)
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs
+      const s = 1 - t
+      out[i * 2] = s * s * s * p0[0] + 3 * s * s * t * c1[0] + 3 * s * t * t * c2[0] + t * t * t * p3[0]
+      out[i * 2 + 1] = s * s * s * p0[1] + 3 * s * s * t * c1[1] + 3 * s * t * t * c2[1] + t * t * t * p3[1]
+    }
+    return out
+  }
+  const pts: number[] = []
+  cubic(pts, p0, c1, c2, p3)
+  return Float32Array.from(pts)
+}
+
 function movesOf(j: Junction, links: Link[], inradius: number, params: TrafficParams, on: Ground): Move[] {
   const moves: Move[] = []
-  const lanes: Float32Array[] = []
+  const bands: Float32Array[][] = []
   const p: Point = { x: 0, z: 0, tx: 0, tz: 0 }
   const ends = j.arms.map((arm) => {
     const a = links[arm.in],
@@ -373,6 +411,10 @@ function movesOf(j: Junction, links: Link[], inradius: number, params: TrafficPa
       p: [arm.x, arm.z] as V,
       tin,
       tout: [p.tx, p.tz] as V,
+      in0: Math.max(0, a.inner[n]),
+      in1: a.outer[n],
+      out0: Math.max(0, b.inner[0]),
+      out1: b.outer[0],
       uin: (a.inner[n] + a.outer[n]) / 2,
       uout: (b.inner[0] + b.outer[0]) / 2,
     }
@@ -388,42 +430,91 @@ function movesOf(j: Junction, links: Link[], inradius: number, params: TrafficPa
       const path: number[] = []
       // Back to the same place: its own arm, or another road ending on the same point.
       const back = Math.hypot(b.p[0] - a.p[0], b.p[1] - a.p[1]) < 1
-      if (j.roundabout)
+      let points: Float32Array
+      if (j.roundabout) {
         circlePath(path, j.x, j.z, Math.max(5, inradius * 0.45), a.p, a.tin, b.p, b.tout, back)
-      else if (back) {
+        points = Float32Array.from(path)
+      } else if (turn === 'uturn') {
+        points = uturnCubic(a.p, a.tin, b.p, b.tout, (a.in0 + a.in1) / 2, (b.out0 + b.out1) / 2, j.radius)
+      } else if (back) {
         // Out into the junction and round to the right, across the other direction.
         const d = Math.max(4, Math.min(10, j.radius))
         const right: V = [-left[0], -left[1]]
         const tip = add(add(a.p, a.tin, d), right, d * 0.4)
         cubic(path, a.p, add(a.p, a.tin, d * 0.6), add(tip, right, -d * 0.4), tip)
         cubic(path, tip, add(tip, right, d * 0.4), add(a.p, a.tin, d * 0.6), a.p)
+        points = Float32Array.from(path)
       } else {
         const k = Math.hypot(b.p[0] - a.p[0], b.p[1] - a.p[1]) * 0.4
         cubic(path, a.p, add(a.p, a.tin, k), add(b.p, b.tout, -k), b.p)
+        points = Float32Array.from(path)
       }
       const weight =
         f === t ? 0 : (turn === 'straight' ? 3 : 1) * Math.max(3, to.width) * RANK_WEIGHT[to.rank]
-      const points = Float32Array.from(path)
       const move: Move = { id: moves.length + own.length, from: f, to: t, turn, weight, path: points, length: lengthOf(points), conflicts: [] }
-      bendOnUse(move, a.uin, b.uout, on)
+      if (turn === 'uturn' && !j.roundabout) bendOnUse(move, 0, 0, on)
+      else bendOnUse(move, a.uin, b.uout, on)
       own.push(move)
-      lanes.push(shifted(points, a.uin, b.uout))
+      const am = (a.in0 + a.in1) / 2,
+        bm = (b.out0 + b.out1) / 2
+      const al = Math.min(am, a.in0 + 0.8),
+        ah = Math.max(am, a.in1 - 0.8)
+      const bl = Math.min(bm, b.out0 + 0.8),
+        bh = Math.max(bm, b.out1 - 0.8)
+      const wide = ah - al > 0.5 || bh - bl > 0.5
+      if (turn === 'uturn' && !j.roundabout) {
+        bands.push(
+          wide
+            ? [
+                uturnCubic(a.p, a.tin, b.p, b.tout, al, bl, j.radius, 6),
+                uturnCubic(a.p, a.tin, b.p, b.tout, ah, bh, j.radius, 6),
+              ]
+            : [sampleCoarse(points, 6)],
+        )
+      } else {
+        const coarse = sampleCoarse(points, 6)
+        bands.push(wide ? [shifted(coarse, al, bl), shifted(coarse, ah, bh)] : [shifted(coarse, am, bm)])
+      }
     })
     const sum = own.reduce((s, m) => s + m.weight, 0)
     const share = Math.min(0.5, params.behaviour.uturn)
     for (const m of own) if (m.from === m.to) m.weight = sum ? (sum * share) / (1 - share) : 1
     moves.push(...own)
   })
-  const boxes = lanes.map(boxOf)
+  const bandBoxes = bands.map((band) => band.map(boxOf))
+  const boxes = bandBoxes.map((arr) => {
+    const merged = [Infinity, Infinity, -Infinity, -Infinity]
+    for (const b of arr) {
+      merged[0] = Math.min(merged[0], b[0])
+      merged[1] = Math.min(merged[1], b[1])
+      merged[2] = Math.max(merged[2], b[2])
+      merged[3] = Math.max(merged[3], b[3])
+    }
+    return merged
+  })
   for (let i = 0; i < moves.length; i++)
     for (let k = i + 1; k < moves.length; k++) {
       const a = moves[i],
         b = moves[k]
       if (a.from === b.from) continue
-      const p = boxes[i],
-        q = boxes[k]
-      if (a.to !== b.to && (p[0] > q[2] || q[0] > p[2] || p[1] > q[3] || q[1] > p[3] || !crosses(lanes[i], lanes[k])))
-        continue
+      if (a.to !== b.to) {
+        const p = boxes[i],
+          q = boxes[k]
+        if (p[0] > q[2] || q[0] > p[2] || p[1] > q[3] || q[1] > p[3]) continue
+        let hit = false
+        outer: for (let x = 0; x < bands[i].length; x++) {
+          const bx = bandBoxes[i][x]
+          for (let y = 0; y < bands[k].length; y++) {
+            const by = bandBoxes[k][y]
+            if (bx[0] > by[2] || by[0] > bx[2] || bx[1] > by[3] || by[1] > bx[3]) continue
+            if (crosses(bands[i][x], bands[k][y])) {
+              hit = true
+              break outer
+            }
+          }
+        }
+        if (!hit) continue
+      }
       a.conflicts.push(b.id)
       b.conflicts.push(a.id)
     }
@@ -607,8 +698,6 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
   const junctions: Junction[] = []
   const inradius: number[] = []
   const areas: Patch[][] = []
-  /** Wide open crossings, which have an officer whatever meets there. */
-  const big = new Set<number>()
   for (const group of members) {
     const own = group.flatMap((i) => found[i].ends).filter((end) => !removed.has(end.out))
     if (own.length < 2) continue
@@ -647,7 +736,6 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
     })
     arms.sort((a, b) => a.bearing - b.bearing)
     arms.forEach((a, i) => (a.index = i))
-    if (!merged && arms.length >= 3 && Math.min(...group.map((i) => shape[i].inradius)) >= ROUNDABOUT_INRADIUS) big.add(id)
     areas.push(group.map((i) => patch(found[i].j.outline)))
     inradius.push(Math.min(...group.map((i) => shape[i].inradius)))
     const reach = merged ? arms.reduce((sum, a) => sum + Math.hypot(a.x - c.x, a.z - c.z), 0) / arms.length : 0
@@ -672,20 +760,60 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
 
   // Every carriageway patch, by the cells it touches. Made when first wanted.
   let made: Map<number, Patch[]> | undefined
-  const stripsOf = () => {
-    if (made) return made
-    const strips = (made = new Map<number, Patch[]>())
-  for (const edge of network.edges) {
-    if (edge.rank > 3 || edge.points.length < 4) continue
-    for (const p of carriageways(edge))
+  let areaGrid: Map<number, Patch[]> | undefined
+  const indexPatches = (grid: Map<number, Patch[]>, patches: Patch[]) => {
+    for (const p of patches)
       for (let x = Math.floor(p.box[0] / STRIP_CELL); x <= Math.floor(p.box[2] / STRIP_CELL); x++)
         for (let z = Math.floor(p.box[1] / STRIP_CELL); z <= Math.floor(p.box[3] / STRIP_CELL); z++) {
           const key = x * 100003 + z
-          if (!strips.has(key)) strips.set(key, [])
-          strips.get(key)!.push(p)
+          if (!grid.has(key)) grid.set(key, [])
+          grid.get(key)!.push(p)
         }
   }
+  const stripsOf = () => {
+    if (made) return made
+    const strips = (made = new Map<number, Patch[]>())
+    for (const edge of network.edges) {
+      if (edge.rank > 3 || edge.points.length < 4) continue
+      indexPatches(strips, carriageways(edge))
+    }
     return strips
+  }
+  const areasOf = () => {
+    if (areaGrid) return areaGrid
+    const grid = (areaGrid = new Map<number, Patch[]>())
+    for (const list of areas) indexPatches(grid, list)
+    return grid
+  }
+  const pointDrivable = (x: number, z: number) => {
+    for (const o of obstacles as Island[]) if ((x - o.x) ** 2 + (z - o.z) ** 2 < o.radius ** 2) return false
+    const key = Math.floor(x / STRIP_CELL) * 100003 + Math.floor(z / STRIP_CELL)
+    for (const p of areasOf().get(key) ?? []) if (within(p, x, z)) return true
+    for (const p of stripsOf().get(key) ?? []) if (within(p, x, z)) return true
+    return false
+  }
+  const SEAM = 0.15
+  const SEAM_D = SEAM * 0.7071
+  /** True if (x, z) is on asphalt or sitting on a numerical seam between two abutting drivable polygons. */
+  const drivableOrSeam = (x: number, z: number) => {
+    if (pointDrivable(x, z)) return true
+    for (const o of obstacles as Island[]) if ((x - o.x) ** 2 + (z - o.z) ** 2 < o.radius ** 2) return false
+    return (
+      (pointDrivable(x + SEAM, z) && pointDrivable(x - SEAM, z)) ||
+      (pointDrivable(x, z + SEAM) && pointDrivable(x, z - SEAM)) ||
+      (pointDrivable(x + SEAM_D, z + SEAM_D) && pointDrivable(x - SEAM_D, z - SEAM_D)) ||
+      (pointDrivable(x + SEAM_D, z - SEAM_D) && pointDrivable(x - SEAM_D, z + SEAM_D))
+    )
+  }
+  const isOnDrivable = (x: number, z: number, radius = 0) => {
+    if (!drivableOrSeam(x, z)) return false
+    if (radius <= 0) return true
+    return (
+      drivableOrSeam(x + radius, z) &&
+      drivableOrSeam(x - radius, z) &&
+      drivableOrSeam(x, z + radius) &&
+      drivableOrSeam(x, z - radius)
+    )
   }
   const groundOf = (own: Patch[]): Ground => (x, z) => {
     for (const o of obstacles as Island[]) if ((x - o.x) ** 2 + (z - o.z) ** 2 < o.radius ** 2) return false
@@ -695,8 +823,13 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
   }
   for (const j of junctions) {
     j.control =
-      j.arms.length >= 3 && (j.roundabout || big.has(j.id) || j.arms.filter((a) => a.rank <= 1).length >= 3) ? 'police' : 'free'
+      j.roundabout || (j.arms.length >= 4 && j.arms.filter((a) => a.rank <= 1).length >= 4) ? 'police' : 'free'
     j.moves = movesOf(j, links, inradius[j.id], params, groundOf(areas[j.id]))
   }
-  return { links, junctions, obstacles: obstaclesOf(links, obstacles) }
+  for (const mark of map.junctions) {
+    if (mark.signal === undefined) continue
+    const j = nearestJunction(junctions, mark.x, mark.z)
+    if (j) j.control = mark.signal ? 'police' : 'free'
+  }
+  return { links, junctions, obstacles: obstaclesOf(links, obstacles), isOnDrivable }
 }

@@ -16,7 +16,7 @@ export type Marker = {
   auto?: boolean
 }
 export type MapScene = {
-  junctions: { junction: Junction; marked: boolean; roundabout: boolean; hidden: boolean }[]
+  junctions: { junction: Junction; marked: boolean; roundabout: boolean; signal: boolean; hidden: boolean }[]
   selected: Junction | null
   /** Roads without traffic: closed by hand, or never seen from the train. */
   off: Map<RoadEdge, 'closed' | 'unseen'>
@@ -169,12 +169,13 @@ export function createMapView(
     }
 
     if (view.scale > 0.15) {
-      for (const { junction: j, marked, roundabout, hidden } of s.junctions) {
+      for (const { junction: j, marked, roundabout, signal, hidden } of s.junctions) {
         if (j.x < lo.x || j.x > hi.x || j.z < lo.z || j.z > hi.z) continue
         const r = Math.min(roundabout ? 16 : 9, Math.max(roundabout ? 6 : 3.5, j.radius * view.scale * 0.5))
-        const fill = marked ? '#ffd23f' : hidden ? '#40444c' : j.control === 'police' ? '#e8eaee' : '#7b818c'
+        const fill = marked ? '#ffd23f' : hidden ? '#40444c' : signal ? '#e8eaee' : '#7b818c'
         disc(sx(j.x), sz(j.z), r, fill, j === s.selected ? '#ff3df2' : '#0d0f12', j === s.selected ? 3.5 : 1.5)
         if (roundabout) disc(sx(j.x), sz(j.z), r * 0.45, '#1c1f24')
+        else if (signal && r >= 4.5) disc(sx(j.x), sz(j.z), Math.max(2, r * 0.35), '#22c55e', '#0d0f12', 0.8)
         if (view.scale > 0.5 ? j.arms.length >= 3 : j === s.selected) text(`J${j.id}`, sx(j.x), sz(j.z) + r + 9, '#fff', 11)
       }
     }

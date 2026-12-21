@@ -88,7 +88,7 @@ export async function createMapStore(onChange: () => void) {
       map.junctions.push(m)
     }
     edit(m)
-    if (!m.priority.length && !m.busStops.length && m.stands === null && m.roundabout === undefined) {
+    if (!m.priority.length && !m.busStops.length && m.stands === null && m.roundabout === undefined && m.signal === undefined) {
       map.junctions.splice(map.junctions.indexOf(m), 1)
     }
     changed()

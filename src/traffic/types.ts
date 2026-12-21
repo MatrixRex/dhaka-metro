@@ -86,6 +86,8 @@ export type TrafficGraph = {
   junctions: Junction[]
   /** Fixed things in the carriageway (pier islands). */
   obstacles: Obstacle[]
+  /** Whether a point (and optional clearance radius) lies on drivable asphalt outside fixed islands. */
+  isOnDrivable?: (x: number, z: number, radius?: number) => boolean
 }
 
 export type StandKind = 'rickshaw' | 'cng'
@@ -102,6 +104,8 @@ export type JunctionMark = {
   stands: { bearing: number; kind: StandKind }[] | null
   /** Overrides the automatic guess. */
   roundabout?: boolean
+  /** Overrides the automatic signal choice (true = traffic signal, false = free). */
+  signal?: boolean
 }
 export type TrafficMap = {
   version: 1
@@ -172,6 +176,10 @@ export type SimVehicle = {
   travel: number
   braking: boolean
   parked: boolean
+  /** Front-wheel / handlebar steering angle in radians (+ = left, - = right). */
+  steer: number
+  /** Body lean angle in radians for two-wheelers (+ = leaning left). */
+  lean: number
 }
 export type Focus = {
   x: number

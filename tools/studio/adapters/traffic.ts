@@ -196,7 +196,9 @@ export const adapter: StudioAdapter = {
       const junctions = editorGraph.junctions.map((junction) => {
         const mark = store.markOf(junction)
         const hidden = junction.arms.every((a) => [a.in, a.out].every((id) => id < 0 || unseen.has(editorGraph.links[id].edge)))
-        return { junction, marked: !!mark, roundabout: mark?.roundabout ?? junction.roundabout, hidden }
+        const roundabout = mark?.roundabout ?? junction.roundabout
+        const signal = mark?.signal ?? (roundabout || junction.control === 'police')
+        return { junction, marked: !!mark, roundabout, signal, hidden }
       })
       const markers: Marker[] = []
       for (const j of editorGraph.junctions) markers.push(...junctionMarkers(j))
@@ -368,10 +370,12 @@ export const adapter: StudioAdapter = {
     function junctionCard(j: Junction) {
       const mark = store.markOf(j)
       const roundabout = mark?.roundabout ?? j.roundabout
+      const autoSignal = roundabout || j.control === 'police'
+      const signal = mark?.signal ?? autoSignal
       card!.append(
         el(
           'h3',
-          `${junctionName(j)} · ${roundabout ? 'Roundabout' : 'Junction'} · ${j.arms.length} arms · ${j.control === 'police' ? 'police' : 'free'}`,
+          `${junctionName(j)} · ${roundabout ? 'Roundabout' : 'Junction'} · ${j.arms.length} arms · ${signal ? 'signal' : 'free'}`,
         ),
       )
       const pick = el('select')
@@ -392,6 +396,25 @@ export const adapter: StudioAdapter = {
         }),
       )
       card!.append(row(el('span', 'Shape'), pick))
+
+      const sigPick = el('select')
+      for (const [value, label] of [
+        ['auto', `Automatic (${autoSignal ? 'signal' : 'free'})`],
+        ['yes', 'Traffic signal'],
+        ['no', 'No signal (free)'],
+      ]) {
+        const o = el('option', label)
+        o.value = value
+        sigPick.appendChild(o)
+      }
+      sigPick.value = mark?.signal === undefined ? 'auto' : mark.signal ? 'yes' : 'no'
+      sigPick.addEventListener('change', () =>
+        store.editMark(j, (m) => {
+          if (sigPick.value === 'auto') delete m.signal
+          else m.signal = sigPick.value === 'yes'
+        }),
+      )
+      card!.append(row(el('span', 'Signal'), sigPick))
 
       const auto = automatic.get(j.id) ?? []
       for (const arm of j.arms) {

@@ -37,8 +37,8 @@ function disc(radius: number): Outline {
   return { id: 0, outline: Float32Array.from(outline), corners: [], rank: 0 }
 }
 
-const star = (bearings: number[], radius: number, ranks: number[] = []): RoadNetwork => ({
-  edges: bearings.map((b, i) => arm(i, b, radius, ranks[i] ?? 0)),
+const star = (bearings: number[], radius: number, ranks: number[] = [], half = 5): RoadNetwork => ({
+  edges: bearings.map((b, i) => arm(i, b, radius, ranks[i] ?? 0, half)),
   junctions: [disc(radius)],
 })
 
@@ -70,6 +70,10 @@ test('cross: links, arms, turns, conflicts', () => {
   assert.ok(!move(j, 0, 1).conflicts.includes(move(j, 2, 3).id), 'opposite left turns pass')
   assert.ok(move(j, 0, 2).weight > move(j, 0, 1).weight)
   for (const l of graph.links) assert.ok(l.from === 0 || l.to === 0)
+  const wide = buildTrafficGraph(star([0, 90, 180, 270], 20, [], 10), empty, params).junctions[0]
+  assert.ok(move(wide, 0, 3).conflicts.includes(move(wide, 2, 1).id), 'opposite right turns conflict on wide carriageways')
+  assert.ok(!move(wide, 0, 2).conflicts.includes(move(wide, 2, 0).id), 'opposing straights still pass on wide carriageways')
+  assert.ok(!move(wide, 0, 1).conflicts.includes(move(wide, 2, 3).id), 'opposite left turns still pass on wide carriageways')
 })
 
 test('T junction with a minor side road is free', () => {
@@ -150,6 +154,29 @@ test('map marks: priority, stops, stands, routes', () => {
     [...routes.busLinks].sort(),
     [j.arms[0].in, j.arms[0].out, j.arms[1].in, j.arms[1].out].sort(),
   )
+})
+
+test('signals default to 4+ arm major intersections only, and map.signal overrides', () => {
+  const tMajor = buildTrafficGraph(star([0, 90, 180], 20, [0, 0, 0]), empty, params)
+  assert.equal(tMajor.junctions[0].control, 'free', '3-arm T-junction with rank 0 arms defaults to free')
+
+  const fourMinor = buildTrafficGraph(star([0, 90, 180, 270], 20, [0, 0, 0, 2]), empty, params)
+  assert.equal(fourMinor.junctions[0].control, 'free', '4-arm crossing with a minor arm defaults to free')
+
+  const fourMajor = buildTrafficGraph(star([0, 90, 180, 270], 12, [0, 0, 0, 0]), empty, params)
+  assert.equal(fourMajor.junctions[0].control, 'police', '4-arm major crossing defaults to police')
+
+  const forceOn: TrafficMap = {
+    ...empty,
+    junctions: [{ x: 0, z: 0, priority: [], busStops: [], stands: null, signal: true }],
+  }
+  assert.equal(buildTrafficGraph(star([0, 90, 180], 20, [0, 0, 0]), forceOn, params).junctions[0].control, 'police')
+
+  const forceOff: TrafficMap = {
+    ...empty,
+    junctions: [{ x: 0, z: 0, priority: [], busStops: [], stands: null, signal: false }],
+  }
+  assert.equal(buildTrafficGraph(star([0, 90, 180, 270], 12, [0, 0, 0, 0]), forceOff, params).junctions[0].control, 'free')
 })
 
 const bytes = gunzipSync(readFileSync(new URL('../../public/route/roads.bin.gz', import.meta.url)))

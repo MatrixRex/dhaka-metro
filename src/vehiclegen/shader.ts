@@ -5,31 +5,45 @@ varying vec3 localPos, worldPos, worldN, localN, tint;
 varying vec2 texCoord, kind;
 flat varying vec3 bodyPaint, stripePaint, trimPaint;
 flat varying vec4 state;
+flat varying float brakeSignal;
 `
 const vertexShader = /* glsl */ `
 #include <common>
 #include <fog_pars_vertex>
 #include <shadowmap_pars_vertex>
 attribute vec3 pigment, body, stripe, trim;
-attribute vec2 surface, axle;
-attribute vec4 condition;
-attribute float travel;
+attribute vec2 surface;
+attribute vec4 pivot, condition, motion;
 uniform vec2 bounds;
 ${varying}
 void main(){
  bodyPaint=body; stripePaint=stripe; trimPaint=trim;
- texCoord=uv; kind=surface; tint=pigment; state=condition;
+ texCoord=uv; kind=surface; tint=pigment; state=condition; brakeSignal=motion.y;
  localPos=position; localN=normal;
- // Wheels roll about their own axle; the rolling radius is the axle's height.
- if(axle.x>0.){
-  float a=travel/axle.x; mat2 roll=mat2(cos(a),sin(a),-sin(a),cos(a));
-  localPos.yz=axle+roll*(position.yz-axle); localN.yz=roll*normal.yz;
+ // 1. Wheels roll about their own axle; pivot.x is rolling radius, pivot.y is axle Z.
+ if(pivot.x>0.){
+  float a=motion.x/pivot.x; mat2 roll=mat2(cos(a),sin(a),-sin(a),cos(a));
+  localPos.yz=pivot.xy+roll*(position.yz-pivot.xy); localN.yz=roll*normal.yz;
+ }
+ // 2. Front wheels, forks and handlebars yaw about (pivot.z, pivot.y) when pivot.w > 0.5.
+ if(pivot.w>.5&&abs(motion.z)>1e-4){
+  float cs=cos(motion.z), ss=sin(motion.z);
+  vec2 sp=vec2(pivot.z,pivot.y);
+  vec2 d=localPos.xz-sp;
+  localPos.xz=sp+vec2(d.x*cs+d.y*ss,-d.x*ss+d.y*cs);
+  localN.xz=vec2(localN.x*cs+localN.z*ss,-localN.x*ss+localN.z*cs);
  }
  // Buckle lower corners on the worst worn heavy vehicles only.
- float corner=smoothstep(.65,1.,abs(position.z)/bounds.y)*smoothstep(.55,1.,abs(position.x)/bounds.x);
- float crush=step(3.3,bounds.y)*corner*smoothstep(.68,1.,condition.y)*(1.-smoothstep(.62,1.44,position.y));
- localPos.x-=sign(position.x)*crush*(.037+.044*sin(position.y*15.+condition.z));
- localPos.z-=sign(position.z)*crush*.024;
+ float corner=smoothstep(.65,1.,abs(localPos.z)/bounds.y)*smoothstep(.55,1.,abs(localPos.x)/bounds.x);
+ float crush=step(3.3,bounds.y)*corner*smoothstep(.68,1.,condition.y)*(1.-smoothstep(.62,1.44,localPos.y));
+ localPos.x-=sign(localPos.x)*crush*(.037+.044*sin(localPos.y*15.+condition.z));
+ localPos.z-=sign(localPos.z)*crush*.024;
+ // 3. Two-wheelers lean about the ground contact line along +Z (+motion.w = lean left toward +X).
+ if(abs(motion.w)>1e-4){
+  float cl=cos(motion.w), sl=sin(motion.w);
+  localPos.xy=vec2(localPos.x*cl+localPos.y*sl,-localPos.x*sl+localPos.y*cl);
+  localN.xy=vec2(localN.x*cl+localN.y*sl,-localN.x*sl+localN.y*cl);
+ }
  vec4 worldPosition=modelMatrix*instanceMatrix*vec4(localPos,1.);
  worldPos=worldPosition.xyz;
  worldN=mat3(modelMatrix*instanceMatrix)*localN;
@@ -126,8 +140,11 @@ void main(){
  color+=spec*shade*pow(max(dot(R,sun),0.),glass?255.:89.)*2.65*sunLevel;
  vec3 glow=vec3(0.);
  if(kind.y>.5){
-  vec3 lit=kind.y<1.5?vec3(1.55,1.31,.86):kind.y<2.5?vec3(1.21,.011,.002):vec3(.85,.204,.006)*amber;
-  glow=lit*state.w*(.22+texel.r)*lamps;
+  bool tail=kind.y>=1.5&&kind.y<2.5;
+  vec3 lit=kind.y<1.5?vec3(1.55,1.31,.86):tail?vec3(1.21,.011,.002):vec3(.85,.204,.006)*amber;
+  float level=state.w*lamps;
+  if(tail)level=max(level*.55,brakeSignal*1.65);
+  glow=lit*level*(.22+texel.r);
   color+=glow;
  }
  // Compress highlights on pale roofs without reducing shadow contrast.

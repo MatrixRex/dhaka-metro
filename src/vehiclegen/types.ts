@@ -71,6 +71,12 @@ export interface InstanceData {
   damage: number
   seed: number
   lights: number
+  /** 0..1 brake-light signal for shaders (0 = off, 1 = braking) */
+  braking?: number
+  /** Front-wheel / handlebar steering angle in radians (+ = left, - = right). */
+  steer?: number
+  /** Body lean angle in radians for two-wheelers (+ = leaning left). */
+  lean?: number
   /** metres rolled, which turns the wheels */
   travel?: number
 }
@@ -85,5 +91,7 @@ export interface MeshData {
   light: Float32Array
   /** vec2 per vertex: see Builder.axle */
   axle: Float32Array
+  /** vec3 per vertex: (pivotX, pivotZ, isSteered) for front wheels and open-vehicle steering forks */
+  steerPivot: Float32Array
   index: Uint32Array
 }

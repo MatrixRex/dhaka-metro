@@ -405,6 +405,7 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Flee
       damage: 0,
       seed: 0,
       lights: 1,
+      braking: 0,
     },
   }))
   const queues = new Map<number, Vehicle[]>()
@@ -537,7 +538,9 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Flee
           const gap = lead - covered(v) - (length(v) + length(ahead)) / 2 - 2
           target = Math.min(target, Math.max(0, gap) / 1.5)
         }
+        const prevSpeed = v.speed
         v.speed = Math.min(target, v.speed + 1.5 * dt)
+        v.item.braking = target < prevSpeed - 0.3 || (v.speed < 0.1 && target < 0.1) ? 1 : 0
       }
     }
   }
@@ -561,6 +564,7 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Flee
 
   function move(v: Vehicle, dt: number) {
     v.s += v.speed * v.dir * dt
+    v.item.travel = (v.item.travel ?? 0) + v.speed * dt
     const road = v.road!
     if (v.s >= 0 && v.s <= road.len) return
     const link = road.next[v.dir > 0 ? 0 : 1]
@@ -652,5 +656,16 @@ export function createTraffic(scene: T.Object3D, corridor: Corridor, fleet: Flee
     if (Number.isFinite(lastAt)) refreshActive(lastAt)
   }
 
-  return { update, present, setQuality, setLow }
+  return {
+    update,
+    present,
+    setQuality,
+    setLow,
+    setDebug(on: boolean) {
+      fleet.setDebug(on)
+    },
+    lodCounts() {
+      return fleet.lodCounts()
+    },
+  }
 }

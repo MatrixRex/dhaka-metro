@@ -154,6 +154,7 @@ export class Parts extends Builder {
         for (let j = 0; j < (!front && dualRear && this.detail ? 2 : 1); j++) {
           const x = s * (offset - j * (w + 0.021)),
             seg = this.n(40, 20, 10)
+          this.steerPivot = front ? [x, z, 1] : [0, 0, 0]
           const rr = cycle ? r - 0.04 : moto ? 0.216 : dims.rimD / 2
           const profile = this.near
             ? [
@@ -214,6 +215,7 @@ export class Parts extends Builder {
         }
       }
       this.axle = [0, 0]
+      this.steerPivot = [0, 0, 0]
     }
   }
   lamp(z: number, y: number, x: number, w: number, h: number, cell = 'pair') {

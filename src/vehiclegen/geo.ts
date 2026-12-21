@@ -41,8 +41,13 @@ export class Builder {
   tris: number[] = []
   /** Axle (height, z) of the wheel being added, which its corners turn about. (0, 0): fixed. */
   axle: Vec2 = [0, 0]
+  /** Steering pivot (x, z, enabled) for front wheels, forks and handlebars. */
+  steerPivot: Vec3 = [0, 0, 0]
   private ay: number[] = []
   private az: number[] = []
+  private spx: number[] = []
+  private spz: number[] = []
+  private spe: number[] = []
 
   constructor(layout: AtlasLayout) {
     this.layout = layout
@@ -109,6 +114,9 @@ export class Builder {
       this.pz.push(p[2])
       this.ay.push(this.axle[0])
       this.az.push(this.axle[1])
+      this.spx.push(this.steerPivot[0])
+      this.spz.push(this.steerPivot[1])
+      this.spe.push(this.steerPivot[2])
       this.u.push(uv[i][0])
       this.v.push(uv[i][1])
       if (o.n) {
@@ -210,6 +218,7 @@ export class Builder {
     const oCls: number[] = []
     const oLight: number[] = []
     const oAxle: number[] = []
+    const oSteerPivot: number[] = []
     const vmap = new Map<string, number>()
     const nCorners = this.px.length
     for (let ci = 0; ci < nCorners; ci++) {
@@ -252,7 +261,8 @@ export class Builder {
         `${q(n0x, 1000)},${q(n0y, 1000)},${q(n0z, 1000)}|` +
         `${q(this.u[ci], 100000)},${q(this.v[ci], 100000)}|${this.cls[ci]}|${this.light[ci]}|` +
         `${q(this.cr[ci], 255)},${q(this.cg[ci], 255)},${q(this.cb[ci], 255)}|` +
-        `${q(this.ay[ci], 1000)},${q(this.az[ci], 1000)}`
+        `${q(this.ay[ci], 1000)},${q(this.az[ci], 1000)}` +
+        `|${q(this.spx[ci], 1000)},${q(this.spz[ci], 1000)},${this.spe[ci]}`
       let vi = vmap.get(key)
       if (vi === undefined) {
         vi = oPos.length / 3
@@ -264,6 +274,7 @@ export class Builder {
         oCls.push(this.cls[ci])
         oLight.push(this.light[ci])
         oAxle.push(this.ay[ci], this.az[ci])
+        oSteerPivot.push(this.spx[ci], this.spz[ci], this.spe[ci])
       }
       outIdx.push(vi)
     }
@@ -275,6 +286,7 @@ export class Builder {
       cls: new Float32Array(oCls),
       light: new Float32Array(oLight),
       axle: new Float32Array(oAxle),
+      steerPivot: new Float32Array(oSteerPivot),
       index: new Uint32Array(outIdx),
     }
   }
