@@ -1,6 +1,5 @@
 import * as T from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
-import { bevelGeometry } from './train-bevel'
 
 // Road grime, chipped paint and cast grain, sampled from position so no part needs UVs.
 // `instanced` adds the instance transform, for parts posed within their own car.
@@ -84,8 +83,7 @@ export function pantograph() {
   const balls = instanced('Collector joints', rounds[0], 96)
   const plates = instanced('Collector brackets', blocks[0], 32)
   const carbon = new T.InstancedMesh(
-    // The only collector part with the fake bevel: the links and blocks are scaled per axis.
-    bevelGeometry(new T.BoxGeometry(1.54, 0.034, 0.056), 'Carbon contact pair'),
+    new T.BoxGeometry(1.54, 0.034, 0.056),
     wear(new T.MeshStandardMaterial({ color: 0x2b2724, roughness: 0.66 })),
     2,
   )

@@ -86,6 +86,10 @@ own hot-reload scope so a reload of either shader keeps both; `src/architecture/
   It bakes with `maxWidth` 0.04, drops the vertices the bake leaves unused, and leaves back faces
   alone. Details and costs: [tools/train/README.md](../../tools/train/README.md).
 
+`bakeBevel(g, { smoothNormals: true })` leaves edges unbevelled where the mesh's own normals
+are continuous (shaded smooth), even past `creaseAngle`. Without it a low-segment tube or ring
+gets a band on every facet and reads as twisted rope. The train uses it; the default is off.
+
 The bake copies attributes by raw value, so normalized integer attributes (vertex colour, AO)
 survive on the copied vertices; `getComponent()` would have zeroed them.
 

@@ -62,8 +62,8 @@ export function sideWalls(steel: T.Material, glass: T.Material, root: T.Group, s
       frames: T.Shape[] = [],
       panes: T.Shape[] = []
     const leaves = [0, 1].map(() => ({ sheet: [] as T.Shape[], frame: [] as T.Shape[], pane: [] as T.Shape[] }))
-    const start = i * 20 + (i === 0 ? 1 : 0.15),
-      end = i * 20 + (i === 5 ? 19 : 19.85)
+    const start = i * 20 + (i === 0 ? 1 : 0.4), // body ends 0.4 m off the pitch line (gangways.ts GAP)
+      end = i * 20 + (i === 5 ? 19 : 19.6)
     const wall = rounded((start + end) / 2, 2.15, end - start, 2.32, 0.012)
     shell.push(wall)
     for (const dz of [5.5, 10, 14.5])

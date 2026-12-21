@@ -212,6 +212,13 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
     controller.register({ id: 'Car' + i, lodClass: 'large', levels, bounds })
     const collector = i === 1 || i === 4 ? pantograph() : null
     if (collector) {
+      // The only collector part with the fake bevel: the links and blocks are scaled per axis.
+      // Baked here so src/collector.ts stays importable by Node (tools/train/inspection.mjs).
+      const box = collector.carbon.geometry
+      ;(collector.carbon as T.InstancedMesh).geometry = bevelGeometry(box, 'Carbon contact pair')
+      box.dispose()
+    }
+    if (collector) {
       collector.group.position.z = i * 20
       car.add(collector.group)
       patchTree(collector.group, { station: true })

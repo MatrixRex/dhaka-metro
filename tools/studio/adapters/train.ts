@@ -129,6 +129,8 @@ export const adapter: StudioAdapter = {
         { label: 'Saloon straps', eye: [0.2, 2.75, 9.0], target: [0.8, 2.85, 11], fov: 55 },
         { label: 'Saloon ceiling', eye: [0, 1.9, 9], target: [0, 3.3, 12.5], fov: 70 },
         { label: 'Saloon gangway', eye: [0.3, 2.3, 16.5], target: [0, 2.1, 20], fov: 66 },
+        { label: 'End door', eye: [0.15, 2.62, 21.35], target: [0, 2.45, 19.2], fov: 58 },
+        { label: 'Gangway vestibule', eye: [0.05, 2.6, 20.25], target: [0, 2.35, 19.0], fov: 74 },
         { label: 'Saloon window', eye: [-4.2, 2.4, 9.2], target: [0, 2.3, 10.4], fov: 46 },
         { label: 'Platform', eye: [-4.7, 2.3, 2.9], target: [0, 2.28, 3.4], fov: 46 },
         { label: 'Bogie', eye: [-4, 0.65, 1.3], target: [0, 0.65, 3], fov: 36 },

@@ -25,7 +25,7 @@ scene.traverse((o) => {
 })
 
 const LEVELS = [0, 1, 2] as const
-const KINDS = ['Floor', 'Light', 'LCD', 'Metal', 'Panel', 'Print', 'Strap', 'Leaves', 'LeafMetal'] as const
+const KINDS = ['Floor', 'Light', 'LCD', 'Metal', 'Panel', 'Print', 'Strap', 'Leaves', 'LeafMetal', 'Glass'] as const
 type Kind = (typeof KINDS)[number]
 const RAIL_Y = 3.6
 
@@ -264,12 +264,23 @@ function rig() {
   const lcd = new T.MeshBasicMaterial({ map: display.texture, toneMapped: false })
   displayReferred(lcd, 2.2)
   saloonMaterial(lcd, { lit: false })
+  // End door window: thin clear glass, drawn after the opaque saloon, both faces.
+  const glass = new T.MeshStandardMaterial({
+    color: 0x9fb2b4,
+    roughness: 0.04,
+    metalness: 0,
+    transparent: true,
+    opacity: 0.16,
+    depthWrite: false,
+    side: T.DoubleSide,
+  })
   const materials: Record<Kind, T.Material> = {
     ...(shared as Record<Kind, T.Material>),
     Strap: strap,
     Leaves: leaves,
     LeafMetal: leafMetal,
     LCD: lcd,
+    Glass: glass,
   }
 
   const casterDepth = saloonDepth()
@@ -314,7 +325,7 @@ function rig() {
         // Instance data travels with the mesh, not the shared geometry.
         const keep = new T.InstancedBufferAttribute(new Float32Array(6), 1)
         const index = new T.InstancedBufferAttribute(new Float32Array(6), 1)
-        mesh.receiveShadow = kind !== 'Light' && kind !== 'LCD'
+        mesh.receiveShadow = kind !== 'Light' && kind !== 'LCD' && kind !== 'Glass'
         // The double-sided lining casts, as the closed inner shell of the car: the shell's skin
         // is single-sided, so three draws only its back faces into the shadow map and the sun
         // side of the car would let low sun through onto the coves and ceiling. It also lets
@@ -492,6 +503,7 @@ function rig() {
         strap.dispose()
         leaves.dispose()
         lcd.dispose()
+        glass.dispose()
         display.texture.dispose()
       },
     }

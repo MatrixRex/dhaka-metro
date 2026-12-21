@@ -4,7 +4,7 @@
 
 Needs the maps from tools/train/saloon_maps.py. Coordinates are game metres in the car's own
 frame: x right, y up, z towards the tail, 0..20 per car. Writes public/train/saloon.glb.
-Mesh names are <Layout>_<Finish>_LOD<n>. Layouts: End (gangway end, 0.15-2.38), Body (2.38-19.85),
+Mesh names are <Layout>_<Finish>_LOD<n>. Layouts: End (gangway end, 0.40-2.38), Body (2.38-19.60),
 EndStraps, BodyStraps (swinging), Fixed, SlideA, SlideB (decals on the +X and platform-side leaves).
 """
 
@@ -34,6 +34,7 @@ collection = bpy.data.collections.new("MRT 6 | Passenger saloon")
 bpy.context.scene.collection.children.link(collection)
 
 PANEL, METAL, FLOOR, PRINT, LIGHT, LCD, STRAP = "Panel", "Metal", "Floor", "Print", "Light", "LCD", "Strap"
+GLASS = "Glass"  # end door window; src/saloon.ts draws it with its own clear material
 # Metres per texture repeat.
 REPEAT = {PANEL: 0.6, METAL: 0.3, FLOOR: 2.0, STRAP: 0.3}
 # Roughness multipliers on the finish's map, stored in vertex colour alpha (x 0.5).
@@ -51,13 +52,32 @@ COVE = 3.40  # where the liner meets the sloped cove
 COVE_X = 1.06  # cove meets ceiling
 DOORS = (3.25, 7.75, 12.25, 16.75)
 DOOR_HALF = 0.732
-WINDOWS = [(1.256, 1.066), (5.5, 1.862), (10.0, 1.862), (14.5, 1.862), (18.744, 1.066)]
+# The saloon frame stands JAMB inside the shell's door opening on each side and HEAD_TRIM below
+# its head, so the shell opening's 0.1 m rounded corners stay hidden behind square trim when the
+# doors are open. POCKET: end of the closed pocket each leaf parks in (an open leaf reaches
+# 1.5055 m from the door centre; the window frames start at 1.54 m).
+JAMB, HEAD_TRIM, POCKET = 0.045, 0.06, 1.535
+# Coupled ends (tools/train/build.py BODY_END, src/gangways.ts GAP): the body ends 0.40 m off
+# the 20 m pitch line; the end wall and its manual sliding door stand END_DOOR further in. The
+# door opening is END_HALF either side of the centre line and END_TOP high; the shell's gangway
+# opening in the body end is OPEN_X wide either side and OPEN_TOP high.
+BODY_END, END_DOOR, END_HALF, END_TOP = 0.40, 0.10, 0.43, 3.10
+OPEN_X, OPEN_TOP = 0.655, 3.126
+# Window in the leaf: centre x away from the handle, y0, y1, width, corner radius.
+END_WIN = (0.03, 2.08, 3.02, 0.56, 0.09)
+# Door-side rib on the jamb pillar's face: 30 mm wide, 14 mm proud.
+RIB, RIB_U = 0.030, 0.014
+POCKET_IN, POCKET_OUT = 1.418, 1.468  # pocket linings: outboard of the shell's inner plate (1.414), 7 mm clear of the leaf (1.4245), and just inside the skin
+# Same as tools/train/build.py WINDOWS: each window stops 1.565 m from a door centre, so the
+# fully open leaf (and its skin, gasket and seam) ends behind solid wall.
+WINDOWS = [(1.204, 0.962), (5.5, 1.37), (10.0, 1.37), (14.5, 1.37), (18.796, 0.962)]
 WIN_Y, WIN_H, WIN_R, WIN_LINE = 2.547, 1.075, 0.138, 0.029
+# The saloon reveal runs 3 mm inside the shell's own inner reveal (inset WIN_LINE, x 1.414 to
+# 1.459), never in its plane: the saloon is double-sided, so sharing it z-fought along every sill.
+WIN_IN = WIN_LINE + 0.003
 RAIL_X, RAIL_Y, RAIL_R = 0.98, 3.60, 0.015  # strap rails run along the header's top front edge
 RING_Y = 3.00  # strap ring centre, level with the header foot as in the photo
 HEAD_Y, HEAD_U, HEAD_TOP, HEAD_HALF = 3.215, 0.22, 3.665, 1.19  # door header box, 0.45 m deep
-# Where the header top meets the cove, u in from the liner.
-HEAD_BACK = (HEAD_TOP - COVE) / (CEIL - COVE) * (WALL - COVE_X)
 LCD_SPLIT = 0.5  # u where the right-hand screen starts in the LCD canvas (512 of 1024 px)
 LIGHT_X = (0.78, 0.90)
 
@@ -68,6 +88,11 @@ floor_c, edge, strap_c, ring_c = "d6d8d9", "6b7175", "8c9094", "e0e2df"
 housing, rubber, bezel, pillar = "d6dadc", "232527", "141618", "e8e5dc"
 
 parts = defaultdict(list)
+# Smoothing groups for tube, lathe and ring walls: faces with the same nonzero SMOOTH id shade
+# smooth across each other whatever their facet angle (the 35 degree auto-sharp otherwise
+# flattens an 8-sided tube). One id per band, so profile steps and mitres keep the 35 degree rule.
+SMOOTH = 0
+_smooth_ids = iter(range(1, 1 << 30))
 layout = "Trailer"
 lod = 0
 pivot = None  # strap pivot for the faces being added
@@ -95,7 +120,7 @@ def surface(name):
     vc = nodes.new("ShaderNodeVertexColor")
     vc.layer_name = "Color"
     vc.location = (-650, 600)
-    if name == LCD:
+    if name in (LCD, GLASS):
         link(vc.outputs[0], bsdf.inputs["Base Color"])
         return mat
     if name == LIGHT:
@@ -141,7 +166,7 @@ def face(points, c, mat=PANEL, uv=None, normal=None, away=None, rough=SATIN):
         u, v = (a + 1) % 3, (a + 2) % 3
         r = REPEAT.get(mat, 1)
         uv = [(p[u] / r, p[v] / r) for p in pts]
-    parts[layout, mat, lod].append((pts, c, uv, rough, pivot))
+    parts[layout, mat, lod].append((pts, c, uv, rough, pivot, SMOOTH))
 
 
 def join(a, b, c, mat, center=None, loop=True, rough=SATIN, along=None):
@@ -258,11 +283,14 @@ def pipe(path, r, c=stainless, mat=METAL, n=None, rough=POLISHED, caps=True):
                 bend = bend - axis * bend.dot(axis)
                 bend.normalize()
                 rings[-1] = [p + (q - p) + bend * (q - p).dot(bend) * (scale - 1) for q in rings[-1]]
+    global SMOOTH
     s = 0
     for i in range(len(rings) - 1):
+        SMOOTH = next(_smooth_ids)
         seg = (pts[i + 1] - pts[i]).length
         join(rings[i], rings[i + 1], c, mat, center=lambda k, i=i: (pts[i] + pts[i + 1]) / 2, rough=rough, along=(s, s + seg))
         s += seg
+    SMOOTH = 0
     if caps:
         face(rings[0], c, mat, normal=-dirs[0], rough=rough)
         face(rings[-1], c, mat, normal=dirs[-1], rough=rough)
@@ -295,10 +323,13 @@ def turned(center, axis, profile, c, mat=METAL, rough=POLISHED, n=None):
     n = n or (16 if lod == 0 else 8)
     d, u, v = frame_of(axis)
     o = Vector(center)
+    global SMOOTH
     rings = [[o + d * t + r * (u * cos(k * 2 * pi / n) + v * sin(k * 2 * pi / n)) for k in range(n)] for t, r in profile]
     for i in range(len(rings) - 1):
+        SMOOTH = next(_smooth_ids)
         mid = o + d * (profile[i][0] + profile[i + 1][0]) / 2
         join(rings[i], rings[i + 1], c, mat, center=mid, rough=rough)
+    SMOOTH = 0
     face(rings[0], c, mat, normal=-d, rough=rough)
     face(rings[-1], c, mat, normal=d, rough=rough)
 
@@ -358,7 +389,7 @@ def wall(s, start, end):
             continue
         holes = []
         for z, w in windows_of(z0, z1):
-            holes.append(rounded(z, WIN_Y, w - 2 * WIN_LINE, WIN_H - 2 * WIN_LINE, WIN_R - WIN_LINE)[::-1])
+            holes.append(rounded(z, WIN_Y, w - 2 * WIN_IN, WIN_H - 2 * WIN_IN, WIN_R - WIN_IN)[::-1])
         plate([(z0, F), (z1, F), (z1, COVE), (z0, COVE)], holes, to3d, norm, liner, rough=SATIN)
         for z, w in windows_of(z0, z1):
             window(s, z, w)
@@ -369,7 +400,7 @@ def wall(s, start, end):
 
 
 def window(s, z, w):
-    hole = rounded(z, WIN_Y, w - 2 * WIN_LINE, WIN_H - 2 * WIN_LINE, WIN_R - WIN_LINE)
+    hole = rounded(z, WIN_Y, w - 2 * WIN_IN, WIN_H - 2 * WIN_IN, WIN_R - WIN_IN)
     frame = rounded(z, WIN_Y, w + 0.05, WIN_H + 0.05, WIN_R + 0.025)
     # Reveal all the way out to the shell's glass (1.459), so no dark shell edge shows
     # between frame and pane, then a satin anodised frame on the liner.
@@ -383,10 +414,10 @@ def window(s, z, w):
     if lod < 2:
         # Mid transom and the top latch of the hopper sash.
         y = WIN_Y + 0.07
-        half = (w - 2 * WIN_LINE) / 2
+        half = (w - 2 * WIN_IN) / 2
         box(s * 1.418, s * 1.445, y - 0.016, y + 0.016, z - half - 0.002, z + half + 0.002, alloy, METAL, rough=ANODISED)
         if lod == 0:
-            top = WIN_Y + WIN_H / 2 - WIN_LINE
+            top = WIN_Y + WIN_H / 2 - WIN_IN
             box(s * 1.40, s * 1.425, top - 0.04, top + 0.002, z - 0.06, z + 0.06, "b0b4b7", METAL, rough=POLISHED)
             box(s * 1.39, s * 1.40, top - 0.032, top - 0.012, z - 0.03, z + 0.03, "8d9296", METAL, rough=POLISHED)
 
@@ -543,15 +574,8 @@ def screen(s, z, d):
     return to3d
 
 
-def handrail(s, z, d, straight=False):
-    """Polished tube from the liner flange, over and down round the end screen into a bracket,
-    or (left of a door, as in the photo) a tall pole bent off the liner straight to the floor."""
-    if straight:
-        path = [(X(s, 0.0), 3.02, z), (X(s, 0.13), 3.02, z), (X(s, 0.13), F + 0.03, z)]
-        pipe(bend(path, 0.12), 0.016, caps=False)
-        turned((X(s, 0.13), F, z), (0, 1, 0), [(0, 0.032), (0.006, 0.032), (0.012, 0.024), (0.035, 0.0175)], stainless, n=16 if lod == 0 else 8)
-        turned((X(s, 0), 3.02, z), (-s, 0, 0), [(0, 0.028), (0.006, 0.028), (0.009, 0.022), (0.03, 0.019), (0.035, 0.0165)], stainless, n=16 if lod == 0 else 8)
-        return
+def handrail(s, z, d):
+    """Polished tube from the liner flange, over and down round the end screen into a bracket."""
     path = [(X(s, 0.0), 2.95, z), (X(s, 0.30), 2.95, z), (X(s, 0.47), 2.70, z), (X(s, 0.47), 1.40, z), (X(s, 0.36), 1.27, z)]
     pts = bend(path, 0.16)
     pipe(pts, 0.016, caps=False)
@@ -575,40 +599,114 @@ def tipup(s, z0, z1, door_end):
             box(X(s, 0.035), X(s, 0.075), 1.585, 1.975, zc - w / 2 + 0.01, zc + w / 2 - 0.01, "dfe1e2", rough=GLOSS)
 
 
+def door_pocket(s, c, d):
+    """Closed pocket the leaf on side d parks in: linings on the liner's back and inside the
+    shell skin, top and bottom caps and an end cap past the leaf's travel, all facing in, so
+    an open or moving leaf never shows the inside of the wall or a culled back face."""
+    za, zb = c + d * (DOOR_HALF - JAMB), c + d * POCKET
+    y0, y1 = F, 3.222
+    xi, xo = s * POCKET_IN, s * POCKET_OUT
+    tint = "3b3f43"
+    face([(xi, y0, za), (xi, y0, zb), (xi, y1, zb), (xi, y1, za)], tint, PANEL, normal=(s, 0, 0), rough=MATTE)
+    # The outer lining starts behind the shell's door reveal (0.76 m out at x 1.468), not at the
+    # jamb: in the doorway its back would face anyone outside.
+    zr = c + d * (DOOR_HALF + 0.03)
+    face([(xo, y0, zr), (xo, y0, zb), (xo, y1, zb), (xo, y1, zr)], tint, PANEL, normal=(-s, 0, 0), rough=MATTE)
+    face([(xi, y0, zb), (xo, y0, zb), (xo, y1, zb), (xi, y1, zb)], tint, PANEL, normal=(0, 0, -d), rough=MATTE)
+    # Square off the shell opening's r 0.1 corners from inside: past the square saloon frame the
+    # arcs showed against open sky. The fills sit at the reveal's inner edge (x 1.451), on the
+    # shell's own corner points, so from outside they stay behind the skin and reveal.
+    n = 9 if lod == 0 else 5
+    xf = s * 1.4505
+    for yc, j in ((3.102, 1), (1.200, -1)):
+        corner = (c + d * 0.732, yc + j * 0.1)
+        arc = [(c + d * (0.632 + 0.1 * cos(t * pi / 2 / n)), yc + j * 0.1 * sin(t * pi / 2 / n)) for t in range(n + 1)]
+        if j > 0:  # up to the pocket's top cap (behind the head rubber), which holds it
+            outline = [(c + d * 0.732, 3.222)] + arc + [(c + d * 0.632, 3.222)]
+        else:
+            outline = [corner] + arc
+        plate(outline, [], lambda zz, y: (xf, y, zz), (-s, 0, 0), tint, PANEL, rough=MATTE)
+    face([(xi, y1, za), (xo, y1, za), (xo, y1, zb), (xi, y1, zb)], tint, PANEL, normal=(0, -1, 0), rough=MATTE)
+    face([(xi, y0, za), (xo, y0, za), (xo, y0, zb), (xi, y0, zb)], tint, PANEL, normal=(0, 1, 0), rough=MATTE)
+
+
 def door_bay(s, c, number, start, end):
-    """Door bay after the reference photo (Docs/Features/train/refs): silver jamb pillars with
-    pull rails and ID plates, the deep header box over the door head with two LCDs, the
+    """Door bay after the reference photos (Docs/Features/train/refs): silver jamb pillars with
+    a raised rib, rubber seals to the leaves, hung pull handles and chamfered ID boxes, the deep header box over the door head with two LCDs, the
     emergency instructions and a blank access panel, and the intercom right of the door."""
     side = "A" if s < 0 else "B"
     right = Vector((0, 0, s))  # to the right of someone facing this wall from the aisle
     for d in (-1, 1):
-        z0, z1 = sorted((c + d * DOOR_HALF, c + d * (DOOR_HALF + 0.055)))
+        z0, z1 = sorted((c + d * (DOOR_HALF - JAMB), c + d * (DOOR_HALF + 0.055)))
         zc = (z0 + z1) / 2
         box(X(s, 0), X(s, 0.065), F, HEAD_Y, z0, z1, alloy, METAL, rough=ANODISED, skip=("+x" if s > 0 else "-x",))
+        door_pocket(s, c, d)
         if lod == 2:
             continue
-        left = d * s < 0
-        # ID plate: at the head of the left pillar, a hand lower on the right one.
-        top = HEAD_Y if left else 3.035
-        poly = [(0, top - 0.115), (0.065, top - 0.115), (0.105, top - 0.085), (0.105, top), (0, top)]
-        extrude(poly, lambda u, v, t: (X(s, u), v, t), z0 - 0.006, z1 + 0.006, "9aa0a4", METAL, rough=ANODISED)
-        printed(f"id{side}{number}", (X(s, 0.105), top - 0.045, zc), right, (0, 1, 0), 0.042, 0.052, lift=0.0015)
-        # Slim pull rail on standoffs down the pillar face, nearer the leaf.
-        y0, y1 = (1.52, 2.78) if left else (1.66, 2.72)
-        x = X(s, 0.10)
-        zr = zc - d * 0.008
-        pipe([(x, y0, zr), (x, y1, zr)], 0.011)
-        for y in (y0 + 0.05, y1 - 0.05):
-            box(X(s, 0.065), x - s * 0.007, y - 0.01, y + 0.01, zr - 0.009, zr + 0.009, alloy, METAL, rough=ANODISED)
+        # Raised rib on the door-side edge of the pillar's flat face (two stepped layers in the
+        # photo), countersunk screws down it.
+        ra, rb = c + d * (DOOR_HALF - JAMB), c + d * (DOOR_HALF - JAMB + RIB)
+        wall_side = "+x" if s > 0 else "-x"
+        box(X(s, 0.065), X(s, 0.065 + RIB_U), F, HEAD_Y, ra, rb, "d6dadd", METAL, rough=ANODISED, skip=(wall_side, "-y", "+y"))
+        rz = (ra + rb) / 2
+        if lod == 0:
+            for k in range(4):
+                turned((X(s, 0.065 + RIB_U - 0.0005), F + 0.27 + k * 0.52, rz), (-s, 0, 0), [(0, 0.0034), (0.0017, 0.002)], "c9cdd0", METAL, n=6)
+        # Rubber seal in the gap between the pillar and the leaf, full leaf height: a dark strip
+        # on the pillar's door-side face from just proud of the leaf to half the pillar's depth,
+        # its front corner chamfered.
+        g = DOOR_HALF - JAMB
+        seal = [(g + 0.003, -0.016), (g - 0.016, -0.016), (g - 0.016, 0.026), (g - 0.010, 0.034), (g + 0.003, 0.034)]
+        extrude(seal, lambda a, u, y: (X(s, u), y, c + d * a), F + 0.004, HEAD_Y - HEAD_TRIM + 0.002, rubber, rough=RUBBER)
+        if lod == 2:
+            continue
+        # Door-ID box at the head of each pillar, under the header, on the wall side of the rib:
+        # a boxy housing with a chamfered front holding the label, screws on the chamfer.
+        top = HEAD_Y
+        za, zb = sorted((rb + d * 0.002, c + d * (DOOR_HALF + 0.055 + 0.035)))
+        poly = [(-0.01, top - 0.13), (0.045, top - 0.13), (0.11, top - 0.05), (0.11, top + 0.004), (-0.01, top + 0.004)]
+        extrude(poly, lambda u, v, t: (X(s, u), v, t), za, zb, "a7adb1", METAL, rough=ANODISED)
+        slope = Vector((-s * 0.065, 0.08, 0)).normalized()
+        mid = Vector((X(s, 0.0775), top - 0.09, (za + zb) / 2))
+        printed(f"id{side}{number}", mid, right, slope, 0.05, 0.062, lift=0.0015)
+        if lod == 0:
+            nrm = right.cross(slope)
+            for k in (-1, 1):
+                p = mid + slope * 0.042 + right * k * (zb - za) * 0.36
+                turned(p - nrm * 0.0005, nrm, [(0, 0.0032), (0.0016, 0.0019)], "c9cdd0", METAL, n=6)
+        # Pull handle beside the door, as in the photo: a slim stainless bar 10 cm off the wall,
+        # hanging past the pillar's wall-side edge, its top bent over into a standoff on a flat
+        # bracket plate screwed to the pillar face, its bottom end rounded.
+        e = DOOR_HALF + 0.055
+        zb_ = c + d * (e + 0.04)
+        ub, r = 0.105, 0.0115
+        ht, hb = 2.58, 2.05  # 0.53 m bar; its end clears the bench end screen's top (2.02)
+        box(X(s, 0.065), X(s, 0.072), ht - 0.03, ht + 0.03, c + d * (e - 0.05), c + d * (e - 0.004), "c4c9cd", METAL, rough=POLISHED, skip=(wall_side,))
+        # Standoff block on the plate; the bar's bent top ends inside it.
+        box(X(s, 0.0685), X(s, ub + r + 0.003), ht - 0.016, ht + 0.016, c + d * (e - 0.036), c + d * (e + 0.002), "c4c9cd", METAL, rough=POLISHED)
+        path = [(X(s, ub), hb, zb_), (X(s, ub), ht, zb_), (X(s, ub), ht, c + d * (e - 0.014))]
+        pipe(bend(path, 0.03, steps=4 if lod == 0 else 2), r, "e4e7ea", n=12 if lod == 0 else 6, caps=False)
+        if lod == 0:
+            for k in (0.04, 0.026):
+                turned((X(s, 0.0715), ht + 0.023, c + d * (e - k)), (-s, 0, 0), [(0, 0.0034), (0.0017, 0.002)], "d2d5d8", METAL, n=6)
+        turned((X(s, ub), hb, zb_), (0, -1, 0), [(0, r), (r * 0.5, r * 0.87), (r * 0.87, r * 0.5), (r, 0.0015)], "e4e7ea", n=12 if lod == 0 else 6)
+    # Head trim: the frame's top, square, below the shell opening's rounded corners.
+    h = DOOR_HALF - JAMB
+    box(X(s, 0), X(s, 0.065), HEAD_Y - HEAD_TRIM, HEAD_Y, c - h, c + h, alloy, METAL, rough=ANODISED)
+    # Rubber seal along the head, between the trim and the leaves' top edge.
+    box(X(s, -0.013), X(s, 0.010), HEAD_Y - HEAD_TRIM - 0.012, HEAD_Y - HEAD_TRIM + 0.005, c - h + 0.008, c + h - 0.008, rubber, rough=RUBBER)
     # Sill plate where the floor meets the leaves.
     box(X(s, -0.03), X(s, 0.07), F, F + 0.006, c - DOOR_HALF, c + DOOR_HALF, "b8bcbf", METAL, rough=BLASTED)
     # Header box on the door head, wider than the doors; its top meets the cove.
-    sec = [(0, HEAD_Y), (HEAD_U, HEAD_Y), (HEAD_U, HEAD_TOP), (HEAD_BACK, HEAD_TOP), (0, COVE)]
+    # The front stops where it meets the cove slope (HEAD_CUT, 3.604): run on to HEAD_TOP behind
+    # the slope, the section folded over itself and its end caps z-fought.
+    cut = COVE + HEAD_U / (WALL - COVE_X) * (CEIL - COVE)
+    sec = [(0, HEAD_Y), (HEAD_U, HEAD_Y), (HEAD_U, cut), (0, COVE)]
     hz0, hz1 = max(start, c - HEAD_HALF), min(end, c + HEAD_HALF)
     extrude(sec, lambda u, v, t: (X(s, u), v, t), hz0, hz1, header_c, rough=SATIN)
-    du, dv = WALL - COVE_X - HEAD_BACK, CEIL - HEAD_TOP
+    du, dv = WALL - COVE_X - HEAD_U, CEIL - cut
     n = Vector((-s * dv, -du, 0)).normalized()
-    face([(X(s, HEAD_BACK), HEAD_TOP, hz0), (X(s, HEAD_BACK), HEAD_TOP, hz1), (X(s, WALL - COVE_X), CEIL, hz1), (X(s, WALL - COVE_X), CEIL, hz0)], cove_c, normal=n, rough=SATIN)
+    face([(X(s, HEAD_U), cut, hz0), (X(s, HEAD_U), cut, hz1), (X(s, WALL - COVE_X), CEIL, hz1), (X(s, WALL - COVE_X), CEIL, hz0)], cove_c, normal=n, rough=SATIN)
     face_x = X(s, HEAD_U)
     nrm = Vector((-s, 0, 0))
     mid_y = (HEAD_Y + HEAD_TOP) / 2
@@ -645,8 +743,11 @@ def door_bay(s, c, number, start, end):
     if lod == 0 and number in (2, 3):
         zc = hz1 if number == 2 else hz0
         printed("exit", (X(s, 0.10), mid_y, zc), ((1 if number == 2 else -1), 0, 0), (0, 1, 0), 0.17, 0.077, lift=0.0015)
-    # Emergency call label and intercom panel on the wall right of the door.
-    zc = at(0.875)
+    # Emergency call label and intercom panel on the wall right of the door, past the pull
+    # handle that hangs off the pillar; left of it where the priority sign takes that wall.
+    zc = at(1.0)
+    if not 3 < zc < 17:
+        zc = at(-1.0)
     if lod < 2 and min(start, end) + 0.1 < zc < max(start, end) - 0.1:
         box(X(s, 0), X(s, 0.05), 2.30, 2.75, zc - 0.085, zc + 0.085, pillar, rough=SATIN, skip=("+x" if s > 0 else "-x",))
         printed("call", (X(s, 0), 2.84, zc), right, (0, 1, 0), 0.11, 0.155, lift=0.0015)
@@ -751,8 +852,12 @@ def strap(s, z):
         box(x - 0.008, x + 0.008, RAIL_Y - 0.12, RAIL_Y - 0.06, z - 0.019, z + 0.019, "9aa0a4", STRAP, rough=SATIN)
         for y in (RAIL_Y - 0.105, RAIL_Y - 0.075):
             box(x - 0.0095, x + 0.0095, y - 0.004, y + 0.004, z - 0.004, z + 0.004, "6f7579", STRAP, rough=SATIN)
-    n, m = (18, 6) if lod == 0 else (8, 4)
+    # Ring: 24 x 8 at LOD0 (was 18 x 6, whose 60 degree facets were auto-sharpened into a twisted
+    # hexagon), 10 x 6 at LOD1 (was 8 x 4). One smoothing group, so it shades round.
+    global SMOOTH
+    n, m = (24, 8) if lod == 0 else (10, 6)
     rings = []
+    group = next(_smooth_ids)
     for i in range(n):
         a = i * 2 * pi / n
         cz, cyy = z + R * sin(a), cy + R * cos(a)
@@ -760,7 +865,9 @@ def strap(s, z):
     for i in range(n):
         a = i * 2 * pi / n
         b = (i + 0.5) * 2 * pi / n
+        SMOOTH = group
         join(rings[i], rings[(i + 1) % n], ring_c, STRAP, center=(x, cy + R * cos(b), z + R * sin(b)), rough=SATIN)
+        SMOOTH = 0
     pivot = None
 
 
@@ -775,23 +882,71 @@ def straps(start, end, hangers):
             z += 0.36
 
 
-def gangway_end(z, d):
-    """End wall around the gangway: liner, frame, open pocket leaf, threshold and signs. d points into the car."""
-    x0 = 0.655
-    poly = [(-WALL, F), (-x0, F), (-x0, 3.126), (x0, 3.126), (x0, F), (WALL, F), (WALL, COVE), (COVE_X, CEIL), (-COVE_X, CEIL), (-WALL, COVE)]
-    plate(poly, [], lambda x, y: (x, y, z), (0, 0, d), liner)
-    # Frame round the opening.
+def gangway_end(zb, d):
+    """Coupled end after the end-door photos: the cream end wall with a silver frame round a
+    manual sliding door, shown closed; its brushed stainless leaf with a tall rounded window
+    (dark gasket, bright inner ring, glass, the do-not-stay sticker) and a D pull with end
+    brackets on its leading edge, both faces; a stainless panel facing the gangway and a dark
+    lining from it back to the body end's opening. zb is the body end, d points into the car."""
+    zw = zb + d * END_DOOR  # end wall and leaf mid-plane
+    zv = zw - d * 0.012  # gangway-side panel
+    hx, top = END_HALF, END_TOP
+    right = (d, 0, 0)  # for someone in the car facing the door
+    at = lambda z: (lambda x, y: (x, y, z))
+    poly = [(-WALL, F), (-hx, F), (-hx, top), (hx, top), (hx, F), (WALL, F), (WALL, COVE), (COVE_X, CEIL), (-COVE_X, CEIL), (-WALL, COVE)]
+    plate(poly, [], at(zw), (0, 0, d), liner)
+    steel = "bfc3c6"
+    plate([(-OPEN_X, F), (-hx, F), (-hx, top), (hx, top), (hx, F), (OPEN_X, F), (OPEN_X, OPEN_TOP), (-OPEN_X, OPEN_TOP)], [], at(zv), (0, 0, -d), steel, METAL, rough=SATIN)
+    # Lining from the gangway panel back to the body end, continuing the bellows' inner lining.
+    lining = "3c4044"
+    z0, z1 = sorted((zb, zv))
     for s in (-1, 1):
-        box(s * x0, s * (x0 + 0.06), F, 3.17, z, z + d * 0.035, alloy, METAL, rough=ANODISED)
-    box(-x0 - 0.06, x0 + 0.06, 3.126, 3.17, z, z + d * 0.035, alloy, METAL, rough=ANODISED)
-    box(-x0, x0, F, F + 0.008, z - d * 0.02, z + d * 0.07, "b8bcbf", METAL, rough=BLASTED)
+        face([(s * OPEN_X, F, z0), (s * OPEN_X, F, z1), (s * OPEN_X, OPEN_TOP, z1), (s * OPEN_X, OPEN_TOP, z0)], lining, normal=(-s, 0, 0), rough=MATTE)
+    face([(-OPEN_X, OPEN_TOP, z0), (OPEN_X, OPEN_TOP, z0), (OPEN_X, OPEN_TOP, z1), (-OPEN_X, OPEN_TOP, z1)], lining, normal=(0, -1, 0), rough=MATTE)
+    # Frame: jambs and head, proud of the wall into the car, set just behind the gangway panel.
+    fa, fb = zv + d * 0.002, zw + d * 0.03
+    for s in (-1, 1):
+        box(s * hx, s * (hx + 0.07), F, top + 0.07, fa, fb, alloy, METAL, rough=ANODISED)
+    box(-hx - 0.07, hx + 0.07, top, top + 0.07, fa, fb, alloy, METAL, rough=ANODISED)
+    box(-hx, hx, F, F + 0.008, zv, zw + d * 0.04, "b8bcbf", METAL, rough=BLASTED)
+    # The leaf: two faces round the window, its edges and the window reveal.
+    lx, y0, y1, t = hx - 0.004, F + 0.004, top - 0.004, 0.015  # its foot runs in the sill
+    cx, wy0, wy1, ww, wr = END_WIN
+    wx, wy, wh = -d * cx, (wy0 + wy1) / 2, wy1 - wy0
+    n = 8 if lod == 0 else 4
+    win = rounded(wx, wy, ww, wh, wr, n)
+    leaf = [(-lx, y0), (lx, y0), (lx, y1), (-lx, y1)]
+    for k in (-1, 1):
+        zf = zw + k * d * t
+        plate(leaf, [win], at(zf), (0, 0, k * d), "c3c7ca", METAL, rough=SATIN)
+        if lod < 2:
+            # Dark gasket round the glass, the bright ring inside it.
+            plate(rounded(wx, wy, ww + 0.07, wh + 0.07, wr + 0.035, n), [rounded(wx, wy, ww + 0.02, wh + 0.02, wr + 0.01, n)], at(zf + k * d * 0.001), (0, 0, k * d), "1b1d1f", rough=RUBBER)
+            plate(rounded(wx, wy, ww + 0.02, wh + 0.02, wr + 0.01, n), [win], at(zf + k * d * 0.002), (0, 0, k * d), "d9dcde", METAL, rough=POLISHED)
+    za, zc = zw - d * t, zw + d * t
+    for s in (-1, 1):
+        face([(s * lx, y0, za), (s * lx, y0, zc), (s * lx, y1, zc), (s * lx, y1, za)], "b9bdc0", METAL, normal=(s, 0, 0), rough=SATIN)
+    for y, ny in ((y0, -1), (y1, 1)):
+        face([(-lx, y, za), (lx, y, za), (lx, y, zc), (-lx, y, zc)], "b9bdc0", METAL, normal=(0, ny, 0), rough=SATIN)
+    for i in range(len(win)):
+        (ax, ay), (bx, by) = win[i], win[(i + 1) % len(win)]
+        mx, my = (ax + bx) / 2 - wx, (ay + by) / 2 - wy
+        face([(ax, ay, za), (bx, by, za), (bx, by, zc), (ax, ay, zc)], "8d9194", METAL, normal=(-mx, -my, 0), rough=SATIN)
+    plate(win, [], at(zw), (0, 0, d), "ffffff", GLASS)
     if lod < 2:
-        # The open pocket leaf's edge and handle, just showing at the +x jamb.
-        box(x0 - 0.03, x0, F + 0.01, 3.12, z - d * 0.03, z + d * 0.002, "a3a7aa", METAL, rough=POLISHED)
-        box(x0 - 0.045, x0 - 0.03, 2.0, 2.36, z - d * 0.025, z - d * 0.008, "c4c8cb", METAL, rough=POLISHED)
-        printed("gangway", (-0.98, 2.62, z), (d, 0, 0), (0, 1, 0), 0.2, 0.17, lift=0.0015)
-        printed("exit", (0.98, 2.88, z), (d, 0, 0), (0, 1, 0), 0.22, 0.10, lift=0.0015)
-        printed("noeat", (1.2, 2.45, z), (d, 0, 0), (0, 1, 0), 0.075, 0.19, lift=0.0015)
+        # Do-not-stay sticker on the glass, upper part, towards the hinge side.
+        printed("gangway", (wx - d * 0.05, 2.86, zw), right, (0, 1, 0), 0.20, 0.17, lift=0.001)
+        # D pull on the leading edge, both faces, with square end brackets.
+        hxp = d * (lx - 0.065)
+        for k in (-1, 1):
+            zf = zw + k * d * t
+            out = k * d
+            path = [(hxp, 1.96, zf - out * 0.004), (hxp, 1.96, zf + out * 0.045), (hxp, 2.42, zf + out * 0.045), (hxp, 2.42, zf - out * 0.004)]
+            pipe(bend(path, 0.022, steps=4 if lod == 0 else 2), 0.011, "d8dbdd", n=12 if lod == 0 else 6, caps=False)
+            for y in (1.96, 2.42):
+                box(hxp - 0.016, hxp + 0.016, y - 0.026, y + 0.026, zf, zf + out * 0.014, "c9ccce", METAL, rough=POLISHED)
+        printed("exit", (0.0, 3.36, zw), right, (0, 1, 0), 0.22, 0.10, lift=0.0015)
+        printed("noeat", (d * 0.80, 2.45, zw), right, (0, 1, 0), 0.075, 0.19, lift=0.0015)
 
 
 def build_layout(name, start, end, near, far):
@@ -824,7 +979,7 @@ def build_layout(name, start, end, near, far):
                 door_bay(s, c, k + 1, start, end)
         # Benches: 7 seats between doors, 3 at each gangway end.
         bays = [(DOORS[i] + DOOR_HALF + 0.125, DOORS[i + 1] - DOOR_HALF - 0.125, 7) for i in range(3)]
-        bays += [(0.62, 1.94, 3), (18.06, 19.38, 3)]
+        bays += [(0.80, 1.94, 3), (18.06, 19.20, 3)]
         for z0, z1, seats in bays:
             if not (start <= z0 and z1 <= end):
                 continue
@@ -840,13 +995,19 @@ def build_layout(name, start, end, near, far):
                 near_door = any(abs(ze - c) < 1.4 for c in DOORS)
                 screen(s, ze + d * 0.0, d)
                 if lod < 2 and near_door:
-                    door = min(DOORS, key=lambda c: abs(ze - c))
-                    # Left of the door for someone facing it from the aisle: the tall pole.
-                    handrail(s, ze + d * 0.045, d, straight=(ze - door) * s < 0)
+                    # The bench-end rail on both sides of a door: the door photo shows its
+                    # wall arm and flange left of the pillar too (no tall pole there).
+                    handrail(s, ze + d * 0.045, d)
             if seats == 3 and lod < 2:
-                zc = 2.15 if z1 < 3 else 17.85
-                printed("priority", (X(s, 0), 2.55, zc), (0, 0, s), (0, 1, 0), 0.30, 0.117, lift=0.0015)
-                printed("noeat", (X(s, 0), 2.62, zc + (0.24 if z1 > 3 else -0.22)), (0, 0, s), (0, 1, 0), 0.06, 0.15, lift=0.0015)
+                # Teal priority sign at eye height right beside the door's pull handle, as in the
+                # door photo, its arrow pointing back along the wall to the seats; the no-eating
+                # sticker past it, short of the window.
+                near = z1 < 3
+                toward = -1 if near else 1  # seats lie this way along z
+                zc = (DOORS[0] if near else DOORS[-1]) + toward * 1.045  # 5 cm clear of the handle
+                tile = "priority" if toward * s < 0 else "priorityR"
+                printed(tile, (X(s, 0), 2.64, zc), (0, 0, s), (0, 1, 0), 0.33, 0.24, lift=0.0015)
+                printed("noeat", (X(s, 0), 2.62, zc + toward * 0.26), (0, 0, s), (0, 1, 0), 0.06, 0.15, lift=0.0015)
     # Ceiling fittings.
     for z, w in windows_of(start, end):
         louvre(z)
@@ -857,9 +1018,9 @@ def build_layout(name, start, end, near, far):
                     speaker(s * 0.55, c)
     # Ends.
     if near:
-        gangway_end(start + 0.03, 1)
+        gangway_end(start, 1)
     if far:
-        gangway_end(end - 0.03, -1)
+        gangway_end(end, -1)
     if lod == 2:
         return
     hangers = {}
@@ -896,9 +1057,9 @@ def fixed_door_decals():
 SPLIT = 2.38
 for lod in (0, 1, 2):
     random.seed(66)
-    build_layout("End", 0.15, SPLIT, True, False)
+    build_layout("End", BODY_END, SPLIT, True, False)
     random.seed(67)
-    build_layout("Body", SPLIT, 19.85, False, True)
+    build_layout("Body", SPLIT, 20 - BODY_END, False, True)
     bulkhead()
     if lod < 2:
         layout = "Fixed"
@@ -913,6 +1074,21 @@ def xyz(p):
     return (p[0], -p[2], p[1])
 
 
+def smooth_tubes(mesh, faces):
+    """Clears the auto-sharp flag on edges inside one smoothing group (tube walls)."""
+    sharp = mesh.attributes.get("sharp_edge")
+    if sharp is None or len(mesh.polygons) != len(faces):
+        return
+    edge_of = {e.key: e.index for e in mesh.edges}
+    users = defaultdict(list)
+    for poly, f in zip(mesh.polygons, faces):
+        for key in poly.edge_keys:
+            users[edge_of[key]].append(f[5])
+    for e, flags in users.items():
+        if len(flags) == 2 and flags[0] and flags[0] == flags[1]:
+            sharp.data[e].value = False
+
+
 def build():
     objects = []
     materials = {}
@@ -922,7 +1098,7 @@ def build():
         verts = {}
         indices = []
         vpivot = {}
-        for pts, c, uv, rough, piv in faces:
+        for pts, c, uv, rough, piv, _ in faces:
             idx = []
             for p in pts:
                 key = tuple(round(a, 6) for a in xyz(p))
@@ -941,7 +1117,7 @@ def build():
         mesh.materials.append(materials[mat])
         layer = mesh.uv_layers.new()
         colors = mesh.color_attributes.new(name="Color", type="BYTE_COLOR", domain="CORNER")
-        for poly, (_, c, uv, rough, _) in zip(mesh.polygons, faces):
+        for poly, (_, c, uv, rough, _, _) in zip(mesh.polygons, faces):
             rgb = tuple(int(c[i : i + 2], 16) / 255 for i in (0, 2, 4))
             for k, coord in zip(poly.loop_indices, uv):
                 layer.data[k].uv = coord
@@ -955,6 +1131,7 @@ def build():
                 seed.data[i].value = piv[3]
         mesh.shade_smooth()
         mesh.set_sharp_from_angle(angle=radians(35))
+        smooth_tubes(mesh, faces)
         mesh.update()
         ob = bpy.data.objects.new(name, mesh)
         collection.objects.link(ob)
@@ -1024,7 +1201,7 @@ def build():
             for v in mesh.vertices:
                 n = v.normal
                 occ = 0
-                if not slide and mat not in (LIGHT, LCD) and n.length > 0.1 and span[v.index] < 0.25:
+                if not slide and mat not in (LIGHT, LCD, GLASS) and n.length > 0.1 and span[v.index] < 0.25:
                     u = n.orthogonal().normalized()
                     w = n.cross(u)
                     origin = v.co + n * 0.002

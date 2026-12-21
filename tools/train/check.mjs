@@ -143,6 +143,7 @@ try {
           throw Error('Collector moved away from its roof mount')
       }
     }
+    // Body ends stand 0.4 m either side of each 20 m pitch line (src/gangways.ts GAP).
     // Sweep the same two bogie chords and track offsets as world.ts. Check
     // the inner and outer extents against both end planes, then inspect the
     // actual skinned vertices on the most compressed and sharpest poses.
@@ -172,8 +173,8 @@ try {
           sharp = s
         }
         for (const side of [-1.435, 1.435]) {
-          const dx = b.x - a.x - (b.dx + a.dx) * 9.85 + side * (b.dz - a.dz)
-          const dz = b.z - a.z - (b.dz + a.dz) * 9.85 - side * (b.dx - a.dx)
+          const dx = b.x - a.x - (b.dx + a.dx) * 9.6 + side * (b.dz - a.dz)
+          const dz = b.z - a.z - (b.dz + a.dz) * 9.6 - side * (b.dx - a.dx)
           const gap = Math.min(a.dx * dx + a.dz * dz, b.dx * dx + b.dz * dz)
           if (gap < minGap) {
             minGap = gap
@@ -194,9 +195,9 @@ try {
           const p = bellows.geometry.attributes.position
           for (let i = 0; i < p.count && p.getZ(i) < 21; i++) {
             const q = bellows.getVertexPosition(i, new T.Vector3())
-            const from = q.clone().applyMatrix4(a).z - 19.85
-            const to = 20.15 - q.applyMatrix4(b).z
-            if (Math.abs(p.getZ(i) - 20) > 0.15) {
+            const from = q.clone().applyMatrix4(a).z - 19.6
+            const to = 20.4 - q.applyMatrix4(b).z
+            if (Math.abs(p.getZ(i) - 20) > 0.4) {
               if (Math.abs(Math.min(from, to) + 0.012) > 1e-5) throw Error('Retaining flange not seated')
               embedded++
             } else {

@@ -25,6 +25,9 @@ export interface BevelBakeOptions {
   maxWidth?: number
   /** Vertices closer than this are the same point when finding shared edges. Default 1e-4. */
   weld?: number
+  /** Leave edges unbevelled where the mesh's own normals are continuous (shaded smooth), even if
+   *  the facets meet at more than `creaseAngle`: low-segment tubes and rings. Default false. */
+  smoothNormals?: boolean
 }
 
 export interface BevelBakeStats {
@@ -75,6 +78,7 @@ export function bakeBevel(
   const crease = options.creaseAngle ?? T.MathUtils.degToRad(35)
   const maxWidth = options.maxWidth ?? 0.3
   const tol = options.weld ?? 1e-4
+  const normals = options.smoothNormals ? source.getAttribute('normal') : undefined
 
   const pos = source.getAttribute('position')
   const vcount = pos.count
@@ -183,6 +187,7 @@ export function bakeBevel(
       continue
     }
     if (angle < crease || angle > TOO_FOLDED) continue
+    if (normals && smoothAcross(e)) continue
     // Convex when the far corner of the neighbour lies behind this triangle's plane.
     let far = -1
     for (let c = 0; c < 3; c++) {
@@ -198,6 +203,22 @@ export function bakeBevel(
     stats.hardEdges++
     if (e.signed > 0) stats.convexEdges++
     else stats.concaveEdges++
+  }
+
+  // True when both ends of the edge carry the same normal in both triangles (not split).
+  function smoothAcross(e: Edge) {
+    for (const w of [e.a, e.b]) {
+      let p = -1,
+        q = -1
+      for (let c = 0; c < 3; c++) {
+        if (weldOf[corner(e.t0, c)] === w) p = corner(e.t0, c)
+        if (weldOf[corner(e.t1, c)] === w) q = corner(e.t1, c)
+      }
+      if (p < 0 || q < 0) return false
+      const dot = normals!.getX(p) * normals!.getX(q) + normals!.getY(p) * normals!.getY(q) + normals!.getZ(p) * normals!.getZ(q)
+      if (dot < 0.9995) return false
+    }
+    return true
   }
 
   const faceEdges = new Map<number, number[]>()

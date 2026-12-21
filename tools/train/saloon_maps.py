@@ -119,7 +119,7 @@ strings = [
     "লাইন ৬", "শারীরিক প্রতিবন্ধী, বয়স্ক ও অন্তঃসত্ত্বা যাত্রী", "বন্ধ হওয়া দরজা থেকে দূরে থাকুন",
     "উত্তরা উত্তর", "উত্তরা মধ্য", "উত্তরা দক্ষিণ", "পল্লবী", "মিরপুর ১১", "মিরপুর ১০", "কাজীপাড়া",
     "শেওড়াপাড়া", "আগারগাঁও", "বিজয় সরণি", "ফার্মগেট", "কারওয়ান বাজার", "শাহবাগ", "ঢাকা বিশ্ববিদ্যালয়",
-    "বাংলাদেশ সচিবালয়", "মতিঝিল", 
+    "বাংলাদেশ সচিবালয়", "মতিঝিল", "বিশেষ চাহিদা সম্পন্ন এবং প্রবীণ ব্যক্তিগণ",
 ]
 src = out / "bn.json"
 src.write_text(json.dumps(strings, ensure_ascii=False), encoding="utf-8")
@@ -226,17 +226,22 @@ cream, green, red, ink = "#f2f0e8", "#0d5c43", "#b8252a", "#1d2226"
 
 # No adverts: the saloon carries only safety, route and door information.
 
-# Priority seats (dark green, 0.33 m x 0.13 m).
-im = Image.new("RGB", (512, 200), green)
-d = ImageDraw.Draw(im)
-bangla(im, 256, 26, "অগ্রাধিকার আসন", height=26)
-text(d, 256, 50, "Priority Seats", 16)
-d.rounded_rectangle((18, 64, 494, 150), 10, "#eaeceb")
-for k, kind in enumerate(["stand", "cane", "cane", "pregnant", "child"]):
-    person(d, 70 + k * 92, 76, 66, green, kind)
-bangla(im, 256, 168, "শারীরিক প্রতিবন্ধী, বয়স্ক ও অন্তঃসত্ত্বা যাত্রী", height=18)
-text(d, 256, 188, "Persons with Special Needs & Elderly People", 13)
-tile("priority", im, 8)
+# Priority seats, after the door photo: teal panel, five pictograms on white, the Bangla and
+# English line with an arrow towards the seats (0.33 m x 0.24 m). One tile per arrow side.
+teal = "#0f7668"
+for name, arrow in (("priority", -1), ("priorityR", 1)):
+    im = Image.new("RGB", (512, 372), teal)
+    d = ImageDraw.Draw(im)
+    bangla(im, 256, 24, "অগ্রাধিকার আসন", height=22)
+    text(d, 256, 50, "Priority Seats", 15, bold=False)
+    d.rounded_rectangle((16, 68, 496, 262), 14, "#f4f5f2")
+    for k, kind in enumerate(["stand", "cane", "cane", "pregnant", "child"]):
+        person(d, 74 + k * 88, 98, 140, teal, kind)
+    ax = 34 if arrow < 0 else 478
+    d.polygon([(ax + 18 * arrow, 296), (ax, 279), (ax, 290), (ax - 18 * arrow, 290), (ax - 18 * arrow, 302), (ax, 302), (ax, 313)], "white")
+    bangla(im, 256 - arrow * 22, 296, "বিশেষ চাহিদা সম্পন্ন এবং প্রবীণ ব্যক্তিগণ", height=30, width=400)
+    text(d, 256, 342, "Persons with Special Needs & Elderly People", 21, width=470)
+    tile(name, im, 10)
 
 # No eating / no smoking stacked (0.075 m x 0.19 m).
 im = Image.new("RGB", (160, 400), "#ffffff")

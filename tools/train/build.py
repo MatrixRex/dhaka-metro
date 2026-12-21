@@ -214,7 +214,17 @@ def decal(project, x, y, w, h, rect, normal, mat="Graphics"):
 
 # The side is rolled from the cantrail over the roof, then cut for the apertures.
 W, SEAM, SILL, WAIST, RAIL, TOP = 1.475, 0.874, 0.905, 3.297, 3.48, 3.805
+# Car bodies end 0.40 m short of the 20 m pitch at each coupled end, so the bellows spans
+# 0.80 m between body ends (src/gangways.ts GAP, tools/train/saloon.py BODY_END). The end door,
+# its glass and the vestibule-side panel are in saloon.glb.
+BODY_END = 0.40
 centres = (3.25, 7.75, 12.25, 16.75)
+# Side windows. An open leaf (0.382 m off the door centre, 0.745 m wide, sliding 0.751 m in
+# src/train.ts setDoors) reaches 1.5055 m from the door centre; the saloon's window frame
+# (tools/train/saloon.py) stands 0.025 m proud of the opening. Every window stops 1.565 m from
+# a door centre, so the open leaf ends behind 3.5 cm of solid wall. The three windows between
+# doors stay equal; the end windows keep their outer edge. Keep in step with saloon.py WINDOWS.
+WINDOWS = [(1.204, 0.962), (5.5, 1.37), (10.0, 1.37), (14.5, 1.37), (18.796, 0.962)]
 badge = (6, 15, 500, 460)
 ahead = (0, 0, -1)
 gear = "RunningGear"
@@ -281,7 +291,7 @@ def arc():
 def sides(cab):
     global finish
     finish = "Stainless"
-    start, end = (SEAM if cab else 0.15), 19.85
+    start, end = (SEAM if cab else BODY_END), 20 - BODY_END
     mid = (start + end) / 2
     for s in [-1, 1]:
         norm = (s, 0, 0)
@@ -290,10 +300,10 @@ def sides(cab):
             return side(s, x)
 
         holes = []
-        for z in [1.256, 5.5, 10, 14.5, 18.744]:
-            if cab and z == 1.256:
+        for z, w in WINDOWS:
+            if cab and z < 2:
                 continue
-            holes.append(window(s, z, 2.547, 1.066 if z < 2 or z > 18 else 1.862, 1.075, 0.138, W))
+            holes.append(window(s, z, 2.547, w, 1.075, 0.138, W))
         for z in centres:
             outer = rounded(z, 2.153, 1.568, 2.215, 0.042)
             inner = rounded(z, 2.151, 1.464, 2.102, 0.1)
@@ -422,7 +432,10 @@ def sides(cab):
     box(0, 1.00, mid, 2.944, 0.208, end - start + 0.014, trim)
     box(0, 3.411, mid, 2.869, 0.246, end - start, iron, gear)
     box(0, 0.883, mid, 2.64, 0.143, end - start, iron, gear)
-    box(0, 0.737, 19.84, 0.29, 0.28, 0.49, iron, gear)
+    # Semi-permanent drawbar halves meeting at the 20 m pitch line across the body gap.
+    box(0, 0.737, 20 - BODY_END / 2 - 0.025, 0.29, 0.28, BODY_END + 0.05, iron, gear)
+    if not cab:
+        box(0, 0.737, BODY_END / 2 + 0.025, 0.29, 0.28, BODY_END + 0.05, iron, gear)
 
 
 def door_seal(s, center, d):

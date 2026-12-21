@@ -85,7 +85,7 @@ export function bevelGeometry(g: T.BufferGeometry, name = g.name): T.BufferGeome
   if (hit) return hit
   if (g.getAttribute('aBevelD')) return g
   const t0 = performance.now()
-  const bake = bakeBevel(g, { maxWidth: MAX_WIDTH })
+  const bake = bakeBevel(g, { maxWidth: MAX_WIDTH, smoothNormals: true })
   const stats = bake.stats
   const geometry = compact(bake.geometry)
   stats.verticesAfter = geometry.getAttribute('position').count
