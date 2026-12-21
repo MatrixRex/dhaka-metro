@@ -3,7 +3,7 @@ import test from 'node:test'
 import { BUILDING, GREEN, ROAD, TREE, WATER, decodeCorridor } from '../corridor.ts'
 import { line6 } from '../route.ts'
 import { chunkOfBuilding, chunkOfTree } from './layout.ts'
-import { landmarksModule, packCorridor } from './pack.ts'
+import { footbridgesModule, landmarksModule, packCorridor } from './pack.ts'
 import type { CorridorLayers } from './pack.ts'
 import type { LayerFile } from './types.ts'
 
@@ -170,4 +170,37 @@ test('zone lots and scattered trees come after the mapped features', () => {
   }
   assert.ok(params.includes(0))
   assert.equal(scattered, stats.scatterTrees, 'every scattered tree carries its species')
+})
+
+test('footbridgesModule keeps straight sites as they were and writes the junction fields', () => {
+  const straight = { id: 'f1', x: 1, z: 2, dir: 0, left: 8, right: 8, median: 2, footLeft: 3, footRight: 3, width: 3, stairsLeft: 'both', stairsRight: 'both', roof: false } as const
+  const junction = {
+    id: 'f2',
+    kind: 'junction',
+    x: 3,
+    z: 4,
+    dir: 0.5,
+    width: 2.8,
+    roof: true,
+    footpath: 4,
+    island: 3,
+    seed: 7,
+    arms: [
+      { angle: 0.785, length: 18.4, stairs: [0] },
+      { angle: 2.356, length: 18.4, stairs: [3.142] },
+    ],
+  } as const
+  const text = footbridgesModule([straight, junction as any])
+  assert.match(text, /export type JunctionSite/)
+  assert.match(text, /export type FootbridgeSite = StraightSite \| JunctionSite/)
+  const lines = text.split('\n').filter((l) => l.startsWith('  {'))
+  assert.equal(lines.length, 2)
+  const a = JSON.parse(lines[0].slice(0, -1))
+  assert.deepEqual(Object.keys(a), ['id', 'x', 'z', 'dir', 'left', 'right', 'median', 'footLeft', 'footRight', 'width', 'stairsLeft', 'stairsRight', 'roof', 's', 'seed'])
+  assert.equal(a.seed, 1)
+  const b = JSON.parse(lines[1].slice(0, -1))
+  assert.deepEqual(Object.keys(b), ['id', 'kind', 'x', 'z', 'dir', 'width', 'roof', 'footpath', 'island', 'arms', 's', 'seed'])
+  assert.equal(b.kind, 'junction')
+  assert.equal(b.seed, 7)
+  assert.deepEqual(b.arms[1], { angle: 2.356, length: 18.4, stairs: [3.142] })
 })

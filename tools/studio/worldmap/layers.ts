@@ -11,7 +11,7 @@ import type { Box } from '../../../src/worldmap/spatial.ts'
 import type { LayerName } from '../../../src/worldmap/types.ts'
 import type { DrawContext, MapLayer, WorldMapView } from './view'
 import type { Change, MapStore } from './store'
-import { deckCorners, stairMarks } from './footbridge-geom'
+import { deckCorners, junctionShapes, stairMarks } from './footbridge-geom'
 import { PALETTE, RANK_COLOUR } from './palette'
 
 export const OUTLINE_IDS = [
@@ -239,7 +239,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
   }
 
   /** Oriented boxes: footbridge spans and landmark footprints. */
-  function boxesLayer(id: OutlineId, grid: Grid, corners: (f: Feature) => number[], fill: string, stroke: string, labelOf?: (f: Feature) => string, marks?: (f: Feature) => number[]): MapLayer {
+  function boxesLayer(id: OutlineId, grid: Grid, corners: (f: Feature) => number[], fill: string, stroke: string, labelOf?: (f: Feature) => string, marks?: (f: Feature) => number[], accept: (f: Feature) => boolean = () => true): MapLayer {
     return {
       id,
       draw(g) {
@@ -250,6 +250,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
         ctx.lineWidth = 1.5 * g.px
         for (const cell of grid.visible(g, 12)) {
           const p = grid.path(cell, `${id}:box`, (path, f) => {
+            if (!accept(f)) return
             ringPath(path, corners(f), true)
             if (marks) {
               const m = marks(f)
@@ -266,12 +267,43 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
           for (const cell of grid.visible(g, 12))
             for (const fid of cell.ids) {
               const f = store.get(grid.layer, fid) as Feature | undefined
-              if (f && !store.hidden.has(key(grid.layer, fid)) && f.x >= g.lo.x && f.x <= g.hi.x && f.z >= g.lo.z && f.z <= g.hi.z) g.label(labelOf(f), f.x, f.z, { size: 10, fill: stroke })
+              if (f && accept(f) && !store.hidden.has(key(grid.layer, fid)) && f.x >= g.lo.x && f.x <= g.hi.x && f.z >= g.lo.z && f.z <= g.hi.z) g.label(labelOf(f), f.x, f.z, { size: 10, fill: stroke })
             }
       },
     }
   }
   const bridgeCorners = (f: Feature) => deckCorners(f as any)
+  const isJunction = (f: Feature) => f.kind === 'junction'
+
+  /** Junction footbridges: a deck per arm, a landing square at its end, and the stairs that run down from it. */
+  const junctionBridges: MapLayer = {
+    id: 'footbridges',
+    draw(g) {
+      if (!settings.footbridges) return
+      const { ctx } = g
+      ctx.fillStyle = PALETTE.footbridge.fill
+      ctx.strokeStyle = PALETTE.footbridge.stroke
+      ctx.lineWidth = 1.5 * g.px
+      for (const cell of grids.footbridges.visible(g, 90)) {
+        const shape = (name: string, take: (s: ReturnType<typeof junctionShapes>, path: Path2D) => void) =>
+          grids.footbridges.path(cell, name, (path, f) => {
+            if (isJunction(f)) take(junctionShapes(f as any), path)
+          })
+        const decks = shape('fj:deck', (s, path) => s.rings.forEach((r) => ringPath(path, r, true)))
+        ctx.fill(decks)
+        ctx.stroke(decks)
+        const marks = shape('fj:stairs', (s, path) => {
+          for (let i = 0; i < s.stairs.length; i += 4) {
+            path.moveTo(s.stairs[i], s.stairs[i + 1])
+            path.lineTo(s.stairs[i + 2], s.stairs[i + 3])
+          }
+        })
+        ctx.lineWidth = g.px
+        ctx.stroke(marks)
+        ctx.lineWidth = 1.5 * g.px
+      }
+    },
+  }
   const bridgeStairs = (f: Feature) => stairMarks(f as any)
   const landmarkCorners = (f: Feature) => {
     // The landmark group turns about y by yaw: its local x runs to (cos, -sin), its local z to (sin, cos).
@@ -507,7 +539,8 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     ringsLayer('buildings', grids.buildings, [{ name: 'b', ...PALETTE.building, accept: () => true }]),
     ringsLayer('zones', grids.zones, [{ name: 'z', ...PALETTE.zone, accept: () => true, dash: 8 }]),
     trees,
-    boxesLayer('footbridges', grids.footbridges, bridgeCorners, PALETTE.footbridge.fill, PALETTE.footbridge.stroke, undefined, bridgeStairs),
+    boxesLayer('footbridges', grids.footbridges, bridgeCorners, PALETTE.footbridge.fill, PALETTE.footbridge.stroke, undefined, bridgeStairs, (f) => !isJunction(f)),
+    junctionBridges,
     boxesLayer('landmarks', grids.landmarks, landmarkCorners, PALETTE.landmark.fill, PALETTE.landmark.stroke, (f) => f.kind),
     roadEdges,
     streets,

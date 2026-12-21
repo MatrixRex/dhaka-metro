@@ -101,8 +101,10 @@ export type Zone = {
  * A footbridge over a road. x, z is the middle of the median; dir is the angle (rad) of the span, as
  * (cos, sin) in x, z. Left is the side towards -dir, right towards +dir.
  */
-export type Footbridge = {
+export type StraightFootbridge = {
   id: Id
+  /** Omitted in the data when straight. */
+  kind?: 'straight'
   x: number
   z: number
   dir: number
@@ -119,6 +121,38 @@ export type Footbridge = {
   roof: boolean
   road?: Id
 }
+
+/**
+ * One arm of a junction footbridge, in the bridge's own frame (before dir turns it): angle in radians from
+ * +x toward +z, length from the centre to the middle of the corner landing, and the headings of the
+ * stairs that run down from that landing.
+ */
+export type JunctionArm = { angle: number; length: number; stairs: number[] }
+
+/**
+ * A footbridge over a roundabout or junction (the generator's JunctionSpec). x, z is the centre of the
+ * junction; the arm angles are in a frame turned by dir (rad), so an arm points at angle + dir in the world.
+ */
+export type JunctionFootbridge = {
+  id: Id
+  kind: 'junction'
+  x: number
+  z: number
+  dir: number
+  /** Deck width, 2.4-3.8. */
+  width: number
+  roof: boolean
+  /** Width of the footpaths the stairs stand on. */
+  footpath: number
+  /** Radius of the kerbed island under the central tower, 0 for none. */
+  island: number
+  seed: number
+  arms: JunctionArm[]
+}
+
+export type Footbridge = StraightFootbridge | JunctionFootbridge
+
+export const JUNCTION_LIMITS = { arms: [2, 8], length: [8, 80], footpath: [1, 8], island: [0, 20], width: [2.4, 3.8] } as const
 
 export type LayerFile<T> = { layer: string; version: 1; nextId: number; features: T[] }
 

@@ -24,21 +24,36 @@ export function createFootbridges(scene: T.Object3D, materials: BuildingMaterial
   let debugOn = false
 
   function build(site: FootbridgeSite) {
-    const built = buildOverbridge({
-      seed: site.seed,
-      road: { left: site.left, right: site.right, median: site.median, footLeft: site.footLeft, footRight: site.footRight },
-      stairsLeft: site.stairsLeft,
-      stairsRight: site.stairsRight,
-      deckWidth: site.width,
-      roof: site.roof,
-    })
+    const built = buildOverbridge(
+      site.kind === 'junction'
+        ? {
+            seed: site.seed,
+            arms: site.arms.map((a) => ({ angle: a.angle, length: a.length, stairs: a.stairs })),
+            footpath: site.footpath,
+            island: site.island,
+            deckWidth: site.width,
+            roof: site.roof,
+          }
+        : {
+            seed: site.seed,
+            road: { left: site.left, right: site.right, median: site.median, footLeft: site.footLeft, footRight: site.footRight },
+            stairsLeft: site.stairsLeft,
+            stairsRight: site.stairsRight,
+            deckWidth: site.width,
+            roof: site.roof,
+          },
+    )
     const group = new T.Group()
     group.name = 'Footbridge ' + site.id
     const levels = (['near', 'mid', 'far'] as const).map((lod, l) => {
       const level = makeOverbridgeMesh(built, lod, materials)
       level.name = 'Footbridge_LOD' + l
       level.visible = l === 0
-      placeOverbridge(level, site.x, site.z, Math.cos(site.dir), Math.sin(site.dir), GROUND)
+      if (site.kind === 'junction') {
+        // The arm angles turn from +x toward +z, the opposite way to rotation.y, so the bridge is turned by -dir.
+        level.position.set(site.x, GROUND, site.z)
+        level.rotation.y = -site.dir
+      } else placeOverbridge(level, site.x, site.z, Math.cos(site.dir), Math.sin(site.dir), GROUND)
       group.add(level)
       return level
     })

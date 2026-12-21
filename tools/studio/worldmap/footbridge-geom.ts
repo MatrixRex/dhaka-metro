@@ -2,8 +2,11 @@
 // finding the road under a point, fitting a footbridge across it, and the drawn marks of its stairs.
 import { widthsAlong } from '../../../src/roads/types.ts'
 import type { RoadEdge, RoadNetwork, Widths } from '../../../src/roads/types.ts'
-import { SpatialHash, footbridgeSpan } from '../../../src/worldmap/spatial.ts'
-import type { Footbridge } from '../../../src/worldmap/types.ts'
+import { autoArms, defaultArms } from '../../../src/worldmap/junction.ts'
+import type { JunctionRoad } from '../../../src/worldmap/junction.ts'
+import { inside } from '../../../src/worldmap/layout.ts'
+import { LANDING_HALF, SpatialHash, footbridgeSpan, junctionLandings } from '../../../src/worldmap/spatial.ts'
+import type { JunctionArm, JunctionFootbridge, StraightFootbridge as Footbridge } from '../../../src/worldmap/types.ts'
 
 export type RoadHit = {
   edge: RoadEdge
@@ -159,4 +162,174 @@ export function stairMarks(f: Spec & Pick<Footbridge, 'stairsLeft' | 'stairsRigh
   end(a[0], a[1], -1, f.stairsLeft)
   end(b[0], b[1], 1, f.stairsRight)
   return out
+}
+
+// --- Junction footbridges ---
+
+export type JunctionHit = {
+  /** The index of the junction in the network. */
+  id: number
+  /** Its centre: the mean of its outline. */
+  x: number
+  z: number
+  /** The farthest outline point from the centre. */
+  radius: number
+  dist: number
+}
+
+/** What the roads give a junction footbridge: the roads that meet, the footpath, and where the footpath corners are. */
+export type JunctionRoads = { roads: JunctionRoad[]; foot: number; landing(angle: number): number | null }
+
+const TAU = Math.PI * 2
+
+/** The junctions of the baked network (their centres and the roads meeting there), rebuilt when the network is replaced. */
+export function createJunctionIndex(getNetwork: () => RoadNetwork) {
+  let net: RoadNetwork | null = null
+  let centres: { x: number; z: number; radius: number }[] = []
+  const cache = new Map<number, JunctionRoads>()
+
+  function ensure() {
+    const now = getNetwork()
+    if (now === net) return
+    net = now
+    cache.clear()
+    centres = now.junctions.map((j) => {
+      let sx = 0,
+        sz = 0
+      const n = j.outline.length / 2
+      for (let i = 0; i < j.outline.length; i += 2) {
+        sx += j.outline[i]
+        sz += j.outline[i + 1]
+      }
+      const x = n ? sx / n : 0,
+        z = n ? sz / n : 0
+      let radius = 0
+      for (let i = 0; i < j.outline.length; i += 2) radius = Math.max(radius, Math.hypot(j.outline[i] - x, j.outline[i + 1] - z))
+      return { x, z, radius }
+    })
+  }
+
+  const api = {
+    /** The junction whose centre is nearest (x, z) within reach metres, or null. */
+    nearest(x: number, z: number, reach: number): JunctionHit | null {
+      ensure()
+      let best: JunctionHit | null = null
+      centres.forEach((c, id) => {
+        const dist = Math.hypot(c.x - x, c.z - z)
+        if (dist <= reach && (!best || dist < best.dist)) best = { id, ...c, dist }
+      })
+      return best
+    },
+    /** The roads that meet at a junction, from the network. */
+    roadsAt(hit: JunctionHit): JunctionRoads {
+      ensure()
+      const cached = cache.get(hit.id)
+      if (cached) return cached
+      const roads: JunctionRoad[] = []
+      const foots: number[] = []
+      for (const e of net!.edges) {
+        if (e.rank >= 4) continue
+        const p = e.points
+        const n = p.length / 2
+        if (n < 2) continue
+        const w = widthsAlong(e)
+        for (const end of [0, n - 1]) {
+          if (Math.hypot(p[end * 2] - hit.x, p[end * 2 + 1] - hit.z) > hit.radius + 6) continue
+          // The direction the road leaves in: to the point about 20 m along it from this end.
+          const step = end === 0 ? 1 : -1
+          let k = end,
+            run = 0
+          while (k + step >= 0 && k + step < n && run < 20) {
+            run += Math.hypot(p[(k + step) * 2] - p[k * 2], p[(k + step) * 2 + 1] - p[k * 2 + 1])
+            k += step
+          }
+          const angle = Math.atan2(p[k * 2 + 1] - hit.z, p[k * 2] - hit.x)
+          const half = w[end].median / 2 + Math.max(w[end].left, w[end].right)
+          roads.push({ angle, half })
+          const foot = [e.footLeft[end], e.footRight[end]].filter((v) => v > 0)
+          if (foot.length) foots.push(foot.reduce((a, b) => a + b, 0) / foot.length)
+        }
+      }
+      const foot = foots.length ? Math.round(Math.max(1, Math.min(8, foots.reduce((a, b) => a + b, 0) / foots.length)) * 10) / 10 : 4
+      const corners = net!.junctions[hit.id].corners
+      // Where a ray from the centre crosses the footpath areas: the middle of the first stretch inside one.
+      const landing = (angle: number): number | null => {
+        const cx = Math.cos(angle),
+          cz = Math.sin(angle)
+        let from = -1
+        for (let t = 0; t <= 80; t += 0.5) {
+          const x = hit.x + cx * t,
+            z = hit.z + cz * t
+          const on = corners.some((c) => inside(x, z, Array.from(c.ring)))
+          if (on && from < 0) from = t
+          if (!on && from >= 0) return Math.round(((from + t - 0.5) / 2) * 10) / 10
+        }
+        return null
+      }
+      const out = { roads, foot, landing }
+      cache.set(hit.id, out)
+      return out
+    },
+    /** The bridge arms for the roads at a junction, or null when fewer than two roads meet there. */
+    armsAt(hit: JunctionHit): { arms: JunctionArm[]; foot: number } | null {
+      const { roads, foot, landing } = api.roadsAt(hit)
+      const arms = autoArms(roads, foot, landing)
+      return arms.length >= 2 ? { arms, foot } : null
+    },
+  }
+  return api
+}
+
+export type JunctionIndex = ReturnType<typeof createJunctionIndex>
+
+/** The 3D bridge's default look for a new junction bridge. */
+export const DEFAULT_JUNCTION = { width: 2.8, roof: true, island: 3, footpath: 4 } as const
+
+/** A new junction bridge at (x, z): arms from the roads when there are some, else an X over a default 4 m footpath. */
+export function newJunctionBridge(id: string, at: { x: number; z: number }, found: { arms: JunctionArm[]; foot: number } | null): JunctionFootbridge {
+  return {
+    id,
+    kind: 'junction',
+    x: Math.round(at.x * 10) / 10,
+    z: Math.round(at.z * 10) / 10,
+    dir: 0,
+    ...DEFAULT_JUNCTION,
+    footpath: found ? found.foot : DEFAULT_JUNCTION.footpath,
+    seed: Number(/(\d+)$/.exec(id)?.[1]) || 1,
+    arms: found ? found.arms : defaultArms(),
+  }
+}
+
+type JunctionSpec = Pick<JunctionFootbridge, 'x' | 'z' | 'dir' | 'width' | 'island' | 'arms'>
+
+/**
+ * The drawing of a junction bridge: a closed ring per arm's deck and per corner landing (flat x, z), the
+ * stair marks of every arm as x0, z0, x1, z1 segments, and the landing middles.
+ */
+export function junctionShapes(f: JunctionSpec): { rings: number[][]; stairs: number[]; landings: { x: number; z: number; angle: number }[] } {
+  const lands = junctionLandings(f)
+  const rings: number[][] = []
+  const stairs: number[] = []
+  const hw = f.width / 2
+  lands.forEach((l, i) => {
+    const c = Math.cos(l.angle),
+      s = Math.sin(l.angle)
+    // The deck of the arm, centre to landing.
+    rings.push([f.x - s * hw, f.z + c * hw, l.x - s * hw, l.z + c * hw, l.x + s * hw, l.z - c * hw, f.x + s * hw, f.z - c * hw])
+    // The landing square, turned with the arm.
+    const h = LANDING_HALF
+    rings.push([l.x - c * h - s * h, l.z - s * h + c * h, l.x + c * h - s * h, l.z + s * h + c * h, l.x + c * h + s * h, l.z + s * h - c * h, l.x - c * h + s * h, l.z - s * h - c * h])
+    for (const heading of f.arms[i].stairs) {
+      const a = heading + f.dir
+      const ux = Math.cos(a),
+        uz = Math.sin(a)
+      stairs.push(l.x, l.z, l.x + ux * STAIR_LENGTH, l.z + uz * STAIR_LENGTH)
+      for (let t = RUNG; t <= STAIR_LENGTH; t += RUNG) {
+        const cx = l.x + ux * t,
+          cz = l.z + uz * t
+        stairs.push(cx - uz * hw, cz + ux * hw, cx + uz * hw, cz - ux * hw)
+      }
+    }
+  })
+  return { rings, stairs, landings: lands }
 }

@@ -2,6 +2,7 @@
 // features they make from the geometry a tool drew.
 import { AREA_KINDS, BUILDING_FAMILIES, TREE_SPECIES } from '../../../src/worldmap/types.ts'
 import type { LayerName } from '../../../src/worldmap/types.ts'
+import { rowPoints } from '../../../src/worldmap/convert.ts'
 import type { Edit, MapStore } from './store'
 
 export const DEFAULTS_KEY = 'dhaka-studio.worldmap-defaults.v1'
@@ -57,28 +58,7 @@ export function parseStyles(text: string): number[] | null {
   return out.length ? out.sort((a, b) => a - b) : null
 }
 
-/** Points along a polyline every `spacing` metres from its start, the end included when it falls on one. */
-export function rowPoints(line: ArrayLike<number>, spacing: number): [number, number][] {
-  const out: [number, number][] = []
-  if (line.length < 2 || !(spacing > 0.5)) return out
-  let carry = 0
-  out.push([line[0], line[1]])
-  for (let i = 2; i < line.length; i += 2) {
-    const ax = line[i - 2],
-      az = line[i - 1]
-    const dx = line[i] - ax,
-      dz = line[i + 1] - az
-    const len = Math.hypot(dx, dz)
-    if (!len) continue
-    let at = spacing - carry
-    while (at <= len + 1e-6) {
-      out.push([ax + (dx * at) / len, az + (dz * at) / len])
-      at += spacing
-    }
-    carry = len - (at - spacing)
-  }
-  return out
-}
+export { rowPoints }
 
 export function createFactory(store: MapStore) {
   const defaults: Defaults = JSON.parse(JSON.stringify(DEFAULT_VALUES))
@@ -126,7 +106,7 @@ export function createFactory(store: MapStore) {
      * The edits that create what was drawn. ring is a closed polygon (clockwise, rounded), point a
      * position, line a polyline for a tree row.
      */
-    create(typeId: string, geometry: { ring?: number[]; point?: [number, number]; line?: number[] }): Edit[] {
+    create(typeId: string, geometry: { ring?: number[]; rings?: number[][]; point?: [number, number]; line?: number[] }): Edit[] {
       const type = typeOf(typeId)
       const d = defaults
       const tree = (x: number, z: number) => {
@@ -140,7 +120,7 @@ export function createFactory(store: MapStore) {
           const id = store.newId('buildings')
           const f: Record<string, unknown> = { id, h: d.building.h, style: d.building.style, tint: d.building.tint }
           if (d.building.family !== 'auto') f.family = d.building.family
-          f.rings = [geometry.ring!]
+          f.rings = geometry.rings ?? [geometry.ring!]
           return [{ layer: 'buildings', id, after: f as { id: string } }]
         }
         case 'zone': {
@@ -169,7 +149,7 @@ export function createFactory(store: MapStore) {
           const set = type.id === 'tree-region' ? d.region : d.area
           if (type.kind !== 'water' && set.trees > 0) f.trees = set.trees
           if (type.kind !== 'water' && set.trees > 0 && set.species !== 'auto') f.species = set.species
-          f.rings = [geometry.ring!]
+          f.rings = geometry.rings ?? [geometry.ring!]
           return [{ layer: 'areas', id, after: f as { id: string } }]
         }
       }

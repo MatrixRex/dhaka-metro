@@ -132,7 +132,7 @@ The palette is a vertical toolbar on the left edge of the map, under the title: 
 | `R` | Oriented rectangle: three clicks (one edge, then the depth) |
 | `T` | Tree: one click |
 | `L` | Line: a row of trees at the spacing in the "New" settings (default 8 m); Enter or double-click finishes |
-| `B` | Footbridge: hover a road, a bridge square to it is fitted from the baked road widths; click adds it |
+| `B` | Footbridge, in two modes (buttons under the palette, or press `B` again): **Line**, hover a road and a bridge square to it is fitted from the baked road widths, click adds it; **Roundabout**, hover near a junction of the baked roads (40 px) and it snaps to its centre, click adds a junction bridge with arms along the diagonals between the roads that meet there (a default X of four 20 m arms on free ground) |
 | `G` | View in game (see below) |
 | `?` | Show or hide the controls of the active tool |
 | `N` | Snapping on or off (corners, edges, right angles); hold Alt to skip it for one click |
@@ -156,6 +156,14 @@ The **Legend** folder in the inspector (open the first time, then as you left it
 
 **View in game (G)** in the Map data folder opens the real game in a new tab at the chainage nearest to the cursor (hotkey `G`) or to the middle of the view (the button), with a free camera 45 m behind and 30 m above the spot, looking at it, at 15:30. The game shows the **last baked** map. With unsaved changes, or changes saved but not baked in this session, nothing opens: the note says so and offers **Save + bake, then view** (it refuses while the checks find errors) or **View the last bake anyway**. Dev only: the game reads `?chainage=<m>`, optionally `&x=<m>&z=<m>` (look at that map point) or `&side=<m>&height=<m>` (a spot beside the track), in `src/editor/url-view.ts`, loaded behind `import.meta.env.DEV`, so production builds have no trace of it. The camera is the game's free camera (`WASD`, `Q`/`E`, `V` to exit), so you can fly anywhere afterwards.
 
+### Convert to
+
+The Properties folder has a **convert to** list and a **Convert** button for a selection that can be converted; it is one undo step, the new features get fresh ids, the originals are deleted and the outline is kept (rings with holes stay for buildings and areas; a zone keeps only its outer ring). Selected buildings, areas (any kind) and zones can become any of building, area (green, bare ground, scrub, paved, water), tree region (green, 150 trees per hectare), building zone, or a **tree row**: trees every row spacing (the "New: Tree row" setting, 8 m) along the polygon's longest edge or its whole outline. Points that fail the checks (on a road, in another building, on the line) are skipped and the message says how many trees were made and skipped. Three or more selected trees become a **tree region**: the convex hull of the trees, which are deleted. The new features take the "New" defaults (building height, zone floors and lots, trees per hectare of an area or tree region, tree species and park flag). The geometry is in `src/worldmap/convert.ts` (tested in `convert.test.ts`).
+
+### Junction footbridges
+
+A junction footbridge is a footbridge over a roundabout or junction, built by the generator's junction type (an X for four roads, a Y or T for three; see `Docs/Features/overbridge/GUIDE.md`). On the map it is a deck per arm with a square landing at the end of each arm and an arrow run of stairs. Arms from the roads run along the diagonals between each two neighbouring roads; the length puts the landing in the middle of the footpath corner of the baked junction, or `(inner + max(foot / 2, 1.7)) / sin(gap / 2)` when no corner is found (`autoArms` in `src/worldmap/junction.ts`). Select it to edit: the Properties folder has the seed, deck width, footpath, island, roof and rotation, and for each arm the angle (degrees), length and stair headings (degrees, comma separated), with **Add arm**, **Remove arm** and **Rebuild arms from roads**. Drag a white landing square with Select to move an arm's angle and length (1 degree and 1 m steps, Alt for free). The checks want 2-8 arms, lengths 8-80 m, footpath 1-8 m, island 0-20 m, and an arm that crosses the viaduct is an error (so a bridge over the Mirpur 10 roundabout, which the line crosses, is refused).
+
 ### Properties
 
 The Properties folder follows the selection; an edit is one undo step on every selected feature of the layer (`Set h of 5 buildings`). It shows the checks (errors stop the bake) for the selected feature, the lot count of a zone with a **Convert to buildings** button (deletes the zone and adds its lots as buildings, one step), the estimated tree count of an area, and **Re-fit to road** for a footbridge.
@@ -172,7 +180,7 @@ The Properties folder follows the selection; an edit is one undo step on every s
 | `areas.json` | `kind` green / bare / scrub / paved / water, optional `trees` per hectare, `species`, `seed` | corridor: water is its own group; the others are green-group polygons with param `COVER[kind]` (green 0, bare 1, scrub 2, paved 3) |
 | `trees.json` | points, `park`, optional `species` | corridor tree groups: param `park (1) | 2*species`, species = index in `TREE_SPECIES` + 1, 0 for automatic |
 | `zones.json` | a ring, floors, density, lot size, gap, styles, seed | **expanded at bake** by `zoneLots` into buildings (not stored in the data) |
-| `footbridges.json` | `x`, `z` (middle of the median), `dir`, road widths, deck width, stairs, roof | `src/footbridges.data.ts`, built in the game by `src/footbridges.ts` |
+| `footbridges.json` | straight: `x`, `z` (middle of the median), `dir`, road widths, deck width, stairs, roof. Junction (`"kind":"junction"`): `x`, `z` (centre of the junction), `dir` (turns the arm frame), `width`, `roof`, `footpath`, `island`, `seed`, `arms` (`angle` rad from +x toward +z, `length` to the middle of the corner landing, `stairs` headings) | `src/footbridges.data.ts`, built in the game by `src/footbridges.ts` (a junction through `buildOverbridge` with `rotation.y = -dir`) |
 | `streets.json`, `road-nodes.json`, `roads.json`, `landmarks.json` | frozen street pieces, the road graph, landmark sites | corridor, `roads.bin.gz`, `src/landmarks.data.ts` |
 
 Scattered trees of an area come from `scatterTrees` at bake time, anchored to a world grid so that moving one corner only changes the trees near it. See `mapdata/README.md` for the file format.

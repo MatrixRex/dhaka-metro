@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { SpatialHash, boxOf, buildHash, key, pick, ringsOf, withRings } from './spatial.ts'
+import { SpatialHash, boxOf, buildHash, junctionLandings, key, pick, ringsOf, withRings } from './spatial.ts'
 import { LAYER_NAMES } from './types.ts'
 import type { Layers } from './types.ts'
 
@@ -121,4 +121,36 @@ test('ringsOf and withRings read and write the ring of a zone', () => {
   assert.deepEqual(ringsOf('buildings', b), b.rings)
   assert.deepEqual(withRings('buildings', b, [[9, 9, 8, 8, 7, 9]]).rings, [[9, 9, 8, 8, 7, 9]])
   assert.deepEqual(ringsOf('trees', { id: 't1' }), [])
+})
+
+test('a junction footbridge has a box over its arms and is picked on an arm', () => {
+  const s = world()
+  s.footbridges.features = [
+    {
+      id: 'f1',
+      kind: 'junction',
+      x: 500,
+      z: 500,
+      dir: Math.PI / 2,
+      width: 3,
+      roof: true,
+      footpath: 4,
+      island: 3,
+      seed: 1,
+      arms: [
+        { angle: 0, length: 20, stairs: [0] },
+        { angle: Math.PI, length: 10, stairs: [0] },
+      ],
+    },
+  ]
+  // dir turns the arms: angle 0 points along +z, angle pi along -z.
+  const lands = junctionLandings(s.footbridges.features[0] as any)
+  assert.ok(Math.abs(lands[0].x - 500) < 1e-9 && Math.abs(lands[0].z - 520) < 1e-9)
+  assert.ok(Math.abs(lands[1].z - 490) < 1e-9)
+  const box = boxOf('footbridges', s.footbridges.features[0])!
+  assert.ok(Math.abs(box.z0 - (490 - 3.5)) < 1e-9 && Math.abs(box.z1 - (520 + 3.5)) < 1e-9)
+  assert.ok(Math.abs(box.x0 - (500 - 3.5)) < 1e-9 && Math.abs(box.x1 - (500 + 3.5)) < 1e-9)
+  const h = buildHash(s)
+  assert.deepEqual(pick(s, h, 500.5, 510, 1), { layer: 'footbridges', id: 'f1' })
+  assert.equal(pick(s, h, 540, 540, 1), null)
 })

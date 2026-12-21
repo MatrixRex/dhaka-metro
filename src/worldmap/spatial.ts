@@ -128,6 +128,17 @@ export function footbridgeSpan(f: { x: number; z: number; dir: number; left: num
   ]
 }
 
+/** The landing of each arm of a junction footbridge in the world: its middle, and the arm's angle in the world. */
+export function junctionLandings(f: { x: number; z: number; dir: number; arms: { angle: number; length: number }[] }): { x: number; z: number; angle: number }[] {
+  return (f.arms ?? []).map((a) => {
+    const angle = a.angle + f.dir
+    return { x: f.x + Math.cos(angle) * a.length, z: f.z + Math.sin(angle) * a.length, angle }
+  })
+}
+
+/** Half the width of a corner landing of a junction footbridge, metres. */
+export const LANDING_HALF = 2
+
 /** The bounding box of a feature, or null when it has no position (a road whose node is missing). */
 export function boxOf(layer: LayerName, f: any, nodes?: Map<string, { x: number; z: number }>): Box | null {
   switch (layer) {
@@ -141,6 +152,21 @@ export function boxOf(layer: LayerName, f: any, nodes?: Map<string, { x: number;
     case 'zones':
       return f.ring?.length ? ringBox([f.ring]) : null
     case 'footbridges': {
+      if (f.kind === 'junction') {
+        const pts = junctionLandings(f)
+        const pad = LANDING_HALF + (f.width ?? 0) / 2
+        let x0 = f.x,
+          x1 = f.x,
+          z0 = f.z,
+          z1 = f.z
+        for (const p of pts) {
+          x0 = Math.min(x0, p.x)
+          x1 = Math.max(x1, p.x)
+          z0 = Math.min(z0, p.z)
+          z1 = Math.max(z1, p.z)
+        }
+        return { x0: x0 - pad, z0: z0 - pad, x1: x1 + pad, z1: z1 + pad }
+      }
       const [a, b] = footbridgeSpan(f)
       const w = (f.width ?? 0) / 2
       return { x0: Math.min(a[0], b[0]) - w, z0: Math.min(a[1], b[1]) - w, x1: Math.max(a[0], b[0]) + w, z1: Math.max(a[1], b[1]) + w }
@@ -293,8 +319,14 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
     for (const id of byLayer.get('footbridges') ?? []) {
       const f = feature('footbridges', id)
       if (!f) continue
-      const [a, b] = footbridgeSpan(f)
-      const d = lineDistance(x, z, [a[0], a[1], b[0], b[1]], false) - f.width / 2
+      let d: number
+      if (f.kind === 'junction') {
+        d = Infinity
+        for (const p of junctionLandings(f)) d = Math.min(d, lineDistance(x, z, [f.x, f.z, p.x, p.z], false) - f.width / 2)
+      } else {
+        const [a, b] = footbridgeSpan(f)
+        d = lineDistance(x, z, [a[0], a[1], b[0], b[1]], false) - f.width / 2
+      }
       if (d <= bestD) {
         bestD = d
         best = { layer: 'footbridges', id }

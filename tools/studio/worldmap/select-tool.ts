@@ -2,12 +2,13 @@
 // drag a selected feature to move everything selected, drag a corner (or an edge middle, which adds a
 // corner) to reshape it. Dragging only changes previews; letting go commits one undoable step.
 // Coordinates are rounded to 0.1 m; corners snap to other features unless Alt is held.
-import { footbridgeSpan, pick, ringsOf, roadLine, withRings } from '../../../src/worldmap/spatial.ts'
+import { footbridgeSpan, junctionLandings, pick, ringsOf, roadLine, withRings } from '../../../src/worldmap/spatial.ts'
 import type { Hit, Target } from '../../../src/worldmap/spatial.ts'
 import type { LayerName, Ring } from '../../../src/worldmap/types.ts'
 import { EDITABLE, translate } from './clipboard'
 import { drawSnapMarker, snapAt } from './draw-tools'
 import type { Snapped } from './draw-tools'
+import { junctionShapes } from './footbridge-geom'
 import { PALETTE } from './palette'
 import type { MapStore } from './store'
 import type { EditorTool, SnapState } from './toolbox'
@@ -28,6 +29,7 @@ type Client = { x: number; y: number }
 type Drag =
   | { kind: 'move'; at: Point; client: Client; active: boolean; clicked: Target; items: { target: Target; orig: Feature }[]; list: { target: Target; feature: Feature }[] | null }
   | { kind: 'vertex'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; handle: Handle; preview: Feature | null; snap: Snapped | null }
+  | { kind: 'landing'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; arm: number; preview: Feature | null }
   | { kind: 'box'; at: Point; client: Client; active: boolean; to: Point; additive: boolean }
 
 const same = (a: Target | null | undefined, b: Target | null | undefined) => !!a && !!b && a.layer === b.layer && a.id === b.id
@@ -59,7 +61,7 @@ export function describe(store: MapStore, t: Target | null): string {
     case 'zones':
       return `${t.id} · zone · floors ${f.floors?.[0]}-${f.floors?.[1]} · density ${f.density}`
     case 'footbridges':
-      return `${t.id} · footbridge · ${f.width} m wide`
+      return f.kind === 'junction' ? `${t.id} · junction footbridge · ${f.arms?.length} arms · ${f.width} m wide` : `${t.id} · footbridge · ${f.width} m wide`
     case 'roads':
       return `${t.id} · road · ${[...new Set((f.spans as { type: string }[]).map((s) => s.type))].join('/')}${f.spans[0]?.name ? ' · ' + f.spans[0].name : ''}`
     case 'streets':
@@ -184,6 +186,28 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       const sel = single()
       const hit: Hit | null = pick(store.state, store.hash, at.x, at.z, PICK_PX / view.cam.scale, { selected: sel, visible: env.pickable, get: (l, id) => store.get(l, id) })
       const client = { x: ev.clientX, y: ev.clientY }
+      // The landing squares of a selected junction footbridge are handles: drag one to move its arm.
+      if (sel?.layer === 'footbridges') {
+        const jf = store.get('footbridges', sel.id) as Feature | undefined
+        if (jf?.kind === 'junction') {
+          const reach = (HANDLE_PX * 1.5) / view.cam.scale
+          const lands = junctionLandings(jf as any)
+          let arm = -1,
+            best = reach
+          lands.forEach((l, i) => {
+            const d = Math.hypot(l.x - at.x, l.z - at.z)
+            if (d <= best) {
+              best = d
+              arm = i
+            }
+          })
+          if (arm >= 0) {
+            drag = { kind: 'landing', at, client, active: false, target: sel, orig: jf, arm, preview: null }
+            view.redraw()
+            return
+          }
+        }
+      }
       if (hit?.handle && sel) {
         const h = hit.handle
         if (ev.ctrlKey && !h.mid) {
@@ -218,6 +242,26 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       }
       if (drag.kind === 'box') {
         drag.to = at
+        view.redraw()
+        return
+      }
+      if (drag.kind === 'landing') {
+        const d = drag
+        const o = d.orig
+        let angle = Math.atan2(at.z - o.z, at.x - o.x) - o.dir
+        let length = Math.hypot(at.x - o.x, at.z - o.z)
+        // 1 m and 1 degree steps; Alt moves freely.
+        if (!ev.altKey) {
+          angle = Math.round((angle * 180) / Math.PI) * (Math.PI / 180)
+          length = Math.round(length)
+        }
+        length = Math.min(80, Math.max(8, length))
+        angle = ((((angle + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI
+        const arms = (o.arms as { angle: number; length: number; stairs: number[] }[]).map((a, i) =>
+          i === d.arm ? { ...a, angle: Math.round(angle * 1000) / 1000, length: Math.round(length * 10) / 10 } : a,
+        )
+        d.preview = { ...o, arms }
+        store.setPreviews([{ target: d.target, feature: d.preview }])
         view.redraw()
         return
       }
@@ -287,6 +331,11 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         return
       }
       store.setPreviews(null)
+      if (d.kind === 'landing') {
+        if (d.preview && JSON.stringify(d.preview) !== JSON.stringify(d.orig)) store.commit(`Move landing ${d.arm + 1} of ${d.target.id}`, [{ layer: d.target.layer, id: d.target.id, after: d.preview }])
+        view.redraw()
+        return
+      }
       if (d.preview && JSON.stringify(d.preview) !== JSON.stringify(d.orig))
         store.commit(d.handle.mid ? `Add a corner to ${d.target.id}` : `Move a corner of ${d.target.id}`, [{ layer: d.target.layer, id: d.target.id, after: d.preview }])
       view.redraw()
@@ -327,6 +376,14 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           const rings = ringsOf(t.layer, f)
           if (rings.length) {
             for (const ring of rings) {
+              for (let i = 0; i < ring.length; i += 2) {
+                if (i) shapes.lineTo(ring[i], ring[i + 1])
+                else shapes.moveTo(ring[i], ring[i + 1])
+              }
+              shapes.closePath()
+            }
+          } else if (t.layer === 'footbridges' && f.kind === 'junction') {
+            for (const ring of junctionShapes(f as any).rings) {
               for (let i = 0; i < ring.length; i += 2) {
                 if (i) shapes.lineTo(ring[i], ring[i + 1])
                 else shapes.moveTo(ring[i], ring[i + 1])
@@ -374,6 +431,17 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         }
         const s = single()
         const pf = primary as Feature | null
+        if (s && pf && s.layer === 'footbridges' && pf.kind === 'junction') {
+          const h = (HANDLE_PX * g.px) / 2
+          ctx.lineWidth = g.px
+          ctx.strokeStyle = PALETTE.handle.outline
+          junctionLandings(pf as any).forEach((l, i) => {
+            const active = drag?.kind === 'landing' && drag.arm === i
+            ctx.fillStyle = active ? accent : PALETTE.handle.vertex
+            ctx.fillRect(l.x - h, l.z - h, h * 2, h * 2)
+            ctx.strokeRect(l.x - h, l.z - h, h * 2, h * 2)
+          })
+        }
         if (s && pf && selection.length === 1) {
           const h = (HANDLE_PX * g.px) / 2
           ctx.lineWidth = g.px

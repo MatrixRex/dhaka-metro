@@ -2,20 +2,22 @@
 // landings and stairs; a click adds it, as one undoable step.
 import type { FeatureType } from './factory'
 import { FOOTBRIDGE_TYPE } from './factory'
-import { deckCorners, fitOf, stairMarks } from './footbridge-geom'
-import type { Fit, RoadHit, RoadIndex } from './footbridge-geom'
+import { deckCorners, fitOf, junctionShapes, newJunctionBridge, stairMarks } from './footbridge-geom'
+import type { Fit, JunctionHit, JunctionIndex, RoadHit, RoadIndex } from './footbridge-geom'
 import type { Edit, MapStore } from './store'
 import type { EditorTool } from './toolbox'
-import type { Footbridge } from '../../../src/worldmap/types.ts'
+import type { JunctionArm, StraightFootbridge as Footbridge } from '../../../src/worldmap/types.ts'
 import type { WorldMapView } from './view'
 
 const REACH_PX = 30
+const JUNCTION_REACH_PX = 40
 export const DEFAULT_BRIDGE = { width: 2.8, stairsLeft: 'back', stairsRight: 'forward', roof: true } as const
 
 export type FootbridgeEnv = {
   view: WorldMapView
   store: MapStore
   index: RoadIndex
+  junctions: JunctionIndex
   blocked(type: FeatureType): string
   commit(label: string, edits: Edit[]): void
   say(text: string, bad?: boolean): void
@@ -24,6 +26,14 @@ export type FootbridgeEnv = {
 export function createFootbridgeTool(env: FootbridgeEnv): EditorTool {
   const { view, store, index } = env
   let hover: { hit: RoadHit; fit: Fit } | null = null
+  let mode: 'line' | 'roundabout' = 'line'
+  /** In roundabout mode: the junction near the pointer, with its arms, or the free point and the default X. */
+  let junction: { at: { x: number; z: number }; hit: JunctionHit | null; found: { arms: JunctionArm[]; foot: number } | null } | null = null
+
+  const junctionAtPointer = (at: { x: number; z: number }) => {
+    const hit = env.junctions.nearest(at.x, at.z, JUNCTION_REACH_PX / view.cam.scale)
+    return { at: hit ? { x: hit.x, z: hit.z } : at, hit, found: hit ? env.junctions.armsAt(hit) : null }
+  }
 
   const spec = (fit: Fit): Omit<Footbridge, 'id'> => ({ ...fit, ...DEFAULT_BRIDGE })
 
@@ -32,20 +42,96 @@ export function createFootbridgeTool(env: FootbridgeEnv): EditorTool {
     label: 'Footbridge',
     key: 'b',
     cursor: 'crosshair',
+    modes: [
+      { id: 'line', label: 'Line' },
+      { id: 'roundabout', label: 'Roundabout' },
+    ],
+    get mode() {
+      return mode
+    },
+    setMode(id: string) {
+      mode = id === 'roundabout' ? 'roundabout' : 'line'
+      hover = null
+      junction = null
+      view.redraw()
+    },
+    keyDown(e) {
+      if (e.key.toLowerCase() !== 'b' || e.ctrlKey || e.metaKey || e.altKey) return false
+      this.setMode!(mode === 'line' ? 'roundabout' : 'line')
+      return true
+    },
     pointerDown(at) {
       const why = env.blocked(FOOTBRIDGE_TYPE)
       if (why) return void env.say(why, true)
+      if (mode === 'roundabout') {
+        const j = junctionAtPointer(at)
+        const id = store.newId('footbridges')
+        const f = newJunctionBridge(id, j.at, j.found)
+        env.commit('Draw junction footbridge', [{ layer: 'footbridges', id, after: f }])
+        if (!j.hit) env.say('No junction near: placed a default X (4 arms, 20 m). Edit the arms in Properties.')
+        else if (!j.found) env.say('Fewer than two roads meet at this junction: placed a default X. Edit the arms in Properties.')
+        return
+      }
       const hit = index.nearest(at.x, at.z, REACH_PX / view.cam.scale)
       if (!hit) return void env.say('No road within reach: click on a road.', true)
       const id = store.newId('footbridges')
       env.commit('Draw footbridge', [{ layer: 'footbridges', id, after: { id, ...spec(fitOf(hit, index.widthsOf(hit))) } }])
     },
     pointerMove(at) {
+      if (mode === 'roundabout') {
+        junction = junctionAtPointer(at)
+        view.redraw()
+        return
+      }
       const hit = index.nearest(at.x, at.z, REACH_PX / view.cam.scale)
       hover = hit ? { hit, fit: fitOf(hit, index.widthsOf(hit)) } : null
       view.redraw()
     },
     overlay(g) {
+      if (mode === 'roundabout') {
+        if (!junction) return
+        const { ctx } = g
+        const f = newJunctionBridge('f0', junction.at, junction.found)
+        const shapes = junctionShapes(f)
+        const path = new Path2D()
+        for (const r of shapes.rings) {
+          for (let i = 0; i < r.length; i += 2) (i ? path.lineTo(r[i], r[i + 1]) : path.moveTo(r[i], r[i + 1]))
+          path.closePath()
+        }
+        const stairs = new Path2D()
+        for (let i = 0; i < shapes.stairs.length; i += 4) {
+          stairs.moveTo(shapes.stairs[i], shapes.stairs[i + 1])
+          stairs.lineTo(shapes.stairs[i + 2], shapes.stairs[i + 3])
+        }
+        if (junction.hit) {
+          ctx.setLineDash([6 * g.px, 4 * g.px])
+          ctx.lineWidth = g.px
+          ctx.strokeStyle = '#fff'
+          ctx.beginPath()
+          ctx.arc(junction.hit.x, junction.hit.z, junction.hit.radius, 0, Math.PI * 2)
+          ctx.stroke()
+          ctx.setLineDash([])
+        }
+        ctx.fillStyle = 'rgba(255,228,92,0.25)'
+        ctx.fill(path)
+        ctx.lineWidth = 4.5 * g.px
+        ctx.strokeStyle = 'rgba(10,12,15,0.85)'
+        ctx.stroke(path)
+        ctx.lineWidth = 2 * g.px
+        ctx.strokeStyle = '#ffe45c'
+        ctx.stroke(path)
+        ctx.lineWidth = g.px
+        ctx.stroke(stairs)
+        ctx.beginPath()
+        ctx.arc(f.x, f.z, 4 * g.px, 0, Math.PI * 2)
+        ctx.fillStyle = '#fff'
+        ctx.fill()
+        ctx.strokeStyle = '#0a0c0f'
+        ctx.stroke()
+        const what = junction.found ? `${f.arms.length} arms from the roads` : junction.hit ? 'default X (fewer than 2 roads)' : 'default X, no junction near'
+        g.label(what, f.x, f.z, { dy: -16, size: 11, fill: '#ffe08a' })
+        return
+      }
       if (!hover) return
       const { ctx } = g
       const f = { ...spec(hover.fit) }
@@ -90,11 +176,23 @@ export function createFootbridgeTool(env: FootbridgeEnv): EditorTool {
     },
     activate() {
       hover = null
+      junction = null
     },
     deactivate() {
       hover = null
+      junction = null
       view.redraw()
     },
-    hint: () => 'Hover a road to fit a footbridge across it, click to place it.',
+    hint: () =>
+      mode === 'roundabout'
+        ? 'Roundabout: hover a junction (it snaps), click to place an X bridge over it. B switches to Line.'
+        : 'Line: hover a road to fit a footbridge across it, click to place it. B switches to Roundabout.',
+    help: [
+      'Line: hover a road and a footbridge square to it is fitted from the road widths; click places it.',
+      'Roundabout: hover near a junction of the baked roads (within 40 px) and it snaps to its centre; the arms run along the diagonals between the roads that meet there. Click places the bridge.',
+      'With no junction near, a click makes a default X (4 arms at 45 degrees, 20 m) on free ground.',
+      'Press B again, or use the Line / Roundabout buttons, to switch mode.',
+      'A junction bridge is edited in Properties (seed, width, footpath, island, arms) or by dragging a landing square with Select.',
+    ],
   }
 }

@@ -164,3 +164,51 @@ test('footbridges: ranges, stairs and the viaduct', () => {
   on.footbridges.features.push(bridge({ x, z }))
   assert.match(errors(on).map((i) => i.msg).join('|'), /crosses the viaduct/)
 })
+
+test('junction footbridges: ranges, arms and the viaduct', () => {
+  const arm = (angle: number, length = 18, stairs: number[] = [0]) => ({ angle, length, stairs })
+  const junction = (over: Record<string, unknown> = {}, x = 500, z = 500): any => ({
+    id: 'f9',
+    kind: 'junction',
+    x,
+    z,
+    dir: 0,
+    width: 2.8,
+    roof: true,
+    footpath: 4,
+    island: 3,
+    seed: 9,
+    arms: [arm(0.785), arm(2.356), arm(3.927), arm(5.498)],
+    ...over,
+  })
+  const ok = empty()
+  ok.footbridges.features.push(junction())
+  assert.deepEqual(validateAll(ok).filter((i) => i.layer === 'footbridges'), [])
+  for (const [over, re] of [
+    [{ arms: [arm(0)] }, /needs 2-8 arms/],
+    [{ arms: Array.from({ length: 9 }, (_, k) => arm(k)) }, /needs 2-8 arms/],
+    [{ arms: [arm(0, 5), arm(2)] }, /length 5 is outside 8-80/],
+    [{ arms: [arm(0, 90), arm(2)] }, /length 90/],
+    [{ arms: [arm(NaN), arm(2)] }, /angle is not/],
+    [{ arms: [arm(0, 18, [NaN]), arm(2)] }, /stairs/],
+    [{ footpath: 0.5 }, /footpath/],
+    [{ footpath: 9 }, /footpath/],
+    [{ island: -1 }, /island/],
+    [{ island: 21 }, /island/],
+    [{ width: 2 }, /width/],
+    [{ roof: 1 }, /roof/],
+    [{ x: NaN }, /x is not/],
+    [{ seed: 1.5 }, /seed/],
+  ] as [Record<string, unknown>, RegExp][]) {
+    const bad = empty()
+    bad.footbridges.features.push(junction(over))
+    assert.match(errors(bad).map((i) => i.msg).join('|'), re, JSON.stringify(over))
+  }
+  const close = empty()
+  close.footbridges.features.push(junction({ arms: [arm(0), arm(0.1), arm(3)] }))
+  assert.ok(validateAll(close).some((i) => i.level === 'warning' && i.layer === 'footbridges' && /15 degrees/.test(i.msg)))
+  const [x, z] = beside(4000, 0)
+  const on = empty()
+  on.footbridges.features.push(junction({}, x, z))
+  assert.match(errors(on).map((i) => i.msg).join('|'), /arm \d crosses the viaduct/)
+})

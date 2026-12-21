@@ -4,11 +4,16 @@
 // "New" feature type instead.
 import type { FolderApi } from 'tweakpane'
 import { AREA_KINDS, STAIRS } from '../../../src/worldmap/types.ts'
-import type { LayerName } from '../../../src/worldmap/types.ts'
-import { FAMILY_OPTIONS, SPECIES_OPTIONS, parseStyles } from './factory'
+import type { JunctionArm, LayerName } from '../../../src/worldmap/types.ts'
+import { clockwise, convexHull, rowFromPolygon } from '../../../src/worldmap/convert.ts'
+import type { RowMode } from '../../../src/worldmap/convert.ts'
+import { treeOnLine, makeSite } from '../../../src/worldmap/site.ts'
+import { ringsOf } from '../../../src/worldmap/spatial.ts'
+import { FAMILY_OPTIONS, SPECIES_OPTIONS, TYPES, parseStyles } from './factory'
+import type { FeatureType } from './factory'
 import type { Factory } from './factory'
 import { EDITABLE } from './clipboard'
-import type { RoadIndex } from './footbridge-geom'
+import type { JunctionIndex, RoadIndex } from './footbridge-geom'
 import type { Previews } from './previews'
 import type { SelectTool } from './select-tool'
 import type { Edit, MapStore } from './store'
@@ -111,6 +116,49 @@ const FIELDS: Partial<Record<LayerName, Field[]>> = {
   ],
 }
 
+/** The fields of a junction footbridge; the arms have their own list. */
+const JUNCTION_FIELDS: Field[] = [
+  { key: 'seed', name: 'seed', params: { label: 'seed', min: 0, max: 99999, step: 1 }, read: (f) => f.seed, write: (f, v) => ({ ...f, seed: Math.round(v) }) },
+  plain('width', { min: 2.4, max: 3.8, step: 0.1 }, 'deck width'),
+  plain('footpath', { min: 1, max: 8, step: 0.5 }),
+  plain('island', { min: 0, max: 20, step: 0.5 }),
+  plain('roof', {}),
+  {
+    key: 'rotation',
+    name: 'rotation',
+    params: { label: 'rotation °', min: -180, max: 180, step: 1 },
+    read: (f) => Math.round((f.dir * 180) / Math.PI),
+    write: (f, v) => ({ ...f, dir: Math.round(((v * Math.PI) / 180) * 1000) / 1000 }),
+  },
+]
+const COMMON_BRIDGE_FIELDS = ['width', 'roof']
+
+const deg = (rad: number) => Math.round(((rad * 180) / Math.PI) * 10) / 10
+const rad = (d: number) => Math.round(((d * Math.PI) / 180) * 1000) / 1000
+const parseHeadings = (text: string): number[] =>
+  String(text)
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map(Number)
+    .filter(Number.isFinite)
+    .map(rad)
+
+const POLYGON_LAYERS = new Set<LayerName>(['buildings', 'areas', 'zones'])
+
+/** What the selection can be converted to: polygons to other polygons or a tree row, three or more trees to a tree region. */
+function convertOptions(sel: readonly Target[]): Record<string, string> | null {
+  if (!sel.length) return null
+  if (sel.every((t) => POLYGON_LAYERS.has(t.layer))) {
+    const out: Record<string, string> = { 'Convert to…': '' }
+    for (const t of TYPES) if (t.shape === 'polygon') out[t.label] = t.id
+    out['Tree row (longest edge)'] = 'row-edge'
+    out['Tree row (whole outline)'] = 'row-outline'
+    return out
+  }
+  if (sel.length >= 3 && sel.every((t) => t.layer === 'trees')) return { 'Convert to…': '', 'Tree region (hull of the trees)': 'tree-region' }
+  return null
+}
+
 const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge' }
 
 /** The fields of the defaults of a new feature of the type: group of Factory.defaults, key, binding params. */
@@ -163,6 +211,9 @@ function defaultFields(type: string): { group: string; key: string; params: Reco
 export type PropertiesContext = {
   previews: Previews
   roads: RoadIndex
+  junctions: JunctionIndex
+  /** Shows the layer of a type that is hidden (what a conversion made would not be seen otherwise); a reason when it is locked. */
+  reveal(type: FeatureType): string
   say(text: string, bad?: boolean): void
 }
 
@@ -229,6 +280,130 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     if (store.commit(`Re-fit ${t.id} to road`, [{ layer: 'footbridges', id: t.id, after: { ...f, ...fit } }])) ctx.say(`Re-fitted ${t.id} to the road.`)
   }
 
+  // --- Convert to ... ---
+
+  /** Whether the feature already is what `to` would make of it. */
+  function already(t: Target, f: Feature, to: string): boolean {
+    if (t.layer === 'buildings') return to === 'building'
+    if (t.layer === 'zones') return to === 'zone'
+    if (t.layer === 'areas') {
+      const type = TYPES.find((x) => x.id === to)
+      return !!type && type.layer === 'areas' && f.kind === type.kind && (to === 'tree-region' ? (f.trees ?? 0) > 0 : !((f.trees ?? 0) > 0))
+    }
+    return false
+  }
+
+  function convertSelection(to: string) {
+    const sel = [...select.selection]
+    if (!to || !sel.length) return
+    const edits: Edit[] = []
+    let label = ''
+    let note = ''
+    if (sel.every((t) => t.layer === 'trees')) {
+      const pts: number[] = []
+      for (const t of sel) {
+        const f = store.get('trees', t.id) as Feature | undefined
+        if (f) pts.push(f.x, f.z)
+      }
+      const hull = convexHull(pts)
+      if (!hull) return void ctx.say('The trees need to make an area: at least 3 that are not in a line.', true)
+      edits.push(...sel.map((t) => ({ layer: 'trees' as const, id: t.id, after: null })), ...factory.create('tree-region', { ring: hull }))
+      label = `Convert ${sel.length} trees to a tree region`
+      note = `Made a tree region from ${sel.length} trees (convex hull).`
+    } else {
+      const row = to === 'row-edge' || to === 'row-outline'
+      // Trees may not stand on a road or the line, or in a building (other than the one being converted).
+      const gone = new Set(sel.filter((t) => t.layer === 'buildings').map((t) => t.id))
+      const site = row ? makeSite({ ...store.state, buildings: { ...store.state.buildings, features: store.state.buildings.features.filter((b) => !gone.has(b.id)) } }) : null
+      const ok = (x: number, z: number) => !treeOnLine(x, z) && !site!.onRoad(x, z, 0) && !site!.blocked([x - 0.2, z - 0.2, x - 0.2, z + 0.2, x + 0.2, z + 0.2, x + 0.2, z - 0.2])
+      let made = 0,
+        skipped = 0,
+        kept = 0,
+        done = 0
+      for (const t of sel) {
+        const f = store.get(t.layer, t.id) as Feature | undefined
+        const rings = f ? ringsOf(t.layer, f) : []
+        if (!f || !rings.length || rings[0].length < 6) continue
+        if (row) {
+          const r = rowFromPolygon(clockwise(rings[0]), to === 'row-edge' ? ('edge' as RowMode) : ('outline' as RowMode), factory.defaults.row.spacing, ok)
+          skipped += r.skipped
+          made += r.points.length
+          for (const p of r.points) edits.push(...factory.create('tree', { point: p }))
+          edits.push({ layer: t.layer, id: t.id, after: null })
+        } else if (already(t, f, to)) kept++
+        else {
+          done++
+          edits.push(...factory.create(to, { ring: rings[0], rings: t.layer === 'zones' ? [rings[0]] : rings }), { layer: t.layer, id: t.id, after: null })
+        }
+      }
+      const type = TYPES.find((x) => x.id === to)
+      if (row) {
+        if (!made) return void ctx.say(`No tree fits: all ${skipped} places fail the checks (road, building or the line).`, true)
+        label = `Convert ${sel.length === 1 ? sel[0].id : sel.length + ' features'} to a tree row`
+        note = `Made ${made} trees${skipped ? `, skipped ${skipped} that fail the checks` : ''} (every ${factory.defaults.row.spacing} m).`
+      } else {
+        if (!edits.length) return void ctx.say(kept ? 'Already that type.' : 'Nothing to convert.', true)
+        label = `Convert ${sel.length === 1 ? sel[0].id : sel.length + ' features'} to ${type?.label.toLowerCase() ?? to}`
+        note = `Converted ${done} to ${type?.label.toLowerCase() ?? to}${kept ? `, ${kept} already were` : ''}.`
+      }
+    }
+    select.cancel()
+    const made = edits.find((e) => e.after)
+    const madeType = made ? (made.layer === 'trees' ? TYPES.find((x) => x.id === 'tree') : to === 'tree-region' ? TYPES.find((x) => x.id === 'tree-region') : TYPES.find((x) => x.id === to)) : undefined
+    if (madeType) {
+      const why = ctx.reveal(madeType)
+      if (why) return void ctx.say(why, true)
+    }
+    if (!store.commit(label, edits)) return
+    select.select(edits.filter((e) => e.after && !(e.layer === 'trees' && sel.some((t) => t.id === e.id))).map((e) => ({ layer: e.layer, id: e.id })))
+    ctx.say(note)
+  }
+
+  // --- Junction footbridge arms ---
+
+  const junctionOf = (t: Target) => {
+    const f = store.get('footbridges', t.id) as Feature | undefined
+    return f && f.kind === 'junction' ? f : undefined
+  }
+  function setArms(t: Target, label: string, change: (f: Feature, arms: JunctionArm[]) => Partial<Feature>) {
+    const f = junctionOf(t)
+    if (!f) return
+    const arms = (f.arms as JunctionArm[]).map((a) => ({ ...a, stairs: [...a.stairs] }))
+    store.commit(label, [{ layer: 'footbridges', id: t.id, after: { ...f, ...change(f, arms) } }])
+  }
+  function addArm(t: Target) {
+    setArms(t, `Add an arm to ${t.id}`, (_f, arms) => {
+      if (arms.length >= 8) return {}
+      // Into the middle of the widest gap.
+      const sorted = arms.map((a) => a.angle).sort((a, b) => a - b)
+      let best = 0,
+        at = sorted[0] ?? 0
+      sorted.forEach((a, i) => {
+        const next = i + 1 < sorted.length ? sorted[i + 1] : sorted[0] + Math.PI * 2
+        if (next - a > best) {
+          best = next - a
+          at = a + (next - a) / 2
+        }
+      })
+      const len = arms.length ? arms.reduce((s, a) => s + a.length, 0) / arms.length : 20
+      arms.push({ angle: Math.round((((at + Math.PI) % (Math.PI * 2)) - Math.PI) * 1000) / 1000, length: Math.round(len * 10) / 10, stairs: [Math.round(at * 1000) / 1000] })
+      return { arms }
+    })
+  }
+  function removeArm(t: Target, k: number) {
+    setArms(t, `Remove arm ${k + 1} of ${t.id}`, (_f, arms) => (arms.length > 2 ? { arms: arms.filter((_, i) => i !== k) } : {}))
+  }
+  function rebuildArms(t: Target) {
+    const f = junctionOf(t)
+    if (!f) return
+    const hit = ctx.junctions.nearest(f.x, f.z, 60)
+    const found = hit ? ctx.junctions.armsAt(hit) : null
+    if (!found) return void ctx.say('No junction with two or more roads within 60 m of the centre.', true)
+    setArms(t, `Rebuild arms of ${t.id} from roads`, () => ({ arms: found.arms, dir: 0, footpath: found.foot }))
+    ctx.say(`Rebuilt ${found.arms.length} arms from the roads at the junction.`)
+  }
+  let builtArms = -1
+
   const clear = () => {
     for (const child of [...folder.children]) folder.remove(child)
   }
@@ -286,10 +461,16 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     const layers = new Set(sel.map((t) => t.layer))
     if (layers.size > 1) {
       folder.title = `Properties: ${sel.length} features`
+      addConvert(sel)
       return
     }
     const only = sel[0].layer
-    const list = EDITABLE.has(only) ? (FIELDS[only] ?? []) : []
+    let list = EDITABLE.has(only) ? (FIELDS[only] ?? []) : []
+    if (only === 'footbridges') {
+      const kinds = new Set(sel.map((t) => (store.get('footbridges', t.id) as Feature | undefined)?.kind === 'junction'))
+      if (kinds.size > 1) list = (FIELDS.footbridges ?? []).filter((f) => COMMON_BRIDGE_FIELDS.includes(f.key))
+      else if (kinds.has(true)) list = JUNCTION_FIELDS
+    }
     folder.title = sel.length === 1 ? `Properties: ${sel[0].id}` : `Properties: ${sel.length} ${KIND[only] ?? only}s`
     if (list.length) {
       layer = only
@@ -301,7 +482,10 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
           commit(field, ev.value)
         })
     }
-    if (sel.length !== 1) return
+    if (sel.length !== 1) {
+      addConvert(sel)
+      return
+    }
     const t = sel[0]
     infoFor = t
     infoText()
@@ -309,8 +493,44 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
       folder.addButton({ title: 'Convert to buildings' }).on('click', () => convertZone(t))
     } else if (t.layer === 'areas' && info.preview) folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
-    if (t.layer === 'footbridges') folder.addButton({ title: 'Re-fit to road' }).on('click', () => refit(t))
+    if (t.layer === 'footbridges' && junctionOf(t)) addArms(t)
+    else if (t.layer === 'footbridges') folder.addButton({ title: 'Re-fit to road' }).on('click', () => refit(t))
+    addConvert(sel)
     if (EDITABLE.has(t.layer)) folder.addBinding(info, 'issues', { label: 'checks', readonly: true, multiline: true, rows: 3 })
+  }
+
+  /** The "Convert to" list and button, when the selection can be converted. */
+  function addConvert(sel: readonly Target[]) {
+    const opts = convertOptions(sel)
+    if (!opts) return
+    const pick = { to: '' }
+    folder.addBinding(pick, 'to', { label: 'convert to', options: opts })
+    folder.addButton({ title: 'Convert' }).on('click', () => {
+      if (!pick.to) return void ctx.say('Choose what to convert to first.', true)
+      convertSelection(pick.to)
+    })
+  }
+
+  /** The arms of a junction footbridge: one folder each with angle, length and stair headings, and add, remove, rebuild. */
+  function addArms(t: Target) {
+    const f = junctionOf(t)
+    if (!f) return
+    const arms = f.arms as JunctionArm[]
+    builtArms = arms.length
+    arms.forEach((a, k) => {
+      const m = { angle: deg(a.angle), length: a.length, stairs: a.stairs.map(deg).join(', ') }
+      const sub = folder.addFolder({ title: `Arm ${k + 1}`, expanded: arms.length <= 4 })
+      const edit = (what: string, change: (arm: JunctionArm) => JunctionArm) => (ev: { last?: boolean }) => {
+        if (applying || ev.last === false) return
+        setArms(t, `Set ${what} of arm ${k + 1} of ${t.id}`, (_f, list) => ({ arms: list.map((x, i) => (i === k ? change(x) : x)) }))
+      }
+      sub.addBinding(m, 'angle', { label: 'angle °', min: -180, max: 360, step: 1 }).on('change', edit('angle', (x) => ({ ...x, angle: rad(m.angle) })))
+      sub.addBinding(m, 'length', { label: 'length m', min: 8, max: 80, step: 0.5 }).on('change', edit('length', (x) => ({ ...x, length: Math.round(m.length * 10) / 10 })))
+      sub.addBinding(m, 'stairs', { label: 'stairs °' }).on('change', edit('stairs', (x) => ({ ...x, stairs: parseHeadings(m.stairs) })))
+      sub.addButton({ title: `Remove arm ${k + 1}` }).on('click', () => removeArm(t, k))
+    })
+    folder.addButton({ title: 'Add arm' }).on('click', () => addArm(t))
+    folder.addButton({ title: 'Rebuild arms from roads' }).on('click', () => rebuildArms(t))
   }
 
   const unsubSelect = select.onSelect(() => build())
@@ -320,6 +540,11 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
   const unsubStore = store.subscribe((change) => {
     if (!select.selection.length) return
     if (change.reset || change.touched.some((t) => select.selection.some((s) => s.layer === t.layer && s.id === t.id))) {
+      const only = select.selection.length === 1 ? select.selection[0] : null
+      const jf = only ? junctionOf(only) : undefined
+      // The list of arms is rebuilt when an arm was added or removed, and the values shown when they changed.
+      if (jf && (jf.arms as JunctionArm[]).length !== builtArms) return void build()
+      if (jf) return void build()
       refresh()
       // A new preview line may be needed (trees set on an area): rebuild when its presence changed.
       if (infoFor?.layer === 'areas' && !!info.preview !== ((store.get('areas', infoFor.id) as Feature | undefined)?.trees ?? 0) > 0) build()

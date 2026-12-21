@@ -126,3 +126,34 @@ test('the text is unchanged when the new fields are absent', () => {
   const t = formatLayer(file('trees', [{ id: 't1', x: 1, z: 2, park: false }]))
   assert.ok(t.includes('{"id":"t1","x":1,"z":2,"park":false}'), t)
 })
+
+test('a junction footbridge round trips, and a straight one is written without kind', () => {
+  const junction = {
+    id: 'f2',
+    kind: 'junction',
+    x: 10.04,
+    z: 20.06,
+    dir: 0.12345,
+    width: 2.8,
+    roof: true,
+    footpath: 4,
+    island: 3.5,
+    seed: 2,
+    arms: [
+      { angle: 0.785398, length: 18.3848, stairs: [0] },
+      { angle: 2.356194, length: 18.4, stairs: [3.14159, 1.5708] },
+    ],
+  }
+  const text = formatLayer(file('footbridges', [junction]))
+  assert.ok(
+    text.includes(
+      '{"id":"f2","kind":"junction","x":10,"z":20.1,"dir":0.123,"width":2.8,"roof":true,"footpath":4,"island":3.5,"seed":2,"arms":[{"angle":0.785,"length":18.4,"stairs":[0]},{"angle":2.356,"length":18.4,"stairs":[3.142,1.571]}]}',
+    ),
+    text,
+  )
+  assert.equal(formatLayer(parseLayer(text, 'footbridges')), text)
+  const straight = formatLayer(
+    file('footbridges', [{ id: 'f1', x: 1, z: 2, dir: 0, left: 8, right: 8, median: 2, footLeft: 3, footRight: 3, width: 3, stairsLeft: 'both', stairsRight: 'both', roof: false }]),
+  )
+  assert.ok(!straight.includes('kind'), straight)
+})

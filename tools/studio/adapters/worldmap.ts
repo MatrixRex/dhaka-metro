@@ -10,7 +10,7 @@ import { SaveError, createMapStore } from '../worldmap/store'
 import { createClipboard } from '../worldmap/clipboard'
 import { createFactory } from '../worldmap/factory'
 import type { FeatureType } from '../worldmap/factory'
-import { createRoadIndex } from '../worldmap/footbridge-geom'
+import { createJunctionIndex, createRoadIndex } from '../worldmap/footbridge-geom'
 import { createFootbridgeTool } from '../worldmap/footbridge-tool'
 import { createPreviews } from '../worldmap/previews'
 import { createProperties } from '../worldmap/properties'
@@ -122,6 +122,7 @@ export const adapter: StudioAdapter = {
     }
     const previews = createPreviews(view, store, outlines)
     const roads = createRoadIndex(() => cachedRoads!)
+    const junctions = createJunctionIndex(() => cachedRoads!)
     view.layers.push(imagery.layer, ...outline.layers, ...previews.layers)
 
     const state = {
@@ -169,8 +170,8 @@ export const adapter: StudioAdapter = {
     )
     view.layers.push(select.layer)
     const toolbox = createToolbox({ view, store, select, factory, clipboard, snap, blocked, say, onSnapChange: persist })
-    toolbox.register(createFootbridgeTool({ view, store, index: roads, blocked, commit: toolbox.commit, say }))
-    const properties = createProperties(panel, store, select, factory, { previews, roads, say })
+    toolbox.register(createFootbridgeTool({ view, store, index: roads, junctions, blocked, commit: toolbox.commit, say }))
+    const properties = createProperties(panel, store, select, factory, { previews, roads, junctions, reveal: blocked, say })
 
     const undoBtn = data.addButton({ title: 'Undo' })
     const redoBtn = data.addButton({ title: 'Redo' })

@@ -27,6 +27,10 @@ export interface EditorTool extends MapTool {
   hint?(): string
   /** Lines of help for the "?" popover. */
   help?: string[]
+  /** Modes of the tool, shown as a row of buttons under the palette while it is active. */
+  modes?: { id: string; label: string }[]
+  mode?: string
+  setMode?(id: string): void
 }
 
 export type ToolboxEnv = {
@@ -76,7 +80,9 @@ export function createToolbox(env: ToolboxEnv) {
   typeRow.append(typeLabel, typeSelect)
   const sep = document.createElement('div')
   sep.className = 'wm-sep'
-  bar.append(buttons, sep, snapBtn, typeRow, helpBtn)
+  const modeRow = document.createElement('div')
+  modeRow.className = 'wm-modes'
+  bar.append(buttons, modeRow, sep, snapBtn, typeRow, helpBtn)
   // The active tool's hint: one line at the bottom of the map, above the cursor readout.
   const hintEl = document.createElement('div')
   hintEl.className = 'worldmap-hint'
@@ -127,6 +133,21 @@ export function createToolbox(env: ToolboxEnv) {
     snapBtn.title = 'Snap to corners, edges and right angles (N). Hold Alt to snap off for one click.'
     if (typeSelect.value !== factory.type.id) typeSelect.value = factory.type.id
     typeRow.hidden = !TOOL_SHAPE[active.id]
+    modeRow.replaceChildren()
+    modeRow.hidden = !active.modes
+    for (const m of active.modes ?? []) {
+      const b = document.createElement('button')
+      b.className = 'wm-btn wm-mode'
+      b.type = 'button'
+      b.textContent = m.label
+      b.classList.toggle('is-active', active.mode === m.id)
+      b.addEventListener('click', () => {
+        active.setMode?.(m.id)
+        b.blur()
+        syncUi()
+      })
+      modeRow.appendChild(b)
+    }
     if (!helpEl.hidden) showHelp(true)
     view.redraw()
   }
@@ -199,6 +220,7 @@ export function createToolbox(env: ToolboxEnv) {
   else view.layers.push(layer)
 
   let shownHint = ''
+  let shownMode = active.mode
 
   return {
     layer,
@@ -214,6 +236,10 @@ export function createToolbox(env: ToolboxEnv) {
     },
     /** Call every frame: keeps the hint line current. */
     update() {
+      if (active.mode !== shownMode) {
+        shownMode = active.mode
+        syncUi()
+      }
       const text = active.hint?.() ?? ''
       if (text !== shownHint) {
         hintEl.textContent = hintEl.title = shownHint = text

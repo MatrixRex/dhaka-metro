@@ -15,7 +15,7 @@ import {
   nearTrack,
 } from './layout.ts'
 import { clearance, crosses, inRange, makeSite, treeOnLine } from './site.ts'
-import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, STAIRS, TREE_SPECIES } from './types.ts'
+import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, JUNCTION_LIMITS, STAIRS, TREE_SPECIES } from './types.ts'
 import type { Layers, LayerFile, LayerName, Ring } from './types.ts'
 import { zoneLots } from './zones.ts'
 
@@ -202,6 +202,14 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
         break
       }
       case 'footbridges': {
+        if (f.kind === 'junction') {
+          junctionChecks(f, r)
+          break
+        }
+        if (f.kind !== undefined && f.kind !== 'straight') {
+          r.error(id, `kind ${JSON.stringify(f.kind)} is not straight or junction`, f.x, f.z)
+          break
+        }
         for (const k of ['x', 'z', 'dir']) if (!finite(f[k])) r.error(id, `${k} is not a finite number`, f.x, f.z)
         const range = (k: string, lo: number, hi: number) => {
           if (!finite(f[k]) || f[k] < lo || f[k] > hi) r.error(id, `${k} ${f[k]} is outside ${lo}-${hi}`, f.x, f.z)
@@ -220,6 +228,40 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
     }
   }
   return r.issues
+}
+
+/** The checks of one junction footbridge. */
+function junctionChecks(f: any, r: Report) {
+  const id = f.id
+  for (const k of ['x', 'z', 'dir']) if (!finite(f[k])) r.error(id, `${k} is not a finite number`, f.x, f.z)
+  const range = (k: string, v: unknown, lo: number, hi: number, what = k) => {
+    if (!finite(v) || (v as number) < lo || (v as number) > hi) r.error(id, `${what} ${v} is outside ${lo}-${hi}`, f.x, f.z)
+  }
+  range('width', f.width, ...JUNCTION_LIMITS.width)
+  range('footpath', f.footpath, ...JUNCTION_LIMITS.footpath)
+  range('island', f.island, ...JUNCTION_LIMITS.island)
+  if (typeof f.roof !== 'boolean') r.error(id, 'roof is not true or false', f.x, f.z)
+  if (!Number.isInteger(f.seed)) r.error(id, `seed ${f.seed} is not a whole number`, f.x, f.z)
+  if (!Array.isArray(f.arms) || f.arms.length < JUNCTION_LIMITS.arms[0] || f.arms.length > JUNCTION_LIMITS.arms[1]) {
+    r.error(id, `needs ${JUNCTION_LIMITS.arms[0]}-${JUNCTION_LIMITS.arms[1]} arms`, f.x, f.z)
+    return
+  }
+  const angles: number[] = []
+  f.arms.forEach((a: any, k: number) => {
+    const n = k + 1
+    if (!finite(a?.angle)) r.error(id, `arm ${n}: angle is not a finite number`, f.x, f.z)
+    else angles.push(a.angle)
+    range('length', a?.length, ...JUNCTION_LIMITS.length, `arm ${n}: length`)
+    if (!Array.isArray(a?.stairs) || !a.stairs.every(finite)) r.error(id, `arm ${n}: stairs is not a list of finite headings`, f.x, f.z)
+  })
+  const TAU = Math.PI * 2
+  let near = false
+  for (let i = 0; i < angles.length; i++)
+    for (let j = i + 1; j < angles.length; j++) {
+      const d = Math.abs((((angles[i] - angles[j]) % TAU) + TAU + Math.PI) % TAU - Math.PI)
+      if (d < (15 * Math.PI) / 180) near = true
+    }
+  if (near) r.warn(id, 'two arms are less than 15 degrees apart', f.x, f.z)
 }
 
 /**
@@ -311,6 +353,25 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
 
   const fb = new Report('footbridges')
   for (const f of state.footbridges.features) {
+    if (f.kind === 'junction') {
+      if (!mine(f) || ![f.x, f.z, f.dir].every(finite) || !Array.isArray(f.arms)) continue
+      for (const [k, arm] of f.arms.entries()) {
+        if (!finite(arm?.angle) || !finite(arm?.length)) continue
+        const m = Math.max(1, Math.ceil(arm.length / 2))
+        let hit = false
+        for (let i = 0; i <= m && !hit; i++) {
+          const t = (arm.length * i) / m
+          const px = f.x + Math.cos(arm.angle + f.dir) * t,
+            pz = f.z + Math.sin(arm.angle + f.dir) * t
+          const q = nearTrack(px, pz, 64)
+          if (q.d < 40 && Math.abs(q.u - VIADUCT) < CLEAR) {
+            fb.error(f.id, `arm ${k + 1} crosses the viaduct`, px, pz)
+            hit = true
+          }
+        }
+      }
+      continue
+    }
     if (!mine(f) || ![f.x, f.z, f.dir, f.left, f.right, f.median, f.footLeft, f.footRight].every(finite)) continue
     const dx = Math.cos(f.dir),
       dz = Math.sin(f.dir)
