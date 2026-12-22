@@ -53,6 +53,21 @@ export const activeAdapterId = () => shell()?.getActive()
 /** Switches the Studio to another adapter. */
 export const switchStudioAdapter = (id: string) => shell()?.switchAdapter(id)
 
+let onMap: { x: number; z: number } | null = null
+
+/** The point the World Map was asked to show, once. */
+export function takeMapView() {
+  const point = onMap
+  onMap = null
+  return point
+}
+
+/** Opens the World Map at a map point (World 3D's "View on map"), after the current event has finished. */
+export function requestMapView(point: { x: number; z: number }) {
+  onMap = point
+  setTimeout(() => void switchStudioAdapter('worldmap'), 0)
+}
+
 /** Opens World 3D at a map point, after the current event has finished. */
 export function openWorld3d(target: ViewTarget) {
   requestView(target)

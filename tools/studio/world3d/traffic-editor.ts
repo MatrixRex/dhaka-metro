@@ -524,6 +524,11 @@ export function createTrafficEditor(
       follow()
       renderCard()
     },
+    /** The selected junction, else the middle of the map. */
+    focus() {
+      if (selected) return { x: selected.x, z: selected.z }
+      return view ? { x: view.view.x, z: view.view.z } : actions.viewCentre()
+    },
     /** Every frame while shown. */
     frame() {
       if (!view) return

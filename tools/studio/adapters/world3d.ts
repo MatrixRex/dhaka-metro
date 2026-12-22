@@ -9,7 +9,7 @@ import { isLayerShown } from '../world3d/layers'
 import { addLayerFolder } from '../world3d/layers-panel'
 import { createTrafficPanel, type TrafficPanel } from '../world3d/traffic-panel'
 import { MountAborted, createWorld3d, type Resolution, type World3d } from '../world3d/world'
-import { activeAdapterId, switchStudioAdapter, takeView } from '../world3d/target'
+import { activeAdapterId, requestMapView, switchStudioAdapter, takeView } from '../world3d/target'
 import type { CameraPose, StudioAdapter } from './types'
 
 /** The latest mount; an earlier one still loading gives up when it sees it is no longer the latest. */
@@ -48,7 +48,10 @@ export const adapter: StudioAdapter = {
     let world: World3d | null = null
     let trafficPanel: TrafficPanel | null = null
     let closeLayers: (() => void) | null = null
+    let onKey: ((e: KeyboardEvent) => void) | null = null
     const close = () => {
+      if (onKey) window.removeEventListener('keydown', onKey)
+      onKey = null
       closeLayers?.()
       closeLayers = null
       trafficPanel?.dispose()
@@ -121,6 +124,16 @@ export const adapter: StudioAdapter = {
 
       const options = panel.addFolder({ title: 'View', expanded: true })
       options.addButton({ title: 'Reload baked world' }).on('click', () => void switchStudioAdapter('world3d'))
+      const viewOnMap = () => requestMapView(traffic.mapPoint())
+      options.addButton({ title: 'View on map (G)' }).on('click', viewOnMap)
+      onKey = (e: KeyboardEvent) => {
+        const t = e.target as HTMLElement | null
+        if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return
+        if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'g') return
+        e.preventDefault()
+        viewOnMap()
+      }
+      window.addEventListener('keydown', onKey)
       options
         .addBinding(state, 'resolution', {
           label: 'Resolution',

@@ -25,7 +25,7 @@ import { createViaductTool } from '../worldmap/viaduct-tool'
 import { createImagery, type ImagerySettings } from '../worldmap/tiles'
 import { DEFAULT_OUTLINES, OUTLINE_HINTS, OUTLINE_IDS, OUTLINE_LABELS, createOutlines, type OutlineId, type OutlineSettings } from '../worldmap/layers'
 import { createWorldMapView, type Camera } from '../worldmap/view'
-import { openWorld3d } from '../world3d/target'
+import { openWorld3d, takeMapView } from '../world3d/target'
 import type { LayerName } from '../../../src/worldmap/types.ts'
 import type { StudioAdapter } from './types'
 
@@ -86,6 +86,9 @@ export const adapter: StudioAdapter = {
       z: Number.isFinite(savedView?.z) ? savedView!.z! : mirpur.z,
       scale: Number.isFinite(savedView?.scale) ? savedView!.scale! : 0.5,
     }
+    // World 3D's "View on map": centre there, close enough to see what was looked at.
+    const asked = takeMapView()
+    if (asked) Object.assign(start, asked, { scale: Math.max(start.scale, 1) })
     const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean }>(SETTINGS_KEY)
     const outlines: OutlineSettings = { ...DEFAULT_OUTLINES, ...saved?.layers }
     const imagerySettings: ImagerySettings = { on: true, opacity: 0.85, maxZoom: 18, ...saved?.imagery }

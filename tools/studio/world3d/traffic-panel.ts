@@ -93,7 +93,11 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
   const debug: TrafficDebug | undefined = world.traffic
   if (!debug) {
     folder.addBinding({ note: 'The old road modes have no traffic controls.' }, 'note', { label: 'Traffic', readonly: true, multiline: true })
-    return { editing: false, update() {}, stats: () => '', save: async () => false, presets: [] as CameraPreset[], dispose() {} }
+    const lookAt = () => {
+      const t = stage.controls.target
+      return { x: world.origin.x + t.x, z: world.origin.z + t.z }
+    }
+    return { editing: false, update() {}, stats: () => '', save: async () => false, presets: [] as CameraPreset[], mapPoint: lookAt, dispose() {} }
   }
 
   let onStore = () => {}
@@ -390,6 +394,12 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
     stats: () => (state.editing ? editor.stats() : `veh ${debug.sim.count} · ${debug.stepMs.toFixed(2)} ms/step`),
     save,
     presets,
+    /** What "View on map" shows: the selected junction or vehicle, else where the view looks. */
+    mapPoint() {
+      if (state.editing) return editor.focus()
+      const vehicle = overlay.inspect()
+      return vehicle ? { x: vehicle.path[0], z: vehicle.path[1] } : viewCentre()
+    },
     dispose() {
       disposed = true
       delete window.__studioTraffic
