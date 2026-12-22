@@ -50,6 +50,19 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
   let lamps: T.InstancedMesh | null = null
   let police: { junction: number; arm: number }[] = []
   const names = new T.Group()
+  // Visible Traffic Overseer markers (pulsing red ring + floating badge over any junction currently under Overseer control)
+  const overseerGroup = new T.Group()
+  const overseerMarkers: { junction: number; ring: T.Mesh; ringMat: T.MeshBasicMaterial; badge: T.Sprite; active: boolean }[] = []
+  let overseerBadgeTex: T.CanvasTexture | null = null
+  // Per-vehicle live Overseer command rings: green = GO, amber = HOLD, cyan = BACK (0 instances when idle!)
+  const ovRoleGeo = new T.RingGeometry(1.3, 1.75, 24).rotateX(-Math.PI / 2)
+  const ovRoleMat = new T.MeshBasicMaterial({ depthTest: false, transparent: true, opacity: 0.9, side: T.DoubleSide, toneMapped: false, fog: false })
+  const ovRoleRings = new T.InstancedMesh(ovRoleGeo, ovRoleMat, 128)
+  ovRoleRings.frustumCulled = false
+  ovRoleRings.renderOrder = 14
+  ovRoleRings.count = 0
+  const OV_ROLE_COLOURS = [null, new T.Color('#22e05a'), new T.Color('#ffb400'), new T.Color('#2ee6ff')] as const
+  overseerGroup.add(ovRoleRings)
   // The kerb strips kept for waiting vehicles.
   const bayMat = new T.MeshBasicMaterial({ color: 0x3d8bfd, transparent: true, opacity: 0.35, depthWrite: false })
   const bays = new T.InstancedMesh(queueGeo, bayMat, 4000)
@@ -74,7 +87,7 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
   inspected.add(pathLine, boxLine, links3, ...rings)
   inspected.visible = false
   let selected = -1
-  root.add(roads, fleet, queues, bays, names, inspected)
+  root.add(roads, fleet, queues, bays, names, overseerGroup, inspected)
   root.visible = false
   stage.adapterRoot.add(root)
 
@@ -160,6 +173,115 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
       material.dispose()
     }
     names.clear()
+  }
+
+  function clearOverseerMarkers() {
+    for (const m of overseerMarkers) {
+      m.ring.geometry.dispose()
+      m.ringMat.dispose()
+      m.badge.material.dispose()
+    }
+    overseerMarkers.length = 0
+    overseerGroup.clear()
+    overseerGroup.add(ovRoleRings)
+    ovRoleRings.count = 0
+  }
+
+  function makeOverseerBadgeTex() {
+    if (overseerBadgeTex) return overseerBadgeTex
+    const c = document.createElement('canvas')
+    c.width = 448
+    c.height = 72
+    const g = c.getContext('2d')!
+    g.fillStyle = 'rgba(220, 28, 28, 0.94)'
+    g.roundRect(2, 2, c.width - 4, c.height - 4, 14)
+    g.fill()
+    g.strokeStyle = '#ffd60a'
+    g.lineWidth = 4
+    g.stroke()
+    g.fillStyle = '#ffffff'
+    g.font = '700 30px system-ui, sans-serif'
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    g.fillText('OVERSEER · ALL RED', c.width / 2, c.height / 2)
+    const tex = new T.CanvasTexture(c)
+    tex.colorSpace = T.SRGBColorSpace
+    return (overseerBadgeTex = tex)
+  }
+
+  function buildOverseerMarkers() {
+    clearOverseerMarkers()
+    const tex = makeOverseerBadgeTex()
+    for (const j of graph!.junctions) {
+      if (j.arms.length < 3 || Math.hypot(j.x - origin.x, j.z - origin.z) > ROAD_REACH) continue
+      const r = Math.max(8, j.radius)
+      const geo = new T.RingGeometry(r - 1.3, r + 0.7, 48).rotateX(-Math.PI / 2)
+      const ringMat = new T.MeshBasicMaterial({
+        color: 0xff2424,
+        transparent: true,
+        opacity: 0.75,
+        depthWrite: false,
+        side: T.DoubleSide,
+        toneMapped: false,
+        fog: false,
+      })
+      const ring = new T.Mesh(geo, ringMat)
+      ring.position.set(j.x - origin.x, 0.28, j.z - origin.z)
+      ring.renderOrder = 12
+      ring.visible = false
+      const badge = new T.Sprite(
+        new T.SpriteMaterial({ map: tex, depthTest: false, sizeAttenuation: false, toneMapped: false, fog: false }),
+      )
+      badge.position.set(j.x - origin.x, 15, j.z - origin.z)
+      badge.scale.set(0.18, 0.029, 1)
+      badge.renderOrder = 15
+      badge.visible = false
+      overseerGroup.add(ring, badge)
+      overseerMarkers.push({ junction: j.id, ring, ringMat, badge, active: false })
+    }
+  }
+
+  function updateOverseerVisuals(t: number): boolean {
+    if (!sim?.overseerActive) return false
+    let changed = false
+    let anyActive = false
+    const pulse = 0.45 + 0.45 * (0.5 + 0.5 * Math.sin(t * 7))
+    for (let i = 0; i < overseerMarkers.length; i++) {
+      const m = overseerMarkers[i]
+      const on = sim.overseerActive(m.junction)
+      if (on !== m.active) {
+        m.active = on
+        m.ring.visible = on
+        m.badge.visible = on
+        changed = true
+      }
+      if (on) {
+        m.ringMat.opacity = pulse
+        anyActive = true
+      }
+    }
+    if (anyActive && sim.overseerRole) {
+      let n = 0
+      const mat = new T.Matrix4()
+      sim.forEach((v) => {
+        if (n >= 128) return
+        const role = sim!.overseerRole!(v.id)
+        if (!role) return
+        const col = OV_ROLE_COLOURS[role]
+        if (!col) return
+        const scale = Math.max(0.85, Math.min(2.2, SPECS[v.type].dims.L * 0.34))
+        mat.makeTranslation(v.x - origin.x, 0.32, v.z - origin.z).scale(new T.Vector3(scale, 1, scale))
+        ovRoleRings.setMatrixAt(n, mat)
+        ovRoleRings.setColorAt(n, col)
+        n++
+      })
+      ovRoleRings.count = n
+      ovRoleRings.instanceMatrix.needsUpdate = true
+      if (ovRoleRings.instanceColor) ovRoleRings.instanceColor.needsUpdate = true
+    } else if (ovRoleRings.count !== 0) {
+      ovRoleRings.count = 0
+    }
+    return changed
   }
 
   /** The place and crossing in the middle of the view. */
@@ -442,6 +564,7 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
       buildRoads()
       buildLamps()
       buildNames()
+      buildOverseerMarkers()
       drawBays()
       overlayWait = 0
     },
@@ -460,23 +583,49 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
       sun.copy(stage.getDayState().light).normalize()
       const hour = (t / 3600) % 24
       drawVehicles(hour < 6 || hour > 18)
-      if (--overlayWait <= 0) {
+      const ovChanged = updateOverseerVisuals(t)
+      if (ovChanged || --overlayWait <= 0) {
         overlayWait = 10
         drawOverlay(t, focus)
       }
     },
     showQueues(on: boolean) {
       queues.visible = on
+      names.visible = on
+      bays.visible = on
     },
     showUnseen(on: boolean) {
       everything = on
     },
-    stats: () => `${lookingAt()} · ${engineLabel} · ${simMsAvg.toFixed(2)} ms/step · ${sim?.count ?? 0} vehicles (pool ${pool})`,
+    overseerSummary(): string {
+      const st = (sim as { overseerStats?: () => { activeJunctions: number[]; activations: number; cleared: number } } | null)?.overseerStats?.()
+      if (!st) return 'N/A (Current)'
+      if (st.activeJunctions.length) {
+        const list = st.activeJunctions.map((id) => `J${id}`).join(', ')
+        return `ACTIVE: ${list} · ALL RED (${st.cleared} cleared)`
+      }
+      return st.cleared > 0 ? `Idle (${st.cleared} cleared)` : 'Idle'
+    },
+    stats() {
+      const st = (sim as { overseerStats?: () => { activeJunctions: number[]; activations: number; cleared: number } } | null)?.overseerStats?.()
+      const ov = st?.activeJunctions.length
+        ? ` · OVERSEER ACTIVE (${st.activeJunctions.map((id) => `J${id}`).join(', ')})`
+        : st && st.cleared > 0
+          ? ` · Overseer: ${st.cleared} cleared`
+          : ''
+      return `${lookingAt()} · ${engineLabel} · ${simMsAvg.toFixed(2)} ms/step · ${sim?.count ?? 0} vehicles (pool ${pool})${ov}`
+    },
     dispose() {
       sim = null
       for (const child of roads.children) (child as T.Mesh).geometry.dispose()
       roads.clear()
       clearNames()
+      clearOverseerMarkers()
+      ovRoleRings.dispose()
+      ovRoleGeo.dispose()
+      ovRoleMat.dispose()
+      overseerBadgeTex?.dispose()
+      overseerBadgeTex = null
       lamps?.dispose()
       queues.dispose()
       bays.dispose()

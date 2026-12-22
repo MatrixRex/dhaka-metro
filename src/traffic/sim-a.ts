@@ -11,6 +11,8 @@
 //   clipping (pre-baked curvature + yaw corner clamping), and zero deadlocks (priority-ordered
 //   in-box zippering + active blocker-cycle lateral evasion + parked-blocker relief).
 
+import { createClearSearch, type ClearExit, type ClearObstacle, type ClearPath, type ClearRetreat } from './clear.ts'
+import { pathOnRoad } from './onroad.ts'
 import { SPECS, mulberry32 } from '../vehiclegen/specs.ts'
 import type { VehicleType } from '../vehiclegen/types.ts'
 import {
@@ -121,8 +123,9 @@ type JState = {
   overseerActive: boolean
   overseerTimer: number
   overseerElapsed: number
-  overseerClearTimer: number
-  overseerPlanIn: number
+  /** Seconds since anything inside last moved or was sent off. */
+  overseerIdle: number
+  onRoad: ((x: number, z: number) => boolean) | null
   overseerCool: number
   lastExitT: number
 }
@@ -456,8 +459,8 @@ export function createSimA(
       overseerActive: false,
       overseerTimer: 0,
       overseerElapsed: 0,
-      overseerClearTimer: 0,
-      overseerPlanIn: 0,
+      overseerIdle: 0,
+      onRoad: null,
       overseerCool: 0,
       lastExitT: 0,
     }
@@ -639,12 +642,8 @@ export function createSimA(
   const boxOvertakingArr = new Uint8Array(P)
   /** q position of last reverse maneuver inside the current junction (prevents reversing twice at the same spot!). */
   const lastBackQArr = new Float32Array(P)
-  /** Intersection Traffic Overseer role: 0 = normal, 1 = GO (drain out), 2 = HOLD (wait still), 3 = BACK (clear runway). */
+  /** Intersection Traffic Overseer role: 0 = normal, 1 = GO (drain out), 2 = HOLD (wait still), 3 = GO while reversing round something. */
   const overseerRoleArr = new Uint8Array(P)
-  /** Target vehicle an Overseer BACK vehicle is clearing the runway for (or -1). */
-  const overseerForArr = new Int32Array(P)
-  /** Scratch buffer for sorting vehicles inside a junction during Overseer planning (zero GC). */
-  const ovOrder = new Int32Array(P)
   let overseerActivations = 0
   let overseerCleared = 0
 
@@ -874,7 +873,7 @@ export function createSimA(
     let cm = js.movePaths[mi]
     if (cm) return cm
     const m = js.j.moves[mi]
-    const raw = m.path
+    const raw = graph.isOnDrivable && m.turn !== 'uturn' ? pathOnRoad(m.path, graph.isOnDrivable) : m.path
     const n = raw.length >> 1
     const x = new Float32Array(n)
     const z = new Float32Array(n)
@@ -1161,6 +1160,7 @@ export function createSimA(
     if (standArr[i] >= 0) slots[standArr[i]].used = -1
     if (slotArr[i] >= 0) slots[slotArr[i]].claim = -1
     alive[i] = 0
+    wayArr[i] = null
     used--
     freeStack[freeTop++] = i
   }
@@ -1303,16 +1303,26 @@ export function createSimA(
     return true
   }
 
+  const MEET_SLACK = 1.3
   function canEnter(L: LState, hw: number): boolean {
     if (!fits(L, hw)) return false
     const k = L.link
     if (!k.shared || k.twin < 0) return true
     const other = links[k.twin]
-    const spare = (L.minWidth - 0.85) / 2 - hw
+    // Kerb margins on both sides plus a gap in the middle: with less, two drivers meet nose to nose and neither gets by
+    const spare = (L.minWidth - MEET_SLACK) / 2 - hw
     if (other.coming > 0 && other.comingHw > spare) return false
     for (let i = 0; i < other.list.length; i++) {
       const o = other.list[i]
       if (mode[o] !== PARKED && hwArr[o] > spare) return false
+    }
+    // Someone coming out may have entered the junction already and still fill the mouth
+    const js = junctions.get(k.from)
+    if (js) {
+      for (let i = 0; i < js.inside.length; i++) {
+        const o = js.inside[i]
+        if (linkArr[o] === k.twin && hwArr[o] > spare && !wayArr[o] && qArr[o] < hlArr[o] + 2) return false
+      }
     }
     return true
   }
@@ -2310,6 +2320,58 @@ export function createSimA(
     boxMaxZ[v] = mxZ
   }
 
+  const keepX = new Float32Array(TURN_PTS)
+  const keepZ = new Float32Array(TURN_PTS)
+  const keepPull = new Float32Array(TURN_PTS)
+  /**
+   * Long multi-mouth junctions bend, so a curve shifted sideways or drawn straight to the exit can leave the asphalt.
+   * Pulls only the offending stretch back towards the junction's own centre path, eased in and out.
+   */
+  function keepOnRoad(v: number) {
+    if (!graph.isOnDrivable) return
+    const js = junctions.get(juncArr[v])!
+    const cm = getMovePath(js, moveArr[v])
+    const last = TURN_PTS - 1
+    const off = v * TURN_PTS
+    if (turnLen[v] > 0) {
+      for (let k = 0; k <= last; k++) {
+        keepX[k] = turnX[off + k]
+        keepZ[k] = turnZ[off + k]
+      }
+    } else {
+      bakeBoxPath(v)
+      const b = v * BOX_PTS
+      for (let k = 0; k <= last; k++) {
+        const g = (k / last) * (BOX_PTS - 1)
+        const i = Math.min(BOX_PTS - 2, Math.floor(g))
+        keepX[k] = boxX[b + i] + (boxX[b + i + 1] - boxX[b + i]) * (g - i)
+        keepZ[k] = boxZ[b + i] + (boxZ[b + i + 1] - boxZ[b + i]) * (g - i)
+      }
+    }
+    const side = hwArr[v] + 0.15
+    let any = false
+    for (let k = 0; k <= last; k++) {
+      keepPull[k] = 0
+      if (k === 0 || k === last || graph.isOnDrivable(keepX[k], keepZ[k], side)) continue
+      any = true
+      samplePolyline(cm.x, cm.z, cm.cum, (cm.len * k) / last, 1)
+      let t = 0.2
+      while (t < 1 && !graph.isOnDrivable(keepX[k] + (ptX - keepX[k]) * t, keepZ[k] + (ptZ - keepZ[k]) * t, side)) t += 0.2
+      keepPull[k] = Math.min(1, t)
+    }
+    if (!any) return
+    for (let k = 1; k < last; k++) keepPull[k] = Math.max(keepPull[k], keepPull[k - 1] - 0.22)
+    for (let k = last - 1; k > 0; k--) keepPull[k] = Math.max(keepPull[k], keepPull[k + 1] - 0.22)
+    turnCum[off] = 0
+    for (let k = 0; k <= last; k++) {
+      samplePolyline(cm.x, cm.z, cm.cum, (cm.len * k) / last, 1)
+      const x = (turnX[off + k] = keepX[k] + (ptX - keepX[k]) * keepPull[k])
+      const z = (turnZ[off + k] = keepZ[k] + (ptZ - keepZ[k]) * keepPull[k])
+      if (k) turnCum[off + k] = turnCum[off + k - 1] + Math.hypot(x - turnX[off + k - 1], z - turnZ[off + k - 1])
+    }
+    turnLen[v] = Math.max(0.2, turnCum[off + last])
+  }
+
   /** Enters the junction box immediately. */
   function enterBox(v: number) {
     const js = junctions.get(juncArr[v])!
@@ -2327,6 +2389,7 @@ export function createSimA(
     // Use smooth world-space cubic Bezier for ALL non-roundabout turns (left, right, uturn) so
     // offset-shifting a bent centerline by large uOut never folds back into a cusp (e.g. tight T-junctions)!
     if (m.turn !== 'straight' && !js.j.roundabout) buildDirectTurn(v)
+    keepOnRoad(v)
     mode[v] = CROSS
     qArr[v] = Math.max(0, sArr[v] - L.link.length)
     cursorArr[v] = 1
@@ -2336,10 +2399,12 @@ export function createSimA(
     holdForArr[v] = -1
     yieldHoldArr[v] = 0
     cantBackArr[v] = 0
+    backsArr[v] = 0
+    backedForArr[v] = -1
     waitArr[v] = 0
     stuckArr[v] = 0
     overseerRoleArr[v] = 0
-    overseerForArr[v] = -1
+    wayArr[v] = null
     bakeBoxPath(v)
     js.total++
     js.inside.push(v)
@@ -3097,13 +3162,17 @@ export function createSimA(
     return !gHitsAny(v, xArr[v] - vs * 0.6, zArr[v] - vc * 0.6, vs, vc, hlArr[v], hwArr[v], brArr[v], 0.06, true)
   }
 
-  // ---- Intersection Traffic Overseer (All-Red Takeover & Ordered Clearing) --
-  const OVERSEER_STUCK_ONE = 11.0
-  const OVERSEER_IDLE_EXIT_S = 7.0
-  const OVERSEER_TRIGGER_S = 2.5
-  const OVERSEER_CONFIRM_S = 0.5
-  const OVERSEER_COOL_S = 8.0
-  const OVERSEER_MAX_S = 18.0
+  /** Backing down is a one-off: never twice for the same vehicle, and at most twice per junction. After that the Overseer sorts it out. */
+  function mayBackFor(v: number, b: number): boolean {
+    return backsArr[v] < 2 && backedForArr[v] !== idArr[b] && hasBackRoom(v)
+  }
+
+  function startBacking(v: number, b: number) {
+    yieldBackArr[v] = 1
+    backingForArr[v] = b
+    backsArr[v]++
+    backedForArr[v] = idArr[b]
+  }
 
   function isExitMouthBlocked(v: number): boolean {
     const nxt = nextArr[v]
@@ -3112,262 +3181,546 @@ export function createSimA(
     if (!Lo.active) return false
     const list = Lo.list
     const vhw = hwArr[v]
+    const vhl = hlArr[v]
+    const remV = moveLenOf(v) - qArr[v]
     for (let j = 0; j < list.length; j++) {
       const o = list[j]
       const front = sArr[o] - hlArr[o]
-      if (front > 2.2) break
+      if (front > 4.0) break
       if (mode[o] === PARKED) continue
-      if (Math.abs(uArr[o] - (uOutArr[v] + uDodgeArr[v])) < vhw + hwArr[o] + HARD_SIDE + 0.1 && speedArr[o] < 0.35) {
-        return true
+      if (Math.abs(uArr[o] - (uOutArr[v] + uDodgeArr[v])) < vhw + hwArr[o] + HARD_SIDE + 0.12 && speedArr[o] < 0.35) {
+        if (remV + front - vhl < 1.5) return true
       }
     }
     return false
   }
 
-  function canOverseerBack(v: number): boolean {
-    if (qArr[v] <= 0.55 || cantBackArr[v] > 0) return false
-    const vs = sinArr[v],
-      vc = cosArr[v]
-    return !gHitsAny(v, xArr[v] - vs * 0.55, zArr[v] - vc * 0.55, vs, vc, hlArr[v], hwArr[v], brArr[v], 0.06, false)
+  // ---- Intersection Traffic Overseer (all-red takeover, planned way out for every vehicle) --
+  const OVERSEER_STUCK_ONE = 9.0
+  const OVERSEER_IDLE_EXIT_S = 6.0
+  const OVERSEER_TRIGGER_S = 2.5
+  const OVERSEER_COOL_S = 6.0
+  /** Nothing moved and no way out was found for this long: hand back rather than freeze the crossing forever. */
+  const OVERSEER_GIVE_UP_S = 40.0
+  const NODES_PER_S = 4400
+  const MOUTH_ZONE = 4.0
+  const MASK_CELL = 0.4
+
+  const search = createClearSearch(obbOverlap)
+  let searchV = -1
+  let searchId = -1
+  let searchJ: JState | null = null
+  let launchNo = 0
+  /** Route a launched vehicle follows instead of its crossing curve (null = not launched). */
+  const wayArr: (ClearPath | null)[] = new Array(P).fill(null)
+  const wayPos = new Float32Array(P)
+  const wayNo = new Int32Array(P)
+  const wayU = new Float32Array(P)
+  const wayStill = new Float32Array(P)
+  /** Set while a launched vehicle stands waiting for an earlier launch to pass. */
+  const wayHeld = new Uint8Array(P)
+  /** Back-downs inside the current junction, and the id of the last vehicle backed down for. */
+  const backsArr = new Uint8Array(P)
+  const backedForArr = new Int32Array(P).fill(-1)
+  /** When a waiting launched vehicle may next check whether it can go first. */
+  const wayAskT = new Float64Array(P)
+  const wayTries = new Uint8Array(P)
+  const wayRetryT = new Float64Array(P)
+  /** Per launched vehicle: distance along `e`'s route that `e` must have passed before we may stand on our point i. */
+  const wayWaits: { e: number; no: number; pass: Float32Array }[][] = Array.from({ length: P }, () => [])
+
+  /** Point test on the crossing's asphalt, cached in a grid that fills in as routes are searched. */
+  function roadMask(js: JState): (x: number, z: number) => boolean {
+    if (js.onRoad) return js.onRoad
+    const reach = js.j.radius + 24
+    const n = Math.ceil((reach * 2) / MASK_CELL)
+    const cells = new Uint8Array(n * n)
+    const x0 = js.j.x - reach,
+      z0 = js.j.z - reach
+    const arms = js.j.arms
+    const plain = (x: number, z: number) => {
+      if ((x - js.j.x) ** 2 + (z - js.j.z) ** 2 < js.j.radius ** 2) return true
+      for (let a = 0; a < arms.length; a++) {
+        for (const id of [arms[a].in, arms[a].out]) {
+          if (id < 0) continue
+          const L = links[id]
+          const s = id === arms[a].in ? L.link.length : 0
+          sampleLink(L, s, 1)
+          const u = (x - ptX) * ptTz - (z - ptZ) * ptTx
+          rawBoundsAt(L, s)
+          if (u > rawIn && u < rawOut && ((x - ptX) * ptTx + (z - ptZ) * ptTz) * (s ? -1 : 1) > -2) return true
+        }
+      }
+      return false
+    }
+    return (js.onRoad = (x, z) => {
+      const cx = Math.floor((x - x0) / MASK_CELL),
+        cz = Math.floor((z - z0) / MASK_CELL)
+      if (cx < 0 || cz < 0 || cx >= n || cz >= n) return false
+      const i = cz * n + cx
+      if (!cells[i]) {
+        const mx = x0 + (cx + 0.5) * MASK_CELL,
+          mz = z0 + (cz + 0.5) * MASK_CELL
+        cells[i] = (graph.isOnDrivable ? graph.isOnDrivable(mx, mz) : plain(mx, mz)) ? 2 : 1
+      }
+      return cells[i] === 2
+    })
   }
 
-  /** Plans one clean, collision-free draining wave for all vehicles inside `js.inside`. */
-  function planOverseer(js: JState) {
-    const inside = js.inside
-    const n = inside.length
-    if (n === 0) return
+  /** Free metres on exit lane `u` of `Lo`, after everyone already launched towards it has taken their place. */
+  function laneRoom(js: JState, Lo: LState, u: number, hw: number): number {
+    let room = 40
+    for (let i = 0; i < Lo.list.length; i++) {
+      const o = Lo.list[i]
+      const rear = sArr[o] - hlArr[o]
+      if (rear > room) break
+      if (speedArr[o] < 1.2 && Math.abs(uArr[o] - u) < hw + hwArr[o] + HARD_SIDE) room = Math.min(room, rear)
+    }
+    for (let i = 0; i < js.inside.length; i++) {
+      const o = js.inside[i]
+      const w = wayArr[o]
+      if (w && w.link === Lo.id && Math.abs(wayU[o] - u) < hw + hwArr[o] + HARD_SIDE) room -= hlArr[o] * 2 + 0.7
+    }
+    return room
+  }
 
-    // Wave away any parked vehicles right outside exit mouths so draining cars always have somewhere to go
-    for (let k = 0; k < n; k++) {
-      const v = inside[k]
-      const nxt = nextArr[v]
-      if (nxt < 0) continue
-      const Lo = links[nxt]
-      if (!Lo.active) continue
-      for (let j = 0; j < Lo.list.length; j++) {
-        const o = Lo.list[j]
-        if (sArr[o] - hlArr[o] > 14) break
-        if (mode[o] === PARKED) leave(o)
+  /** Lanes of `Lo` that can still take `v` (roomiest first). */
+  function openLanes(js: JState, v: number, Lo: LState): number[] {
+    const hw = hwArr[v]
+    if (!Lo.active || !canEnter(Lo, hw)) return []
+    limits(Lo, 0, hw, false, hlArr[v])
+    const a = Lo.link.shared ? Math.max(lo, Math.min(hw + HARD_SIDE, hi)) : lo
+    const b = Math.max(a, hi)
+    const n = Math.max(1, Math.min(5, Math.floor((b - a) / 1.3) + 1))
+    const need = hlArr[v] * 2 + 0.5
+    const found: { u: number; score: number }[] = []
+    for (let i = 0; i < n; i++) {
+      const u = n === 1 ? (a + b) / 2 : a + ((b - a) * i) / (n - 1)
+      const room = laneRoom(js, Lo, u, hw)
+      if (room >= need) found.push({ u, score: Math.min(room, 16) - Math.abs(u - uOutArr[v]) * 0.8 })
+    }
+    return found.sort((p, q) => q.score - p.score).map((f) => f.u)
+  }
+
+  function exitsFor(js: JState, v: number, detour: boolean): ClearExit[] {
+    const out: ClearExit[] = []
+    const add = (id: number, penalty: number) => {
+      const Lo = links[id]
+      const lanes = openLanes(js, v, Lo)
+      if (!lanes.length) return
+      sampleLink(Lo, 0, 1)
+      out.push({ link: id, x: ptX, z: ptZ, tx: ptTx, tz: ptTz, lanes, penalty })
+    }
+    add(nextArr[v], 0)
+    if (!detour && out.length) return out
+    const from = links[linkArr[v]].arm
+    for (let a = 0; a < js.j.arms.length; a++) {
+      const id = js.j.arms[a].out
+      if (id < 0 || id === nextArr[v] || links[id].internal) continue
+      if (js.j.arms[a].index === from) {
+        if (!IS_BIG[tiArr[v]]) add(id, 45)
+      } else add(id, 18)
+    }
+    return out
+  }
+
+  /** Room to back out behind the stop line of the road `v` came from (last resort for nose-to-nose knots in narrow lanes). */
+  function retreatFor(v: number): ClearRetreat | null {
+    const L = links[linkArr[v]]
+    if (!L.active) return null
+    const back = hlArr[v] + 1.3
+    const s = L.link.length - back
+    if (s < hlArr[v] + 0.5) return null
+    limits(L, s, hwArr[v], false, hlArr[v])
+    const a = lo - 0.05,
+      b = hi + 0.05
+    sampleLink(L, s, L.link.x.length - 1)
+    return { x: ptX, z: ptZ, tx: ptTx, tz: ptTz, lo: a, hi: b }
+  }
+
+  function obstaclesFor(js: JState, v: number): ClearObstacle[] {
+    const out: ClearObstacle[] = []
+    const add = (o: number, x: number, z: number, sin: number, cos: number) => {
+      const gap = -obbDepth(xArr[v], zArr[v], sinArr[v], cosArr[v], hlArr[v], hwArr[v], x, z, sin, cos, hlArr[o], hwArr[o])
+      out.push({ x, z, sin, cos, hl: hlArr[o], hw: hwArr[o], br: brArr[o], slack: gap / 2.5 - 0.004 })
+    }
+    for (let i = 0; i < js.inside.length; i++) {
+      const o = js.inside[i]
+      if (o === v) continue
+      const w = wayArr[o]
+      if (!w) add(o, xArr[o], zArr[o], sinArr[o], cosArr[o])
+      else if (wayStill[o] > 0.3 || wayHeld[o]) {
+        // Launched but standing still: only send vehicles that get past it as it is, so knots peel from the outside in
+        add(o, xArr[o], zArr[o], sinArr[o], cosArr[o])
+        if (w.cum[w.n - 1] - wayPos[o] < MOUTH_ZONE) for (let k = Math.ceil(wayPos[o] / 0.6) + 1; k < w.n && w.cum[k] < wayPos[o] + MOUTH_ZONE; k += 2) add(o, w.x[k], w.z[k], Math.sin(w.heading[k]), Math.cos(w.heading[k]))
       }
     }
-
-    // Sort vehicles into `ovOrder`: open exit first, then closest to exit, then heaviest weight
-    for (let k = 0; k < n; k++) ovOrder[k] = inside[k]
-    for (let i = 1; i < n; i++) {
-      const v = ovOrder[i]
-      const vBlk = isExitMouthBlocked(v) ? 1 : 0
-      const vRem = moveLenOf(v) - qArr[v]
-      const vW = WEIGHT[tiArr[v]]
-      let j = i - 1
-      while (j >= 0) {
-        const u = ovOrder[j]
-        const uBlk = isExitMouthBlocked(u) ? 1 : 0
-        const uRem = moveLenOf(u) - qArr[u]
-        const uW = WEIGHT[tiArr[u]]
-        const better = vBlk < uBlk || (vBlk === uBlk && (vRem < uRem - 0.5 || (Math.abs(vRem - uRem) <= 0.5 && vW > uW)))
-        if (!better) break
-        ovOrder[j + 1] = u
-        j--
+    const reach = js.j.radius + 14
+    for (let a = 0; a < js.j.arms.length; a++) {
+      for (const id of [js.j.arms[a].in, js.j.arms[a].out]) {
+        if (id < 0) continue
+        const list = links[id].list
+        for (let i = 0; i < list.length; i++) {
+          const o = list[i]
+          if (speedArr[o] > 0.6 || (xArr[o] - js.j.x) ** 2 + (zArr[o] - js.j.z) ** 2 > reach * reach) continue
+          add(o, xArr[o], zArr[o], sinArr[o], cosArr[o])
+        }
       }
-      ovOrder[j + 1] = v
     }
+    return out
+  }
 
-    // Default non-backing vehicles to HOLD while preserving any smooth in-progress BACK maneuver (zero 0.2s chop!)
-    let anyBacking = false
-    for (let k = 0; k < n; k++) {
-      const v = inside[k]
-      if (overseerRoleArr[v] === 3) {
-        const ot = overseerForArr[v]
-        if (ot >= 0 && alive[ot] && qArr[v] > 0.2 && cantBackArr[v] <= 0) {
-          anyBacking = true
+  /** For each point of `v`'s route from `from` on: how far `e` must have got along its own before `v` may stand there. Null when they never meet. */
+  function routeWaits(v: number, w: ClearPath, from: number, e: number, we: ClearPath): Float32Array | null {
+    let pass: Float32Array | null = null
+    const j0 = Math.max(0, Math.floor(wayPos[e] / 0.6) - 1)
+    const r = brArr[v] + brArr[e] + 0.3
+    for (let k = from; k < w.n; k++) {
+      const s = Math.sin(w.heading[k]),
+        c = Math.cos(w.heading[k])
+      for (let j = we.n - 1; j >= j0; j--) {
+        const d = Math.hypot(we.x[j] - w.x[k], we.z[j] - w.z[k])
+        if (d >= r) {
+          // Route points are 0.6 m apart, so the next ones cannot be in reach either
+          j -= Math.floor((d - r) / 0.6)
           continue
         }
-      }
-      overseerRoleArr[v] = 2
-      overseerForArr[v] = -1
-    }
-
-    const nMoves = js.nMoves
-    let goCount = 0
-    // Layer 1: Greedily admit vehicles closest to their exit whose immediate nose is clear and don't conflict with earlier GO cars
-    for (let i = 0; i < n; i++) {
-      const v = ovOrder[i]
-      if (overseerRoleArr[v] === 3 || isExitMouthBlocked(v)) continue
-      const vx = xArr[v],
-        vz = zArr[v],
-        vs = sinArr[v],
-        vc = cosArr[v]
-      const vhl = hlArr[v],
-        vhw = hwArr[v],
-        vbr = brArr[v]
-      let blocked = false
-      for (let j = 0; j < n; j++) {
-        const o = inside[j]
-        if (o === v) continue
-        const ox = xArr[o],
-          oz = zArr[o],
-          os = sinArr[o],
-          oc = cosArr[o]
-        const ohl = hlArr[o],
-          ohw = hwArr[o],
-          obr = brArr[o]
-        // Nose physically blocked by a non-GO car? Skip `v` until that car clears!
-        if (overseerRoleArr[o] !== 1) {
-          if (
-            obbOverlap(vx + vs * 0.45, vz + vc * 0.45, vs, vc, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.16) ||
-            obbOverlap(vx + vs * 1.35, vz + vc * 1.35, vs, vc, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.16)
-          ) {
-            blocked = true
-            break
-          }
-        } else if (linkArr[o] !== linkArr[v] && moveArr[v] >= 0 && moveArr[o] >= 0 && js.conflicts[moveArr[v] * nMoves + moveArr[o]]) {
-          // Cross-arm curve conflict against an already-admitted GO vehicle closer to its exit
-          const R = vhw + ohw + 0.55
-          if (findCurveConflict(v, o, R)) {
-            const oRear = qArr[o] - ohl
-            if (oRear <= confOLast + vhw + 0.4) {
-              blocked = true
-              break
-            }
-          }
+        if (obbOverlap(w.x[k], w.z[k], s, c, hlArr[v], hwArr[v], brArr[v], we.x[j], we.z[j], Math.sin(we.heading[j]), Math.cos(we.heading[j]), hlArr[e], hwArr[e], brArr[e], 0.12)) {
+          pass ??= new Float32Array(w.n)
+          pass[k] = j + 2 >= we.n ? 1e9 : we.cum[j + 1] + 0.1
+          break
         }
-      }
-      if (!blocked) {
-        // If this GO vehicle is pinned against an external DRIVE car stopped at an all-red mouth,
-        // steer away or back up 1 m once to swing cleanly around its bumper!
-        const bExt = blockerArr[v]
-        if (bExt >= 0 && alive[bExt] && mode[bExt] === DRIVE && speedArr[v] < 0.2) {
-          if (!tryBoxOvertake(js, v, bExt, moveLenOf(v))) {
-            const away = (xArr[bExt] - vx) * vc - (zArr[bExt] - vz) * vs >= 0 ? -1 : 1
-            const LoV = links[nextArr[v]]
-            limits(LoV, 0, vhw, false, vhl)
-            uDodgeTargetArr[v] = clamp(uDodgeArr[v] + away * 1.4, lo - uOutArr[v], hi - uOutArr[v])
-            boxOvertakingArr[v] = 1
-            if (canOverseerBack(v)) {
-              overseerRoleArr[v] = 3
-              overseerForArr[v] = bExt
-              anyBacking = true
-              continue
-            }
-          }
-        }
-        overseerRoleArr[v] = 1
-        goCount++
       }
     }
+    return pass
+  }
 
-    // Layer 2: True knot (zero free drainers and nobody already backing!) -> peel the tightest blocker back cleanly!
-    if (goCount === 0 && !anyBacking) {
-      let peeled = false
-      for (let i = 0; i < n && !peeled; i++) {
-        const w = ovOrder[i]
-        // Find the physical vehicle blocking `w`'s forward path
-        let b = blockerArr[w]
-        if (b < 0 || !alive[b] || mode[b] !== CROSS || juncArr[b] !== js.j.id) {
-          b = -1
-          for (let j = 0; j < n; j++) {
-            const o = inside[j]
-            if (o !== w && vBlocksOther(o, w)) {
-              b = o
-              break
-            }
-          }
-        }
-        if (b < 0) {
-          overseerRoleArr[w] = 1
-          peeled = true
-          break
-        }
-        // First check if `w` can overtake left/right around `b` on open asphalt
-        if (tryBoxOvertake(js, w, b, moveLenOf(w))) {
-          overseerRoleArr[w] = 1
-          peeled = true
-          break
-        }
-        // Next, check if `b` has room to back cleanly out of `w`'s runway
-        if (canOverseerBack(b)) {
-          overseerRoleArr[w] = 1
-          overseerRoleArr[b] = 3
-          overseerForArr[b] = w
-          uDodgeTargetArr[b] = uDodgeArr[b]
-          boxOvertakingArr[b] = 0
-          peeled = true
-          break
-        }
-        // 1-hop recursive peel: if `c` is sitting right behind `b` preventing `b` from backing, back `c` first!
-        lastHitPi = -1
-        gHitsAny(b, xArr[b] - sinArr[b] * 0.45, zArr[b] - cosArr[b] * 0.45, sinArr[b], cosArr[b], hlArr[b], hwArr[b], brArr[b], 0.05, true)
-        const c = lastHitPi
-        if (c >= 0 && c !== w && mode[c] === CROSS && juncArr[c] === js.j.id && canOverseerBack(c)) {
-          overseerRoleArr[c] = 3
-          overseerForArr[c] = b
-          uDodgeTargetArr[c] = uDodgeArr[c]
-          boxOvertakingArr[c] = 0
-          peeled = true
-          break
-        }
+  /**
+   * `v` waits for vehicles that are standing still themselves. If its whole way out is free right now it goes first and
+   * they wait for it instead: it needs nobody any more, so the swap can never close a ring of waiting vehicles.
+   * Once per route only, so two vehicles that touch cannot keep handing the turn back and forth.
+   */
+  function goFirst(v: number, w: ClearPath, ahead: number) {
+    const waits = wayWaits[v]
+    for (let k = 0; k < waits.length; k++) {
+      const g = waits[k]
+      if (!wayArr[g.e] || wayNo[g.e] !== g.no) continue
+      let live = false
+      for (let i = ahead; i < w.n && !live; i++) live = wayPos[g.e] < g.pass[i]
+      // Moving, or free to go and about to pull away: leave it its turn, or two drivers would keep taking it from each other
+      if (live && (speedArr[g.e] > 0.05 || (!wayHeld[g.e] && blockerArr[g.e] < 0))) return
+    }
+    for (let i = ahead; i < w.n; i++) if (gHitsAny(v, w.x[i], w.z[i], Math.sin(w.heading[i]), Math.cos(w.heading[i]), hlArr[v], hwArr[v], brArr[v], 0.02, false)) return
+    for (let k = 0; k < waits.length; k++) {
+      const g = waits[k]
+      const we = wayArr[g.e]
+      if (!we || wayNo[g.e] !== g.no) continue
+      const pass = routeWaits(g.e, we, Math.min(we.n - 1, Math.floor(wayPos[g.e] / 0.6 + 1e-3)), v, w)
+      if (pass) wayWaits[g.e].push({ e: v, no: wayNo[v], pass })
+    }
+    waits.length = 0
+    wayAskT[v] = Infinity
+  }
+
+  /** Sends `v` off on `w`. It gives way to everyone launched earlier wherever the two routes touch, never the reverse. */
+  function launch(js: JState, v: number, w: ClearPath) {
+    if (w.link >= 0 && w.link !== nextArr[v]) {
+      const old = links[nextArr[v]]
+      old.coming = Math.max(0, old.coming - 1)
+      const to = links[w.link]
+      to.comingHw = to.coming++ ? Math.max(to.comingHw, hwArr[v]) : hwArr[v]
+      nextArr[v] = w.link
+      const arm = js.j.arms.findIndex((a) => a.out === w.link)
+      const from = links[linkArr[v]].arm
+      for (let m = 0; m < js.nMoves; m++) if (js.j.moves[m].from === from && js.j.moves[m].to === arm) moveArr[v] = m
+    }
+    const last = w.n - 1
+    sampleLink(links[w.link < 0 ? nextArr[v] : w.link], 0, 1)
+    wayU[v] = (w.x[last] - ptX) * ptTz - (w.z[last] - ptZ) * ptTx
+    const waits = wayWaits[v]
+    waits.length = 0
+    for (let i = 0; i < js.inside.length; i++) {
+      const e = js.inside[i]
+      const we = wayArr[e]
+      if (e === v || !we) continue
+      const pass = routeWaits(v, w, 0, e, we)
+      if (pass) waits.push({ e, no: wayNo[e], pass })
+    }
+    wayArr[v] = w
+    wayPos[v] = 0
+    wayNo[v] = ++launchNo
+    wayStill[v] = 0
+    wayHeld[v] = 0
+    wayAskT[v] = 0
+    overseerRoleArr[v] = 1
+    stuckArr[v] = 0
+    // Someone left a gap: everyone still boxed in may look again soon
+    for (let i = 0; i < js.inside.length; i++) wayRetryT[js.inside[i]] = Math.min(wayRetryT[js.inside[i]], lastT + (wayTries[js.inside[i]] < 3 ? 0 : 1))
+  }
+
+  let planTurn = 0
+  /** Shares one bounded search budget per step between all junctions under takeover, one search each in turn. */
+  function planOverseers(dt: number) {
+    let budget = Math.max(40, NODES_PER_S * dt)
+    const n = activeJunctions.length
+    let idle = 0
+    if (search.busy && !(searchJ && searchJ.overseerActive)) search.stop()
+    for (let tries = 0; tries < 10 && budget > 0 && idle < n; ) {
+      const js = search.busy ? searchJ! : activeJunctions[planTurn++ % n]
+      if (!js.overseerActive) {
+        idle++
+        continue
       }
-      // Fallback: let the vehicle closest to its exit push out if nothing else could peel
-      if (!peeled && n > 0) overseerRoleArr[ovOrder[0]] = 1
+      const left = planOne(js, budget)
+      if (left < 0) idle++
+      else {
+        idle = 0
+        budget = left
+        tries++
+      }
     }
   }
 
-  /** Confirms that every vehicle still inside `js` can pass freely with zero remaining crossing conflicts. */
-  function overseerConfirmedClear(js: JState): boolean {
-    const inside = js.inside
-    const n = inside.length
-    if (n === 0) return true
-    const nMoves = js.nMoves
-    for (let i = 0; i < n; i++) {
-      const v = inside[i]
-      if (overseerRoleArr[v] === 3 || overseerRoleArr[v] === 2) return false
-      if (blockerArr[v] >= 0) {
-        const b = blockerArr[v]
-        // Same-arm car actively moving out ahead of us is fine; anything stopped or cross-arm means not clear yet
-        if (!alive[b] || mode[b] !== CROSS || linkArr[b] !== linkArr[v] || speedArr[b] < 0.7) return false
-      }
-      if (speedArr[v] < 0.5 && moveLenOf(v) - qArr[v] > 3.5) return false
+  /** Starts or continues a route search for `js`. Returns the budget left, or -1 when nobody there needs one now. */
+  function planOne(js: JState, budget: number): number {
+    if (search.busy) {
+      if (!alive[searchV] || idArr[searchV] !== searchId || mode[searchV] !== CROSS || wayArr[searchV]) search.stop()
     }
-    // Verify zero unresolved crossing conflicts remain between any two vehicles still in the box
-    for (let i = 0; i < n; i++) {
-      const a = inside[i]
-      if (moveArr[a] < 0) continue
-      for (let j = i + 1; j < n; j++) {
-        const b = inside[j]
-        if (linkArr[a] === linkArr[b] || moveArr[b] < 0) continue
-        if (!js.conflicts[moveArr[a] * nMoves + moveArr[b]]) continue
-        const R = hwArr[a] + hwArr[b] + 0.5
-        if (findCurveConflict(a, b, R)) {
-          const aDone = qArr[a] - hlArr[a] > confVLast + hwArr[b] + 0.35
-          const bDone = qArr[b] - hlArr[b] > confOLast + hwArr[a] + 0.35
-          if (!aDone && !bDone) return false
+    if (!search.busy) {
+      let best = -1
+      let bestScore = 1e9
+      for (let i = 0; i < js.inside.length; i++) {
+        const v = js.inside[i]
+        if (wayArr[v] || speedArr[v] > 0.05 || snapArr[v] || wayRetryT[v] > lastT) continue
+        const Lo = links[nextArr[v]]
+        sampleLink(Lo, 0, 1)
+        const score = Math.hypot(ptX - xArr[v], ptZ - zArr[v]) + wayTries[v] * 12
+        if (score < bestScore) {
+          bestScore = score
+          best = v
         }
       }
+      if (best < 0) return -1
+      const d = DIM[tiArr[best]]
+      const outs = exitsFor(js, best, wayTries[best] >= 2)
+      wayRetryT[best] = lastT + 1.2 + wayTries[best] * 0.8
+      const back = wayTries[best] >= 3 ? retreatFor(best) : null
+      if (!outs.length && !back) {
+        wayTries[best] = Math.min(6, wayTries[best] + 1)
+        return budget - 5
+      }
+      searchV = best
+      searchId = idArr[best]
+      searchJ = js
+      const trail = d.wb + d.F - d.L * 0.5
+      search.begin(
+        { x: xArr[best], z: zArr[best], heading: headArr[best], hl: hlArr[best], hw: hwArr[best], br: brArr[best], trail, radius: Math.max(1.4, d.wb / 0.68) },
+        outs,
+        obstaclesFor(js, best),
+        roadMask(js),
+        wayTries[best] < 2 ? 900 : 5000,
+        back,
+      )
     }
-    return true
+    const got = search.run(budget)
+    if (got === 'busy') return 0
+    if (got) launch(js, searchV, got)
+    else wayTries[searchV] = Math.min(6, wayTries[searchV] + 1)
+    searchV = -1
+    return Math.max(0, budget - 10 - search.used - (got ? 60 : 0))
   }
 
-  function releaseOverseer(js: JState) {
+  /** Drives a launched vehicle along its route: brakes for the turn-around points, earlier launches and anything physical. */
+  function followWay(js: JState, v: number, dt: number) {
+    const w = wayArr[v]!
+    const last = w.n - 1
+    const r = RULE[tiArr[v]]
+    // Close enough to a turn-around point (or any point) counts as standing on it
+    const near = Math.min(last, Math.round(wayPos[v] / 0.6))
+    if (near < last && w.dir[near + 1] !== w.dir[near] && wayPos[v] < w.cum[near] && w.cum[near] - wayPos[v] < 0.07) wayPos[v] = w.cum[near]
+    const pos = wayPos[v]
+    const idx = Math.min(last, Math.floor(pos / 0.6 + 1e-3))
+    const ahead = Math.min(last, idx + 1)
+    const dir = w.dir[ahead]
+    const waits = wayWaits[v]
+    // Knotted vehicles start out touching: tolerate a 2 cm graze until clear of them, like the route search does
+    const graze = pos < 2.4 ? 0.02 : 0
+    const reach = pos + (speedArr[v] * speedArr[v]) / (2 * r.brake) + 2.6
+    let stop = w.cum[last] + 6
+    let blocker = -1
+    let queued = false
+    for (let i = ahead; i <= last && w.cum[i] < reach; i++) {
+      let hold = false
+      for (let k = 0; k < waits.length; k++) {
+        const g = waits[k]
+        if (g.pass[i] > 0 && wayArr[g.e] && wayNo[g.e] === g.no && wayPos[g.e] < g.pass[i]) {
+          hold = true
+          queued = true
+          blocker = g.e
+          break
+        }
+      }
+      if (hold) {
+        stop = Math.max(pos, w.cum[i] - 0.65)
+        break
+      }
+      lastHitPi = -1
+      if (gHitsAny(v, w.x[i], w.z[i], Math.sin(w.heading[i]), Math.cos(w.heading[i]), hlArr[v] - graze, hwArr[v] - graze, brArr[v], 0, w.cum[i] < 3)) {
+        blocker = lastHitPi
+        stop = Math.max(pos, w.cum[i] - 0.95)
+        break
+      }
+      if (i < last && w.dir[i + 1] !== w.dir[i] && w.cum[i] > pos + 0.02) {
+        stop = w.cum[i]
+        break
+      }
+    }
+    const bend = Math.abs(wrap(w.heading[ahead] - w.heading[Math.max(0, ahead - 1)])) / 0.6
+    let target = dir < 0 ? 1.7 : Math.min(cruiseBox(v) * 1.1, bend > 0.01 ? Math.sqrt(2.6 / bend) : 99)
+    if (stop - pos < 14) target = Math.min(target, stop - pos < 0.02 ? 0 : speedFor(tiArr[v], stop - pos))
+    const prevSpeed = speedArr[v]
+    accelerate(v, target, dt)
+    let ds = Math.min(speedArr[v] * dt, Math.max(0, stop - pos), w.cum[last] - pos)
+    if (ds > 1e-5) {
+      const to = pos + ds
+      const i1 = Math.min(last, Math.floor(to / 0.6 + 1e-4) + 1)
+      const i0 = i1 - 1
+      const f = clamp((to - w.cum[i0]) / (w.cum[i1] - w.cum[i0]), 0, 1)
+      const turn = wrap(w.heading[i1] - w.heading[i0])
+      const d = DIM[tiArr[v]]
+      const trail = d.wb + d.F - d.L * 0.5
+      candX = w.x[i0] + (w.x[i1] - w.x[i0]) * f
+      candZ = w.z[i0] + (w.z[i1] - w.z[i0]) * f
+      candH = wrap(w.heading[i0] + turn * f)
+      candSin = Math.sin(candH)
+      candCos = Math.cos(candH)
+      if (gHitsAny(v, candX, candZ, candSin, candCos, hlArr[v] - graze, hwArr[v] - graze, brArr[v], 0.004, true)) {
+        ds = 0
+        blocker = lastHitPi
+      } else {
+        candRx = candX - candSin * trail
+        candRz = candZ - candCos * trail
+        candTravel = travelArr[v] + ds * dir
+        const want = clamp(Math.atan(((turn * dir) / 0.6) * d.wb), -0.5, 0.5)
+        candSteer = steerArr[v] + (want - steerArr[v]) * Math.min(1, 8 * dt)
+        const lean = tiArr[v] === MOTO && dir > 0 ? clamp(Math.atan((speedArr[v] ** 2 * (turn / 0.6)) / 9.81), -0.35, 0.35) : 0
+        candLean = leanArr[v] + (lean - leanArr[v]) * Math.min(1, 8 * dt)
+        candCursor = cursorArr[v]
+        commitPose(v)
+        wayPos[v] = to
+      }
+    }
+    if (ds <= 1e-5) {
+      ds = 0
+      placedArr[v] = 1
+    }
+    speedArr[v] = ds / dt
+    uvArr[v] = 0
+    stuckArr[v] = 0
+    blockerArr[v] = blocker
+    yieldToArr[v] = -1
+    wayHeld[v] = ds <= 1e-5 && queued ? 1 : 0
+    if (wayHeld[v] && speedArr[blocker] < 0.05 && lastT > wayAskT[v]) {
+      wayAskT[v] = lastT + 0.4
+      goFirst(v, w, ahead)
+    }
+    // Waiting for an earlier launch is planned, not a stall, as long as that vehicle itself still gets on
+    wayStill[v] = ds > 1e-5 || (queued && wayStill[blocker] < 1) ? 0 : wayStill[v] + dt
+    overseerRoleArr[v] = dir < 0 ? 3 : 1
+    if (!js.overseerActive && wayStill[v] > 4) {
+      // Blocked after the junction was handed back: nobody replans it any more, so it drives on by the normal rules
+      wayArr[v] = null
+      overseerRoleArr[v] = 0
+      curveFromHere(v)
+      return
+    }
+    if (prevSpeed - speedArr[v] > 0.8 * dt) brakingArr[v] = 1
+    const len = moveLenOf(v)
+    qArr[v] = len * clamp(1 - (w.cum[last] - wayPos[v]) / Math.max(len, w.cum[last]), 0, 1)
+    if (recording) {
+      limStr[v] = ds > 0 ? (dir < 0 ? 'overseer: backing round' : 'overseer: GO') : 'overseer: letting others out first'
+      limBy[v] = blocker >= 0 ? idArr[blocker] : -1
+    }
+    if (wayPos[v] >= w.cum[last] - 2e-3 && w.link < 0) {
+      wayArr[v] = null
+      goneArr[v] = 5
+    } else if (wayPos[v] >= w.cum[last] - 2e-3) {
+      const Lo = links[w.link]
+      sampleLink(Lo, 0, 1)
+      qArr[v] = len + Math.max(0, (xArr[v] - ptX) * ptTx + (zArr[v] - ptZ) * ptTz)
+      wayArr[v] = null
+      goneArr[v] = 4
+    }
+  }
+
+  function takeOver(js: JState) {
+    js.overseerActive = true
+    js.overseerElapsed = 0
+    js.overseerIdle = 0
+    overseerActivations++
+    for (let k = 0; k < js.inside.length; k++) hold(js.inside[k])
+  }
+
+  /** Gives a vehicle left inside the box a fresh crossing curve from exactly where it stands to its exit. */
+  function curveFromHere(v: number) {
+    const Lo = links[nextArr[v]]
+    limits(Lo, 0, hwArr[v], false, hlArr[v])
+    sampleLink(Lo, 0, 1)
+    const u = clamp(uOutArr[v] + uDodgeArr[v], lo, hi)
+    const ex = ptX + ptTz * u,
+      ez = ptZ - ptTx * u
+    const h = Math.min(14, Math.hypot(ex - xArr[v], ez - zArr[v]) * 0.4)
+    const off = v * TURN_PTS
+    turnCum[off] = 0
+    for (let k = 0; k < TURN_PTS; k++) {
+      const f = k / (TURN_PTS - 1),
+        g = 1 - f
+      const x = g * g * g * xArr[v] + 3 * g * g * f * (xArr[v] + sinArr[v] * h) + 3 * g * f * f * (ex - ptTx * h) + f * f * f * ex
+      const z = g * g * g * zArr[v] + 3 * g * g * f * (zArr[v] + cosArr[v] * h) + 3 * g * f * f * (ez - ptTz * h) + f * f * f * ez
+      turnX[off + k] = x
+      turnZ[off + k] = z
+      if (k) turnCum[off + k] = turnCum[off + k - 1] + Math.hypot(x - turnX[off + k - 1], z - turnZ[off + k - 1])
+    }
+    turnLen[v] = Math.max(0.2, turnCum[off + TURN_PTS - 1])
+    qArr[v] = 0
+    uOutArr[v] = u
+    uDodgeArr[v] = uDodgeTargetArr[v] = 0
+    cursorArr[v] = 1
+    lastBackQArr[v] = -99
+    bakeBoxPath(v)
+  }
+
+  /** Freezes a vehicle inside the box until the Overseer finds its way out. */
+  function hold(v: number) {
+    overseerRoleArr[v] = 2
+    wayTries[v] = 0
+    wayRetryT[v] = 0
+    backingForArr[v] = -1
+    holdForArr[v] = -1
+    yieldBackArr[v] = 0
+    yieldHoldArr[v] = 0
+    cantBackArr[v] = 0
+    uDodgeTargetArr[v] = uDodgeArr[v]
+    boxOvertakingArr[v] = 0
+  }
+
+  function releaseOverseer(js: JState, cleared: boolean) {
     js.overseerActive = false
     js.overseerTimer = 0
     js.overseerElapsed = 0
-    js.overseerClearTimer = 0
-    js.overseerPlanIn = 0
-    js.overseerCool = OVERSEER_COOL_S
-    overseerCleared++
+    js.overseerIdle = 0
+    js.overseerCool = cleared ? OVERSEER_COOL_S : 3
+    if (cleared) overseerCleared++
     for (let k = 0; k < js.inside.length; k++) {
       const v = js.inside[k]
+      hold(v)
       overseerRoleArr[v] = 0
-      overseerForArr[v] = -1
-      backingForArr[v] = -1
-      holdForArr[v] = -1
-      yieldHoldArr[v] = 0
-      cantBackArr[v] = 0
       stuckArr[v] = 0
+      if (!wayArr[v]) curveFromHere(v)
     }
   }
 
-  /** Watches each active junction; takes over when traffic fails to resolve, holds all signals RED, clears the box, and returns normal control. */
+  /** Watches a junction; takes over when it cannot resolve itself, empties it, and only then hands it back. */
   function updateOverseer(js: JState, dt: number) {
     const inside = js.inside
     const n = inside.length
@@ -3382,70 +3735,87 @@ export function createSimA(
       }
       let stuckN = 0
       let maxStuck = 0
+      let crossTangled = 0
       for (let k = 0; k < n; k++) {
         const v = inside[k]
-        if (stuckArr[v] >= 4.0 && speedArr[v] < 0.35) {
-          // Only count genuine in-box jams (open exit OR cross-traffic/box blocker), not pure downstream red-light spillback
-          if (!isExitMouthBlocked(v) || blockerArr[v] >= 0 || yieldToArr[v] >= 0) {
+        if (stuckArr[v] >= 4.0 && speedArr[v] < 0.35 && !isExitMouthBlocked(v)) {
+          const b = blockerArr[v]
+          const crossBlocker =
+            yieldToArr[v] >= 0 ||
+            (b >= 0 && alive[b] && (mode[b] !== CROSS || blockerArr[b] === v || linkArr[b] !== linkArr[v] || sinArr[v] * sinArr[b] + cosArr[v] * cosArr[b] < 0.65))
+          if (crossBlocker) {
+            crossTangled++
+            stuckN++
+            if (stuckArr[v] > maxStuck) maxStuck = stuckArr[v]
+          } else if (b < 0 && stuckArr[v] >= 12.0) {
             stuckN++
             if (stuckArr[v] > maxStuck) maxStuck = stuckArr[v]
           }
         }
       }
-      if ((lastT - js.lastExitT >= OVERSEER_IDLE_EXIT_S && stuckN >= 2 && maxStuck >= OVERSEER_STUCK_ONE) || (lastT - js.lastExitT >= OVERSEER_IDLE_EXIT_S && stuckN >= 1 && maxStuck >= 15.0)) {
+      if (
+        lastT - js.lastExitT >= OVERSEER_IDLE_EXIT_S &&
+        ((crossTangled >= 2 && maxStuck >= OVERSEER_STUCK_ONE) || (stuckN >= 1 && maxStuck >= 14.0))
+      ) {
         js.overseerTimer += dt
       } else {
         js.overseerTimer = Math.max(0, js.overseerTimer - dt * 2.0)
       }
-      if (js.overseerTimer >= OVERSEER_TRIGGER_S) {
-        js.overseerActive = true
-        js.overseerElapsed = 0
-        js.overseerClearTimer = 0
-        js.overseerPlanIn = 0
-        overseerActivations++
-        for (let k = 0; k < n; k++) {
-          const v = inside[k]
-          backingForArr[v] = -1
-          holdForArr[v] = -1
-          yieldHoldArr[v] = 0
-          cantBackArr[v] = 0
-          uDodgeTargetArr[v] = uDodgeArr[v]
-          boxOvertakingArr[v] = 0
-        }
-        planOverseer(js)
-      }
+      if (js.overseerTimer >= OVERSEER_TRIGGER_S) takeOver(js)
       return
     }
 
-    // Active Overseer mode: keep ALL incoming signals RED until all cars inside are confirmed clear to pass!
     js.overseerElapsed += dt
+    js.overseerIdle += dt
+    // Hand back only when the box is empty, or everyone left is already in an exit mouth past all crossing paths
+    let done = true
+    let stalled = -1
     for (let k = 0; k < n; k++) {
-      const idx = inside[k]
-      if (cantBackArr[idx] > 0) {
-        if (qArr[idx] > lastBackQArr[idx] + 2.5) cantBackArr[idx] = 0
-        else cantBackArr[idx] = Math.max(0, cantBackArr[idx] - dt)
+      const v = inside[k]
+      const w = wayArr[v]
+      if (!w) {
+        done = false
+        continue
+      }
+      if (speedArr[v] > 0.2) js.overseerIdle = 0
+      const left = w.cum[w.n - 1] - wayPos[v]
+      // Queueing in its exit mouth behind traffic on that road is fine for a while; any other long stop is a failed route
+      const b = blockerArr[v]
+      const inMouth = left <= MOUTH_ZONE && (wayStill[v] < 1 || (b >= 0 && alive[b] && mode[b] !== CROSS && linkArr[b] === w.link))
+      if (!inMouth) done = false
+      if (wayStill[v] > (inMouth ? 15 : 5)) {
+        if ((stalled < 0 || wayNo[v] < wayNo[stalled])) stalled = v
       }
     }
-    if (n === 0) {
-      releaseOverseer(js)
+    if (done) {
+      releaseOverseer(js, true)
       return
     }
-    js.overseerPlanIn -= dt
-    if (js.overseerPlanIn <= 0) {
-      js.overseerPlanIn = 0.2
-      planOverseer(js)
+    // A launched vehicle that got blocked after all (e.g. its exit filled up) is stopped and planned again
+    if (stalled >= 0) {
+      wayArr[stalled] = null
+      hold(stalled)
+      wayTries[stalled] = 2
     }
-    if (overseerConfirmedClear(js)) {
-      js.overseerClearTimer += dt
-      if (js.overseerClearTimer >= OVERSEER_CONFIRM_S) {
-        releaseOverseer(js)
-        return
+    // Wave parked vehicles away from the exits so there is somewhere to go
+    for (let a = 0; a < js.j.arms.length; a++) {
+      const id = js.j.arms[a].out
+      if (id < 0 || !links[id].active) continue
+      const list = links[id].list
+      for (let j = 0; j < list.length; j++) {
+        const o = list[j]
+        if (sArr[o] - hlArr[o] > 14) break
+        if (mode[o] === PARKED) leave(o)
       }
-    } else {
-      js.overseerClearTimer = 0
     }
-    if (js.overseerElapsed >= OVERSEER_MAX_S) {
-      releaseOverseer(js)
+    // One or two vehicles that merely wait for a full exit road are not a jam any more
+    if (js.overseerIdle > 6 && n <= 2) {
+      releaseOverseer(js, true)
+      return
+    }
+    if (js.overseerIdle > OVERSEER_GIVE_UP_S) {
+      releaseOverseer(js, false)
+      return
     }
   }
 
@@ -3542,7 +3912,7 @@ export function createSimA(
       for (let m = 0; m < len; m++) {
         const cand = cycleBuf[m]
         const prev = cycleBuf[(m + len - 1) % len] // prev is blocked by cand!
-        if (!hasBackRoom(cand)) continue
+        if (!mayBackFor(cand, prev)) continue
         if (!vBlocksOther(cand, prev)) continue
         if (bestCand < 0 || standoffBeats(bestCand, cand)) {
           bestCand = cand
@@ -3550,8 +3920,7 @@ export function createSimA(
         }
       }
       if (bestCand >= 0) {
-        yieldBackArr[bestCand] = 1
-        backingForArr[bestCand] = bestPrev
+        startBacking(bestCand, bestPrev)
         uDodgeTargetArr[bestCand] = uDodgeArr[bestCand]
         boxOvertakingArr[bestCand] = 0
       } else {
@@ -3582,19 +3951,17 @@ export function createSimA(
       const headingDot = sinArr[v] * sinArr[b] + cosArr[v] * cosArr[b]
       // NEVER back up a same-direction follower!
       if (headingDot >= 0.65) continue
-      if (mode[b] === DRIVE && stuckArr[v] > 3.5 && hasBackRoom(v) && vBlocksOther(v, b)) {
-        yieldBackArr[v] = 1
-        backingForArr[v] = b
+      if (mode[b] === DRIVE && stuckArr[v] > 3.5 && mayBackFor(v, b) && vBlocksOther(v, b)) {
+        startBacking(v, b)
       } else if (
         mode[b] === CROSS &&
         juncArr[b] === js.j.id &&
         stuckArr[b] > 2.2 &&
-        hasBackRoom(v) &&
+        mayBackFor(v, b) &&
         vBlocksOther(v, b) &&
         (!standoffBeats(v, b) || (!hasBackRoom(b) && stuckArr[v] > 3.2))
       ) {
-        yieldBackArr[v] = 1
-        backingForArr[v] = b
+        startBacking(v, b)
         uDodgeTargetArr[v] = uDodgeArr[v]
         boxOvertakingArr[v] = 0
       }
@@ -3758,10 +4125,11 @@ export function createSimA(
     const f = clamp(q / len, 0, 1)
     const maxBelly = Math.min(3.8, js.j.radius * 0.35)
     if (Math.abs(tryDodge) > maxBelly) return false
-    // Keep overtaken exit lane strictly within (or smoothly reachable into) exit link [lo, hi] -> ZERO jump on exit!
+    // Keep overtaken exit lane smoothly reachable back into exit link [lo, hi] using remaining distance (not a hardcoded f<0.5 cutoff!)
     const Lo = links[nextArr[v]]
     limits(Lo, 0, hwArr[v], false, hlArr[v])
-    const maxReturn = f < 0.5 ? Math.min(1.0, Math.max(0, (len - q - 6) * SWERVE[tiArr[v]] * 0.45)) : 0
+    const rem = Math.max(0, len - q)
+    const maxReturn = rem > 6 ? Math.min(2.2, (rem - 5) * SWERVE[tiArr[v]] * 0.45) : 0
     const uExit = uOutArr[v] + tryDodge
     if (uExit < lo - maxReturn || uExit > hi + maxReturn) return false
     if (f < 0.14) {
@@ -3804,22 +4172,22 @@ export function createSimA(
       if (Math.abs(rCand - curD) <= Math.abs(lCand - curD)) {
         boxCands[0] = rCand
         boxCands[1] = lCand
-        boxCands[2] = rCand - 1.3
-        boxCands[3] = lCand + 1.3
+        boxCands[2] = rCand - 1.5
+        boxCands[3] = lCand + 1.5
       } else {
         boxCands[0] = lCand
         boxCands[1] = rCand
-        boxCands[2] = lCand + 1.3
-        boxCands[3] = rCand - 1.3
+        boxCands[2] = lCand + 1.5
+        boxCands[3] = rCand - 1.5
       }
     } else {
       // Crossing/angled vehicle: prefer steering smoothly behind its tail, else around its nose
       const tailU = -sinArr[b] * vc + cosArr[b] * vs >= 0 ? 1 : -1
       const step = vhw + brArr[b] + 0.45
       boxCands[0] = curD + tailU * step
-      boxCands[1] = curD + tailU * (step + 1.4)
+      boxCands[1] = curD + tailU * (step + 1.6)
       boxCands[2] = curD - tailU * step
-      boxCands[3] = curD - tailU * (step + 1.4)
+      boxCands[3] = curD - tailU * (step + 1.6)
     }
 
     const qA = Math.min(len - 0.5, qArr[v] + Math.max(1.8, vhl * 0.85))
@@ -3838,7 +4206,7 @@ export function createSimA(
       if (!isBoxPointSafe(js, v, qA, len, curD + shiftA, pxA, pzA)) continue
       if (!isBoxPointSafe(js, v, qB, len, tryD, pxB, pzB)) continue
       // Check slightly steered heading along the pull-out arc via fast 2D spatial grid
-      const ang = Math.atan2(shift, Math.max(2.2, d2)) * 0.5
+      const ang = clamp(Math.atan2(shift, Math.max(2.0, d2)) * 0.6, -0.4, 0.4)
       const sSin = Math.sin(headArr[v] + ang)
       const sCos = Math.cos(headArr[v] + ang)
       if (gHitsAny(v, pxA, pzA, sSin, sCos, vhl, vhw, vbr, 0.14)) continue
@@ -3851,6 +4219,21 @@ export function createSimA(
   }
 
   function cross(js: JState, v: number, dt: number, focus: Focus) {
+    if (wayArr[v]) return followWay(js, v, dt)
+    const frozen = js.overseerActive
+    if (frozen && speedArr[v] < 0.02 && !snapArr[v]) {
+      // Told to wait by the Overseer: stand still until a way out is found
+      speedArr[v] = 0
+      uvArr[v] = 0
+      brakingArr[v] = 1
+      leanArr[v] *= Math.max(0, 1 - 6 * dt)
+      placedArr[v] = 1
+      if (recording) {
+        limStr[v] = 'overseer: HOLD'
+        limBy[v] = -1
+      }
+      return
+    }
     const len = moveLenOf(v)
     const remV = len - qArr[v]
     const Lo = links[nextArr[v]]
@@ -3885,7 +4268,7 @@ export function createSimA(
     }
 
     // 2. Real-time nose clearance & cached curve conflict-zone yielding
-    // When actively overtaking left/right (`uDodgeTargetArr`), sweep along the gentle steered pull-out arc!
+    // When actively overtaking left/right (`uDodgeTargetArr`), sweep along the steered pull-out arc!
     const dodgeErr = uDodgeTargetArr[v] - uDodgeArr[v]
     const steeringOut = boxOvertakingArr[v] === 1 && Math.abs(dodgeErr) > 0.2
     let sweepSin = vs,
@@ -3954,15 +4337,12 @@ export function createSimA(
       // Exact curve conflict-zone yielding: completely independent of `speedArr[v]` (ZERO flicker, ZERO poking!).
       // Strictly disjoint zones: a waiting vehicle stops at `front <= confFirst - otherHW - 1.0`,
       // while "inside the zone" requires `front > confFirst - otherHW - 0.15` -> mutual stare-down is impossible!
-      // During Overseer takeover, GO cars ignore curve-yielding against HOLD/BACK cars (physical OBB sweep still protects contact!).
-      const ovActive = js.overseerActive
       if (
         boxAhead > 0.25 &&
         linkArr[o] !== linkArr[v] &&
         moveArr[v] >= 0 &&
         moveArr[o] >= 0 &&
-        js.conflicts[moveArr[v] * js.nMoves + moveArr[o]] &&
-        (!ovActive || (overseerRoleArr[v] === 1 && overseerRoleArr[o] === 1))
+        js.conflicts[moveArr[v] * js.nMoves + moveArr[o]]
       ) {
         const R = vhw + ohw + 0.5
         if (findCurveConflict(v, o, R)) {
@@ -3974,6 +4354,8 @@ export function createSimA(
           const vBefore = vFront <= vEnterQ
           const oInside = oFront > oEnterQ && oRear <= confOLast + vhw + 0.35
           if (vBefore) {
+            // Never curve-yield to a vehicle that is physically blocked by us: it cannot move until we do
+            if (blockerArr[o] === v) continue
             const remO = moveLenOf(o) - qArr[o]
             const oHasPrio = hasPriority(js, o, remO, v, remV)
             // Break N-car open-space triangle deadlocks: if `o` is stationary (`stuck >= 2.5 s`) and has LOWER
@@ -4008,18 +4390,11 @@ export function createSimA(
       boxOvertakingArr[v] = 0
     }
 
-    const ovActive = js.overseerActive
-    const ovRole = ovActive ? overseerRoleArr[v] : 0
-    if (ovActive && ovRole === 1 && boxBlocker >= 0 && boxAhead < 1.1 && overseerRoleArr[boxBlocker] === 2) {
-      // A GO car just reached a HOLD car -> trigger immediate Overseer replan next step!
-      js.overseerPlanIn = 0
-    }
-
     // 3. Real left/right overtaking inside intersections: try steering around slow/stopped blockers BEFORE ever backing up!
     // Never overtake around a car that is peacefully yielding to an active crossing stream (`yieldToArr[b] >= 0`) or into a jammed exit.
     boxThinkArr[v] -= dt
     if (
-      (!ovActive || ovRole === 1) &&
+      !frozen &&
       boxThinkArr[v] <= 0 &&
       boxBlocker >= 0 &&
       boxAhead < 7.5 &&
@@ -4040,8 +4415,8 @@ export function createSimA(
       }
     }
 
-    // Smoothly ensure overtake offset stays inside exit link [lo, hi] well before exiting (ZERO jump on exit!)
-    if (qArr[v] > len * 0.45 && (Math.abs(uDodgeTargetArr[v]) > 0.05 || Math.abs(uDodgeArr[v]) > 0.05)) {
+    // Smoothly ensure overtake offset returns inside exit link [lo, hi] in the final 10 m before exiting (ZERO jump on exit!)
+    if (remV < 12 && (Math.abs(uDodgeTargetArr[v]) > 0.05 || Math.abs(uDodgeArr[v]) > 0.05)) {
       limits(Lo, 0, vhw, false, vhl)
       const minD = lo - uOutArr[v]
       const maxD = hi - uOutArr[v]
@@ -4057,21 +4432,21 @@ export function createSimA(
     }
 
     const minAhead = Math.min(exitAhead, boxAhead)
-    let target = ovRole === 1 ? cruise * 1.12 : cruise
+    let target = cruise
     // Clean stop-hysteresis in the box: if stopped for a crossing/stopped blocker, sit completely still
     // until a clear ~0.95 m pocket opens. Also NEVER chase a blocker that is actively backing out of our way!
     const blockerBackingForMe =
-      boxBlocker >= 0 && (backingForArr[boxBlocker] === v || (ovActive && overseerRoleArr[boxBlocker] === 3))
+      boxBlocker >= 0 && backingForArr[boxBlocker] === v
     const blockerMovingSameWay =
       boxBlocker >= 0 &&
       speedArr[boxBlocker] > 0.6 &&
       sinArr[v] * sinArr[boxBlocker] + cosArr[v] * cosArr[boxBlocker] > 0.55
-    if (ovRole === 2 || ovRole === 3 || yieldHoldArr[v] > 0 || blockerBackingForMe) {
+    if (frozen || yieldHoldArr[v] > 0 || blockerBackingForMe) {
       target = 0
-    } else if (ovRole !== 1 && speedArr[v] < 0.08 && !blockerMovingSameWay && !steeringOut && minAhead < 0.95) {
+    } else if (speedArr[v] < 0.08 && !blockerMovingSameWay && !steeringOut && minAhead < 0.95) {
       target = 0
     } else if (minAhead < 14) {
-      const stopGap = ovRole === 1 ? 0.42 : 0.52
+      const stopGap = 0.52
       target = minAhead <= stopGap ? 0 : Math.min(target, speedFor(tiArr[v], minAhead - stopGap))
     }
 
@@ -4081,25 +4456,8 @@ export function createSimA(
 
     const q0 = qArr[v],
       u0 = uArr[v]
-    let dq = ovRole === 2 ? 0 : Math.min(speedArr[v] * dt, Math.max(0, minAhead - (ovRole === 1 ? 0.3 : 0.4)))
-    if (ovRole === 3) {
-      // Overseer BACK command: reverse smoothly until target's straight & curved runway is clear, then HOLD!
-      const ot = overseerForArr[v]
-      const targetClear =
-        ot < 0 ||
-        !alive[ot] ||
-        (mode[ot] === DRIVE ? !vBlocksOther(ot, v) : overseerRoleArr[ot] === 1 ? !vBlocksOther(v, ot) : canOverseerBack(ot))
-      if (targetClear || q0 <= 0.15) {
-        dq = 0
-        overseerRoleArr[v] = 2
-        overseerForArr[v] = -1
-        lastBackQArr[v] = q0
-        cantBackArr[v] = 12.0
-        js.overseerPlanIn = 0
-      } else {
-        dq = -Math.min(1.6 * dt, q0 - 0.1)
-      }
-    } else if (yieldBackArr[v]) {
+    let dq = Math.min(speedArr[v] * dt, Math.max(0, minAhead - 0.4))
+    if (yieldBackArr[v]) {
       const yt = backingForArr[v]
       const targetClear = yt >= 0 && alive[yt] && !vBlocksOther(v, yt)
       const rearOpened = yt < 0 && minAhead > 1.35
@@ -4161,14 +4519,7 @@ export function createSimA(
         uDodgeArr[v] = prevDodge + (uDodgeArr[v] - prevDodge) * alpha
         if (dq > 0 && lastHitPi >= 0) blockerArr[v] = lastHitPi
       }
-      if (ovRole === 3 && dq < 0 && alpha < 0.5) {
-        // Blocked behind during Overseer BACK -> hold & cool down so Overseer peels the car behind or switches anchor (zero stutter!)
-        overseerRoleArr[v] = 2
-        overseerForArr[v] = -1
-        lastBackQArr[v] = q0
-        cantBackArr[v] = 14.0
-        js.overseerPlanIn = 0
-      } else if (yieldBackArr[v] && dq < 0 && alpha < 0.5) {
+      if (yieldBackArr[v] && dq < 0 && alpha < 0.5) {
         // Hit something behind while backing -> stop cleanly & hold calmly so the other vehicle gets a turn (zero stutter!)
         const yt = backingForArr[v]
         backingForArr[v] = -1
@@ -4182,27 +4533,18 @@ export function createSimA(
     if (Math.abs(uDodgeArr[v] - bakedDodgeArr[v]) > 0.35) bakeBoxPath(v)
 
     if (recording) {
-      if (ovRole === 2) {
-        limStr[v] = 'overseer: HOLD'
-        limBy[v] = -1
-      } else if (ovRole === 3) {
-        limStr[v] = 'overseer: BACK'
-        limBy[v] = overseerForArr[v] >= 0 ? idArr[overseerForArr[v]] : -1
-      } else if (alpha < 0.99) {
+      if (alpha < 0.99) {
         limStr[v] = '2D clearance in box'
         limBy[v] = lastHit
-      } else if (ovRole === 1) {
-        limStr[v] = 'overseer: GO'
-        limBy[v] = -1
-      } else if (yieldTo >= 0) {
-        limStr[v] = 'zipper yielding in box'
-        limBy[v] = yieldTo
       } else if (exitAhead < boxAhead && exitAhead < 12) {
         limStr[v] = `exit queue (${exitAhead.toFixed(1)} m)`
         limBy[v] = exitBlocker >= 0 ? idArr[exitBlocker] : -1
       } else if (boxAhead < 12) {
         limStr[v] = `box traffic (${boxAhead.toFixed(1)} m)`
         limBy[v] = boxBlocker >= 0 ? idArr[boxBlocker] : -1
+      } else if (yieldTo >= 0) {
+        limStr[v] = 'zipper yielding in box'
+        limBy[v] = yieldTo
       } else {
         limStr[v] = 'rushing through box'
         limBy[v] = -1
@@ -4268,6 +4610,10 @@ export function createSimA(
         const g = goneArr[v]
         goneArr[v] = 0
         const to = links[nextArr[v]]
+        if (g === 5) {
+          backOut(js, v)
+          continue
+        }
         if (!g && (to.active || links[linkArr[v]].active)) list[w++] = v
         else if (g === 4 && to.active) {
           const s = Math.max(0, qArr[v] - moveLenOf(v))
@@ -4292,7 +4638,6 @@ export function createSimA(
           stuckArr[v] = 0
           blockerArr[v] = -1
           overseerRoleArr[v] = 0
-          overseerForArr[v] = -1
           to.list.push(v)
           plan(v)
           claimSlot(v, to)
@@ -4300,6 +4645,32 @@ export function createSimA(
       }
       list.length = w
     }
+  }
+
+  /** Returns a vehicle that backed out of the box to its approach road, where it queues at the stop line again. */
+  function backOut(js: JState, v: number) {
+    const L = links[linkArr[v]]
+    const to = links[nextArr[v]]
+    to.coming = Math.max(0, to.coming - 1)
+    js.total = Math.max(0, js.total - 1)
+    const end = L.link.length
+    sampleLink(L, end, L.link.x.length - 1)
+    sArr[v] = clamp(end + (xArr[v] - ptX) * ptTx + (zArr[v] - ptZ) * ptTz, 0, end)
+    sampleLink(L, sArr[v], L.link.x.length - 1)
+    uArr[v] = utArr[v] = (xArr[v] - ptX) * ptTz - (zArr[v] - ptZ) * ptTx
+    mode[v] = DRIVE
+    qArr[v] = 0
+    turnLen[v] = 0
+    speedArr[v] = 0
+    uDodgeArr[v] = uDodgeTargetArr[v] = 0
+    boxOvertakingArr[v] = 0
+    cursorArr[v] = L.link.x.length - 1
+    stuckArr[v] = waitArr[v] = 0
+    blockerArr[v] = -1
+    exitJArr[v] = -1
+    overseerRoleArr[v] = 0
+    L.list.push(v)
+    plan(v)
   }
 
   function claimSlot(v: number, L: LState) {
@@ -4589,7 +4960,8 @@ export function createSimA(
     cKeyA.fill(-1)
     pathVerArr.fill(0)
     overseerRoleArr.fill(0)
-    overseerForArr.fill(-1)
+    wayArr.fill(null)
+    search.stop()
     lastFx = lastFz = Infinity
     freeTop = 0
     for (let i = P - 1; i >= 0; i--) {
@@ -4612,8 +4984,7 @@ export function createSimA(
       js.overseerActive = false
       js.overseerTimer = 0
       js.overseerElapsed = 0
-      js.overseerClearTimer = 0
-      js.overseerPlanIn = 0
+      js.overseerIdle = 0
       js.overseerCool = 0
       js.lastExitT = 0
     }
@@ -4648,6 +5019,7 @@ export function createSimA(
         const js = activeJunctions[ji]
         if (js.inside.length || js.overseerActive || js.overseerCool > 0) updateOverseer(js, dt)
       }
+      planOverseers(dt)
       for (let li = 0; li < activeLinks.length; li++) {
         const L = activeLinks[li]
         const list = L.list
@@ -4701,6 +5073,10 @@ export function createSimA(
     },
     overseerActive(junction: number) {
       return junctions.get(junction)?.overseerActive ?? false
+    },
+    overseerRole(id: number) {
+      for (let i = 0; i < P; i++) if (alive[i] && idArr[i] === id) return overseerRoleArr[i]
+      return 0
     },
     overseerStats() {
       const activeJunctionsList: number[] = []

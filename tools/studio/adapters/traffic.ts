@@ -19,7 +19,7 @@ import type { CameraPreset, StudioAdapter } from './types'
 
 type Tool = 'junction' | 'stop' | 'route' | 'closed'
 
-const VIEW_KEY = 'dhaka-studio.traffic-view.v1'
+const VIEW_KEY = 'dhaka-studio.traffic-view.v2'
 const HINTS: Record<Tool, string> = {
   junction: 'Click a junction (white dot) to mark it. Drag to move, wheel to zoom.',
   stop: 'Click a road on the side where buses should stop (traffic keeps left). Click a stop again to remove it.',
@@ -82,16 +82,18 @@ export const adapter: StudioAdapter = {
     let activeRoute = store.map.routes.length ? 0 : -1
     const pathCache = new Map<string, number[]>()
 
+    const mirpur10At = (line6.stations.find((s) => s.en === 'Mirpur 10') ?? line6.stations[0]).at
     const state = {
-      mode: 'map' as 'map' | 'preview',
+      mode: 'preview' as 'map' | 'preview',
       engine: 'proto-a' as 'proto-a' | 'current',
-      station: (line6.stations.find((s) => s.en === 'Mirpur 10') ?? line6.stations[0]).at,
-      chainage: 6900,
+      station: mirpur10At,
+      chainage: Math.round(mirpur10At),
       hour: Math.round(stage.getHour() * 10) / 10,
       speed: 1,
       paused: false,
       queues: true,
       onlySeen: true,
+      overseer: 'Idle',
       status: '',
     }
 
@@ -541,6 +543,7 @@ export const adapter: StudioAdapter = {
     const centre = { x: 0, z: 0 }
 
     const presets: CameraPreset[] = [
+      { label: 'Mirpur 10', eye: [6, 102, 34], target: [6, 0, -2], fov: 46 },
       { label: 'Train eye', eye: [0, 16, 60], target: [0, 0, 0], fov: 55 },
       { label: 'Street', eye: [18, 6, 28], target: [0, 1, 0], fov: 50 },
       { label: 'Above', eye: [0, 140, 60], target: [0, 0, 0], fov: 46 },
@@ -565,9 +568,9 @@ export const adapter: StudioAdapter = {
       const s = nearestChainage(centre.x, centre.z)
       const from = line6.frame(s - 55)
       const off = Math.hypot(line6.frame(s).x - centre.x, line6.frame(s).z - centre.z)
-      presets[0].eye = off < 200 ? [from.x - centre.x, 16, from.z - centre.z] : [0, 16, 60]
+      presets[1].eye = off < 200 ? [from.x - centre.x, 16, from.z - centre.z] : [0, 16, 60]
       const to = line6.frame(s + 15)
-      presets[0].target = off < 200 ? [to.x - centre.x, 0, to.z - centre.z] : [0, 0, 0]
+      presets[1].target = off < 200 ? [to.x - centre.x, 0, to.z - centre.z] : [0, 0, 0]
     }
 
     async function startPreview(restart = false) {
@@ -748,8 +751,9 @@ export const adapter: StudioAdapter = {
     })
     live.addBinding(state, 'speed', { label: 'Time scale', min: 0.25, max: 8, step: 0.25 })
     live.addBinding(state, 'paused', { label: 'Pause' })
-    live.addBinding(state, 'queues', { label: 'Queue overlay' }).on('change', (ev) => preview?.showQueues(ev.value))
+    live.addBinding(state, 'queues', { label: 'Overlay & labels' }).on('change', (ev) => preview?.showQueues(ev.value))
     live.addBinding(state, 'onlySeen', { label: 'Only seen roads' }).on('change', () => preview?.showUnseen(!state.onlySeen))
+    const overseerBinding = live.addBinding(state, 'overseer', { label: 'Overseer', readonly: true })
     live.addButton({ title: 'Restart traffic here' }).on('click', () => {
       if (state.mode !== 'preview') setMode('preview')
       else void startPreview(true)
@@ -765,19 +769,33 @@ export const adapter: StudioAdapter = {
     })
 
     // --- Start ---
-
-    const start = line6.frame(6900)
+    // Default centre: Mirpur 10 main intersection (J285, nearest major junction to Mirpur 10 station)
+    const m10 = line6.frame(mirpur10At)
+    let startX = m10.x,
+      startZ = m10.z,
+      bestD = 120
+    for (const j of editorGraph.junctions) {
+      if (j.arms.length < 4) continue
+      const d = Math.hypot(j.x - m10.x, j.z - m10.z)
+      if (d < bestD) {
+        bestD = d
+        startX = j.x
+        startZ = j.z
+      }
+    }
     let stored: { x: number; z: number; scale: number } | null = null
     try {
       stored = JSON.parse(localStorage.getItem(VIEW_KEY) ?? 'null')
     } catch {
       // Ignore a broken stored view.
     }
-    view.centreOn(stored?.x ?? start.x, stored?.z ?? start.z, stored?.scale ?? 0.6)
+    view.centreOn(stored?.x ?? startX, stored?.z ?? startZ, stored?.scale ?? 0.6)
     refreshStatus()
     if (store.restored) state.status = store.restored
     panel.refresh()
     renderCard()
+    // Open the 3D live view on Mirpur 10 by default.
+    setMode('preview')
 
     return {
       presets,
@@ -802,6 +820,11 @@ export const adapter: StudioAdapter = {
         if (--inspectWait <= 0) {
           inspectWait = 6
           renderInspect()
+          const nextOv = preview.overseerSummary()
+          if (nextOv !== state.overseer) {
+            state.overseer = nextOv
+            overseerBinding.refresh()
+          }
         }
       },
       stats() {

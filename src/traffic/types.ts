@@ -202,6 +202,8 @@ export type Sim = {
   recordHistory?(on: boolean): void
   /** True when the intersection traffic overseer has taken over and forced all signals red at `junction`. */
   overseerActive?(junction: number): boolean
+  /** Current Overseer command for vehicle `id`: 0 = none, 1 = GO, 2 = HOLD, 3 = BACK. */
+  overseerRole?(id: number): number
 }
 export type VehicleInspect = {
   id: number

@@ -406,30 +406,38 @@ test('Proto A: intersection left/right overtaking and single-yielder standoffs w
   const sim = createSimA(graph, r, ctrl, params, params.seed)
   const f = line6.frame(7008)
   const foc = { x: f.x, z: f.z, radius: 300 }
-  const prevQ = new Map<number, { j: number; q: number; wasRev: boolean }>()
+  // Reversing is measured on the ground (movement against the heading), on every step, wherever the vehicle is
+  const track = new Map<number, { x: number; z: number; back: number; wasRev: boolean }>()
   const revEps = new Map<number, number>()
   const boxEntryU = new Map<number, { j: number; u0: number; maxShift: number }>()
   let overlapsCount = 0
 
   for (let i = 0; i < 3600; i++) {
     sim.step(1 / 30, 9 * 3600 + i / 30, foc)
+    sim.forEach((v) => {
+      const p = track.get(v.id)
+      if (!p) {
+        track.set(v.id, { x: v.x, z: v.z, back: 0, wasRev: false })
+        return
+      }
+      const d = (v.x - p.x) * Math.sin(v.heading) + (v.z - p.z) * Math.cos(v.heading)
+      p.x = v.x
+      p.z = v.z
+      if (d < -0.0005) {
+        p.back -= d
+        if (!p.wasRev && p.back > 0.15) {
+          p.wasRev = true
+          revEps.set(v.id, (revEps.get(v.id) ?? 0) + 1)
+        }
+      } else if (d > 0.002) {
+        p.back = 0
+        p.wasRev = false
+      }
+    })
     if (i % 3 === 0) {
       sim.forEach((v) => {
         const inf = sim.inspect!(v.id)
-        if (!inf || inf.mode !== 'crossing' || !inf.move) {
-          prevQ.delete(v.id)
-          return
-        }
-        const q = inf.move.q
-        const p = prevQ.get(v.id)
-        if (p && p.j === inf.junction) {
-          const isRev = q < p.q - 0.02
-          if (isRev && !p.wasRev) revEps.set(v.id, (revEps.get(v.id) ?? 0) + 1)
-          p.q = q
-          p.wasRev = isRev
-        } else {
-          prevQ.set(v.id, { j: inf.junction, q, wasRev: false })
-        }
+        if (!inf || inf.mode !== 'crossing' || !inf.move) return
         const eu = boxEntryU.get(v.id)
         if (!eu || eu.j !== inf.junction) boxEntryU.set(v.id, { j: inf.junction, u0: inf.u, maxShift: 0 })
         else {
