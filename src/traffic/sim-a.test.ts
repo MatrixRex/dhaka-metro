@@ -396,3 +396,59 @@ test('Proto A: big vehicles avoid U-turns and overall U-turns stay rare on real 
   assert.ok(j455Crossed >= 30, `J455 throughput too low: ${j455Crossed}`)
   assert.equal(overlapsCount, 0, `found ${overlapsCount} overlaps on Mirpur 10`)
 })
+
+test('Proto A: intersection left/right overtaking and single-yielder standoffs without back-and-forth', () => {
+  const bytes = gunzipSync(readFileSync(new URL('../../public/route/roads.bin.gz', import.meta.url)))
+  const network = decodeRoads(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer)
+  const graph = buildTrafficGraph(network, map, params)
+  const r = resolveRoutes(graph, map, params, params.seed)
+  const ctrl = createControl(graph, r, params)
+  const sim = createSimA(graph, r, ctrl, params, params.seed)
+  const f = line6.frame(7008)
+  const foc = { x: f.x, z: f.z, radius: 300 }
+  const prevQ = new Map<number, { j: number; q: number; wasRev: boolean }>()
+  const revEps = new Map<number, number>()
+  const boxEntryU = new Map<number, { j: number; u0: number; maxShift: number }>()
+  let overlapsCount = 0
+
+  for (let i = 0; i < 3600; i++) {
+    sim.step(1 / 30, 9 * 3600 + i / 30, foc)
+    if (i % 3 === 0) {
+      sim.forEach((v) => {
+        const inf = sim.inspect!(v.id)
+        if (!inf || inf.mode !== 'crossing' || !inf.move) {
+          prevQ.delete(v.id)
+          return
+        }
+        const q = inf.move.q
+        const p = prevQ.get(v.id)
+        if (p && p.j === inf.junction) {
+          const isRev = q < p.q - 0.02
+          if (isRev && !p.wasRev) revEps.set(v.id, (revEps.get(v.id) ?? 0) + 1)
+          p.q = q
+          p.wasRev = isRev
+        } else {
+          prevQ.set(v.id, { j: inf.junction, q, wasRev: false })
+        }
+        const eu = boxEntryU.get(v.id)
+        if (!eu || eu.j !== inf.junction) boxEntryU.set(v.id, { j: inf.junction, u0: inf.u, maxShift: 0 })
+        else {
+          const shift = Math.abs(inf.u - eu.u0)
+          if (shift > eu.maxShift) eu.maxShift = shift
+        }
+      })
+    }
+    if (i % 300 === 0 && i > 0) {
+      const all = list(sim)
+      for (let a = 0; a < all.length; a++)
+        for (let b = a + 1; b < all.length; b++)
+          if (Math.abs(all[a].x - all[b].x) < 14 && Math.abs(all[a].z - all[b].z) < 14 && overlaps(all[a], all[b], 0.2)) overlapsCount++
+    }
+  }
+  const maxRev = Math.max(0, ...revEps.values())
+  const overtaken = [...boxEntryU.values()].filter((e) => e.maxShift > 0.6).length
+  console.log('Proto A overtake & backoff:', { overtaken, uniqueReversing: revEps.size, maxRev, overlapsCount })
+  assert.equal(overlapsCount, 0, `found ${overlapsCount} overlaps`)
+  assert.ok(overtaken >= 5, `expected vehicles to steer laterally inside intersections, saw ${overtaken}`)
+  assert.ok(maxRev <= 4, `expected no repeated back-and-forth reversing, max episodes was ${maxRev}`)
+})

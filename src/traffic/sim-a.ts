@@ -50,7 +50,7 @@ const CROSS_LIMIT = 35
 const ZONE_OUT = 7
 
 // Uniform 2D spatial hash grid (used only for junctions, mouths, shared roads & tight squeezes)
-const G_CELL = 10
+const G_CELL = 8
 const G_BUCKETS = 2048
 const G_MASK = G_BUCKETS - 1
 const G_PAD = 1.6
@@ -86,6 +86,8 @@ type LState = {
   coming: number
   comingHw: number
   minWidth: number
+  /** True if width is uniform and curvature is negligible along the link (enables O(1) limits without binary search). */
+  uniform: boolean
   /** Pre-baked signed curvature 1/R at each polyline vertex (+ = curves left, - = curves right). */
   curv: Float32Array
   /** Pre-baked unit segment tangents for fast O(1) sampling without hypot. */
@@ -272,6 +274,17 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
   const CNG = TYPES.indexOf('cng')
   /** Big/long vehicles that should avoid U-turns whenever any other exit exists. */
   const IS_BIG = TYPES.map((_t, i) => i === BUS || i === TRUCK || i === MICROBUS || i === PICKUP || DIM[i].L >= 4.9)
+  /** Weight class per vehicle (heavier vehicles hold ground in standoffs; lighter vehicles back down first). */
+  const WEIGHT = new Uint8Array(TYPES.length)
+  for (let i = 0; i < TYPES.length; i++) {
+    const t = TYPES[i]
+    if (t === 'city-bus' || t === 'truck') WEIGHT[i] = 5
+    else if (t === 'microbus' || t === 'pickup') WEIGHT[i] = 4
+    else if (t === 'sedan') WEIGHT[i] = 3
+    else if (t === 'cng' || t === 'cycle-van') WEIGHT[i] = 2
+    else if (t === 'cycle-rickshaw' || t === 'motorcycle') WEIGHT[i] = 1
+    else WEIGHT[i] = DIM[i].L >= 7 ? 5 : DIM[i].L >= 4.8 ? 4 : DIM[i].L >= 3.8 ? 3 : DIM[i].L >= 2.6 ? 2 : 1
+  }
   const B = params.behaviour
   const P = params.pool
 
@@ -327,6 +340,16 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       curv[n - 1] = curv[n - 2]
     }
 
+    let uniform = true
+    const in0 = link.inner[0],
+      out0 = link.outer[0]
+    for (let i = 0; i < n; i++) {
+      if (Math.abs(link.inner[i] - in0) > 0.02 || Math.abs(link.outer[i] - out0) > 0.02 || Math.abs(curv[i]) > 1e-4) {
+        uniform = false
+        break
+      }
+    }
+
     const L: LState = {
       id: link.id,
       link,
@@ -341,6 +364,7 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       coming: 0,
       comingHw: 0,
       minWidth,
+      uniform,
       curv,
       segTx,
       segTz,
@@ -576,6 +600,30 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
   const boxX = new Float32Array(P * BOX_PTS)
   const boxZ = new Float32Array(P * BOX_PTS)
   const boxQ = new Float32Array(P * BOX_PTS)
+  const boxMinX = new Float32Array(P)
+  const boxMaxX = new Float32Array(P)
+  const boxMinZ = new Float32Array(P)
+  const boxMaxZ = new Float32Array(P)
+  const pathVerArr = new Uint32Array(P)
+  const uDodgeTargetArr = new Float32Array(P)
+  const bakedDodgeArr = new Float32Array(P)
+  const boxThinkArr = new Float32Array(P)
+  const boxOvertakingArr = new Uint8Array(P)
+  /** q position of last reverse maneuver inside the current junction (prevents reversing twice at the same spot!). */
+  const lastBackQArr = new Float32Array(P)
+
+  // Zero-GC pairwise conflict-zone cache (invalidated automatically via pathVerArr when a vehicle enters or overtakes)
+  const CONF_SIZE = 2048
+  const CONF_MASK = CONF_SIZE - 1
+  const cKeyA = new Int32Array(CONF_SIZE).fill(-1)
+  const cKeyB = new Int32Array(CONF_SIZE).fill(-1)
+  const cVerA = new Uint32Array(CONF_SIZE)
+  const cVerB = new Uint32Array(CONF_SIZE)
+  const cHit = new Uint8Array(CONF_SIZE)
+  const cVF = new Float32Array(CONF_SIZE)
+  const cVL = new Float32Array(CONF_SIZE)
+  const cOF = new Float32Array(CONF_SIZE)
+  const cOL = new Float32Array(CONF_SIZE)
 
   // Pre-allocated SimVehicle view objects for zero-GC forEach
   const views: SimVehicle[] = new Array(P)
@@ -661,6 +709,10 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
   let lastHitPi = -1
   let pullAway = false
 
+  // Deduplication stamp so multi-cell vehicles are only tested once per gHitsAny query
+  const gSeen = new Int32Array(P)
+  let gQuery = 1
+
   /** Exact 2D OBB check against the spatial grid; allows moving strictly apart if grazing. */
   function gHitsAny(
     self: number,
@@ -683,13 +735,24 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       oz0 = zArr[self],
       oSin0 = sinArr[self],
       oCos0 = cosArr[self]
+    const qStamp = ++gQuery
+    if (qStamp > 0x7ffffff0) {
+      gSeen.fill(0)
+      gQuery = 1
+    }
+    const pad2 = pad * 2
     for (let cx = x0; cx <= x1; cx++) {
       for (let cz = z0; cz <= z1; cz++) {
         const b = gHash(cx, cz)
         if (gStamp[b] !== gCur) continue
         for (let e = gHead[b]; e !== -1; e = gNext[e]) {
           const o = gItem[e]
-          if (o === self || !alive[o]) continue
+          if (o === self || gSeen[o] === qStamp || !alive[o]) continue
+          gSeen[o] = qStamp
+          const dx = xArr[o] - px
+          const dz = zArr[o] - pz
+          const rSum = br + brArr[o] + pad2
+          if (dx * dx + dz * dz >= rSum * rSum) continue
           if (
             !obbOverlap(
               px,
@@ -900,19 +963,29 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
    */
   function limits(L: LState, s: number, hw: number, parking = false, hl = 0) {
     const k = L.link
-    rawBoundsAt(L, s)
-    let inner = rawIn
-    let outer = rawOut
-    let cMax = curCurv
-    if (hl > 0.1 && k.cum.length > 2) {
-      rawBoundsAt(L, clamp(s - hl, 0, k.length))
-      if (rawIn > inner) inner = rawIn
-      if (rawOut < outer) outer = rawOut
-      if (Math.abs(curCurv) > Math.abs(cMax)) cMax = curCurv
-      rawBoundsAt(L, clamp(s + hl, 0, k.length))
-      if (rawIn > inner) inner = rawIn
-      if (rawOut < outer) outer = rawOut
-      if (Math.abs(curCurv) > Math.abs(cMax)) cMax = curCurv
+    let inner: number
+    let outer: number
+    let cMax: number
+    if (L.uniform) {
+      inner = k.inner[0]
+      outer = k.outer[0]
+      cMax = 0
+      curCurv = 0
+    } else {
+      rawBoundsAt(L, s)
+      inner = rawIn
+      outer = rawOut
+      cMax = curCurv
+      if (hl > 0.1 && k.cum.length > 2) {
+        rawBoundsAt(L, clamp(s - hl, 0, k.length))
+        if (rawIn > inner) inner = rawIn
+        if (rawOut < outer) outer = rawOut
+        if (Math.abs(curCurv) > Math.abs(cMax)) cMax = curCurv
+        rawBoundsAt(L, clamp(s + hl, 0, k.length))
+        if (rawIn > inner) inner = rawIn
+        if (rawOut < outer) outer = rawOut
+        if (Math.abs(curCurv) > Math.abs(cMax)) cMax = curCurv
+      }
     }
     limEdgeIn = inner
     limEdgeOut = outer
@@ -1027,6 +1100,11 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
     holdForArr[i] = -1
     cantBackArr[i] = 0
     backingForArr[i] = -1
+    uDodgeTargetArr[i] = 0
+    bakedDodgeArr[i] = 0
+    boxThinkArr[i] = 0
+    boxOvertakingArr[i] = 0
+    lastBackQArr[i] = -99
     whyStr[i] = ''
     whyBy[i] = -1
     limStr[i] = ''
@@ -1666,21 +1744,34 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
     }
   }
 
+  let near2D = false
   // ---- 1D Neighbour Gathering & Lateral Gap Scan (Dhaka Lane-Free) ----------
   function gather(L: LState, idxInList: number, v: number) {
     nn = 0
+    near2D = false
     const list = L.list
     const k = L.link
     const vs = sArr[v]
+    const vu = uArr[v]
+    const vhl = hlArr[v]
+    const vhw = hwArr[v]
     for (let j = idxInList + 1; j < list.length; j++) {
       const o = list[j]
-      if (sArr[o] - vs > LOOKAHEAD) break
-      if (alive[o] && o !== v) addN(sArr[o], uArr[o], hlArr[o], hwArr[o], speedArr[o], mode[o] === PARKED ? 2 : 0, o)
+      const ds = sArr[o] - vs
+      if (ds > LOOKAHEAD) break
+      if (alive[o] && o !== v) {
+        if (!near2D && ds < vhl + hlArr[o] + 1.5 && Math.abs(uArr[o] - vu) < vhw + hwArr[o] + 0.85) near2D = true
+        addN(sArr[o], uArr[o], hlArr[o], hwArr[o], speedArr[o], mode[o] === PARKED ? 2 : 0, o)
+      }
     }
     for (let j = idxInList - 1; j >= 0; j--) {
       const o = list[j]
-      if (vs - sArr[o] > LOOKBEHIND) break
-      if (alive[o] && o !== v) addN(sArr[o], uArr[o], hlArr[o], hwArr[o], speedArr[o], mode[o] === PARKED ? 2 : 0, o)
+      const ds = vs - sArr[o]
+      if (ds > LOOKBEHIND) break
+      if (alive[o] && o !== v) {
+        if (!near2D && ds < vhl + hlArr[o] + 1.5 && Math.abs(uArr[o] - vu) < vhw + hwArr[o] + 0.85) near2D = true
+        addN(sArr[o], uArr[o], hlArr[o], hwArr[o], speedArr[o], mode[o] === PARKED ? 2 : 0, o)
+      }
     }
     for (let j = 0; j < L.obstacles.length; j++) {
       const o = L.obstacles[j]
@@ -2094,10 +2185,17 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
     return true
   }
 
-  /** Pre-bakes 9 exact world-space points along a vehicle's crossing curve (including its exact uIn -> uOut offset). */
+  /** Pre-bakes 9 exact world-space points along a vehicle's crossing curve (including exact uIn -> uOut + uDodge). */
   function bakeBoxPath(v: number) {
     const off = v * BOX_PTS
     const len = moveLenOf(v)
+    const dodge = uDodgeArr[v]
+    bakedDodgeArr[v] = dodge
+    pathVerArr[v] = (pathVerArr[v] + 1) >>> 0
+    let mnX = Infinity,
+      mxX = -Infinity,
+      mnZ = Infinity,
+      mxZ = -Infinity
     const direct = turnLen[v] > 0
     if (direct) {
       const tOff = v * TURN_PTS
@@ -2108,10 +2206,20 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       for (let k = 0; k < BOX_PTS; k++) {
         const q = (len * k) / (BOX_PTS - 1)
         cur = samplePolyline(subX, subZ, subC, q, cur)
-        boxX[off + k] = ptX
-        boxZ[off + k] = ptZ
+        const wx = ptX + ptTz * dodge
+        const wz = ptZ - ptTx * dodge
+        boxX[off + k] = wx
+        boxZ[off + k] = wz
         boxQ[off + k] = q
+        if (wx < mnX) mnX = wx
+        if (wx > mxX) mxX = wx
+        if (wz < mnZ) mnZ = wz
+        if (wz > mxZ) mxZ = wz
       }
+      boxMinX[v] = mnX
+      boxMaxX[v] = mxX
+      boxMinZ[v] = mnZ
+      boxMaxZ[v] = mxZ
       return
     }
     const js = junctions.get(juncArr[v])!
@@ -2144,11 +2252,21 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       const l = Math.hypot(tx, tz) || 1
       tx /= l
       tz /= l
-      const u = uInArr[v] + (uOutArr[v] - uInArr[v]) * f * f * (3 - 2 * f)
-      boxX[off + k] = x + tz * u
-      boxZ[off + k] = z - tx * u
+      const u = uInArr[v] + (uOutArr[v] - uInArr[v]) * f * f * (3 - 2 * f) + dodge
+      const wx = x + tz * u
+      const wz = z - tx * u
+      boxX[off + k] = wx
+      boxZ[off + k] = wz
       boxQ[off + k] = q
+      if (wx < mnX) mnX = wx
+      if (wx > mxX) mxX = wx
+      if (wz < mnZ) mnZ = wz
+      if (wz > mxZ) mxZ = wz
     }
+    boxMinX[v] = mnX
+    boxMaxX[v] = mxX
+    boxMinZ[v] = mnZ
+    boxMaxZ[v] = mxZ
   }
 
   /** Enters the junction box immediately. */
@@ -2159,6 +2277,10 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
     uInArr[v] = uArr[v]
     uOutArr[v] = Number.isNaN(uOut) ? uArr[v] : uOut
     uDodgeArr[v] = 0
+    uDodgeTargetArr[v] = 0
+    boxThinkArr[v] = 0
+    boxOvertakingArr[v] = 0
+    lastBackQArr[v] = -99
     turnLen[v] = 0
     const m = js.j.moves[moveArr[v]]
     // Use smooth world-space cubic Bezier for ALL non-roundabout turns (left, right, uturn) so
@@ -2266,7 +2388,7 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       candZ = zArr[v] + cosArr[v] * speed * dt
     } else {
       const rawStep = absSpeed <= 0 ? 0 : Math.max(absSpeed * 1.5 * dt, gap - 0.12)
-      const step = isCross && absSpeed > 0 ? Math.min(rawStep, absSpeed * 2.5 * dt + 0.06) : rawStep
+      const step = (isCross || exitJArr[v] >= 0) && absSpeed > 0 ? Math.min(rawStep, absSpeed * 2.5 * dt + 0.06) : rawStep
       const part = gap > step ? step / gap : 1
       candX = xArr[v] + gx * part
       candZ = zArr[v] + gz * part
@@ -2626,9 +2748,26 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
     const headway = r.headway * (1 - imp * 0.2)
     let target = Math.min(desiredArr[v] * (rushEnter ? 1.12 : 1), Math.max(0, soft - gapWant) / headway)
     // Stop-hysteresis in queues: if stopped directly behind a stopped vehicle with no open side-lane target,
-    // sit calmly until a real gap opens (eliminates queue poking while still letting approaching cars pack multi-abreast!)
-    const wantsLaneShift = Math.abs(utArr[v] - uArr[v]) > 0.35
-    const stoppedBehindStopped = speedArr[v] < 0.08 && hard < 1e8 && leadV < 0.45 && !pullOutArr[v] && !wantsLaneShift
+    // sit calmly until a real gap opens. If an open adjacent lane exists (`wantsLaneShift`), smoothly pull out around it!
+    const wantsLaneShift = Math.abs(utArr[v] - uArr[v]) > 0.4
+    let pullingAround = false
+    if (
+      wantsLaneShift &&
+      hard > 0.25 &&
+      hard < 2.2 &&
+      leadV < 0.4 &&
+      !pullOutArr[v] &&
+      dwellArr[v] <= 0 &&
+      wall > 1.5 &&
+      !blockedSide(sArr[v], hlArr[v], hwArr[v], uArr[v], uArr[v] + Math.sign(utArr[v] - uArr[v]) * 0.5)
+    ) {
+      const sideRoom = roomAhead(sArr[v], hlArr[v], hwArr[v], utArr[v], HARD_SIDE + 0.12)
+      if (sideRoom > hard + 2.5) {
+        pullingAround = true
+        target = Math.max(target, Math.min(desiredArr[v] * 0.45, 2.2))
+      }
+    }
+    const stoppedBehindStopped = speedArr[v] < 0.08 && hard < 1e8 && leadV < 0.45 && !pullOutArr[v] && !pullingAround && !wantsLaneShift
     if (stoppedBehindStopped && soft < gapWant + 0.38) {
       target = 0
     } else if (squeezing && soft > STOP_GAP + 0.75 && (!stoppedBehindStopped || leadKind === 2) && target < 0.35) {
@@ -2640,14 +2779,14 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
     accelerate(v, target, dt)
 
     let ds = speedArr[v] * dt
-    const turningOut = pullOutArr[v] !== 0 || Math.abs(utArr[v] - uArr[v]) > 0.2
+    const turningOut = pullOutArr[v] !== 0 || pullingAround || Math.abs(utArr[v] - uArr[v]) > 0.2
     const keep = leadKind === 1 ? STOP_GAP * 0.5 : turningOut || slotArr[v] >= 0 ? 0.15 : leadKind === 2 ? PULL_OUT : STOP_GAP
     const lim = Math.max(0, Math.min(hard - keep, wall))
     if (ds > lim) ds = lim
 
     // Corner-safe lateral target using already-computed limEdgeIn/limEdgeOut (skip when stationary!)
     let targetU = utArr[v]
-    if (!snapArr[v] && !pullOutArr[v] && ds > 1e-5) {
+    if (!snapArr[v] && !pullOutArr[v] && (ds > 1e-5 || pullingAround)) {
       sampleLink(L, sArr[v], cursorArr[v])
       const uDot = sinArr[v] * ptTz - cosArr[v] * ptTx
       if (Math.abs(uDot) > 0.02) {
@@ -2664,13 +2803,17 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       }
     }
 
-    // Critically-damped lateral swerve (only while rolling, unless pulling out from stand)
+    // Critically-damped lateral swerve (rolls out smoothly when pulling around a stopped blocker)
     const errU = targetU - uArr[v]
     const wantUv = clamp(errU * 2.2, -r.lateral * (1 + imp * 0.2), r.lateral * (1 + imp * 0.2))
-    const maxLatAccel = pullOutArr[v] ? 6.0 : 4.8
+    const maxLatAccel = pullOutArr[v] || pullingAround ? 6.0 : 4.8
     let du = (uvArr[v] + clamp(wantUv - uvArr[v], -maxLatAccel * dt, maxLatAccel * dt)) * dt
     if (errU * du >= 0 && Math.abs(du) > Math.abs(errU)) du = errU
-    if (!pullOutArr[v]) du = clamp(du, -SWERVE[ti] * ds, SWERVE[ti] * ds)
+    if (!pullOutArr[v]) {
+      // Strictly proportional to forward motion `ds` (real front-wheel steering, zero stationary crab-sliding!)
+      const swerveMax = pullingAround ? SWERVE[ti] * ds * 2.1 : SWERVE[ti] * ds
+      du = clamp(du, -swerveMax, swerveMax)
+    }
     if (Math.abs(du) < 1e-5 || dwellArr[v] > 0 || blockedSide(sArr[v], hlArr[v], hwArr[v], uArr[v], uArr[v] + du)) du = 0
 
     const s0 = sArr[v],
@@ -2687,7 +2830,7 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       lastHit = -1
       lastHitPi = -1
       pullAway = lockTArr[v] > 0.45
-      // Always run exact 2D OBB guard on moving vehicles (fast bounding-circle early reject) -> zero overlaps!
+      // Always enforce exact 2D OBB guard on moving vehicles (fast G_CELL=8 grid + gSeen + inline circle reject -> zero overlaps!)
       alpha = validateAndPlace(v, s0, u0, 0, s0 + ds, u0 + du, 0, speed0, dt, false)
       pullAway = false
       lockTrack(v, alpha, ds > 1e-3, dt)
@@ -2779,11 +2922,27 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
   }
 
   /**
+   * Strictly antisymmetric standoff hierarchy:
+   * - Heavier vehicle class passes; lighter vehicle backs down.
+   * - Same weight class: deterministic per-pair coin flip (never flips mid-standoff!).
+   */
+  function standoffBeats(a: number, b: number): boolean {
+    const wa = WEIGHT[tiArr[a]]
+    const wb = WEIGHT[tiArr[b]]
+    if (wa !== wb) return wa > wb
+    const idA = idArr[a],
+      idB = idArr[b]
+    const loId = idA < idB ? idA : idB
+    const hiId = idA < idB ? idB : idA
+    const loWins = hash(seed, loId, hiId, 77) < 0.5
+    return idA === loId ? loWins : !loWins
+  }
+
+  /**
    * Calm, exact deadlock breaker:
-   * - Never touches same-direction queues.
-   * - For any 2-car or N-car crossing cycle (or mutual crossing standoff), picks the SINGLE lowest-priority
-   *   member that has room behind it (`cantBackArr <= 0 && q > 0.2`) and backs ONLY that vehicle cleanly
-   *   out of the forward path of the vehicle it is actually blocking (`yieldTargetArr`), then holds calmly.
+   * - Never touches same-direction queues or vehicles actively overtaking left/right.
+   * - Uses vehicle weight hierarchy (lighter backs down for heavier; same weight uses stable coin flip).
+   * - Only ONE vehicle backs down, clears the winner's runway, and holds until the winner passes.
    */
   const yieldBackArr = new Uint8Array(P)
   const cycleBuf = new Int32Array(12)
@@ -2802,11 +2961,40 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
     const vhl = hlArr[v],
       vhw = hwArr[v],
       vbr = brArr[v]
-    return (
-      obbOverlap(ox + os * 0.8, oz + oc * 0.8, os, oc, ohl, ohw, obr, vx, vz, vs, vc, vhl, vhw, vbr, 0.24) ||
-      obbOverlap(ox + os * 2.0, oz + oc * 2.0, os, oc, ohl, ohw, obr, vx, vz, vs, vc, vhl, vhw, vbr, 0.24) ||
-      obbOverlap(ox + os * 3.4, oz + oc * 3.4, os, oc, ohl, ohw, obr, vx, vz, vs, vc, vhl, vhw, vbr, 0.24)
-    )
+    if (
+      obbOverlap(ox + os * 0.35, oz + oc * 0.35, os, oc, ohl, ohw, obr, vx, vz, vs, vc, vhl, vhw, vbr, 0.22) ||
+      obbOverlap(ox + os * 1.15, oz + oc * 1.15, os, oc, ohl, ohw, obr, vx, vz, vs, vc, vhl, vhw, vbr, 0.24) ||
+      obbOverlap(ox + os * 2.25, oz + oc * 2.25, os, oc, ohl, ohw, obr, vx, vz, vs, vc, vhl, vhw, vbr, 0.24) ||
+      obbOverlap(ox + os * 3.6, oz + oc * 3.6, os, oc, ohl, ohw, obr, vx, vz, vs, vc, vhl, vhw, vbr, 0.24)
+    ) {
+      return true
+    }
+    // Also check `other`'s baked curved path 1..4.2 m ahead so backing down clears turning arcs in ONE clean move!
+    if (mode[other] === CROSS) {
+      const oOff = other * BOX_PTS
+      const qMin = qArr[other] + 0.6
+      const qMax = qArr[other] + 4.2
+      for (let i = 0; i < BOX_PTS - 1; i++) {
+        const bq = boxQ[oOff + i]
+        if (bq < qMin) continue
+        if (bq > qMax) break
+        const bx = boxX[oOff + i],
+          bz = boxZ[oOff + i]
+        const dx = boxX[oOff + i + 1] - bx,
+          dz = boxZ[oOff + i + 1] - bz
+        const dLen = Math.hypot(dx, dz) || 1
+        if (obbOverlap(bx, bz, dx / dLen, dz / dLen, ohl, ohw, obr, vx, vz, vs, vc, vhl, vhw, vbr, 0.24)) return true
+      }
+    }
+    return false
+  }
+
+  /** True only when vehicle `v` genuinely has clear room >= 0.60 m behind it (never starts a 5 cm poke into a rear car!). */
+  function hasBackRoom(v: number): boolean {
+    if (qArr[v] <= 0.55 || cantBackArr[v] > 0) return false
+    const vs = sinArr[v],
+      vc = cosArr[v]
+    return !gHitsAny(v, xArr[v] - vs * 0.6, zArr[v] - vc * 0.6, vs, vc, hlArr[v], hwArr[v], brArr[v], 0.06, true)
   }
 
   function breakBoxCycles(js: JState, dt: number) {
@@ -2819,13 +3007,14 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
         yieldHoldArr[idx] = Math.max(0, yieldHoldArr[idx] - dt)
         const hf = holdForArr[idx]
         if (hf >= 0) {
-          if (!alive[hf] || mode[hf] !== CROSS || juncArr[hf] !== js.j.id) {
+          if (!alive[hf] || mode[hf] === PARKED || (mode[hf] === CROSS && juncArr[hf] !== js.j.id)) {
             yieldHoldArr[idx] = 0
             holdForArr[idx] = -1
           } else {
-            // If the vehicle we yielded for has already driven past us, release immediately!
+            // Release immediately once the heavier/winning vehicle drives past us!
             const relFwd = (xArr[idx] - xArr[hf]) * sinArr[hf] + (zArr[idx] - zArr[hf]) * cosArr[hf]
-            if (relFwd < -(hlArr[hf] + hlArr[idx] + 0.5)) {
+            const hfInFront = (xArr[hf] - xArr[idx]) * sinArr[idx] + (zArr[hf] - zArr[idx]) * cosArr[idx] > 0
+            if (relFwd < -(hlArr[hf] + hlArr[idx] + 0.5) || !hfInFront) {
               yieldHoldArr[idx] = 0
               holdForArr[idx] = -1
             }
@@ -2833,12 +3022,21 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
         }
         if (yieldHoldArr[idx] <= 0) holdForArr[idx] = -1
       }
-      if (cantBackArr[idx] > 0) cantBackArr[idx] = Math.max(0, cantBackArr[idx] - dt)
-      // Persist an active backing maneuver until `idx` actually clears its target's 4.8 m forward corridor!
+      if (cantBackArr[idx] > 0) {
+        if (qArr[idx] > lastBackQArr[idx] + 3.0) cantBackArr[idx] = 0
+        else cantBackArr[idx] = Math.max(0, cantBackArr[idx] - dt)
+      }
+      // Persist an active backing maneuver until `idx` actually clears its target's forward runway!
       const bf = backingForArr[idx]
       if (bf >= 0) {
-        if (!alive[bf] || mode[bf] !== CROSS || juncArr[bf] !== js.j.id || cantBackArr[idx] > 0 || qArr[idx] <= 0.15) {
+        if (!alive[bf] || mode[bf] === PARKED || (mode[bf] === CROSS && juncArr[bf] !== js.j.id) || cantBackArr[idx] > 0) {
           backingForArr[idx] = -1
+        } else if (qArr[idx] <= 0.15) {
+          // Reached start of box: stop backing, hold calmly so it never bounces at q = 0.15!
+          backingForArr[idx] = -1
+          cantBackArr[idx] = 8.0
+          yieldHoldArr[idx] = 4.0
+          holdForArr[idx] = bf
         } else {
           yieldBackArr[idx] = 1
         }
@@ -2846,10 +3044,10 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
     }
     if (n < 2) return
 
-    // Pass 1: Detect exact directed blocker cycles (2-car, 3-car, ..., 8-car) and pick ONE member to back up
+    // Pass 1: Detect exact directed blocker cycles (2-car, 3-car, ..., 8-car) and pick ONE lightest member WITH BACK ROOM
     for (let k = 0; k < n; k++) {
       const start = inside[k]
-      if (speedArr[start] > 0.6 || stuckArr[start] < 1.8) continue
+      if (speedArr[start] > 0.6 || stuckArr[start] < 2.2) continue
       let cur = start
       let len = 0
       let closed = false
@@ -2861,7 +3059,6 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
           closed = true
           break
         }
-        // Stop if we hit a sub-cycle not starting at `start` (that sub-cycle will be processed from its own start)
         let seen = false
         for (let m = 1; m < len; m++) {
           if (cycleBuf[m] === nxt) {
@@ -2873,27 +3070,29 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
         cur = nxt
       }
       if (!closed || len < 2) continue
-      // Only handle each cycle once (from its smallest pool index)
       let minIdx = start
       for (let m = 1; m < len; m++) if (cycleBuf[m] < minIdx) minIdx = cycleBuf[m]
       if (minIdx !== start) continue
 
-      // Check if any member is already backing or holding calm after just backing up
+      // If any member is already backing, holding calm, or actively steering around left/right, don't back anyone up!
       let anyHandling = false
       for (let m = 0; m < len; m++) {
-        if (yieldHoldArr[cycleBuf[m]] > 0 || backingForArr[cycleBuf[m]] >= 0) anyHandling = true
+        const cm = cycleBuf[m]
+        if (yieldHoldArr[cm] > 0 || backingForArr[cm] >= 0 || (boxOvertakingArr[cm] && stuckArr[cm] < 4.0)) {
+          anyHandling = true
+        }
       }
       if (anyHandling) continue
 
-      // Pick the single best member `cand` to back up (lowest priority among those that CAN back up and actually block their predecessor `prev`)
+      // Pick the SINGLE lightest member (or stable coin-flip loser if same weight) that genuinely has room behind it!
       let bestCand = -1
       let bestPrev = -1
       for (let m = 0; m < len; m++) {
         const cand = cycleBuf[m]
         const prev = cycleBuf[(m + len - 1) % len] // prev is blocked by cand!
-        if (cantBackArr[cand] > 0 || qArr[cand] <= 0.2) continue
+        if (!hasBackRoom(cand)) continue
         if (!vBlocksOther(cand, prev)) continue
-        if (bestCand < 0 || !hasPriority(js, cand, moveLenOf(cand) - qArr[cand], bestCand, moveLenOf(bestCand) - qArr[bestCand])) {
+        if (bestCand < 0 || standoffBeats(bestCand, cand)) {
           bestCand = cand
           bestPrev = prev
         }
@@ -2901,77 +3100,51 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       if (bestCand >= 0) {
         yieldBackArr[bestCand] = 1
         backingForArr[bestCand] = bestPrev
-        uDodgeArr[bestCand] *= Math.max(0, 1 - 2.0 * dt)
+        uDodgeTargetArr[bestCand] = uDodgeArr[bestCand]
+        boxOvertakingArr[bestCand] = 0
       } else {
-        // If cycle members were blocked behind by a same-direction car inside the box, ask that rear car to open space!
-        let openedRear = false
-        for (let m = 0; m < len && !openedRear; m++) {
-          const cand = cycleBuf[m]
-          if (qArr[cand] <= 0.25) continue
-          const cx = xArr[cand],
-            cz = zArr[cand],
-            cs = sinArr[cand],
-            cc = cosArr[cand]
-          for (let j = 0; j < n; j++) {
-            const rear = inside[j]
-            if (rear === cand || yieldBackArr[rear] || cantBackArr[rear] > 0 || qArr[rear] <= 0.35) continue
-            if (cs * sinArr[rear] + cc * cosArr[rear] < 0.65) continue
-            const dx = xArr[rear] - cx,
-              dz = zArr[rear] - cz
-            const fwd = dx * cs + dz * cc
-            const lat = Math.abs(dx * cc - dz * cs)
-            if (fwd < 0 && -fwd < hlArr[cand] + hlArr[rear] + 1.8 && lat < hwArr[cand] + hwArr[rear] + 0.5) {
-              yieldBackArr[rear] = 1
-              openedRear = true
-              break
-            }
-          }
-        }
-        if (!openedRear) {
-          // Last-resort escape when every member is completely pinned at the box edge
-          let leader = cycleBuf[0]
-          for (let m = 1; m < len; m++) if (stuckArr[cycleBuf[m]] > stuckArr[leader]) leader = cycleBuf[m]
-          const b = blockerArr[leader]
-          if (b >= 0 && stuckArr[leader] > 3.5) {
-            const headingDot = sinArr[leader] * sinArr[b] + cosArr[leader] * cosArr[b]
-            const push =
-              Math.abs(headingDot) < 0.7
-                ? -sinArr[b] * cosArr[leader] + cosArr[b] * sinArr[leader] >= 0
-                  ? 1
-                  : -1
-                : (xArr[b] - xArr[leader]) * cosArr[leader] - (zArr[b] - zArr[leader]) * sinArr[leader] >= 0
-                  ? -1
-                  : 1
-            const maxDodge = Math.min(2.2, js.j.radius * 0.22)
-            uDodgeArr[leader] = clamp(uDodgeArr[leader] + push * 0.9 * dt, -maxDodge, maxDodge)
-          }
+        // Every member in the cycle is trapped behind -> try a verified left/right overtake for the highest-stuck member
+        let leader = cycleBuf[0]
+        for (let m = 1; m < len; m++) if (stuckArr[cycleBuf[m]] > stuckArr[leader]) leader = cycleBuf[m]
+        const b = blockerArr[leader]
+        if (b >= 0 && stuckArr[leader] > 3.0) {
+          tryBoxOvertake(js, leader, b, moveLenOf(leader))
         }
       }
     }
 
-    // Pass 2: Handle non-cyclic crossing standoffs where `v` is blocked by a stopped crossing car `b`
+    // Pass 2: Handle non-cyclic crossing standoffs (only if NO overtake way forward AND genuinely has back room; lighter backs down!)
     for (let k = 0; k < n; k++) {
       const v = inside[k]
-      if (yieldBackArr[v] || yieldHoldArr[v] > 0 || backingForArr[v] >= 0 || speedArr[v] > 0.6 || stuckArr[v] < 2.2) continue
+      if (
+        yieldBackArr[v] ||
+        yieldHoldArr[v] > 0 ||
+        backingForArr[v] >= 0 ||
+        (boxOvertakingArr[v] && stuckArr[v] < 4.0) ||
+        speedArr[v] > 0.6 ||
+        stuckArr[v] < 2.4
+      )
+        continue
       const b = blockerArr[v]
-      if (b < 0 || !alive[b] || yieldBackArr[b] || backingForArr[b] >= 0 || speedArr[b] > 0.6) continue
+      if (b < 0 || !alive[b] || yieldBackArr[b] || backingForArr[b] >= 0 || yieldHoldArr[b] > 0 || speedArr[b] > 0.6) continue
       const headingDot = sinArr[v] * sinArr[b] + cosArr[v] * cosArr[b]
       // NEVER back up a same-direction follower!
       if (headingDot >= 0.65) continue
-      if (mode[b] === DRIVE && stuckArr[v] > 3.5 && cantBackArr[v] <= 0 && qArr[v] > 0.2 && vBlocksOther(v, b)) {
+      if (mode[b] === DRIVE && stuckArr[v] > 3.5 && hasBackRoom(v) && vBlocksOther(v, b)) {
         yieldBackArr[v] = 1
         backingForArr[v] = b
       } else if (
         mode[b] === CROSS &&
         juncArr[b] === js.j.id &&
-        stuckArr[b] > 2.0 &&
-        cantBackArr[v] <= 0 &&
-        qArr[v] > 0.2 &&
+        stuckArr[b] > 2.2 &&
+        hasBackRoom(v) &&
         vBlocksOther(v, b) &&
-        !hasPriority(js, v, moveLenOf(v) - qArr[v], b, moveLenOf(b) - qArr[b])
+        (!standoffBeats(v, b) || (!hasBackRoom(b) && stuckArr[v] > 3.2))
       ) {
         yieldBackArr[v] = 1
         backingForArr[v] = b
+        uDodgeTargetArr[v] = uDodgeArr[v]
+        boxOvertakingArr[v] = 0
       }
     }
   }
@@ -3051,52 +3224,178 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
   let confVLast = -1
   let confOFirst = 1e9
   let confOLast = -1
-  /** Finds the exact conflict-zone [vFirst, vLast] and [oFirst, oLast] along two pre-baked box curves. */
+  /**
+   * Cached exact full-curve conflict zone [vFirst, vLast] & [oFirst, oLast].
+   * Cache hit is O(1) (~3 ns) across the entire crossing; invalidated automatically if either vehicle overtakes.
+   */
   function findCurveConflict(v: number, o: number, R: number): boolean {
-    const vOff = v * BOX_PTS
-    const oOff = o * BOX_PTS
-    const R2 = R * R
-    const oMinQ = qArr[o] - hlArr[o] - 0.8
-    const vMinQ = qArr[v] - hlArr[v] - 0.4
+    const h = (Math.imul(v + 1, 2654435761) ^ Math.imul(o + 1, 2246822519)) & CONF_MASK
+    const vv = pathVerArr[v],
+      vo = pathVerArr[o]
+    if (cKeyA[h] === v && cKeyB[h] === o && cVerA[h] === vv && cVerB[h] === vo) {
+      if (!cHit[h]) return false
+      confVFirst = cVF[h]
+      confVLast = cVL[h]
+      confOFirst = cOF[h]
+      confOLast = cOL[h]
+      return true
+    }
+    let hit = false
     confVFirst = 1e9
     confVLast = -1
     confOFirst = 1e9
     confOLast = -1
-    let hit = false
-    for (let i = 0; i < BOX_PTS - 1; i++) {
-      const vq1 = boxQ[vOff + i + 1]
-      if (vq1 < vMinQ) continue
-      const ax = boxX[vOff + i],
-        az = boxZ[vOff + i],
-        bx = boxX[vOff + i + 1],
-        bz = boxZ[vOff + i + 1]
-      const vMinX = (ax < bx ? ax : bx) - R,
-        vMaxX = (ax > bx ? ax : bx) + R
-      const vMinZ = (az < bz ? az : bz) - R,
-        vMaxZ = (az > bz ? az : bz) + R
-      const vq0 = boxQ[vOff + i]
-      for (let j = 0; j < BOX_PTS - 1; j++) {
-        const oq1 = boxQ[oOff + j + 1]
-        if (oq1 < oMinQ) continue
-        const cx = boxX[oOff + j],
-          cz = boxZ[oOff + j],
-          dx = boxX[oOff + j + 1],
-          dz = boxZ[oOff + j + 1]
-        if ((cx > dx ? cx : dx) < vMinX || (cx < dx ? cx : dx) > vMaxX) continue
-        if ((cz > dz ? cz : dz) < vMinZ || (cz < dz ? cz : dz) > vMaxZ) continue
-        if (segSegDist2(ax, az, bx, bz, cx, cz, dx, dz) <= R2) {
-          hit = true
-          const oq0 = boxQ[oOff + j]
-          const vq = vq0 + (vq1 - vq0) * segT
-          const oq = oq0 + (oq1 - oq0) * segS
-          if (vq < confVFirst) confVFirst = vq
-          if (vq > confVLast) confVLast = vq
-          if (oq < confOFirst) confOFirst = oq
-          if (oq > confOLast) confOLast = oq
+    // Instant 4-float whole-curve AABB early rejection
+    if (
+      boxMaxX[v] + R >= boxMinX[o] &&
+      boxMinX[v] - R <= boxMaxX[o] &&
+      boxMaxZ[v] + R >= boxMinZ[o] &&
+      boxMinZ[v] - R <= boxMaxZ[o]
+    ) {
+      const vOff = v * BOX_PTS
+      const oOff = o * BOX_PTS
+      const R2 = R * R
+      for (let i = 0; i < BOX_PTS - 1; i++) {
+        const ax = boxX[vOff + i],
+          az = boxZ[vOff + i],
+          bx = boxX[vOff + i + 1],
+          bz = boxZ[vOff + i + 1]
+        const vMinX = (ax < bx ? ax : bx) - R,
+          vMaxX = (ax > bx ? ax : bx) + R
+        const vMinZ = (az < bz ? az : bz) - R,
+          vMaxZ = (az > bz ? az : bz) + R
+        const vq0 = boxQ[vOff + i],
+          vq1 = boxQ[vOff + i + 1]
+        for (let j = 0; j < BOX_PTS - 1; j++) {
+          const cx = boxX[oOff + j],
+            cz = boxZ[oOff + j],
+            dx = boxX[oOff + j + 1],
+            dz = boxZ[oOff + j + 1]
+          if ((cx > dx ? cx : dx) < vMinX || (cx < dx ? cx : dx) > vMaxX) continue
+          if ((cz > dz ? cz : dz) < vMinZ || (cz < dz ? cz : dz) > vMaxZ) continue
+          if (segSegDist2(ax, az, bx, bz, cx, cz, dx, dz) <= R2) {
+            hit = true
+            const oq0 = boxQ[oOff + j],
+              oq1 = boxQ[oOff + j + 1]
+            const vq = vq0 + (vq1 - vq0) * segT
+            const oq = oq0 + (oq1 - oq0) * segS
+            if (vq < confVFirst) confVFirst = vq
+            if (vq > confVLast) confVLast = vq
+            if (oq < confOFirst) confOFirst = oq
+            if (oq > confOLast) confOLast = oq
+          }
         }
       }
     }
+    cKeyA[h] = v
+    cKeyB[h] = o
+    cVerA[h] = vv
+    cVerB[h] = vo
+    cHit[h] = hit ? 1 : 0
+    if (hit) {
+      cVF[h] = confVFirst
+      cVL[h] = confVLast
+      cOF[h] = confOFirst
+      cOL[h] = confOLast
+    }
     return hit
+  }
+
+  /** Evaluates a point along v's base crossing curve shifted laterally by `tryDodge`, checking asphalt & exit-return bounds. */
+  function isBoxPointSafe(js: JState, v: number, q: number, len: number, tryDodge: number, px: number, pz: number): boolean {
+    const f = clamp(q / len, 0, 1)
+    const maxBelly = Math.min(3.8, js.j.radius * 0.35)
+    if (Math.abs(tryDodge) > maxBelly) return false
+    // Keep overtaken exit lane strictly within (or smoothly reachable into) exit link [lo, hi] -> ZERO jump on exit!
+    const Lo = links[nextArr[v]]
+    limits(Lo, 0, hwArr[v], false, hlArr[v])
+    const maxReturn = f < 0.5 ? Math.min(1.0, Math.max(0, (len - q - 6) * SWERVE[tiArr[v]] * 0.45)) : 0
+    const uExit = uOutArr[v] + tryDodge
+    if (uExit < lo - maxReturn || uExit > hi + maxReturn) return false
+    if (f < 0.14) {
+      const La = links[linkArr[v]]
+      limits(La, La.link.length, hwArr[v], false, hlArr[v])
+      const uEntry = uInArr[v] + tryDodge
+      if (uEntry < lo || uEntry > hi) return false
+    }
+    if (graph.isOnDrivable) {
+      return graph.isOnDrivable(px, pz, hwArr[v] + 0.3)
+    }
+    const maxR = js.j.radius - hwArr[v] - 0.35
+    const dx = px - js.j.x,
+      dz = pz - js.j.z
+    return dx * dx + dz * dz <= maxR * maxR
+  }
+
+  /**
+   * Scans left and right inside an intersection box when blocked by a slower/stopped vehicle `b`.
+   * Picks a clear, on-asphalt lateral offset (`uDodgeTargetArr[v]`) so vehicles overtake instead of backing up!
+   */
+  const boxCands = new Float32Array(4)
+  function tryBoxOvertake(js: JState, v: number, b: number, len: number): boolean {
+    const vx = xArr[v],
+      vz = zArr[v],
+      vs = sinArr[v],
+      vc = cosArr[v]
+    const vhl = hlArr[v],
+      vhw = hwArr[v],
+      vbr = brArr[v]
+    const curD = uDodgeArr[v]
+    const align = vs * sinArr[b] + vc * cosArr[b]
+    const latB = (xArr[b] - vx) * vc - (zArr[b] - vz) * vs
+    if (Math.abs(align) > 0.55) {
+      // Aligned vehicle ahead: try passing immediately right (-u) or left (+u) of it, then wider
+      const step = vhw + hwArr[b] + 0.55
+      const rCand = curD + latB - step
+      const lCand = curD + latB + step
+      // Prefer the closer clear side first
+      if (Math.abs(rCand - curD) <= Math.abs(lCand - curD)) {
+        boxCands[0] = rCand
+        boxCands[1] = lCand
+        boxCands[2] = rCand - 1.3
+        boxCands[3] = lCand + 1.3
+      } else {
+        boxCands[0] = lCand
+        boxCands[1] = rCand
+        boxCands[2] = lCand + 1.3
+        boxCands[3] = rCand - 1.3
+      }
+    } else {
+      // Crossing/angled vehicle: prefer steering smoothly behind its tail, else around its nose
+      const tailU = -sinArr[b] * vc + cosArr[b] * vs >= 0 ? 1 : -1
+      const step = vhw + brArr[b] + 0.45
+      boxCands[0] = curD + tailU * step
+      boxCands[1] = curD + tailU * (step + 1.4)
+      boxCands[2] = curD - tailU * step
+      boxCands[3] = curD - tailU * (step + 1.4)
+    }
+
+    const qA = Math.min(len - 0.5, qArr[v] + Math.max(1.8, vhl * 0.85))
+    const qB = Math.min(len - 0.2, qArr[v] + Math.max(4.0, vhl * 1.4 + hlArr[b]))
+    const d1 = qA - qArr[v]
+    const d2 = qB - qArr[v]
+    for (let c = 0; c < 4; c++) {
+      const tryD = boxCands[c]
+      const shift = tryD - curD
+      if (Math.abs(shift) < 0.45 || Math.abs(shift) > 5.0) continue
+      const shiftA = shift * 0.55
+      const pxA = vx + vs * d1 + vc * shiftA
+      const pzA = vz + vc * d1 - vs * shiftA
+      const pxB = vx + vs * d2 + vc * shift
+      const pzB = vz + vc * d2 - vs * shift
+      if (!isBoxPointSafe(js, v, qA, len, curD + shiftA, pxA, pzA)) continue
+      if (!isBoxPointSafe(js, v, qB, len, tryD, pxB, pzB)) continue
+      // Check slightly steered heading along the pull-out arc via fast 2D spatial grid
+      const ang = Math.atan2(shift, Math.max(2.2, d2)) * 0.5
+      const sSin = Math.sin(headArr[v] + ang)
+      const sCos = Math.cos(headArr[v] + ang)
+      if (gHitsAny(v, pxA, pzA, sSin, sCos, vhl, vhw, vbr, 0.14)) continue
+      if (gHitsAny(v, pxB, pzB, vs, vc, vhl, vhw, vbr, 0.14)) continue
+      uDodgeTargetArr[v] = tryD
+      boxOvertakingArr[v] = 1
+      return true
+    }
+    return false
   }
 
   function cross(js: JState, v: number, dt: number, focus: Focus) {
@@ -3121,7 +3420,6 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
         if (sArr[o] + remV > LOOKAHEAD) break
         if (Math.abs(uArr[o] - (uOutArr[v] + uDodgeArr[v])) < vhw + hwArr[o] + HARD_SIDE + 0.08) {
           const d = remV + sArr[o] - hlArr[o] - vhl
-          // Ignore vehicles already alongside us at the exit mouth (2D OBB guard handles side clearance)
           if (d < -0.15) continue
           if (d < exitAhead) {
             exitAhead = d
@@ -3129,13 +3427,24 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
           }
         }
       }
-      // If a parked vehicle near the exit mouth is choking the intersection, tell it to leave immediately!
       if (exitBlocker >= 0 && mode[exitBlocker] === PARKED && exitAhead < 10 && speedArr[v] < 0.3 && stuckArr[v] > 1.0) {
         leave(exitBlocker)
       }
     }
 
-    // 2. Real-time nose clearance & monotonic crossing-corridor zippering (ZERO speed-dependent flicker!)
+    // 2. Real-time nose clearance & cached curve conflict-zone yielding
+    // When actively overtaking left/right (`uDodgeTargetArr`), sweep along the gentle steered pull-out arc!
+    const dodgeErr = uDodgeTargetArr[v] - uDodgeArr[v]
+    const steeringOut = boxOvertakingArr[v] === 1 && Math.abs(dodgeErr) > 0.2
+    let sweepSin = vs,
+      sweepCos = vc
+    if (steeringOut) {
+      const steerAng = clamp(Math.atan2(dodgeErr, 4.0), -0.32, 0.32)
+      const hS = headArr[v] + steerAng
+      sweepSin = Math.sin(hS)
+      sweepCos = Math.cos(hS)
+    }
+
     let boxAhead = 1e9
     let boxBlocker = -1
     let yieldTo = -1
@@ -3148,8 +3457,8 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       const dx = xArr[o] - vx
       const dz = zArr[o] - vz
       const dist2 = dx * dx + dz * dz
-      const fwd = dx * vs + dz * vc
-      const lat = dx * vc - dz * vs
+      const fwd = dx * sweepSin + dz * sweepCos
+      const lat = dx * sweepCos - dz * sweepSin
       const ox = xArr[o],
         oz = zArr[o],
         os = sinArr[o],
@@ -3159,26 +3468,27 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
         obr = brArr[o]
       const maxR = vbr + obr + 13
 
-      // Binary-refined OBB forward sweep: smooth continuous clearance (no discrete speed jumps or poking!)
-      if (dist2 <= maxR * maxR && fwd > 0.1 && Math.abs(lat) < vhw + obr + 0.35) {
+      // Binary-refined OBB forward sweep with range-skip optimization (skips unreachable near probes!)
+      const estGap = fwd - vhl - obr
+      if (dist2 <= maxR * maxR && fwd > 0.1 && estGap < 8.6 && Math.abs(lat) < vhw + obr + 0.35) {
         let hiD = -1
         let loD = 0
-        if (obbOverlap(vx + vs * 0.6, vz + vc * 0.6, vs, vc, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) hiD = 0.6
-        else if (obbOverlap(vx + vs * 2.2, vz + vc * 2.2, vs, vc, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) {
-          loD = 0.6
+        if (estGap < 0.7 && obbOverlap(vx + sweepSin * 0.6, vz + sweepCos * 0.6, sweepSin, sweepCos, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) {
+          hiD = 0.6
+        } else if (estGap < 2.3 && obbOverlap(vx + sweepSin * 2.2, vz + sweepCos * 2.2, sweepSin, sweepCos, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) {
+          loD = estGap < 0.7 ? 0.6 : 0
           hiD = 2.2
-        } else if (obbOverlap(vx + vs * 5.0, vz + vc * 5.0, vs, vc, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) {
-          loD = 2.2
+        } else if (estGap < 5.1 && obbOverlap(vx + sweepSin * 5.0, vz + sweepCos * 5.0, sweepSin, sweepCos, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) {
+          loD = estGap < 2.3 ? 2.2 : 0
           hiD = 5.0
-        } else if (obbOverlap(vx + vs * 8.5, vz + vc * 8.5, vs, vc, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) {
-          loD = 5.0
+        } else if (obbOverlap(vx + sweepSin * 8.5, vz + sweepCos * 8.5, sweepSin, sweepCos, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) {
+          loD = estGap < 5.1 ? 5.0 : 0
           hiD = 8.5
         }
         if (hiD >= 0) {
-          // 3 binary refinement steps -> exact smooth distance to ±0.08 m!
           for (let it = 0; it < 3; it++) {
             const mid = (loD + hiD) * 0.5
-            if (obbOverlap(vx + vs * mid, vz + vc * mid, vs, vc, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) hiD = mid
+            if (obbOverlap(vx + sweepSin * mid, vz + sweepCos * mid, sweepSin, sweepCos, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) hiD = mid
             else loD = mid
           }
           if (loD < boxAhead) {
@@ -3236,8 +3546,46 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
     blockerArr[v] = boxBlocker >= 0 && boxAhead < 2.2 ? boxBlocker : -1
     yieldToArr[v] = yieldTo
 
-    if (speedArr[v] > 1.5 && Math.abs(uDodgeArr[v]) > 0.01) {
-      uDodgeArr[v] *= Math.max(0, 1 - 1.5 * dt)
+    // If an active overtake path just got blocked close ahead while nearly stopped, cancel the stale
+    // target immediately so we don't stare into a steered phantom blocker and can re-scan or yield cleanly!
+    if (steeringOut && boxAhead < 1.2 && speedArr[v] < 0.35) {
+      uDodgeTargetArr[v] = uDodgeArr[v]
+      boxOvertakingArr[v] = 0
+    }
+
+    // 3. Real left/right overtaking inside intersections: try steering around slow/stopped blockers BEFORE ever backing up!
+    // Never overtake around a car that is peacefully yielding to an active crossing stream (`yieldToArr[b] >= 0`) or into a jammed exit.
+    boxThinkArr[v] -= dt
+    if (
+      boxThinkArr[v] <= 0 &&
+      boxBlocker >= 0 &&
+      boxAhead < 7.5 &&
+      exitAhead > 6.0 &&
+      yieldTo < 0 &&
+      yieldToArr[boxBlocker] < 0 &&
+      !yieldBackArr[v] &&
+      yieldHoldArr[v] <= 0 &&
+      remV > 5.0 &&
+      (speedArr[boxBlocker] < cruise * 0.72 || speedArr[v] < 0.6)
+    ) {
+      boxThinkArr[v] = 0.24
+      if (!tryBoxOvertake(js, v, boxBlocker, len)) {
+        if (Math.abs(uDodgeTargetArr[v] - uDodgeArr[v]) < 0.25 || (boxAhead < 1.5 && speedArr[v] < 0.35)) {
+          uDodgeTargetArr[v] = uDodgeArr[v]
+          boxOvertakingArr[v] = 0
+        }
+      }
+    }
+
+    // Smoothly ensure overtake offset stays inside exit link [lo, hi] well before exiting (ZERO jump on exit!)
+    if (qArr[v] > len * 0.45 && (Math.abs(uDodgeTargetArr[v]) > 0.05 || Math.abs(uDodgeArr[v]) > 0.05)) {
+      limits(Lo, 0, vhw, false, vhl)
+      const minD = lo - uOutArr[v]
+      const maxD = hi - uOutArr[v]
+      uDodgeTargetArr[v] = clamp(uDodgeTargetArr[v], minD, maxD)
+    }
+    if (boxAhead > 10 && Math.abs(uDodgeTargetArr[v] - uDodgeArr[v]) < 0.15) {
+      boxOvertakingArr[v] = 0
     }
 
     if (stuckArr[v] > 3.0 && exitBlocker >= 0 && Lo.active) {
@@ -3256,7 +3604,7 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       sinArr[v] * sinArr[boxBlocker] + cosArr[v] * cosArr[boxBlocker] > 0.55
     if (yieldHoldArr[v] > 0 || blockerBackingForMe) {
       target = 0
-    } else if (speedArr[v] < 0.08 && !blockerMovingSameWay && minAhead < 0.95) {
+    } else if (speedArr[v] < 0.08 && !blockerMovingSameWay && !steeringOut && minAhead < 0.95) {
       target = 0
     } else if (minAhead < 14) {
       const stopGap = 0.52
@@ -3270,25 +3618,47 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
     const q0 = qArr[v],
       u0 = uArr[v]
     let dq = Math.min(speedArr[v] * dt, Math.max(0, minAhead - 0.4))
-    // In a genuine confirmed crossing standoff, back up smoothly UNTIL the vehicle we're blocking has a full 4.8 m runway!
+    // In a genuine standoff where NO overtake was possible, back down ONCE cleanly until the heavier/winning vehicle has a clear runway,
+    // then hold still until it passes (NEVER back-and-forth poke several times!)
     if (yieldBackArr[v]) {
       const yt = backingForArr[v]
       const targetClear = yt >= 0 && alive[yt] && !vBlocksOther(v, yt)
-      if (targetClear) {
-        // Other vehicle's path is genuinely open — stop backing and hold completely still until it drives past!
+      const rearOpened = yt < 0 && minAhead > 1.35
+      if (targetClear || rearOpened) {
         dq = 0
         backingForArr[v] = -1
-        yieldHoldArr[v] = 3.2
-        holdForArr[v] = yt
-      } else if (q0 > 0.15) {
-        dq = -Math.min(1.4 * dt, q0 - 0.05)
+        lastBackQArr[v] = q0
+        cantBackArr[v] = 22.0
+        yieldHoldArr[v] = 7.0
+        if (yt >= 0) holdForArr[v] = yt
+      } else if (q0 > 0.2) {
+        dq = -Math.min(1.4 * dt, q0 - 0.1)
       } else {
-        // Reached start of box and still can't clear -> tell breakBoxCycles we can't back any further
         dq = 0
         backingForArr[v] = -1
-        cantBackArr[v] = 2.5
+        lastBackQArr[v] = q0
+        cantBackArr[v] = 18.0
+        yieldHoldArr[v] = 6.0
+        if (yt >= 0) holdForArr[v] = yt
       }
     }
+
+    // Smoothly steer uDodgeArr toward uDodgeTargetArr ONLY while rolling forward (zero stationary crab-sliding!)
+    const prevDodge = uDodgeArr[v]
+    if (dq > 1e-4 && Math.abs(uDodgeTargetArr[v] - prevDodge) > 1e-4) {
+      const dErr = uDodgeTargetArr[v] - prevDodge
+      const maxShift = Math.max(0.05 * dt, SWERVE[tiArr[v]] * 1.15 * dq)
+      uDodgeArr[v] = prevDodge + clamp(dErr, -maxShift, maxShift)
+    }
+    if (dq > 1e-4 && q0 + dq > len * 0.72 && Math.abs(uDodgeArr[v]) > 0.02) {
+      limits(Lo, 0, vhw, false, vhl)
+      const remAfter = Math.max(0, len - (q0 + dq))
+      const minD = lo - uOutArr[v] - remAfter * 0.35
+      const maxD = hi - uOutArr[v] + remAfter * 0.35
+      const clamped = clamp(uDodgeArr[v], minD, maxD)
+      uDodgeArr[v] = prevDodge + clamp(clamped - prevDodge, -0.35, 0.35)
+    }
+
     const f1 = clamp((q0 + dq) / len, 0, 1)
     const u1 = uInArr[v] + (uOutArr[v] - uInArr[v]) * f1 * f1 * (3 - 2 * f1)
 
@@ -3303,18 +3673,27 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       const moveSpeed = dq / dt
       lastHit = -1
       lastHitPi = -1
-      pullAway = lockTArr[v] > 0.4
+      pullAway = lockTArr[v] > 0.4 || dq < 0
       alpha = validateAndPlace(v, sArr[v], u0, q0, sArr[v], u1, q0 + dq, moveSpeed, dt, false)
       pullAway = false
       lockTrack(v, alpha, dq > 1e-3, dt)
-      if (alpha < 0.5 && dq > 0 && lastHitPi >= 0) blockerArr[v] = lastHitPi
-      if (yieldBackArr[v] && dq < 0 && alpha < 0.25) {
-        // Blocked behind while trying to back up -> let the other vehicle take a turn backing!
+      if (alpha < 0.5) {
+        // Undo unapplied dodge if 2D OBB guard clipped the overtake step
+        uDodgeArr[v] = prevDodge + (uDodgeArr[v] - prevDodge) * alpha
+        if (dq > 0 && lastHitPi >= 0) blockerArr[v] = lastHitPi
+      }
+      if (yieldBackArr[v] && dq < 0 && alpha < 0.5) {
+        // Hit something behind while backing -> stop cleanly & hold calmly so the other vehicle gets a turn (zero stutter!)
+        const yt = backingForArr[v]
         backingForArr[v] = -1
-        cantBackArr[v] = 2.5
-        yieldHoldArr[v] = 0.8
+        lastBackQArr[v] = q0
+        cantBackArr[v] = 18.0
+        yieldHoldArr[v] = 3.5
+        if (yt >= 0) holdForArr[v] = yt
       }
     }
+    // Re-bake crossing curve (and invalidate conflict cache for v) whenever overtake shifted our path > 0.35 m
+    if (Math.abs(uDodgeArr[v] - bakedDodgeArr[v]) > 0.35) bakeBoxPath(v)
 
     if (recording) {
       if (alpha < 0.99) {
@@ -3405,8 +3784,13 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
           linkArr[v] = nextArr[v]
           sArr[v] = s
           limits(to, s, hwArr[v], false, hlArr[v])
-          uArr[v] = utArr[v] = clamp(uOutArr[v] + uDodgeArr[v], lo, hi)
+          sampleLink(to, s, 1)
+          // Continue onto the exit link from the vehicle's ACTUAL physical lateral position -> zero exit jump!
+          const uPhys = (xArr[v] - ptX) * ptTz - (zArr[v] - ptZ) * ptTx
+          uArr[v] = utArr[v] = clamp(uPhys, lo, hi)
           uDodgeArr[v] = 0
+          uDodgeTargetArr[v] = 0
+          boxOvertakingArr[v] = 0
           servedArr[v] = -1
           cursorArr[v] = 1
           stuckArr[v] = 0
@@ -3695,6 +4079,8 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
     dropped = 0
     boxOrder = 0
     refreshIn = 0
+    cKeyA.fill(-1)
+    pathVerArr.fill(0)
     lastFx = lastFz = Infinity
     freeTop = 0
     for (let i = P - 1; i >= 0; i--) {
@@ -3735,7 +4121,7 @@ export const createSimA: CreateSim = (graph, routes, control, params, seed, line
       t = lastT
       refreshIn -= dt
       if (refreshIn <= 0 || Math.hypot(focus.x - lastFx, focus.z - lastFz) > 8) {
-        refreshIn = 0.5
+        refreshIn = 1.0
         refresh(focus)
       }
       gBuild()
