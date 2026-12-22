@@ -502,6 +502,7 @@ export function mountDevOverlay(ctx: { world: DevWorld; sim: any }): () => void 
     buildConfigFolder(shadersPage, 'water', { expanded: false, onStatus }),
     buildConfigFolder(shadersPage, 'terrain', { expanded: false, onStatus }),
     buildConfigFolder(shadersPage, 'architecture', { expanded: false, onStatus }),
+    buildConfigFolder(shadersPage, 'bevel', { expanded: false, onStatus }),
     buildConfigFolder(shadersPage, 'env', { expanded: false, onStatus }),
     buildConfigFolder(shadersPage, 'reflections', { expanded: false, onStatus }),
     buildConfigFolder(lodsPage, 'lodQuality', { expanded: true, onStatus }),
@@ -580,4 +581,3 @@ export function mountDevOverlay(ctx: { world: DevWorld; sim: any }): () => void 
     root.remove()
   }
 }
-    buildConfigFolder(shadersPage, 'bevel', { expanded: false, onStatus }),

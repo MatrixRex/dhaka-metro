@@ -359,7 +359,24 @@ buildEnvControls(stageFolder, {
 const stageControlsState = {
   ground: true,
   wireframe: false,
+  gamePost: true,
+  quality: 'Balanced' as 'Low' | 'Balanced' | 'High',
 }
+
+const gamePostBinding = stageFolder.addBinding(stageControlsState, 'gamePost', {
+  label: 'Game Post',
+})
+gamePostBinding.on('change', (ev: { value: boolean }) => {
+  stage.setGamePost(ev.value)
+})
+
+const qualityBinding = stageFolder.addBinding(stageControlsState, 'quality', {
+  label: 'Quality',
+  options: { Low: 'Low', Balanced: 'Balanced', High: 'High' },
+})
+qualityBinding.on('change', (ev: { value: 'Low' | 'Balanced' | 'High' }) => {
+  stage.setQuality(ev.value)
+})
 
 const groundBinding = stageFolder.addBinding(stageControlsState, 'ground', { label: 'Ground' })
 groundBinding.on('change', (ev) => {

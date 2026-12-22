@@ -21,6 +21,21 @@ async function bundle(file) {
   return result[0].output[0].code
 }
 mkdirSync(output, { recursive: true })
+// Rebuild the compact geometry and one shared colour atlas from the three
+// self-contained Blender exports, including when reusing procedural atlases.
+{
+  const browser = await chromium.launch({ channel: 'chrome', headless: true })
+  try {
+    const page = await browser.newPage()
+    await page.addScriptTag({ content: await bundle('cng/convert') })
+    const urls = [0, 1, 2].map((lod) => data(output + '/cng_LOD' + lod + '.glb', 'model/gltf-binary'))
+    const { levels, atlas } = await page.evaluate((urls) => window.VehiclePreview.convert(urls), urls)
+    writeFileSync('src/vehiclegen/cng-mesh.json', JSON.stringify(levels, null, 2) + '\n')
+    writeFileSync(output + '/cng-projected.webp', Buffer.from(atlas.split(',')[1], 'base64'))
+  } finally {
+    await browser.close()
+  }
+}
 if (!process.argv.includes('--reuse-atlases')) {
   const files = {}
   for (const dir of ['elements', 'masks']) {

@@ -7,7 +7,8 @@ import type { FleetItem } from './vehiclegen/index.ts'
 import { GROUND } from './placement.ts'
 
 const WHITE = [0.12, 0.105, 0.078],
-  RED = [0.13, 0.005, 0.0025]
+  RED = [0.13, 0.005, 0.0025],
+  BRAKE_RED = [0.28, 0.012, 0.004]
 /** Beyond this from the camera a patch is too small to matter. */
 const FAR = 330
 
@@ -51,7 +52,7 @@ export function createBeams(parent: T.Object3D, capacity: number) {
       const back = L / 2 + 1.7
       tails.lay(n, v.x - fx * back, y, v.z - fz * back, v.heading, bike ? 1.4 : W * 1.3, 2.4)
       beams.tint.array.set(WHITE, n * 3)
-      tails.tint.array.set(RED, n * 3)
+      tails.tint.array.set((v.braking ?? 0) > 0.5 ? BRAKE_RED : RED, n * 3)
       n++
     }
     for (const { mesh, tint } of [beams, tails]) {

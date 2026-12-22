@@ -3,11 +3,13 @@ import { Parts } from './parts.ts'
 import { cullCasters } from '../casters.ts'
 import { closed } from './closed.ts'
 import { cycle, cng, motorcycle } from './open.ts'
+import { cngVariant, projectedCng, type CngVariant } from './cng.ts'
 import { SPECS } from './specs.ts'
 import { material, type VehicleLight } from './shader.ts'
 import { VEHICLE_TYPES, type InstanceData, type Lod, type VehicleType } from './types.ts'
 
-export function buildVehicle(type: VehicleType, lod: Lod) {
+export function buildVehicle(type: VehicleType, lod: Lod, variant: CngVariant = 'projected') {
+  if (type === 'cng' && variant === 'projected') return projectedCng(lod)
   const b = new Parts(SPECS[type], lod)
   b.wheels()
   if (type.startsWith('cycle')) cycle(b)
@@ -89,15 +91,29 @@ async function lettering(source: LetteringFont) {
   return tex
 }
 
+type VehicleModel = VehicleType | 'cng-classic'
+type VehicleMaterials = Partial<Record<VehicleModel, T.ShaderMaterial>>
+
 export async function loadVehicleMaterials(
   sun: T.Vector3,
   font: LetteringFont,
   url: (name: string) => string = (n) => '/vehicles/' + n + '.webp',
   light?: VehicleLight,
+  variant: CngVariant | 'both' = cngVariant(),
 ) {
   const loader = new T.TextureLoader()
   const textures: Record<string, T.Texture> = {}
-  const names = ['film', 'wear', 'impact', ...VEHICLE_TYPES.flatMap((t) => [t, t + '-segments'])]
+  const models: VehicleModel[] = VEHICLE_TYPES.filter((t) => t !== 'cng')
+  if (variant !== 'classic') models.push('cng')
+  if (variant !== 'projected') models.push('cng-classic')
+  const names = ['film', 'wear', 'impact']
+  for (const model of models) {
+    if (model === 'cng') names.push('cng-projected')
+    else {
+      const name = model === 'cng-classic' ? 'cng' : model
+      names.push(name, name + '-segments')
+    }
+  }
   await Promise.all(
     names.map(async (name) => {
       const t = await loader.loadAsync(url(name))
@@ -109,11 +125,19 @@ export async function loadVehicleMaterials(
   )
   textures.letters = await lettering(font)
   return Object.fromEntries(
-    VEHICLE_TYPES.map((type) => {
+    models.map((model) => {
+      const type = model === 'cng-classic' ? 'cng' : model
       const { W, L, H } = SPECS[type].dims
-      return [type, material(textures[type], textures[type + '-segments'], textures, sun, W, L, H, light)]
+      const projected = model === 'cng'
+      const base = textures[projected ? 'cng-projected' : type]
+      const m = material(base, projected ? base : textures[type + '-segments'], textures, sun, W, L, H, light)
+      if (projected) {
+        m.defines.CNG_PROJECTED = 1
+        m.side = T.FrontSide
+      }
+      return [model, m]
     }),
-  ) as Record<VehicleType, T.ShaderMaterial>
+  ) as VehicleMaterials
 }
 
 /** `distance` is from the camera; items given nearest first are culled per shadow cascade. */
@@ -146,14 +170,16 @@ const contactMaterial = () =>
 export class Fleet extends T.Group {
   batches = new Map<string, T.InstancedMesh<T.BufferGeometry, T.ShaderMaterial>>()
   contacts: T.InstancedMesh<T.PlaneGeometry, T.ShaderMaterial>
-  materials: Record<VehicleType, T.ShaderMaterial>
+  materials: VehicleMaterials
+  cng: CngVariant
   matrixScratch = new T.Matrix4()
   /** The least detailed LOD that still casts a shadow. */
   shadowLod: Lod
   private warming = false
-  constructor(materials: Record<VehicleType, T.ShaderMaterial>, capacity: number, shadowLod: Lod = 2) {
+  constructor(materials: VehicleMaterials, capacity: number, shadowLod: Lod = 2) {
     super()
     this.materials = materials
+    this.cng = materials.cng ? 'projected' : 'classic'
     this.shadowLod = shadowLod
     this.contacts = new T.InstancedMesh(new T.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), contactMaterial(), capacity)
     this.contacts.frustumCulled = false
@@ -165,10 +191,13 @@ export class Fleet extends T.Group {
     this.add(this.contacts)
   }
   batch(type: VehicleType, lod: Lod, geometry?: T.BufferGeometry) {
-    const key = type + lod,
+    const model = type === 'cng' && this.cng === 'classic' ? 'cng-classic' : type
+    const key = model + lod,
       old = this.batches.get(key)
     if (old) return old
-    const g = geometry ?? buildVehicle(type, lod),
+    const mat = this.materials[model]
+    if (!mat) throw new Error('Missing vehicle material for ' + model)
+    const g = geometry ?? buildVehicle(type, lod, this.cng),
       n = this.contacts.instanceMatrix.count
     // motion packs (travel, braking, steer, lean) into one vec4 to stay within 16 vertex attributes.
     for (const name of ['body', 'stripe', 'trim', 'condition', 'motion']) {
@@ -178,7 +207,7 @@ export class Fleet extends T.Group {
         new T.InstancedBufferAttribute(new Float32Array(n * size), size).setUsage(T.DynamicDrawUsage),
       )
     }
-    const batch = new T.InstancedMesh(g, this.materials[type], n)
+    const batch = new T.InstancedMesh(g, mat, n)
     batch.receiveShadow = true
     batch.castShadow = lod <= this.shadowLod
     // Exclude the transparent areas of the floating type from shadow casting.

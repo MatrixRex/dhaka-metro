@@ -13,7 +13,7 @@ onmessage = ({ data }: MessageEvent<ModelsRequest>) => {
   const send = (g: BufferGeometry) => pack(g, buffers)
   if (data.kind === 'vehicles') {
     const out = VEHICLE_TYPES.flatMap((type) =>
-      ([0, 1, 2] as Lod[]).map((lod) => ({ type, lod, geometry: send(buildVehicle(type, lod)) })),
+      ([0, 1, 2] as Lod[]).map((lod) => ({ type, lod, geometry: send(buildVehicle(type, lod, data.cng)) })),
     )
     postMessage(out, { transfer: buffers })
   } else {

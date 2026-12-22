@@ -1,8 +1,9 @@
 // Geometry as plain typed arrays, to move between the model worker and the page.
 import { BufferAttribute, BufferGeometry } from 'three'
 import type { AtlasMeta } from './treegen/types.ts'
+import type { CngVariant } from './vehiclegen/cng.ts'
 
-export type ModelsRequest = { kind: 'vehicles' } | { kind: 'trees'; atlas: AtlasMeta }
+export type ModelsRequest = { kind: 'vehicles'; cng: CngVariant } | { kind: 'trees'; atlas: AtlasMeta }
 
 type Array_ = BufferAttribute['array']
 export type Packed = { attributes: [string, Array_, number][]; index: Array_ | null }

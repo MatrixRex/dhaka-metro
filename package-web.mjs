@@ -7,6 +7,7 @@ function data(path) {
     '.jpg': 'image/jpeg',
     '.webp': 'image/webp',
     '.png': 'image/png',
+    '.glb': 'model/gltf-binary',
     '.json': 'application/json',
     '.woff2': 'font/woff2',
     '.woff': 'font/woff',
@@ -26,6 +27,8 @@ function walk(dir) {
 const files = [
   'route/corridor.bin.gz',
   'route/roads.bin.gz',
+  'train/mrt6.glb',
+  'train/cab.glb',
   ...['materials', 'vehicles', 'trees', 'buildings'].flatMap(walk),
 ]
 const images = Object.fromEntries(files.map((f) => ['./' + f, data(f)]))

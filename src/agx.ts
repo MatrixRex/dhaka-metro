@@ -172,32 +172,6 @@ vec3 skyCity(vec3 c, vec3 d, float px, float lamps) {
   }
   return c;
 }
-/**
- * The ground past what is drawn, seen through the haze: roofs and trees as a faint mottling,
- * anchored to the world. eye is the camera's place in the world, y its height over the ground.
- */
-vec3 skyLand(vec3 c, vec3 d, float px, vec3 eye, float lamps) {
-  if (d.y > -0.002 || eye.y <= 0.0) return c;
-  float away = eye.y / -d.y;
-  vec2 p = eye.xz + d.xz * away;
-  // Metres of ground under a pixel, along the view; detail fades before it can shimmer.
-  float foot = away * px / -d.y;
-  float broad = (skyNoise(p / 190.0) - 0.5) * (1.0 - smoothstep(50.0, 190.0, foot));
-  float fine = (skyNoise(p / 46.0 + 17.0) - 0.5) * (1.0 - smoothstep(12.0, 46.0, foot));
-  float roofs = (step(0.6, skyHash(floor(p / 17.0))) - 0.4) * (1.0 - smoothstep(4.0, 15.0, foot));
-  float near = smoothstep(0.004, 0.06, -d.y);
-  c *= 1.0 + near * (broad * 0.3 + fine * 0.28 + roofs * 0.16 - 0.02);
-  // Looked down on, there is less air in the way and the city's own tone shows.
-  float woods = smoothstep(0.5, 0.8, 0.6 * skyNoise(p / 110.0 + 5.0) + 0.4 * skyNoise(p / 29.0))
-    * (1.0 - smoothstep(10.0, 40.0, foot));
-  c *= mix(vec3(1.0), vec3(0.72, 0.8, 0.68), woods * near);
-  c *= mix(vec3(1.0), vec3(0.52, 0.52, 0.51), smoothstep(0.0, 0.2, -d.y));
-  if (lamps > 0.0) {
-    float spot = step(0.93, skyHash(floor(p / 14.0) + 5.0)) * (1.0 - smoothstep(0.15, 0.5, length(fract(p / 14.0) - 0.5)));
-    c += lamps * near * mix(spot, 0.012, smoothstep(2.0, 9.0, foot)) * vec3(0.16, 0.085, 0.03);
-  }
-  return c;
-}
 #endif
 `
 
@@ -264,19 +238,13 @@ T.ShaderChunk.fog_fragment = `
     vec3 fogTint = fogColor;
     if ( fogFar_ > 0.0 ) {
       // Nothing may show the edge of what is drawn.
-      // Ragged, and fixed to the ground, or it would show as a circle from high up.
-      vec2 fogPlace = cameraPosition.xz + vFogRay.xz + fogSky[ 6 ].xy;
-      float fogRag = 1.0 + ( 0.2 * skyNoise( fogPlace / 90.0 ) + 0.12 * skyNoise( fogPlace / 27.0 ) )
-        * smoothstep( 30.0, 150.0, cameraPosition.y );
-      fogFactor = max( fogFactor, smoothstep( 0.5 * fogFar_, 0.98 * fogFar_, fogDistance * fogRag ) );
+      fogFactor = max( fogFactor, smoothstep( 0.5 * fogFar_, 0.98 * fogFar_, fogDistance ) );
       vec3 fogDir = normalize( vec3( fogRayDir.x, max( fogRayDir.y, 0.0 ), fogRayDir.z ) );
       fogTint = skyClear( fogDir, fogSky[ 0 ], fogSky[ 1 ], fogSky[ 2 ], fogSky[ 3 ], fogSky[ 4 ] );
       fogTint = mix( mix( fogTint, fogSky[ 1 ], 0.4 - 0.2 * smoothstep( 20.0, 150.0, cameraPosition.y ) ), fogTint, smoothstep( 0.15, 0.9, fogFactor ) );
       // Where all but gone, a surface shows what the dome draws behind the far plane.
       if ( fogFactor > 0.55 ) {
-        vec3 fogEye = cameraPosition + vec3( fogSky[ 6 ].x, -fogSky[ 5 ].y, fogSky[ 6 ].y );
-        vec3 fogBeyond = skyCity( skyLand( fogTint, fogRayDir, fogPixel, fogEye, fogSky[ 6 ].z ),
-          fogRayDir, fogPixel, fogSky[ 6 ].z );
+        vec3 fogBeyond = skyCity( fogTint, fogRayDir, fogPixel, fogSky[ 6 ].z );
         fogTint = mix( fogTint, fogBeyond, smoothstep( 0.55, 0.95, fogFactor ) );
       }
     }

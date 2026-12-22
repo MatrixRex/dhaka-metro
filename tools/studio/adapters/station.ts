@@ -1,6 +1,5 @@
 import '@fontsource/noto-sans-bengali/bengali-700.css'
 import * as T from 'three'
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { FolderApi } from 'tweakpane'
 import {
@@ -151,18 +150,12 @@ export const adapter: StudioAdapter = {
     }
 
     // Save stage state to restore cleanly on dispose.
-    const prevEnv = stage.scene.environment
-    const prevEnvIntensity = stage.scene.environmentIntensity
     const prevGroundY = stage.ground.position.y
     const prevMaxDist = stage.controls.maxDistance
     const prevShadowRange = Math.abs(stage.sun.shadow.camera.right) || 80
     const prevSunTarget = stage.sun.target.position.clone()
     const prevStationBox0 = night.uStationBox.value[0].clone()
     const prevStationBox1 = night.uStationBox.value[1].clone()
-
-    const pmrem = new T.PMREMGenerator(stage.renderer)
-    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04)
-    stage.scene.environment = envTarget.texture
 
     stage.setGroundY(DIMS.yGround - 0.03)
     stage.controls.maxDistance = 900
@@ -380,6 +373,7 @@ export const adapter: StudioAdapter = {
     return {
       presets,
       update(_dt, elapsed) {
+        train.updateLod(stage.camera)
         lastElapsed = elapsed
         aimSun()
         syncNight()
@@ -406,6 +400,7 @@ export const adapter: StudioAdapter = {
           atlas.texture.dispose()
           atlas = null
         }
+        train.dispose()
         stage.adapterRoot.remove(train.group)
         stage.adapterRoot.remove(people)
         personGeo.dispose()
@@ -414,11 +409,7 @@ export const adapter: StudioAdapter = {
         steelMat.dispose()
         trainGlass.dispose()
         materials.dispose()
-        envTarget.dispose()
-        pmrem.dispose()
 
-        stage.scene.environment = prevEnv
-        stage.scene.environmentIntensity = prevEnvIntensity
         stage.setGroundY(prevGroundY)
         stage.controls.maxDistance = prevMaxDist
         stage.setShadowRange(prevShadowRange)

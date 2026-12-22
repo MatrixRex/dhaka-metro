@@ -1,22 +1,22 @@
 {
   "mango": {
     "near": 1100,
-    "mid": 400
+    "mid": 1200
   },
   "krishnachura": {
     "near": 1150,
-    "mid": 420
+    "mid": 1200
   },
   "raintree": {
     "near": 1300,
-    "mid": 480
+    "mid": 1200
   },
   "coconut": {
     "near": 900,
-    "mid": 320
+    "mid": 1200
   },
   "debdaru": {
     "near": 800,
-    "mid": 260
+    "mid": 1200
   }
 }

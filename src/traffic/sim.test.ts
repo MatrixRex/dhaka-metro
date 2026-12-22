@@ -554,3 +554,32 @@ test('Traffic: vehicles stay off the metro piers standing in the Mirpur 10 cross
   assert.equal(deep, 0, `${deep} times a crossing vehicle stood in the concrete of a pier`)
   assert.ok(deepOnRoad / onRoad < 0.001, `${deepOnRoad} vehicles on the road stood in a pier`)
 })
+
+test('Traffic: side by side at the first pier, one makes room for the other instead of jamming the road', () => {
+  const bytes = gunzipSync(readFileSync(new URL('../../public/route/roads.bin.gz', import.meta.url)))
+  const network = decodeRoads(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer)
+  const rows: number[][] = JSON.parse(readFileSync(new URL('./mirpur10-piers.test.json', import.meta.url), 'utf8'))
+  const graph = buildTrafficGraph(network, map, params, rows.map(([x, z, radius]) => ({ x, z, radius })))
+  const seeded = { ...params, seed: params.seed + 1 }
+  const r = resolveRoutes(graph, map, seeded, seeded.seed)
+  const sim = createSim(graph, r, createControl(graph, r, seeded), seeded, seeded.seed)
+  const j = graph.junctions.find((q) => q.id === 456)!
+  // Where this road into the crossing narrows to one lane between the piers, 30 m before its end
+  const road = graph.links[1161]
+  const mid = road.cum.findIndex((s) => s > road.length - 45)
+  const [mx, mz] = [road.x[mid], road.z[mid]]
+  const still = new Map<number, { x: number; z: number; t: number }>()
+  let longest = 0
+  for (let i = 0; i < 20 * 260; i++) {
+    sim.step(1 / 20, 12 * 3600 + i / 20, { x: j.x, z: j.z, radius: 300 })
+    if (i % 20) continue
+    sim.forEach((v) => {
+      if (v.parked || Math.hypot(v.x - mx, v.z - mz) > 30) return
+      const p = still.get(v.id)
+      if (!p || Math.hypot(v.x - p.x, v.z - p.z) > 0.3) still.set(v.id, { x: v.x, z: v.z, t: i / 20 })
+      else longest = Math.max(longest, i / 20 - p.t)
+    })
+  }
+  console.log('Traffic at the first pier before J456:', { longest })
+  assert.ok(longest < 150, `a vehicle stood still for ${longest} s before the piers`)
+})

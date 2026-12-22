@@ -4,7 +4,8 @@ import { night } from './nightlight'
 import { spotless } from './spotless'
 import { stage } from './loading'
 import { Fleet, loadVehicleMaterials } from './vehiclegen/index.ts'
-import { vehicleLight } from './vehiclegen/shader.ts'
+import { cngVariant } from './vehiclegen/cng.ts'
+import { setVehicleLight, vehicleLight } from './vehiclegen/shader.ts'
 import { VEHICLE_TYPES, type Lod, type VehicleType } from './vehiclegen/types.ts'
 import { TreeKit, loadTreeTextures, type TreeAsset } from './treegen/index'
 import { bakeTreeline, treelineUniforms } from './treegen/treeline'
@@ -142,14 +143,16 @@ export async function loadKits(sun: T.Vector3, renderer: T.WebGLRenderer) {
   light.lampBoost.value = 3
   light.amber.value = 0
   type Vehicle = { type: VehicleType; lod: Lod; geometry: Packed }
+  const cng = cngVariant()
   const [materials, vehicles, trees, buildings] = await Promise.all([
     loadVehicleMaterials(
       sun,
       { family: 'Noto Sans Bengali' },
       (name) => assetUrl('./vehicles/' + name + '.webp'),
       light,
+      cng,
     ),
-    build<Vehicle[]>({ kind: 'vehicles' }),
+    build<Vehicle[]>({ kind: 'vehicles', cng }),
     loadTrees(renderer),
     loadBuildings(renderer),
   ])
@@ -177,10 +180,7 @@ export async function loadKits(sun: T.Vector3, renderer: T.WebGLRenderer) {
       fog: T.Color
     }) {
       buildings.materials.setSky(s.fog)
-      light.sunColour.value.copy(s.sunColour).multiplyScalar(s.sunPower / Math.PI)
-      light.skyColour.value.copy(s.sky).multiplyScalar(s.ambient / Math.PI)
-      light.groundColour.value.copy(s.ground).multiplyScalar(s.ambient / Math.PI)
-      light.reflections.value = s.level
+      setVehicleLight(light, s)
       fleet.contacts.material.uniforms.daylight.value = s.level
       const up = s.sunPower * Math.max(0, sun.y)
       const line = trees.treeline.uniforms

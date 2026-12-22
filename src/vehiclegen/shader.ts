@@ -85,9 +85,9 @@ void main(){
  int k=int(kind.x+.5);
  bool painted=k==0, glass=k==1, letter=k==7;
  vec4 texel=texture2D(baseMap,texCoord);
- vec3 mask=texture2D(segmentMap,texCoord).rgb;
  vec3 albedo=tint*pow(texel.rgb,vec3(2.2));
  if(painted){
+  vec3 mask=texture2D(segmentMap,texCoord).rgb;
   vec3 palette=bodyPaint*mask.r+stripePaint*mask.g+trimPaint*mask.b;
   albedo=palette*min(1.,texel.r*1.38);
  }else if(letter){
@@ -99,6 +99,10 @@ void main(){
  vec3 N=normalize(worldN);
  if(dot(N,V)<0.)N=-N;
  float wet=state.x, damage=state.y;
+ #ifdef CNG_PROJECTED
+ // The baked gates and opaque glass already include the trim and patina.
+ wet*=.22;
+ #endif
  float seed=state.z;
  vec3 axis=abs(localN);
  vec2 p=axis.y>.73?localPos.xz:vec2(axis.x>axis.z?localPos.z:localPos.x,localPos.y);
@@ -139,12 +143,26 @@ void main(){
  float sunLevel=dot(sunColour,vec3(.2126,.7152,.0722))/.8;
  color+=spec*shade*pow(max(dot(R,sun),0.),glass?255.:89.)*2.65*sunLevel;
  vec3 glow=vec3(0.);
- if(kind.y>.5){
-  bool tail=kind.y>=1.5&&kind.y<2.5;
-  vec3 lit=kind.y<1.5?vec3(1.55,1.31,.86):tail?vec3(1.21,.011,.002):vec3(.85,.204,.006)*amber;
+ float lamp=kind.y, coverage=1.;
+ #ifdef CNG_PROJECTED
+ // The lenses are painted into large triangles. Mask the actual lens
+ // footprints in metres so the emissive area stays fixed at every LOD.
+ vec2 xy=vec2(abs(localPos.x),localPos.y);
+ if(localPos.z>.52){
+  lamp=1.;
+  coverage=1.-smoothstep(.053,.073,length(xy-vec2(.324,.836)));
+ }else if(localPos.z< -1.14){
+  lamp=2.;
+  vec2 d=abs(xy-vec2(.435,.676));
+  coverage=(1.-smoothstep(.031,.048,d.x))*(1.-smoothstep(.079,.106,d.y));
+ }
+ #endif
+ if(lamp>.5&&coverage>0.){
+  bool tail=lamp>=1.5&&lamp<2.5;
+  vec3 lit=lamp<1.5?vec3(1.55,1.31,.86):tail?vec3(1.21,.011,.002):vec3(.85,.204,.006)*amber;
   float level=state.w*lamps;
   if(tail)level=max(level*.55,brakeSignal*1.65);
-  glow=lit*level*(.22+texel.r);
+  glow=lit*level*(.22+texel.r)*coverage;
   color+=glow;
  }
  // Compress highlights on pale roofs without reducing shadow contrast.
@@ -171,6 +189,21 @@ export function vehicleLight() {
   }
 }
 export type VehicleLight = ReturnType<typeof vehicleLight>
+
+/** Keep the Studio inspector and the game on the same sky and sun exposure. */
+export function setVehicleLight(light: VehicleLight, s: {
+  sunColour: T.Color
+  sunPower: number
+  sky: T.Color
+  ground: T.Color
+  ambient: number
+  level: number
+}) {
+  light.sunColour.value.copy(s.sunColour).multiplyScalar(s.sunPower / Math.PI)
+  light.skyColour.value.copy(s.sky).multiplyScalar(s.ambient / Math.PI)
+  light.groundColour.value.copy(s.ground).multiplyScalar(s.ambient / Math.PI)
+  light.reflections.value = s.level
+}
 
 export function material(
   base: T.Texture,

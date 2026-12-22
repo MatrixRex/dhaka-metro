@@ -4,7 +4,7 @@ import { stage } from './loading'
 import { logicalProjScale, onQualityChange, setActiveQuality } from './lod/index.ts'
 import * as T from 'three'
 import { bulbs, scenery } from './scenery'
-import { createCab } from './cab'
+import { createCab, driver } from './cab'
 import { createSaloon } from './saloon'
 import { returnDistance, returnFrame, surveyAtReturn } from './return-track'
 import { contactLine } from './pantograph'
@@ -17,7 +17,7 @@ import { createSky } from './sky'
 import { atmosphere, envTuning, setAtmosphere } from './env/atmosphere'
 import { bend } from './guideway'
 import { fogSky } from './agx'
-import { night, patchTree } from './nightlight'
+import { night } from './nightlight'
 import { loadKits, type View } from './kits'
 import { createShadows } from './shadows'
 import { createShadowScene } from './shadowproxy'
@@ -104,14 +104,12 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   const wire = viaduct && contactLine(viaduct.plan)
   if (wire) train.setWire(wire)
   await stage(76, 'Fitting the cab and passenger cars…', api)
-  const cab = createCab()
+  const cab = createCab(probes.glass.uniforms.onboard)
   const rearCab = cab.group.clone()
   rearCab.rotation.y = Math.PI
   rearCab.position.z = 120
   train.cars[0].add(cab.group)
   train.cars[5].add(rearCab)
-  // The driver works with the cab lights low.
-  patchTree(cab.group, { interior: 'always', cabin: 0.3, station: true })
   post.dressTrain(train.group, true, steel)
   scene.add(train.group)
   // The headlight halos grow as it darkens, and unlit paint dims with the daylight.
@@ -356,7 +354,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     fogSky[18] = origin.x
     fogSky[19] = origin.z
     placeOncoming()
-    if (view === 1 || !active || age % 0.25 < dt) cab.update(s)
+    if (view === 1 || !active || age % 0.25 < dt) cab.update(s, camera.aspect)
     updateScene(streamAt, camera.far)
     const ride = rideFeel(p, s.speed, s.reverser < 0 ? -1 : 1)
     if (calm.matches) ride.rush = ride.x = ride.y = ride.pitch = ride.yaw = ride.roll = 0
@@ -387,9 +385,10 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       camera.position.y += ride.y
       if (camera.aspect < 1) camera.fov += blend * (1 - camera.aspect) * 48
     } else if (view === 1) {
-      camera.position.set(-0.355, 2.585 + shake, 1.565)
-      target.set(-0.31, 0.2, -9)
-      camera.fov = 64
+      camera.position.set(...driver.eye)
+      camera.position.y += shake
+      target.set(...driver.target)
+      camera.fov = driver.fov
     } else if (view === 3) {
       camera.position.set(0, 2.54 + shake, 4.35)
       target.set(0.25, 2.27, 8)
@@ -455,6 +454,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       },
       halos,
     )
+    if (view === 1 || fly.active) cab.video(renderer, scene, camera, train.cars)
     perf.end(scale)
   }
   /** Switches the free camera on or off, and reports which it now is. */

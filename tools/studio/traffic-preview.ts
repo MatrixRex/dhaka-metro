@@ -590,6 +590,7 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
       queues.visible = on
       names.visible = on
       bays.visible = on
+      overseerGroup.visible = on
     },
     showUnseen(on: boolean) {
       everything = on

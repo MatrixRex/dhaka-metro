@@ -64,6 +64,10 @@ export class Sim {
   get overspeed() {
     return this.speed > this.limit
   }
+  /** Protection can remain active after speed drops below the limit. */
+  get atpBraking() {
+    return this.speedProtection
+  }
   get distance() {
     return stations[this.next].at - this.position
   }

@@ -138,6 +138,8 @@ type JState = {
   onRoad: ((x: number, z: number) => boolean) | null
   /** Pier islands in and around the crossing (null = not looked up yet). */
   piers: PierIsland[] | null
+  /** Turns that some vehicle class cannot drive between the piers from some part of the road, see `settleLine`. */
+  noWay: Set<number>
   overseerCool: number
   /** Times in a row the overseer had to give up here. */
   overseerFailed: number
@@ -476,6 +478,7 @@ export function createSim(
       overseerIdle: 0,
       onRoad: null,
       piers: null,
+      noWay: new Set(),
       overseerCool: 0,
       overseerFailed: 0,
       lastExitT: 0,
@@ -1206,6 +1209,9 @@ export function createSim(
     pullUArr[i] = 0
     wallBack[i] = 0
     wallLink[i] = -1
+    heldPi[i] = -1
+    ringT[i] = 0
+    zipT[i] = zipGo[i] = 0
     steerDirArr[i] = 0
     steerHoldArr[i] = 0
     orderArr[i] = 0
@@ -2646,6 +2652,143 @@ export function createSim(
     if (pass >= 4) threadArr[v] = 0
   }
 
+  /**
+   * How far `v` would reach into a pier if it drove its crossing curve from here. The curve alone doesn't tell: the rear
+   * wheels cut corners and the body turns no faster than the steering allows, so it follows both along the way. A curve that
+   * would leave it far from straight at its exit counts as blocked: the road there has piers too.
+   */
+  function driveDepth(js: JState, v: number): number {
+    const piers = piersOf(js)
+    const off = v * TURN_PTS
+    const tx = turnX.subarray(off, off + TURN_PTS),
+      tz = turnZ.subarray(off, off + TURN_PTS),
+      tc = turnCum.subarray(off, off + TURN_PTS)
+    const { L: lenD, wb, F } = DIM[tiArr[v]]
+    const trail = wb + F - lenD * 0.5
+    let h = headArr[v],
+      rx = xArr[v] - Math.sin(h) * trail,
+      rz = zArr[v] - Math.cos(h) * trail,
+      worst = 0,
+      cur = 1
+    for (let q = qArr[v] + 0.3; q <= turnLen[v]; q += 0.3) {
+      cur = samplePolyline(tx, tz, tc, q, cur)
+      h += clamp(wrap(Math.atan2(ptX - rx, ptZ - rz) - h), -0.3 / wb, 0.3 / wb)
+      const sin = Math.sin(h),
+        cos = Math.cos(h)
+      rx = ptX - sin * trail
+      rz = ptZ - cos * trail
+      worst = Math.max(worst, pierDepth(piers, ptX, ptZ, sin, cos, hlArr[v], hwArr[v]))
+      if (worst > KERB_CLIMB) return worst
+    }
+    return Math.abs(wrap(Math.atan2(ptTx, ptTz) - h)) > 0.6 && turnLen[v] > qArr[v] + 0.3 ? 1 : worst
+  }
+
+  /** Metres still to reverse after steering into a pier in a crossing, and how often `v` did that in this one. */
+  const pierBack = new Float32Array(P)
+  const pierTries = new Uint8Array(P)
+  /** When it last did that. After three tries it rests this long before it may try once more. */
+  const pierAt = new Float32Array(P)
+  const PIER_REST = 15
+  /** Which of its ways out (from 1) `v` tries next after a pier stopped it; 0 = not looking. */
+  const pierFind = new Uint8Array(P)
+
+  /** Set while `v` stands at the mouth of a crossing looking for a line that it can drive between the piers. */
+  const settleArr = new Uint8Array(P)
+  const noWayKey = (v: number, mi: number) => (mi * 40 + clamp(Math.round(uInArr[v] / 0.7) + 10, 0, 39)) * 16 + tiArr[v]
+
+  /** Another way out for `v`, standing at the mouth, that is not known to be undrivable; -1 when there is none. */
+  function otherMove(js: JState, v: number): number {
+    const moves = js.byArm[links[linkArr[v]].arm]
+    let best = -1,
+      most = 0
+    for (let i = 0; i < moves.length; i++) {
+      const mi = js.moveIndex.get(moves[i].id)!
+      const Lo = links[js.j.arms[moves[i].to].out]
+      if (mi === moveArr[v] || !Lo.active || js.noWay.has(noWayKey(v, mi)) || !canEnter(Lo, hwArr[v])) continue
+      const w = moveWeight(v, js, moves[i]) * (0.5 + rng())
+      if (w > most) {
+        most = w
+        best = mi
+      }
+    }
+    return best
+  }
+
+  /** Gives `v` movement `mi`, without a curve for it yet. */
+  function headFor(js: JState, v: number, mi: number) {
+    moveArr[v] = mi
+    nextArr[v] = js.j.arms[js.j.moves[mi].to].out
+    const uOut = pickExitOffset(v)
+    uOutArr[v] = Number.isNaN(uOut) ? uInArr[v] : uOut
+  }
+  /** The same for a vehicle inside the crossing, which its exit road already counts on. */
+  function switchTo(js: JState, v: number, mi: number) {
+    const old = links[nextArr[v]]
+    old.coming = Math.max(0, old.coming - 1)
+    headFor(js, v, mi)
+    const to = links[nextArr[v]]
+    to.comingHw = to.coming++ ? Math.max(to.comingHw, hwArr[v]) : hwArr[v]
+  }
+
+  /** Curve of the movement of `v`, standing at the mouth of the crossing. */
+  function curveFromMouth(js: JState, v: number) {
+    const m = js.j.moves[moveArr[v]]
+    turnLen[v] = 0
+    if (m.turn !== 'straight' && !js.j.roundabout) buildDirectTurn(v)
+    keepOnRoad(v)
+  }
+
+  /**
+   * Some turns can't be driven between the piers: the gap from one to the next is shorter than the car. Before `v` commits
+   * itself it tries out its line; if a pier is in the way it looks for a better line, and then for another way out.
+   * Returns true while it has to stay where it is.
+   */
+  function settleLine(js: JState, v: number): boolean {
+    if (turnLen[v] <= 0 || driveDepth(js, v) < KERB_CLIMB) {
+      settleArr[v] = 0
+      return false
+    }
+    // Still being improved, one search per step for everybody
+    if (threadArr[v]) return true
+    js.noWay.add(noWayKey(v, moveArr[v]))
+    const mi = settleArr[v]++ < 6 ? otherMove(js, v) : -1
+    if (mi < 0) {
+      settleArr[v] = 0
+      return false
+    }
+    switchTo(js, v, mi)
+    curveFromMouth(js, v)
+    cursorArr[v] = 1
+    bakeBoxPath(v)
+    return true
+  }
+
+  /**
+   * `v` stands with its nose against a pier and can't steer past it on its way: tries its other ways out from here, one per
+   * step, and when none works reverses for a run-up.
+   */
+  function findWayOff(js: JState, v: number) {
+    if (threadBudget <= 0) return
+    const moves = js.byArm[links[linkArr[v]].arm]
+    if (pierFind[v] > moves.length) {
+      pierFind[v] = 0
+      if (pierTries[v] < 3) {
+        pierTries[v]++
+        pierBack[v] = 2
+        pierAt[v] = lastT
+      }
+      return
+    }
+    const m = moves[pierFind[v]++ - 1]
+    const mi = js.moveIndex.get(m.id)!
+    const Lo = links[js.j.arms[m.to].out]
+    if (mi === moveArr[v] || !Lo.active || !canEnter(Lo, hwArr[v]) || moveWeight(v, js, m) <= 0) return
+    threadBudget--
+    switchTo(js, v, mi)
+    curveFromHere(v)
+    if (driveDepth(js, v) <= KERB_CLIMB) pierFind[v] = 0
+  }
+
   /** Whether `v`, driving on along its shifted crossing curve, would run into a pier within the next few metres. */
   function pierAhead(js: JState, v: number): boolean {
     const piers = piersOf(js)
@@ -2738,6 +2881,15 @@ export function createSim(
     // offset-shifting a bent centerline by large uOut never folds back into a cusp (e.g. tight T-junctions)!
     if (m.turn !== 'straight' && !js.j.roundabout) buildDirectTurn(v)
     keepOnRoad(v)
+    settleArr[v] = threadArr[v] ? 1 : 0
+    pierBack[v] = pierTries[v] = pierFind[v] = 0
+    if (settleArr[v] && js.noWay.has(noWayKey(v, moveArr[v]))) {
+      const mi = otherMove(js, v)
+      if (mi >= 0) {
+        headFor(js, v, mi)
+        curveFromMouth(js, v)
+      }
+    }
     mode[v] = CROSS
     qArr[v] = Math.max(0, sArr[v] - L.link.length)
     cursorArr[v] = 1
@@ -2929,6 +3081,14 @@ export function createSim(
    * Validates the proposed pose against the 2D OBB grid (only when needed!).
    * No polygon isOnDrivable checks — road bounds are enforced in O(1) via pre-baked curvature + yaw bounds!
    */
+  /** A tyre may climb a pier's kerb, but nobody drives on into the pier: whether this pose takes `v`, in a crossing, too deep. */
+  function intoPier(v: number, x: number, z: number, sin: number, cos: number): boolean {
+    const piers = piersOf(junctions.get(juncArr[v])!)
+    if (!piers.length) return false
+    const deep = pierDepth(piers, x, z, sin, cos, hlArr[v], hwArr[v])
+    return deep > KERB_CLIMB && deep > pierDepth(piers, xArr[v], zArr[v], sinArr[v], cosArr[v], hlArr[v], hwArr[v]) + 1e-4
+  }
+
   function validateAndPlace(
     v: number,
     s0: number,
@@ -2956,17 +3116,10 @@ export function createSim(
     const hl = hlArr[v],
       hw = hwArr[v],
       br = brArr[v]
-    if (mode[v] === CROSS) {
-      // A tyre may climb a pier's kerb, but nobody drives on into the pier
-      const piers = piersOf(junctions.get(juncArr[v])!)
-      if (piers.length) {
-        const deep = pierDepth(piers, candX, candZ, candSin, candCos, hl, hw)
-        if (deep > KERB_CLIMB && deep > pierDepth(piers, xArr[v], zArr[v], sinArr[v], cosArr[v], hl, hw) + 1e-4) {
-          pierStopArr[v] = 1
-          placedU = u0
-          return 0
-        }
-      }
+    if (mode[v] === CROSS && intoPier(v, candX, candZ, candSin, candCos)) {
+      pierStopArr[v] = 1
+      placedU = u0
+      return 0
     }
     if (!gHitsAny(v, candX, candZ, candSin, candCos, hl, hw, br, 0.03, true)) {
       placedU = u1
@@ -2982,7 +3135,7 @@ export function createSim(
         const fwdStep = Math.min(Math.max(speed1 * dt, 0.03), 0.12)
         const sx = xArr[v] + sinArr[v] * fwdStep
         const sz = zArr[v] + cosArr[v] * fwdStep
-        if (!gHitsAny(v, sx, sz, sinArr[v], cosArr[v], hl, hw, br, 0.03, true)) {
+        if (!gHitsAny(v, sx, sz, sinArr[v], cosArr[v], hl, hw, br, 0.03, true) && !intoPier(v, sx, sz, sinArr[v], cosArr[v])) {
           const { L: lenD, wb, F } = DIM[tiArr[v]]
           const trail = wb + F - lenD * 0.5
           candX = sx
@@ -3015,7 +3168,7 @@ export function createSim(
         const nudge = Math.min(0.04, 0.9 * dt)
         const nx = candX + cosArr[v] * away * nudge
         const nz = candZ - sinArr[v] * away * nudge
-        if (!gHitsAny(v, nx, nz, candSin, candCos, hl, hw, br, 0.03, true)) {
+        if (!gHitsAny(v, nx, nz, candSin, candCos, hl, hw, br, 0.03, true) && !intoPier(v, nx, nz, candSin, candCos)) {
           candX = nx
           candZ = nz
           uDodgeArr[v] = clamp(savedDodge + away * nudge, -maxDodge, maxDodge)
@@ -3027,7 +3180,9 @@ export function createSim(
         const L = links[linkArr[v]]
         limits(L, clamp(s1, 0, L.link.length), hw, false, hl)
         inLine(L, v)
-        const uTry = clamp(u1 + away * Math.min(0.06, (exitJArr[v] >= 0 ? 1.0 : 0.35) * dt), lo, hi)
+        const ease = Math.min(0.06, (exitJArr[v] >= 0 ? 1.0 : 0.35) * dt)
+        // The open strip can be metres away: ease towards it, never jump
+        const uTry = u1 + clamp(clamp(u1 + away * ease, lo, hi) - u1, -ease, ease)
         evalPose(v, s1, uTry, 0, speed1, dt)
         if (!gHitsAny(v, candX, candZ, candSin, candCos, hl, hw, br, 0.03, true)) {
           placedU = uTry
@@ -3105,13 +3260,72 @@ export function createSim(
   const wallTries = new Uint8Array(P)
   const wallLink = new Int32Array(P).fill(-1)
   let zipBy = -1
+  let zipPi = -1
+  /** Seconds a vehicle has been letting others in between the piers; each one counts as a metre closer, so its turn comes. */
+  const zipT = new Float32Array(P)
+  /**
+   * Seconds left of a vehicle's turn to go in between the piers (0 = it isn't its turn). A turn lasts until it is through, or
+   * until it has stood still that long. Without it the turn changes hands faster than drivers react, and nobody goes.
+   */
+  const zipGo = new Float32Array(P)
+  const ZIP_TURN = 4
+
+  /** Who a stopped vehicle on a road is held by (its slot, or -1), and for how long it has been caught in a ring. */
+  const heldPi = new Int32Array(P).fill(-1)
+  const ringT = new Float32Array(P)
+  const RING_WAIT = 2.5 // s caught in a ring before somebody backs off
+  const RING_BACK = 1.6 // m
+  /** True when `o` is itself held up by `v`, directly or through others: waiting for it would last forever. */
+  function heldUpBy(o: number, v: number): boolean {
+    for (let n = 0; n < 10 && o >= 0 && alive[o] && mode[o] === DRIVE; n++) {
+      if (o === v) return true
+      o = heldPi[o]
+    }
+    return false
+  }
+  /** Which way (-1 / 1, or 0) a vehicle that backs off also steers, to clear the line of the one beside it. */
+  const asideArr = new Int8Array(P)
+  /** The vehicle right beside `v` on the side it has to steer to, or -1. */
+  function besideOf(v: number): number {
+    const side = Math.sign(utArr[v] - uArr[v])
+    for (let i = 0; i < nn; i++) {
+      const o = nPi[i]
+      if (o < 0 || nK[i] !== 0 || linkArr[o] !== linkArr[v] || mode[o] !== DRIVE) continue
+      if (Math.abs(sArr[o] - sArr[v]) > hlArr[o] + hlArr[v] + 0.1) continue
+      const d = (uArr[o] - uArr[v]) * side
+      if (d > 0 && d < hwArr[o] + hwArr[v] + 0.35) return o
+    }
+    return -1
+  }
+  /** Whether the piers of this road leave room for `v` at (s, u). Vehicles are left to the exact 2D guard. */
+  function clearOfWalls(L: LState, v: number, s: number, u: number): boolean {
+    for (const o of L.obstacles) {
+      if (Math.abs(o.s - s) < hlArr[v] + o.hl + 0.1 && Math.abs(o.u - u) < hwArr[v] + o.hw + HARD_SIDE) return false
+    }
+    return true
+  }
+  const roomBehind = (v: number) =>
+    sArr[v] > hlArr[v] + RING_BACK &&
+    (wallLink[v] !== linkArr[v] || wallTries[v] < 2) &&
+    !gHitsAny(v, xArr[v] - sinArr[v] * 0.35, zArr[v] - cosArr[v] * 0.35, sinArr[v], cosArr[v], hlArr[v], hwArr[v], brArr[v], 0.04, true)
+  /** Of a ring of vehicles that hold each other up, the lightest with room behind it backs off. True when that is `v`. */
+  function backsOutOfRing(v: number): boolean {
+    if (!roomBehind(v)) return false
+    let o = heldPi[v]
+    for (let n = 0; n < 10 && o >= 0 && o !== v; n++) {
+      if (wallBack[o] > 0 || (standoffBeats(v, o) && roomBehind(o))) return false
+      o = heldPi[o]
+    }
+    return o === v
+  }
   /**
    * Metres `v` may roll before it must let someone else into the strip between the piers ahead first.
-   * Of two side by side, the one with the shorter way to go goes first, counting metres out of line three times: they never
-   * wedge at the first pier, and nobody waits for a car that they are in the way of. Uses [lo, hi] as set by inLine.
+   * Of two side by side, the one with the shorter way to go goes first, counting metres out of line three times and the time
+   * it has waited, and then has its turn until it is through. Nobody waits for a car that they are in the way of.
+   * Uses [lo, hi] as set by inLine.
    */
   function zipRoom(L: LState, v: number): number {
-    zipBy = -1
+    zipBy = zipPi = -1
     const walls = L.obstacles
     const nose = sArr[v] + hlArr[v]
     let start = Infinity
@@ -3119,14 +3333,18 @@ export function createSim(
       const at = walls[i].s - walls[i].hl
       if (at > nose - 0.5 && at < start) start = at
     }
-    if (start > nose + LINE_AHEAD) return 1e9
+    if (start > nose + LINE_AHEAD) {
+      zipGo[v] = 0
+      return 1e9
+    }
     const lo0 = lo,
       hi0 = hi
     const a = lo - hwArr[v],
       b = hi + hwArr[v]
     const back = sArr[v] - hlArr[v]
-    const toGo = start - nose + 3 * Math.max(0, lo - uArr[v], uArr[v] - hi)
+    const toGo = start - nose + 3 * Math.max(0, lo - uArr[v], uArr[v] - hi) - zipT[v]
     let room = 1e9
+    let contested = false
     for (let i = 0; i < nn; i++) {
       const o = nPi[i]
       if (o < 0 || nK[i] !== 0 || linkArr[o] !== L.id || mode[o] !== DRIVE) continue
@@ -3138,15 +3356,23 @@ export function createSim(
       limits(L, sArr[o], hwArr[o], false, hlArr[o])
       strip(L, start - 0.1, start + 1, hwArr[o], uArr[o])
       if (Math.min(b, hi + hwArr[o]) - Math.max(a, lo - hwArr[o]) < hwArr[v]) continue
-      if (rear < nose - 0.2) {
-        const theirs = start - noseO + 3 * Math.max(0, lo - uArr[o], uArr[o] - hi)
+      contested = true
+      if (zipGo[o] > 0) {
+        if (zipGo[v] > 0) continue
+      } else if (zipGo[v] > 0) continue
+      else if (rear < nose - 0.2) {
+        const theirs = start - noseO + 3 * Math.max(0, lo - uArr[o], uArr[o] - hi) - zipT[o]
         if (theirs > toGo || (theirs === toGo && o > v)) continue
       }
+      // Side by side and in line follow different orders, which can close a ring: then the first to notice goes
+      if (speedArr[v] < 0.15 && heldUpBy(o, v)) continue
       room = Math.max(0, rear - nose - 0.3)
       zipBy = idArr[o]
+      zipPi = o
     }
     lo = lo0
     hi = hi0
+    if (contested && room > 1 && zipGo[v] <= 0 && zipT[v] >= 0) zipGo[v] = ZIP_TURN
     return room
   }
 
@@ -3166,6 +3392,7 @@ export function createSim(
     let wall = 1e9
     let wallKind = ''
     let wallBy = -1
+    let wallPi = -1
     let rushEnter = false
 
     if (juncArr[v] >= 0) {
@@ -3286,6 +3513,7 @@ export function createSim(
           wall = zip
           wallKind = 'letting others in between the piers'
           wallBy = zipBy
+          wallPi = zipPi
         }
       }
     }
@@ -3322,7 +3550,7 @@ export function createSim(
     // A pier never drives off: roll up to it while steering clear, and reverse once, straight, when nose to nose with it.
     const wallAhead = leadKind === 2 && leadPi < 0
     let edging = false
-    if (wallAhead && hard < 1.2 && speedArr[v] < 0.15 && stuckArr[v] > 2.5 && wallBack[v] <= 0) {
+    if (wallAhead && hard < 1.2 && speedArr[v] < 0.15 && stuckArr[v] > (ringT[v] > 0 ? 8 : 2.5) && wallBack[v] <= 0) {
       if (wallLink[v] !== L.id) {
         wallLink[v] = L.id
         wallTries[v] = 0
@@ -3331,12 +3559,42 @@ export function createSim(
       else {
         wallTries[v]++
         wallBack[v] = 2.4
+        asideArr[v] = 0
       }
     }
+    if (ringT[v] > RING_WAIT && wallBack[v] <= 0 && heldUpBy(heldPi[v], v) && !backsOutOfRing(v)) ringT[v] = RING_WAIT - 0.5
+    else if (ringT[v] > RING_WAIT && wallBack[v] <= 0 && heldUpBy(heldPi[v], v)) {
+      if (wallLink[v] !== L.id) {
+        wallLink[v] = L.id
+        wallTries[v] = 0
+      }
+      wallTries[v]++
+      wallBack[v] = RING_BACK
+      ringT[v] = 0
+      asideArr[v] = 0
+      const o = heldPi[v]
+      if (wallAhead && Math.abs(sArr[o] - sArr[v]) < hlArr[o] + hlArr[v]) {
+        // Two noses at the same gap between the piers: back out of the other's line, and give it the turn
+        wallBack[v] = 2.4
+        asideArr[v] = uArr[v] > uArr[o] ? 1 : -1
+        zipGo[v] = 0
+        zipT[v] = -2 * ZIP_TURN
+        zipGo[o] = 2 * ZIP_TURN
+      }
+      // Lets the others go before it moves up again
+      reactArr[v] = 3
+    }
     if (wallBack[v] > 0) {
+      heldPi[v] = -1
       const back = Math.min(1.4 * dt, wallBack[v])
-      if (sArr[v] - back > hlArr[v] && clearOnLink(L, sArr[v] - back, uArr[v], hlArr[v], hwArr[v], v, 0.15)) {
-        const ba = validateAndPlace(v, sArr[v], uArr[v], 0, sArr[v] - back, uArr[v], 0, -back / dt, dt, false)
+      let backU = uArr[v]
+      if (asideArr[v]) {
+        limits(L, sArr[v] - back, hwArr[v], false, hlArr[v])
+        const to = clamp(backU + asideArr[v] * SWERVE[ti] * back, lo, hi)
+        if ((to - backU) * asideArr[v] > 0 && clearOfWalls(L, v, sArr[v] - back, to)) backU = to
+      }
+      if (sArr[v] - back > hlArr[v] && (backU !== uArr[v] || clearOfWalls(L, v, sArr[v] - back, backU) || !clearOfWalls(L, v, sArr[v], backU))) {
+        const ba = validateAndPlace(v, sArr[v], uArr[v], 0, sArr[v] - back, backU, 0, -back / dt, dt, false)
         sArr[v] -= back * ba
         uArr[v] = placedU
         speedArr[v] = uvArr[v] = 0
@@ -3466,6 +3724,23 @@ export function createSim(
       pullAway = false
       lockTrack(v, alpha, ds > 1e-5, dt)
     }
+    if (ds * alpha > 0.1 * dt) heldPi[v] = -1
+    else if (alpha < 0.5) heldPi[v] = lastHitPi
+    else if (wall <= hard - keep) heldPi[v] = wall < 0.3 ? wallPi : -1
+    else if (wallAhead && hard - keep < 0.15 && Math.abs(utArr[v] - uArr[v]) > 0.1) heldPi[v] = besideOf(v)
+    else heldPi[v] = hard - keep < 0.7 ? leadPi : -1
+    if (speedArr[v] > 1) zipT[v] = 0
+    else if (zipT[v] < 0 || (wallPi >= 0 && ds * alpha < 0.1 * dt)) zipT[v] += dt
+    if (zipGo[v] > 0) {
+      if (speedArr[v] > 0.3) zipGo[v] = ZIP_TURN
+      else if ((zipGo[v] -= dt) <= 0) {
+        // It was its turn, but something is in its way: let the others try first
+        zipGo[v] = 0
+        zipT[v] = -ZIP_TURN
+      }
+    }
+    if (heldPi[v] >= 0 && heldUpBy(heldPi[v], v)) ringT[v] += dt
+    else if (speedArr[v] > 0.3) ringT[v] = 0 // who waits for whom keeps changing, so the time adds up until it moves
 
     if (recording) {
       if (alpha < 0.99) {
@@ -3807,19 +4082,24 @@ export function createSim(
     return { x: ptX, z: ptZ, tx: ptTx, tz: ptTz, lo: a, hi: b }
   }
 
+  /** Margin (counted on both bodies) that a neighbour at this gap stays just out of; negative when the two already overlap. */
+  const slackOf = (gap: number) => (gap > 0 ? gap / 2.5 : gap * 0.55) - 0.004
+
   function obstaclesFor(js: JState, v: number): ClearObstacle[] {
     const out: ClearObstacle[] = []
     const add = (o: number, x: number, z: number, sin: number, cos: number) => {
       const gap = -obbDepth(xArr[v], zArr[v], sinArr[v], cosArr[v], hlArr[v], hwArr[v], x, z, sin, cos, hlArr[o], hwArr[o])
-      out.push({ x, z, sin, cos, hl: hlArr[o], hw: hwArr[o], br: brArr[o], slack: gap / 2.5 - 0.004 })
+      out.push({ x, z, sin, cos, hl: hlArr[o], hw: hwArr[o], br: brArr[o], slack: slackOf(gap) })
     }
     for (const p of piersOf(js))
       // Two crossed boxes follow the island's round ends; one box would block free road at its corners
       for (const wide of [0.5, 0.93]) {
-        const hl = p.h + p.r * (1.43 - wide),
-          hw = p.r * wide
+        // The search keeps 0.1 m off on both sides; taking that off here lets it use the gaps right up to the kerb
+        const r = p.r - 0.2
+        const hl = p.h + r * (1.43 - wide),
+          hw = r * wide
         const gap = -obbDepth(xArr[v], zArr[v], sinArr[v], cosArr[v], hlArr[v], hwArr[v], p.x, p.z, p.sin, p.cos, hl, hw)
-        out.push({ x: p.x, z: p.z, sin: p.sin, cos: p.cos, hl, hw, br: Math.hypot(hl, hw), slack: gap / 2.5 - 0.004 })
+        out.push({ x: p.x, z: p.z, sin: p.sin, cos: p.cos, hl, hw, br: Math.hypot(hl, hw), slack: slackOf(gap) })
       }
     for (let i = 0; i < js.inside.length; i++) {
       const o = js.inside[i]
@@ -4736,13 +5016,62 @@ export function createSim(
       return
     }
     if (threadArr[v]) refineLine(js, v)
+    if (settleArr[v] && !frozen && settleLine(js, v)) {
+      speedArr[v] = 0
+      uvArr[v] = 0
+      brakingArr[v] = 1
+      placedArr[v] = 1
+      if (recording) {
+        limStr[v] = 'finding a way between the piers'
+        limBy[v] = -1
+      }
+      return
+    }
+    if (pierFind[v] && !frozen) {
+      findWayOff(js, v)
+      speedArr[v] = uvArr[v] = 0
+      brakingArr[v] = 1
+      placedArr[v] = 1
+      if (recording) {
+        limStr[v] = 'finding a way between the piers'
+        limBy[v] = -1
+      }
+      return
+    }
+    if (pierBack[v] > 0 && !frozen) {
+      const step = Math.min(1.3 * dt, pierBack[v])
+      const got = validateAndPlace(v, sArr[v], uArr[v], qArr[v], sArr[v], uArr[v], qArr[v], -step / dt, dt, false)
+      pierStopArr[v] = 0
+      // Boxed in from behind: that was no try
+      if (got <= 0.5 && pierBack[v] > 1.7) {
+        pierTries[v]--
+        pierLookArr[v] = 3
+      }
+      pierBack[v] = got > 0.5 ? pierBack[v] - step : 0
+      speedArr[v] = uvArr[v] = 0
+      brakingArr[v] = 1
+      if (pierBack[v] <= 0) curveFromHere(v)
+      if (recording) {
+        limStr[v] = 'backing off a pier'
+        limBy[v] = -1
+      }
+      return
+    }
     pierLookArr[v] -= dt
     if (pierLookArr[v] <= 0 && !frozen && (speedArr[v] > 0.1 || pierStopArr[v]) && !yieldBackArr[v]) {
       // Stopped by a pier, or pulled out round something and now heading for one: find a new line from here
       const replan = pierStopArr[v] === 1 || pierAhead(js, v)
       pierStopArr[v] = 0
       pierLookArr[v] = replan ? 1.2 : 0.3
-      if (replan) curveFromHere(v)
+      if (replan) {
+        curveFromHere(v)
+        if (pierTries[v] >= 3 && lastT - pierAt[v] > PIER_REST) pierTries[v] = 2
+        if (speedArr[v] < 0.1 && pierTries[v] < 3) {
+          if (driveDepth(js, v) > KERB_CLIMB) pierFind[v] = 1
+          // On paper it fits, yet it has stood here for seconds: skip the search and reverse for a run-up
+          else if (stuckArr[v] > 6) pierFind[v] = 255
+        }
+      }
     }
     const len = moveLenOf(v)
     const remV = len - qArr[v]

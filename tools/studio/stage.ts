@@ -1,9 +1,14 @@
-// Shared Studio Workbench viewport stage with the game's own sky, sun, fog, and AgX tone mapping.
+// Shared Studio Workbench viewport stage running the game's own sky, CSM shadows, fog, and post-processing chain.
 import * as T from 'three'
-import { agxInverse } from '../../src/agx'
+import { fogSky } from '../../src/agx'
 import { createDayNight, DEFAULT_HOUR } from '../../src/daynight'
-import { atmosphere, ATMOSPHERE_GLSL, setAtmosphere } from '../../src/env/atmosphere'
+import { atmosphere, setAtmosphere } from '../../src/env/atmosphere'
+import { createPost } from '../../src/post'
+import { createShadows } from '../../src/shadows'
+import { createSky } from '../../src/sky'
 import type { CameraMode, CameraPose, CameraPreset, EnvTuning, MountedAdapter } from './adapters/types'
+
+export type StudioQuality = 'Low' | 'Balanced' | 'High'
 
 /** Matches src/daynight.ts DAY_FILL / DAY_SUN so default envTuning reproduces game lighting exactly. */
 const BASE_DAY_FILL = 0.68
@@ -63,77 +68,45 @@ function hasWireframe(mat: T.Material): mat is T.Material & { wireframe: boolean
 export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStageOptions = {}) {
   const renderer = new T.WebGLRenderer({
     canvas,
-    antialias: true,
+    antialias: false,
     powerPreference: 'high-performance',
     preserveDrawingBuffer: true,
   })
   renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2))
-  renderer.toneMapping = T.AgXToneMapping
+  renderer.toneMapping = T.NoToneMapping
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = T.PCFSoftShadowMap
   renderer.outputColorSpace = T.SRGBColorSpace
 
   const scene = new T.Scene()
-  const fog = (scene.fog = new T.FogExp2(0xffffff, 0.0022))
+  const fog = (scene.fog = new T.FogExp2(0xd1deeb, 0.0022))
 
   const parent = canvas.parentElement
   const initialW = parent?.clientWidth || window.innerWidth || 1280
   const initialH = parent?.clientHeight || window.innerHeight || 720
-  const camera = new T.PerspectiveCamera(45, initialW / Math.max(1, initialH), 0.3, 4000)
+  const camera = new T.PerspectiveCamera(45, initialW / Math.max(1, initialH), 0.3, 1000)
   camera.position.set(24, 14, 36)
 
-  // Sky dome driven by the game's atmosphere uniforms.
-  const sky = new T.Mesh(
-    new T.SphereGeometry(2000, 32, 16),
-    new T.ShaderMaterial({
-      side: T.BackSide,
-      depthWrite: false,
-      fog: false,
-      uniforms: atmosphere,
-      vertexShader: /* glsl */ `
-        varying vec3 ray;
-        void main() {
-          ray = position;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }`,
-      fragmentShader: `${ATMOSPHERE_GLSL}
-        varying vec3 ray;
-        void main() {
-          gl_FragColor = vec4(envSky(normalize(ray)), 1.0);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }`,
-    }),
-  )
-  sky.name = 'studio-sky'
-  sky.renderOrder = -10
-  sky.frustumCulled = false
-  scene.add(sky)
+  // Real game post-processing chain (N8AO, glare, bloom, AgX, 3D LUT grade, vignette, SMAA).
+  const post = createPost(renderer, scene, camera)
+  let gamePost = true
+  let quality: StudioQuality = 'Balanced'
 
-  // Lights driven by createDayNight.
-  const sun = new T.DirectionalLight(0xffffff, 1)
+  // Lights driven by createDayNight + game's cascaded shadow maps (CSM).
+  const sun = new T.DirectionalLight(0xffe2bc, 3.0)
   sun.name = 'studio-sun'
-  sun.castShadow = true
-  sun.shadow.mapSize.set(2048, 2048)
-  sun.shadow.bias = -0.0005
-  sun.shadow.normalBias = 0.04
-  let shadowRange = 80
-  const updateShadowBounds = () => {
-    const sc = sun.shadow.camera
-    sc.left = -shadowRange
-    sc.right = shadowRange
-    sc.top = shadowRange
-    sc.bottom = -shadowRange
-    sc.near = 1
-    sc.far = Math.max(400, shadowRange * 6)
-    sc.updateProjectionMatrix()
-    sun.shadow.needsUpdate = true
-  }
-  updateShadowBounds()
-
-  const ambient = new T.HemisphereLight(0xffffff, 0x444444, 1)
+  const ambient = new T.HemisphereLight(0xe0efff, 0xb8b2a9, 2.33)
   ambient.name = 'studio-ambient'
+  sun.layers.enable(7)
+  ambient.layers.enable(7)
   scene.add(sun, sun.target, ambient)
+  const shadows = createShadows(renderer, scene, sun)
+  // Where the world's drawing origin is, in surveyed metres: zero except for adapters that show the whole line.
+  const worldOrigin = new T.Vector3(0, 0, 0)
+  let shadowRange = 180
+
+  // Real game sky dome + live PMREM environment light.
+  const sky = createSky(renderer, scene)
 
   // Subtle neutral studio ground plane.
   const groundMat = new T.MeshStandardMaterial({ color: 0x77726a, roughness: 0.96, metalness: 0 })
@@ -157,7 +130,23 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     daySun: BASE_DAY_SUN,
   }
 
-  function applyLighting() {
+  let skyRefreshTimer: number | null = null
+  function refreshSkyNow() {
+    if (skyRefreshTimer !== null) {
+      window.clearTimeout(skyRefreshTimer)
+      skyRefreshTimer = null
+    }
+    sky.refresh()
+  }
+  function scheduleSkyRefresh() {
+    if (skyRefreshTimer !== null) return
+    skyRefreshTimer = window.setTimeout(() => {
+      skyRefreshTimer = null
+      if (!disposed) sky.refresh()
+    }, 120)
+  }
+
+  function applyLighting(refreshEnv = false) {
     const s = day.state
     const dayWeight = T.MathUtils.smoothstep(s.elevation, 0, 14)
     const baseFill = T.MathUtils.lerp(1, BASE_DAY_FILL, dayWeight)
@@ -167,18 +156,25 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
 
     sun.color.copy(s.sunColour)
     sun.intensity = s.sunPower * sunScale
-    sun.position.copy(sun.target.position).addScaledVector(s.light, Math.max(180, shadowRange * 2.5))
     ambient.color.copy(s.sky)
     ambient.groundColor.copy(s.ground)
     ambient.intensity = s.ambient * fillScale
 
+    post.setLight(s)
     renderer.toneMappingExposure = s.exposure
     atmosphere.uCloudCover.value = env.cloudCover
+    sky.set(s)
     setAtmosphere(s, s.exposure)
-    agxInverse(s.fog, s.exposure, fog.color)
+    // Match src/world.ts exact fog parity (sky horizon + far plane in fogSky[15]).
+    fog.color.copy(atmosphere.uHorizon.value)
     fog.density = env.fogDensity * s.density
+    fogSky[15] = camera.far
+    fogSky[18] = 0
+    fogSky[19] = 0
+    shadows.aim(s.light)
+    if (refreshEnv) refreshSkyNow()
   }
-  applyLighting()
+  applyLighting(true)
 
   // Unity-like unified camera:
   //   LMB (or Alt+LMB) drag = orbit around center-of-view raycast hit
@@ -437,12 +433,12 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
   }
 
   function setPose(eye: [number, number, number], target: [number, number, number], fov?: number) {
-    camera.position.set(eye[0], eye[1], eye[2])
+    camera.position.set(eye[0] - worldOrigin.x, eye[1], eye[2] - worldOrigin.z)
     if (fov !== undefined && Number.isFinite(fov)) {
       camera.fov = fov
       camera.updateProjectionMatrix()
     }
-    pivot.set(target[0], target[1], target[2])
+    pivot.set(target[0] - worldOrigin.x, target[1], target[2] - worldOrigin.z)
     camera.lookAt(pivot)
     syncAnglesFromCamera()
     orbitDist = T.MathUtils.clamp(camera.position.distanceTo(pivot), controls.minDistance, controls.maxDistance)
@@ -452,8 +448,8 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     forward.set(0, 0, -1).applyQuaternion(camera.quaternion)
     tmpTarget.copy(camera.position).addScaledVector(forward, Math.max(1, orbitDist))
     return {
-      eye: [camera.position.x, camera.position.y, camera.position.z],
-      target: [tmpTarget.x, tmpTarget.y, tmpTarget.z],
+      eye: [camera.position.x + worldOrigin.x, camera.position.y, camera.position.z + worldOrigin.z],
+      target: [tmpTarget.x + worldOrigin.x, tmpTarget.y, tmpTarget.z + worldOrigin.z],
       fov: camera.fov,
       mode: cameraMode,
     }
@@ -464,7 +460,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
   }
 
   function setCameraYawPitch(pos: [number, number, number], nextYaw: number, nextPitch: number, fov?: number) {
-    camera.position.set(pos[0], pos[1], pos[2])
+    camera.position.set(pos[0] - worldOrigin.x, pos[1], pos[2] - worldOrigin.z)
     yaw = nextYaw
     pitch = T.MathUtils.clamp(nextPitch, -1.53, 1.53)
     applyAngles()
@@ -503,10 +499,10 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     })
   }
 
-  function clearAdapter() {
+  function clearAdapter(root: T.Object3D = adapterRoot) {
     const geometries = new Set<T.BufferGeometry>()
     const materials = new Set<T.Material>()
-    adapterRoot.traverse((obj) => {
+    root.traverse((obj) => {
       if ('geometry' in obj && obj.geometry instanceof T.BufferGeometry) {
         geometries.add(obj.geometry)
       }
@@ -531,7 +527,20 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     for (const geo of geometries) {
       if (!geo.userData?.shared) geo.dispose()
     }
-    adapterRoot.clear()
+    root.clear()
+    if (root !== adapterRoot) root.removeFromParent()
+  }
+
+  /** Moves the drawing origin (surveyed metres) without moving anything on screen. */
+  function setOrigin(x: number, z: number) {
+    const dx = worldOrigin.x - x,
+      dz = worldOrigin.z - z
+    camera.position.x += dx
+    camera.position.z += dz
+    pivot.x += dx
+    pivot.z += dz
+    worldOrigin.set(x, 0, z)
+    shadows.invalidate()
   }
 
   /** Reusable standing scale figure with feet at y = 0. */
@@ -579,28 +588,43 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     ground.position.y = y
   }
 
-  function setShadowSize(n: number) {
-    const size = Math.max(256, Math.round(n))
-    if (sun.shadow.mapSize.x === size && sun.shadow.mapSize.y === size) return
-    sun.shadow.map?.depthTexture?.dispose()
-    sun.shadow.map?.dispose()
-    sun.shadow.map = null
-    sun.shadow.mapSize.set(size, size)
-    sun.shadow.needsUpdate = true
+  function setShadowSize(_n: number) {
+    // Managed by game's cascaded shadow maps (createShadows) via setQuality().
+    shadows.invalidate()
   }
 
   function setShadowRange(r: number) {
     shadowRange = Math.max(5, r)
-    updateShadowBounds()
-    sun.position.copy(sun.target.position).addScaledVector(day.state.light, Math.max(180, shadowRange * 2.5))
+    shadows.invalidate()
+  }
+
+  function setGamePost(on: boolean) {
+    gamePost = on
+    renderer.toneMapping = on ? T.NoToneMapping : T.AgXToneMapping
+  }
+
+  function setQuality(q: StudioQuality) {
+    quality = q
+    post.setQuality(q)
+    shadows.setQuality(q)
+    camera.far = q === 'Low' ? 700 : 1000
+    camera.updateProjectionMatrix()
+    fogSky[15] = camera.far
+    shadows.invalidate()
+    post.setSize()
   }
 
   function applyEnv(patch: Partial<EnvTuning>) {
+    const cloudChanged =
+      patch.cloudCover !== undefined &&
+      Number.isFinite(patch.cloudCover) &&
+      patch.cloudCover !== env.cloudCover
     if (patch.cloudCover !== undefined && Number.isFinite(patch.cloudCover)) env.cloudCover = patch.cloudCover
     if (patch.fogDensity !== undefined && Number.isFinite(patch.fogDensity)) env.fogDensity = patch.fogDensity
     if (patch.dayFill !== undefined && Number.isFinite(patch.dayFill)) env.dayFill = patch.dayFill
     if (patch.daySun !== undefined && Number.isFinite(patch.daySun)) env.daySun = patch.daySun
-    applyLighting()
+    applyLighting(false)
+    if (cloudChanged) scheduleSkyRefresh()
     options.onEnvUpdate?.({ ...env })
   }
 
@@ -610,7 +634,8 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
 
   function setHour(hour: number, speed?: number) {
     day.set(hour, speed)
-    applyLighting()
+    applyLighting(false)
+    scheduleSkyRefresh()
     activeGetAdapter?.()?.onHourChange?.(day.clock.hour)
   }
 
@@ -629,6 +654,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     camera.aspect = w / h
     camera.updateProjectionMatrix()
     renderer.setSize(w, h, false)
+    post.setSize()
   }
   resize()
 
@@ -693,6 +719,10 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     setGroundY,
     setShadowSize,
     setShadowRange,
+    setGamePost,
+    getGamePost: () => gamePost,
+    setQuality,
+    getQuality: () => quality,
     applyEnv,
     getEnv,
     setHour,
@@ -702,6 +732,9 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     getWireframe: () => wireframeOn,
     runBusy,
     clearAdapter,
+    setOrigin,
+    getShadowRange: () => shadows.range,
+    invalidateShadows: () => shadows.invalidate(),
     makePerson,
     resize,
     start(getAdapter: () => MountedAdapter | null) {
@@ -749,20 +782,40 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
 
         adapter?.update?.(dt, elapsed)
 
-        sky.position.copy(camera.position)
-        renderer.render(scene, camera)
+        atmosphere.uOrigin.value.copy(worldOrigin)
+        fogSky[15] = camera.far
+        fogSky[18] = worldOrigin.x
+        fogSky[19] = worldOrigin.z
+        shadows.update(camera, worldOrigin, false)
+        if (gamePost) {
+          forward.set(0, 0, -1).applyQuaternion(camera.quaternion)
+          post.render(
+            dt,
+            {
+              riding: false,
+              inside: false,
+              speed: 0,
+              forward,
+              position: -99999,
+              origin: worldOrigin,
+              fogDensity: fog.density,
+            },
+            [],
+          )
+        } else {
+          renderer.render(scene, camera)
+        }
 
         statsFrames++
         statsAccumTime += dt
         if (statsAccumTime >= 0.25) {
           const fps = Math.round(statsFrames / statsAccumTime)
-          const tris = renderer.info.render.triangles
-          const draws = renderer.info.render.calls
           const extra = adapter?.stats?.()
           const speedNote = dragKind === 'fly' ? ` · fly ${Math.round(flySpeed)} m/s` : ''
-          const line = extra
-            ? `${fps} fps · ${tris.toLocaleString()} tris · ${draws} draws · ${extra}${speedNote}`
-            : `${fps} fps · ${tris.toLocaleString()} tris · ${draws} draws${speedNote}`
+          const drawNote = gamePost
+            ? ''
+            : ` · ${renderer.info.render.triangles.toLocaleString()} tris · ${renderer.info.render.calls} draws`
+          const line = `${fps} fps${drawNote}${extra ? ` · ${extra}` : ''}${speedNote}`
           stageApi.onStats?.(line)
           statsFrames = 0
           statsAccumTime = 0
@@ -798,14 +851,13 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     window.removeEventListener('keyup', onKeyUp)
     window.removeEventListener('blur', onBlur)
     emitPivot(false)
+    if (skyRefreshTimer !== null) {
+      window.clearTimeout(skyRefreshTimer)
+      skyRefreshTimer = null
+    }
     clearAdapter()
-    sky.geometry.dispose()
-    sky.material.dispose()
     ground.geometry.dispose()
     groundMat.dispose()
-    sun.shadow.map?.depthTexture?.dispose()
-    sun.shadow.map?.dispose()
-    sun.shadow.map = null
     renderer.dispose()
   }
 

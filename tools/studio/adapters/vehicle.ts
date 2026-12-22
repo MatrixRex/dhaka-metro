@@ -2,6 +2,9 @@
 import '@fontsource/noto-sans-bengali/bengali-700.css'
 import * as T from 'three'
 import { Fleet, loadVehicleMaterials, type FleetItem } from '../../../src/vehiclegen/index.ts'
+import { cngVariant } from '../../../src/vehiclegen/cng.ts'
+import { setVehicleLight, vehicleLight } from '../../../src/vehiclegen/shader.ts'
+import { LOD_CONFIG, logicalProjScale, pickScreenPxLod, screenPx } from '../../../src/lod/policy.ts'
 import { SPECS, mulberry32, samplePalette } from '../../../src/vehiclegen/specs.ts'
 import { VEHICLE_TYPES, type Lod, type Palette, type VehicleType } from '../../../src/vehiclegen/types.ts'
 import type { CameraPreset, StudioAdapter } from './types'
@@ -45,12 +48,16 @@ export const adapter: StudioAdapter = {
   hideGround: true,
   async mount(stage, panel) {
     const sunDir = stage.getDayState().light.clone().normalize()
+    const light = vehicleLight()
+    light.lampBoost.value = 3
     const materials = await loadVehicleMaterials(
       sunDir,
       { family: 'Noto Sans Bengali' },
       (name) => `/vehicles/${name}.webp`,
+      light,
+      'both',
     )
-    const fleet = new Fleet(materials, 300)
+    const fleet = new Fleet(materials, 300, 1)
     stage.adapterRoot.add(fleet)
 
     // Studio ground plane with subtle pavement noise.
@@ -102,11 +109,15 @@ export const adapter: StudioAdapter = {
     const marker = stage.makePerson(1.7)
     stage.adapterRoot.add(marker)
 
-    const initialType: VehicleType = 'city-bus'
+    const query = new URLSearchParams(location.search)
+    const initialType = VEHICLE_TYPES.find((t) => t === query.get('vehicle')) ?? 'city-bus'
     const initialSpec = SPECS[initialType]
     const state = {
       mode: 'studio' as Mode,
       type: initialType as VehicleType,
+      cng: cngVariant(),
+      travel: 0,
+      braking: false,
       seed: 101,
       body: hexFromPaletteColor(initialSpec.palettes[0].body),
       stripe: hexFromPaletteColor(initialSpec.palettes[0].stripe),
@@ -168,6 +179,7 @@ export const adapter: StudioAdapter = {
 
     const rebuildFleet = () => {
       const street = state.mode === 'street'
+      fleet.cng = state.cng
       stage.setShadowRange(street ? 38 : Math.max(6, SPECS[state.type].dims.L * 0.9))
       groundMat.color.set(street ? '#626566' : '#b7baba')
       road.visible = street
@@ -211,6 +223,8 @@ export const adapter: StudioAdapter = {
             ...color,
             seed: id,
             lights: +state.lights,
+            braking: +state.braking,
+            travel: street ? 0 : state.travel,
             weather: wear,
             damage,
           })
@@ -224,6 +238,7 @@ export const adapter: StudioAdapter = {
       if (previous) {
         items.forEach((v, i) => {
           v.z = previous[i].z
+          v.travel = previous[i].travel
         })
       }
       dirty = true
@@ -241,16 +256,21 @@ export const adapter: StudioAdapter = {
       label: 'Vehicle type',
       options: VEHICLE_TYPES.map((t) => ({ text: SPECS[t].label, value: t })),
     })
+    const cngBinding = folder.addBinding(state, 'cng', {
+      label: 'CNG variant',
+      options: { Projected: 'projected', Classic: 'classic' },
+    })
     const seedBinding = folder.addBinding(state, 'seed', { label: 'Seed', min: 0, max: 99999, step: 1 })
     const nextBtn = folder.addButton({ title: 'Next seed' })
 
     const paintFolder = folder.addFolder({ title: 'Paint & Wear', expanded: true })
-    paintFolder.addBinding(state, 'body', { label: 'Body', view: 'color' })
-    paintFolder.addBinding(state, 'stripe', { label: 'Stripe', view: 'color' })
-    paintFolder.addBinding(state, 'trim', { label: 'Trim', view: 'color' })
+    const paint = (['body', 'stripe', 'trim'] as const).map((key) =>
+      paintFolder.addBinding(state, key, { label: key[0].toUpperCase() + key.slice(1), view: 'color' }),
+    )
     paintFolder.addBinding(state, 'weather', { label: 'Weathering (%)', min: 0, max: 100, step: 1 })
-    paintFolder.addBinding(state, 'damage', { label: 'Damage (%)', min: 0, max: 100, step: 1 })
+    const damage = paintFolder.addBinding(state, 'damage', { label: 'Damage (%)', min: 0, max: 100, step: 1 })
     paintFolder.addBinding(state, 'lights', { label: 'Head & tail lights' })
+    paintFolder.addBinding(state, 'braking', { label: 'Brake lights' })
 
     const viewFolder = folder.addFolder({ title: 'View & Traffic', expanded: true })
     viewFolder.addBinding(state, 'lod', {
@@ -265,9 +285,14 @@ export const adapter: StudioAdapter = {
     viewFolder.addBinding(state, 'wireframe', { label: 'Wireframe' })
     const personBinding = viewFolder.addBinding(state, 'person', { label: '1.7 m person' })
     const movingBinding = viewFolder.addBinding(state, 'moving', { label: 'Moving traffic' })
+    const travelBinding = viewFolder.addBinding(state, 'travel', { label: 'Wheel travel (m)', min: 0, max: 3, step: 0.01 })
 
     const syncTrafficVisibility = () => {
       movingBinding.hidden = state.mode !== 'street'
+      travelBinding.hidden = state.mode === 'street'
+      cngBinding.hidden = state.type !== 'cng' && state.mode !== 'street'
+      for (const control of paint) control.hidden = state.type === 'cng' && state.cng === 'projected'
+      damage.hidden = state.mode === 'studio' && state.type === 'cng' && state.cng === 'projected'
     }
 
     modeBinding.on('change', () => {
@@ -286,9 +311,15 @@ export const adapter: StudioAdapter = {
     })
     typeBinding.on('change', () => {
       syncDefaultsForType()
+      syncTrafficVisibility()
+      presets.splice(0, 3, computeStudioView('front'), computeStudioView('side'), computeStudioView('back'))
       folder.refresh()
       rebuildFleet()
       if (state.mode === 'studio') stage.applyPreset(computeStudioView('front'))
+    })
+    cngBinding.on('change', () => {
+      syncTrafficVisibility()
+      rebuildFleet()
     })
     seedBinding.on('change', () => {
       syncSeedPalette()
@@ -310,9 +341,13 @@ export const adapter: StudioAdapter = {
     })
 
     const syncSun = () => {
-      sunDir.copy(stage.getDayState().light).normalize()
+      const day = stage.getDayState()
+      sunDir.copy(day.light).normalize()
+      setVehicleLight(light, day)
+      fleet.contacts.material.uniforms.daylight.value = day.level
     }
 
+    syncSun()
     syncTrafficVisibility()
     rebuildFleet()
     stage.applyPreset(presets[0])
@@ -329,6 +364,7 @@ export const adapter: StudioAdapter = {
       update(dt) {
         const street = state.mode === 'street'
         const moving = street && state.moving
+        const projection = logicalProjScale(T.MathUtils.degToRad(stage.camera.fov), stage.renderer.domElement.clientHeight)
         let refresh = dirty || moving
 
         for (let i = 0; i < items.length; i++) {
@@ -338,15 +374,18 @@ export const adapter: StudioAdapter = {
             const n = bounds[lane]
             const speed = [1.28, 0, 0.76, 0.873, 0, 1.38][lane]
             v.z += speed * dt * (lane < 3 ? -1 : 1)
+            v.travel = (v.travel ?? 0) + speed * dt
             if (v.z > n * 0.5) v.z -= n
             if (v.z < -n * 0.5) v.z += n
           }
           const d = Math.hypot(
             stage.camera.position.x - v.x,
-            stage.camera.position.y,
+            stage.camera.position.y - SPECS[v.type].dims.H * 0.5,
             stage.camera.position.z - v.z,
           )
-          const next = (state.lod >= 0 ? state.lod : !street ? 0 : d < 12 ? 0 : d < 34 ? 1 : 2) as Lod
+          const px = screenPx(SPECS[v.type].dims.L, d, projection, true)
+          const next = (state.lod >= 0 ? state.lod :
+            pickScreenPxLod(px, v.lod, LOD_CONFIG.overrides.vehicles.detailPx, 0.2)) as Lod
           if (next !== v.lod) {
             v.lod = next
             refresh = true

@@ -5,25 +5,35 @@
   },
   "classes": {
     "large": {
-      "switch": [150, 500],
+      "switch": [
+        150,
+        500
+      ],
       "cull": null,
       "hysteresis": 0.1,
       "shadowMaxLod": 1
     },
     "medium": {
-      "switch": [60, 200],
+      "switch": [
+        60,
+        200
+      ],
       "cull": 500,
       "hysteresis": 0.1,
       "shadowMaxLod": 1
     },
     "small": {
-      "switch": [30],
+      "switch": [
+        30
+      ],
       "cull": 100,
       "hysteresis": 0.1,
       "shadowMaxLod": 0
     },
     "detail": {
-      "switch": [40],
+      "switch": [
+        40
+      ],
       "cull": 80,
       "hysteresis": 0.1,
       "shadowMaxLod": -1
@@ -31,38 +41,92 @@
   },
   "overrides": {
     "buildings": {
-      "far": [600, 1500, 200],
-      "mid": [300, 700, 100],
-      "near": [80, 120, 300]
+      "far": [
+        600,
+        1500,
+        200
+      ],
+      "mid": [
+        300,
+        700,
+        100
+      ],
+      "near": [
+        80,
+        120,
+        300
+      ]
     },
     "roads": {
-      "near": [160, 240, 70],
-      "mid": [380, 560, 120],
-      "far": [650, 1250, 200]
+      "near": [
+        160,
+        240,
+        70
+      ],
+      "mid": [
+        380,
+        560,
+        120
+      ],
+      "far": [
+        650,
+        1250,
+        200
+      ]
     },
     "roadsLegacy": {
-      "near": [300, 700, 100],
-      "far": [600, 1500, 200]
+      "near": [
+        300,
+        700,
+        100
+      ],
+      "far": [
+        600,
+        1500,
+        200
+      ]
     },
     "viaduct": {
       "near": 60,
       "far": 250,
       "hysteresis": 0.1,
-      "stream": [700, 1200, 350]
+      "stream": [
+        700,
+        1200,
+        350
+      ]
     },
     "vehicles": {
-      "detailPx": [300, 90],
+      "detailPx": [
+        300,
+        90
+      ],
       "range": 300
     },
     "stations": {
       "detailRange": 350
     },
     "trees": {
-      "mango": { "near": 1100, "mid": 400 },
-      "krishnachura": { "near": 1150, "mid": 420 },
-      "raintree": { "near": 1300, "mid": 480 },
-      "coconut": { "near": 900, "mid": 320 },
-      "debdaru": { "near": 800, "mid": 260 }
+      "mango": {
+        "near": 1100,
+        "mid": 40
+      },
+      "krishnachura": {
+        "near": 1150,
+        "mid": 40
+      },
+      "raintree": {
+        "near": 1300,
+        "mid": 40
+      },
+      "coconut": {
+        "near": 900,
+        "mid": 40
+      },
+      "debdaru": {
+        "near": 800,
+        "mid": 40
+      }
     }
   }
 }

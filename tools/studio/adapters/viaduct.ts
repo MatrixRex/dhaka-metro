@@ -1,6 +1,5 @@
 import '@fontsource/noto-sans-bengali/bengali-700.css'
 import * as T from 'three'
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import type { FolderApi } from 'tweakpane'
 import {
   buildStation,
@@ -121,18 +120,12 @@ export const adapter: StudioAdapter = {
     }
 
     // Save stage state to restore cleanly on dispose.
-    const prevEnv = stage.scene.environment
-    const prevEnvIntensity = stage.scene.environmentIntensity
     const prevGroundY = stage.ground.position.y
     const prevMaxDist = stage.controls.maxDistance
     const prevShadowRange = Math.abs(stage.sun.shadow.camera.right) || 80
     const prevSunTarget = stage.sun.target.position.clone()
     const prevStationBox0 = night.uStationBox.value[0].clone()
     const prevStationBox1 = night.uStationBox.value[1].clone()
-
-    const pmrem = new T.PMREMGenerator(stage.renderer)
-    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04)
-    stage.scene.environment = envTarget.texture
 
     stage.setGroundY(DIM.ground - 0.03)
     stage.controls.maxDistance = 1500
@@ -714,6 +707,7 @@ export const adapter: StudioAdapter = {
     return {
       presets,
       update(dt, elapsed) {
+        train.updateLod(stage.camera)
         lastElapsed = elapsed
         if (state.run && trainRoute) {
           const a = trainRoute.s0 - 10
@@ -766,6 +760,7 @@ export const adapter: StudioAdapter = {
         stage.adapterRoot.remove(roadGuide)
         roadGuide.geometry.dispose()
         roadGuideMat.dispose()
+        train.dispose()
         stage.adapterRoot.remove(train.group)
         for (const t of steelTextures) t.dispose()
         steelMat.dispose()
@@ -773,11 +768,7 @@ export const adapter: StudioAdapter = {
         lineMaterials.dispose()
         viaductTextures.dispose()
         stationMaterials.dispose()
-        envTarget.dispose()
-        pmrem.dispose()
 
-        stage.scene.environment = prevEnv
-        stage.scene.environmentIntensity = prevEnvIntensity
         stage.setGroundY(prevGroundY)
         stage.controls.maxDistance = prevMaxDist
         stage.setShadowRange(prevShadowRange)
