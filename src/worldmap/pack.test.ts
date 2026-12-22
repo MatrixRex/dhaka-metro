@@ -3,7 +3,7 @@ import test from 'node:test'
 import { BUILDING, GREEN, ROAD, TREE, WATER, decodeCorridor } from '../corridor.ts'
 import { line6 } from '../route.ts'
 import { chunkOfBuilding, chunkOfTree } from './layout.ts'
-import { footbridgesModule, landmarksModule, packCorridor } from './pack.ts'
+import { footbridgesModule, landmarksModule, packCorridor, viaductSectionsModule } from './pack.ts'
 import type { CorridorLayers } from './pack.ts'
 import type { LayerFile } from './types.ts'
 
@@ -203,4 +203,21 @@ test('footbridgesModule keeps straight sites as they were and writes the junctio
   assert.equal(b.kind, 'junction')
   assert.equal(b.seed, 7)
   assert.deepEqual(b.arms[1], { angle: 2.356, length: 18.4, stairs: [3.142] })
+})
+
+test('viaductSectionsModule writes the sections by start chainage', () => {
+  const text = viaductSectionsModule([
+    { id: 'v2', type: 'portal', start: 300, end: 360.5 },
+    { id: 'v1', type: 'pier', start: -420, end: 300 },
+  ])
+  assert.match(text, /export const viaductSections: ViaductSectionSite\[\]/)
+  const lines = text.split('\n').filter((l) => l.startsWith('  {'))
+  assert.deepEqual(
+    lines.map((l) => JSON.parse(l.slice(0, -1))),
+    [
+      { id: 'v1', type: 'pier', start: -420, end: 300 },
+      { id: 'v2', type: 'portal', start: 300, end: 360.5 },
+    ],
+  )
+  assert.equal(viaductSectionsModule([]).split('\n').filter((l) => l.startsWith('  {')).length, 0)
 })

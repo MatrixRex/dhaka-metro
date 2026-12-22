@@ -1,5 +1,6 @@
 // Checks of the map data. Errors stop the bake; warnings are shown and left alone.
 import { PRESETS } from '../roads/presets.ts'
+import { line6 } from '../route.ts'
 import {
   CLEAR,
   CLIP,
@@ -15,8 +16,9 @@ import {
   nearTrack,
 } from './layout.ts'
 import { clearance, crosses, inRange, makeSite, treeOnLine } from './site.ts'
-import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, JUNCTION_LIMITS, STAIRS, TREE_SPECIES } from './types.ts'
+import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, JUNCTION_LIMITS, STAIRS, TREE_SPECIES, VIADUCT_TYPES } from './types.ts'
 import type { Layers, LayerFile, LayerName, Ring } from './types.ts'
+import { BRIDGE_RANGE, EDGE, MIN_SECTION, runSpans, stationRanges } from './viaduct.ts'
 import { zoneLots } from './zones.ts'
 
 export { clearance, crosses, inRange, treeOnLine }
@@ -225,9 +227,36 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
         if (f.road !== undefined && typeof f.road !== 'string') r.error(id, 'road is not an id', f.x, f.z)
         break
       }
+      case 'viaductSections': {
+        if (!oneOf(VIADUCT_TYPES, f.type)) r.error(id, `type ${JSON.stringify(f.type)} is not one of ${VIADUCT_TYPES.join(', ')}`)
+        if (!finite(f.start) || !finite(f.end)) {
+          r.error(id, 'start or end is not a finite number')
+          break
+        }
+        const [x, z] = sectionMiddle(f)
+        if (f.start >= f.end) {
+          r.error(id, `start ${f.start} is not before end ${f.end}`, x, z)
+          break
+        }
+        const runs = runSpans()
+        if (f.start < runs[0][0] - EDGE || f.end > runs[runs.length - 1][1] + EDGE) r.error(id, `${f.start}-${f.end} m is outside the line (${runs[0][0]}-${runs[runs.length - 1][1]} m)`, x, z)
+        for (const [a, b] of stationRanges())
+          if (Math.min(f.end, b) - Math.max(f.start, a) > EDGE) r.error(id, `${f.start}-${f.end} m touches the station at ${a.toFixed(1)}-${b.toFixed(1)} m`, x, z)
+        const length = f.end - f.start
+        if (length < MIN_SECTION - 1e-9) r.error(id, `${length.toFixed(1)} m long, under ${MIN_SECTION} m`, x, z)
+        if (f.type === 'bridge' && (length < BRIDGE_RANGE[0] - 1e-9 || length > BRIDGE_RANGE[1] + 1e-9))
+          r.error(id, `a bridge is ${length.toFixed(1)} m long, not ${BRIDGE_RANGE[0]}-${BRIDGE_RANGE[1]} m`, x, z)
+        break
+      }
     }
   }
   return r.issues
+}
+
+/** Where the middle of a viaduct section is on the map, for the marker of an issue. */
+function sectionMiddle(f: { start: number; end: number }): [number, number] {
+  const fr = line6.frame((f.start + f.end) / 2)
+  return [fr.x, fr.z]
 }
 
 /** The checks of one junction footbridge. */
@@ -390,5 +419,37 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
     }
   }
   issues.push(...fb.issues)
+
+  // Viaduct sections: no two overlap, and a gap leaves the planner's automatic supports.
+  const vs = new Report('viaductSections')
+  const secs = state.viaductSections.features.filter((f) => f && finite(f.start) && finite(f.end) && f.start < f.end).sort((p, q) => p.start - q.start)
+  for (let i = 0; i + 1 < secs.length; i++) {
+    const p = secs[i]
+    for (let j = i + 1; j < secs.length && secs[j].start < p.end - EDGE; j++) {
+      const q = secs[j]
+      if (!mine(p) && !mine(q)) continue
+      const [x, z] = sectionMiddle({ start: q.start, end: Math.min(p.end, q.end) })
+      vs.error(mine(p) ? p.id : q.id, `overlaps ${mine(p) ? q.id : p.id} (${q.start}-${Math.min(p.end, q.end)} m)`, x, z)
+    }
+  }
+  if (secs.length) {
+    const runs = runSpans()
+    for (const [a, b] of runs) {
+      let at = a
+      const inside = secs.filter((f) => f.end > a + EDGE && f.start < b - EDGE)
+      const gaps: [number, number][] = []
+      for (const f of inside) {
+        if (f.start - at > EDGE) gaps.push([at, f.start])
+        at = Math.max(at, f.end)
+      }
+      if (b - at > EDGE) gaps.push([at, b])
+      for (const [g0, g1] of gaps) {
+        if (changedIds && !secs.some((f) => changedIds.has(f.id) && f.start <= g1 + EDGE && f.end >= g0 - EDGE)) continue
+        const [x, z] = sectionMiddle({ start: g0, end: g1 })
+        vs.warn('-', `${g0.toFixed(1)}-${g1.toFixed(1)} m has no section: automatic supports`, x, z)
+      }
+    }
+  }
+  issues.push(...vs.issues)
   return issues
 }

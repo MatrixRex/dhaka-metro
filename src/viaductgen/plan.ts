@@ -6,12 +6,14 @@ import type { PillarFootprint } from '../roads/islands'
 import type { RoadSections } from '../roads/section'
 import { line6 } from '../route'
 import { stations } from '../sim'
+import type { ViaductSection } from '../worldmap/types'
+import { sectionAt } from '../worldmap/viaduct'
 import { dimsFor } from '../stationgen/types'
 import { centreS } from '../stationsite'
 import { DIM } from './kit'
 import { layoutLine, type Placed } from './layout'
 import { supportTop } from './piers'
-import { planSupport, type SupportPlan } from './road'
+import { ROAD_RULES, planSupport, type SupportPlan } from './road'
 import type { PieceSpec, RoadSection } from './types'
 
 export type ViaductSegmentPlan = {
@@ -32,6 +34,8 @@ export type Line6ViaductPlan = {
   /** Every viaduct pier, heavy pier, and portal leg footprint in surveyed (s, u) coordinates. */
   footprints: PillarFootprint[]
   warnings: string[]
+  /** Where a viaduct section could not be honoured (type kept automatic, clear span, bridge not built, ...). */
+  sectionIssues: { id: string; s: number; msg: string }[]
   summary: {
     piers: number
     portals: number
@@ -180,17 +184,35 @@ function footprintsOf(s: number, plan: SupportPlan): PillarFootprint[] {
   }))
 }
 
+/** Slack when a new support is checked against the carriageway. */
+const CLEAR_TOLERANCE = 0.1
+
+/** True if none of the footprints (across the line) stands on a carriageway of `s`, at s and half its length either way. */
+function clearOfRoad(sections: RoadSections | undefined, s: number, plan: SupportPlan, halfLength: number) {
+  if (!sections) return true
+  for (const q of [s, s - halfLength, s + halfLength]) {
+    const cw = sections.zonesAt(q).carriageway
+    for (const [f0, f1] of plan.footprints) for (const [c0, c1] of cw) if (f1 > c0 + CLEAR_TOLERANCE && f0 < c1 - CLEAR_TOLERANCE) return false
+  }
+  return true
+}
+
 /**
  * Plans the entire MRT Line 6 viaduct around the 16 stationgen stations.
+ * `marks` are the viaduct sections (mapdata/viaduct-sections.json): inside one, a common support
+ * becomes that type where its footprints stay off the carriageway; otherwise the automatic support
+ * stays and a section issue says so. The pillar positions do not depend on the sections.
  * Each inter-station segment carries virtual `station` guard pieces at its ends so
  * girders/tracks/supports/wires stop cleanly at the station boundary (with the 0.2 m trackway inset).
  */
-export function planLine6(sections?: RoadSections): Line6ViaductPlan {
+export function planLine6(sections?: RoadSections, marks: readonly ViaductSection[] = []): Line6ViaductPlan {
   const stLen = dimsFor('side').length
   const stHalf = stLen / 2
   const segments: ViaductSegmentPlan[] = []
   const footprints: PillarFootprint[] = []
   const warnings: string[] = []
+  const sectionIssues: Line6ViaductPlan['sectionIssues'] = []
+  const supportAt: number[] = []
   const summary = { piers: 0, portals: 0, heavy: 0, inJunction: 0, warnSpan: 0, warnHeadroom: 0 }
 
   function addSegment(label: string, start: number, end: number, inner: PieceSpec[], stStart: boolean, stEnd: boolean) {
@@ -212,7 +234,35 @@ export function planLine6(sections?: RoadSections): Line6ViaductPlan {
         const s = start + sup.s
         const road = sections?.roadSectionAt(s) ?? null
         const top = supportTop(sup)
+        supportAt.push(s)
+        const mark = marks.length ? sectionAt(marks, s) : undefined
+        if (mark && sup.kind === 'common' && mark.type !== 'bridge') {
+          const auto = planSupport(sup, road, DIM.ground, top, sup.choice)
+          if (auto.type !== mark.type) {
+            const trial = mark.type === 'portal' ? { ...sup, choice: 'portal' as const } : mark.type === 'heavy' ? { ...sup, kind: 'heavy' as const } : sup
+            const next = trial === sup ? auto : planSupport(trial, road, DIM.ground, top, trial.choice)
+            const half = Math.max(...footprintsOf(s, next).map((f) => f.length)) / 2
+            if (trial === sup) sectionIssues.push({ id: mark.id, s, msg: `pier wanted, no room for a single pier outside the carriageway: ${auto.type} kept` })
+            else if (!clearOfRoad(sections, s, next, half))
+              sectionIssues.push({ id: mark.id, s, msg: `${mark.type} wanted, but it would stand on the carriageway: automatic ${auto.type} kept` })
+            else {
+              sup.choice = trial.choice
+              sup.kind = trial.kind
+              if (mark.type === 'heavy' && next.type === 'portal') sectionIssues.push({ id: mark.id, s, msg: 'heavy block replaced by a heavy portal frame (no room for the block)' })
+            }
+          }
+        }
         const plan = planSupport(sup, road, DIM.ground, top, sup.choice)
+        if (mark) {
+          if (mark.type === 'bridge') {
+            // reported once per section below
+          } else {
+            const wanted = mark.type === 'heavy' ? sup.kind === 'heavy' : plan.type === mark.type
+            if (!wanted && !sectionIssues.some((i) => i.id === mark.id && i.s === s)) sectionIssues.push({ id: mark.id, s, msg: `${mark.type} wanted, ${plan.type} stands` })
+            if (!clearOfRoad(sections, s, plan, 0)) sectionIssues.push({ id: mark.id, s, msg: `the ${plan.type} stands on a carriageway at s ${s.toFixed(1)}` })
+            if (plan.warnings.some((w) => w.includes('clear span'))) sectionIssues.push({ id: mark.id, s, msg: `clear span over ${ROAD_RULES.maxSpan} m` })
+          }
+        }
         plans.push({ s, localS: sup.s, kind: sup.kind, road, plan })
         footprints.push(...footprintsOf(s, plan))
 
@@ -257,5 +307,11 @@ export function planLine6(sections?: RoadSections): Line6ViaductPlan {
   // Also sanity-check range consistency (unused import guard for line6).
   void line6.length
 
-  return { segments, footprints, warnings, summary }
+  for (const m of marks) {
+    const mid = (m.start + m.end) / 2
+    if (m.type === 'bridge') sectionIssues.push({ id: m.id, s: mid, msg: 'bridge not built yet: automatic supports' })
+    else if (!supportAt.some((s) => sectionAt([m], s))) sectionIssues.push({ id: m.id, s: mid, msg: 'no support stands in this section' })
+  }
+
+  return { segments, footprints, warnings, sectionIssues, summary }
 }

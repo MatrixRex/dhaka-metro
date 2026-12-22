@@ -17,6 +17,7 @@ const empty = (): Layers => ({
   landmarks: file('landmarks', []),
   zones: file('zones', []),
   footbridges: file('footbridges', []),
+  viaductSections: file('viaduct-sections', []),
 })
 function beside(s: number, off: number): [number, number] {
   const f = line6.frame(s)

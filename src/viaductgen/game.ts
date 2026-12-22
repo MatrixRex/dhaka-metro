@@ -17,6 +17,7 @@ import { crossoverWires, mast, mastPoints, wires } from './ohe'
 import { routePath } from './path'
 import { support } from './piers'
 import { planLine6, type Line6ViaductPlan, type ViaductSegmentPlan } from './plan'
+import { viaductSections } from '../viaduct.sections.data'
 import { loadViaductTextures } from './textures'
 import { trackway } from './track'
 import { LOD_CONFIG, getActiveProfile, scaleStreamWindow } from '../lod/index.ts'
@@ -63,7 +64,7 @@ export async function createGameViaduct(
   sections?: RoadSections,
   preplanned?: Line6ViaductPlan,
 ): Promise<GameViaduct> {
-  const plan = preplanned ?? planLine6(sections)
+  const plan = preplanned ?? planLine6(sections, viaductSections)
   const textures = await loadViaductTextures(
     (layer, map) => assetUrl(`./materials/viaduct/${layer}-${map}.webp`),
     512,

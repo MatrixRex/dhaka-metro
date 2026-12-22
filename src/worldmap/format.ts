@@ -47,6 +47,7 @@ const writers: Record<string, Writer> = {
     f.kind === 'junction'
       ? `{"id":${str(f.id)},"kind":"junction","x":${num(f.x, 1)},"z":${num(f.z, 1)},"dir":${num(f.dir, 3)},"width":${num(f.width, 1)},"roof":${f.roof === true},"footpath":${num(f.footpath, 1)},"island":${num(f.island, 1)},"seed":${raw(f.seed)},"arms":[${(f.arms ?? []).map((a: any) => `{"angle":${num(a.angle, 3)},"length":${num(a.length, 1)},"stairs":${list(a.stairs ?? [], 3)}}`).join(',')}]}`
       : `{"id":${str(f.id)},"x":${num(f.x, 1)},"z":${num(f.z, 1)},"dir":${num(f.dir, 3)},"left":${num(f.left, 1)},"right":${num(f.right, 1)},"median":${num(f.median, 1)},"footLeft":${num(f.footLeft, 1)},"footRight":${num(f.footRight, 1)},"width":${num(f.width, 1)},"stairsLeft":${str(f.stairsLeft)},"stairsRight":${str(f.stairsRight)},"roof":${f.roof === true}${f.road === undefined ? '' : ',"road":' + str(f.road)}}`,
+  'viaduct-sections': (f) => `{"id":${str(f.id)},"type":${str(f.type)},"start":${num(f.start, 1)},"end":${num(f.end, 1)}}`,
 }
 
 /** The canonical text of a layer file, ending in a newline. */

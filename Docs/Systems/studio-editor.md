@@ -170,7 +170,7 @@ The Properties folder follows the selection; an edit is one undo step on every s
 
 ### Save and bake
 
-`Ctrl+S` or Save writes the changed layers to `mapdata/` (the dev server refuses if the files changed on disk or the checks find errors). Unsaved edits are kept in `localStorage` as a draft. **Bake** (or `npm run map:bake`) packs the data into `public/route/corridor.bin.gz`, `public/route/roads.bin.gz`, `src/landmarks.data.ts` and `src/footbridges.data.ts`; the report names which changed. Commit the data and the baked files together.
+`Ctrl+S` or Save writes the changed layers to `mapdata/` (the dev server refuses if the files changed on disk or the checks find errors). Unsaved edits are kept in `localStorage` as a draft. **Bake** (or `npm run map:bake`) packs the data into `public/route/corridor.bin.gz`, `public/route/roads.bin.gz`, `src/landmarks.data.ts`, `src/footbridges.data.ts` and `src/viaduct.sections.data.ts`; the report names which changed. Commit the data and the baked files together.
 
 ### Files and encodings
 
@@ -181,6 +181,7 @@ The Properties folder follows the selection; an edit is one undo step on every s
 | `trees.json` | points, `park`, optional `species` | corridor tree groups: param `park (1) | 2*species`, species = index in `TREE_SPECIES` + 1, 0 for automatic |
 | `zones.json` | a ring, floors, density, lot size, gap, styles, seed | **expanded at bake** by `zoneLots` into buildings (not stored in the data) |
 | `footbridges.json` | straight: `x`, `z` (middle of the median), `dir`, road widths, deck width, stairs, roof. Junction (`"kind":"junction"`): `x`, `z` (centre of the junction), `dir` (turns the arm frame), `width`, `roof`, `footpath`, `island`, `seed`, `arms` (`angle` rad from +x toward +z, `length` to the middle of the corner landing, `stairs` headings) | `src/footbridges.data.ts`, built in the game by `src/footbridges.ts` (a junction through `buildOverbridge` with `rotation.y = -dir`) |
+| `viaduct-sections.json` | stretches of the viaduct in chainage metres: `type` (`pier`, `portal`, `heavy`, `bridge`), `start`, `end`. Seeded from the planner (`node scripts/map/seed-viaduct.mjs`), then the source of truth; a stretch with no section keeps the automatic supports, and no support ever stands on a road | `src/viaduct.sections.data.ts`, read by `planLine6(sections, viaductSections)` in `src/viaductgen/plan.ts`; a section the planner cannot honour (bridge not built yet, no room off the carriageway) comes back in `sectionIssues` |
 | `streets.json`, `road-nodes.json`, `roads.json`, `landmarks.json` | frozen street pieces, the road graph, landmark sites | corridor, `roads.bin.gz`, `src/landmarks.data.ts` |
 
 Scattered trees of an area come from `scatterTrees` at bake time, anchored to a world grid so that moving one corner only changes the trees near it. See `mapdata/README.md` for the file format.

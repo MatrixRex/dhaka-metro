@@ -11,6 +11,7 @@ import { loadRoads } from './roads/network'
 import { createRoadSections } from './roads/section'
 import { createGameViaduct, getViaductMode, type GameViaduct, type ViaductMode } from './viaductgen/game'
 import { planLine6 } from './viaductgen/plan'
+import { viaductSections } from './viaduct.sections.data'
 import { night, patch } from './nightlight'
 import { createTerrainMaterial } from './terrain/material'
 import { buildKitStation, updateStations } from './stations'
@@ -280,7 +281,7 @@ export async function scenery(
     sharedNetwork = await loadRoads('./route/roads.bin.gz')
     sharedSections = createRoadSections(sharedNetwork)
   }
-  const viaductPlan = viaductMode === 'new' ? planLine6(sharedSections) : undefined
+  const viaductPlan = viaductMode === 'new' ? planLine6(sharedSections, viaductSections) : undefined
   let roads: GameRoads | undefined
   if (roadsMode !== 'old') {
     await stage(44, 'Preparing roads…', roadsMode === 'mirpur' ? 'Mirpur 10' : 'MRT Line 6')

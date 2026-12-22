@@ -45,9 +45,17 @@ test('every layer writes one feature per line and reads back to the same text', 
     landmarks: file('landmarks', [{ id: 'lm-museum', kind: 'museum', x: 1126.4, z: 4924.8, yaw: 1.571, w: 95.4, d: 97.3, h: 17, s: 15688, dist: 138 }], 1),
     zones: file('zones', [], 1),
     footbridges: file('footbridges', [], 1),
+    'viaduct-sections': file(
+      'viaduct-sections',
+      [
+        { id: 'v1', type: 'pier', start: -420, end: 211.3 },
+        { id: 'v2', type: 'portal', start: 211.3, end: 300 },
+      ],
+      3,
+    ),
   }
   for (const [layer, data] of Object.entries(samples)) {
-    const name = (layer === 'road-nodes' ? 'roadNodes' : layer) as keyof typeof import('./types.ts').LAYERS
+    const name = (layer === 'road-nodes' ? 'roadNodes' : layer === 'viaduct-sections' ? 'viaductSections' : layer) as keyof typeof import('./types.ts').LAYERS
     const text = formatLayer(data)
     const lines = text.split('\n')
     assert.equal(lines.length, data.features.length + 3, layer + ': header, one line per feature, closing line, newline')
@@ -156,4 +164,9 @@ test('a junction footbridge round trips, and a straight one is written without k
     file('footbridges', [{ id: 'f1', x: 1, z: 2, dir: 0, left: 8, right: 8, median: 2, footLeft: 3, footRight: 3, width: 3, stairsLeft: 'both', stairsRight: 'both', roof: false }]),
   )
   assert.ok(!straight.includes('kind'), straight)
+})
+
+test('a viaduct section is written as id, type, start, end at 0.1 m', () => {
+  const text = formatLayer(file('viaduct-sections', [{ id: 'v1', type: 'heavy', start: 12.04, end: 99.96 }], 2))
+  assert.ok(text.includes('{"id":"v1","type":"heavy","start":12,"end":100}'), text)
 })

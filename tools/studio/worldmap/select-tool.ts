@@ -44,6 +44,7 @@ const KIND: Record<LayerName, string> = {
   landmarks: 'landmark',
   zones: 'zone',
   footbridges: 'footbridge',
+  viaductSections: 'viaduct section',
 }
 
 /** One line about a feature for the panel: id, kind, height, style. */

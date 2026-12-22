@@ -152,6 +152,12 @@ export type JunctionFootbridge = {
 
 export type Footbridge = StraightFootbridge | JunctionFootbridge
 
+/** What holds the viaduct up in a section: single piers, portal frames, heavy piers or a continuous bridge. */
+export const VIADUCT_TYPES = ['pier', 'portal', 'heavy', 'bridge'] as const
+export type ViaductType = (typeof VIADUCT_TYPES)[number]
+/** A stretch of the viaduct, in metres of chainage, with the kind of support the planner should use in it. */
+export type ViaductSection = { id: Id; type: ViaductType; start: number; end: number }
+
 export const JUNCTION_LIMITS = { arms: [2, 8], length: [8, 80], footpath: [1, 8], island: [0, 20], width: [2.4, 3.8] } as const
 
 export type LayerFile<T> = { layer: string; version: 1; nextId: number; features: T[] }
@@ -166,6 +172,7 @@ export type Layers = {
   landmarks: LayerFile<Landmark>
   zones: LayerFile<Zone>
   footbridges: LayerFile<Footbridge>
+  viaductSections: LayerFile<ViaductSection>
 }
 export type LayerName = keyof Layers
 
@@ -180,5 +187,6 @@ export const LAYERS: { [K in LayerName]: { file: string; layer: string; prefix: 
   landmarks: { file: 'landmarks.json', layer: 'landmarks', prefix: 'lm' },
   zones: { file: 'zones.json', layer: 'zones', prefix: 'z' },
   footbridges: { file: 'footbridges.json', layer: 'footbridges', prefix: 'f' },
+  viaductSections: { file: 'viaduct-sections.json', layer: 'viaduct-sections', prefix: 'v' },
 }
 export const LAYER_NAMES = Object.keys(LAYERS) as LayerName[]

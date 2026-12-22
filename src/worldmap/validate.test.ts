@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { line6 } from '../route.ts'
 import { validateAll } from './validate.ts'
-import type { Building, LayerFile, Layers } from './types.ts'
+import type { Building, LayerFile, Layers, ViaductSection } from './types.ts'
+import { runSpans, stationRanges } from './viaduct.ts'
 
 const file = <T>(layer: string, features: T[]): LayerFile<T> => ({ layer, version: 1, nextId: 1000, features })
 const empty = (): Layers => ({
@@ -15,6 +16,7 @@ const empty = (): Layers => ({
   landmarks: file('landmarks', []),
   zones: file('zones', []),
   footbridges: file('footbridges', []),
+  viaductSections: file('viaduct-sections', []),
 })
 
 /** A point this many metres right of the viaduct centre at chainage s. */
@@ -213,4 +215,54 @@ test('junction footbridges: ranges, arms and the viaduct', () => {
   on.footbridges.features.push(junction({}, x, z))
   assert.equal(errors(on).length, 0)
   assert.ok(validateAll(on).some((i) => i.level === 'warning' && /arm \d passes under the viaduct/.test(i.msg)))
+})
+
+const section = (id: string, type: string, start: number, end: number) => ({ id, type, start, end }) as ViaductSection
+const sectionIssues = (list: ViaductSection[], changed?: Set<string>) => {
+  const state = empty()
+  state.viaductSections.features.push(...list)
+  state.viaductSections.nextId = 1000
+  return validateAll(state, changed).filter((i) => i.layer === 'viaductSections')
+}
+
+test('viaduct sections: an empty layer is silent and a whole run is clean', () => {
+  assert.deepEqual(sectionIssues([]), [])
+  const [a, b] = runSpans()[1]
+  const mid = Math.round(((a + b) / 2) * 10) / 10
+  const ok = sectionIssues([section('v1', 'pier', Math.round(a * 10) / 10, mid), section('v2', 'portal', mid, Math.round(b * 10) / 10)])
+  assert.deepEqual(ok.filter((i) => i.level === 'error'), [])
+  // the other 16 runs have no section: automatic supports
+  assert.equal(ok.filter((i) => i.level === 'warning').length, 16)
+  assert.ok(ok.every((i) => i.id === '-' && /automatic supports/.test(i.msg)))
+})
+
+test('viaduct sections: type, numbers, order, line, stations, length and bridge size', () => {
+  const [a] = runSpans()[3]
+  const s = Math.ceil(a) + 5
+  const e = (list: ViaductSection[]) => sectionIssues(list).filter((i) => i.level === 'error')
+  assert.match(e([section('v1', 'arch', s, s + 30)])[0].msg, /type/)
+  assert.match(e([section('v1', 'pier', NaN, s + 30)])[0].msg, /finite/)
+  assert.match(e([section('v1', 'pier', s + 30, s)])[0].msg, /before end/)
+  assert.match(e([section('v1', 'pier', -600, -430)])[0].msg, /outside the line/)
+  const [st0, st1] = stationRanges()[2]
+  assert.match(e([section('v1', 'pier', st0 - 20, st0 + 5)])[0].msg, /station/)
+  assert.match(e([section('v1', 'pier', st0 + 2, st1 - 2)])[0].msg, /station/)
+  assert.match(e([section('v1', 'pier', s, s + 9)])[0].msg, /under 10 m/)
+  assert.deepEqual(e([section('v1', 'pier', s, s + 10)]), [])
+  assert.match(e([section('v1', 'bridge', s, s + 30)])[0].msg, /bridge is 30\.0 m/)
+  assert.match(e([section('v1', 'bridge', s, s + 130)])[0].msg, /bridge is 130\.0 m/)
+  assert.deepEqual(e([section('v1', 'bridge', s, s + 40)]), [])
+  assert.deepEqual(e([section('v1', 'bridge', s, s + 120)]), [])
+})
+
+test('viaduct sections: overlap is an error unless neither feature changed; touching is fine', () => {
+  const [a] = runSpans()[3]
+  const s = Math.ceil(a) + 5
+  const two = [section('v1', 'pier', s, s + 40), section('v2', 'portal', s + 30, s + 70)]
+  const e = sectionIssues(two).filter((i) => i.level === 'error')
+  assert.equal(e.length, 1)
+  assert.match(e[0].msg, /overlaps/)
+  assert.equal(sectionIssues(two, new Set(['v2'])).filter((i) => i.level === 'error').length, 1)
+  assert.equal(sectionIssues(two, new Set(['v9'])).filter((i) => i.level === 'error').length, 0)
+  assert.deepEqual(sectionIssues([section('v1', 'pier', s, s + 40), section('v2', 'portal', s + 40, s + 70)]).filter((i) => i.level === 'error'), [])
 })
