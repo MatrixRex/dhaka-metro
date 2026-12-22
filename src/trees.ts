@@ -40,6 +40,14 @@ type TreeRec = {
   fade: LodFadeState
 }
 
+/** A copy that whoever drops this scene may free, even when the source is kept for the next one. */
+function ownCopy(source: T.BufferGeometry) {
+  const copy = source.clone()
+  // clone() hands on the source's userData object itself, so its `shared` flag is not edited in place.
+  copy.userData = { ...source.userData, shared: false }
+  return copy
+}
+
 export function createTrees(
   scene: T.Object3D,
   corridor: Corridor,
@@ -73,12 +81,7 @@ export function createTrees(
     return [
       detail('near', CAPS[0]),
       detail('mid', CAPS[1]),
-      createInstancedLevel(
-        group,
-        CAPS[2],
-        [{ geometry: asset.far!.geometry.clone(), material: asset.far!.material }],
-        () => warming,
-      ),
+      createInstancedLevel(group, CAPS[2], [{ geometry: ownCopy(asset.far!.geometry), material: asset.far!.material }], () => warming),
     ]
   })
 
