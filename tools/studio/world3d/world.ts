@@ -22,6 +22,8 @@ import { landmarkSites } from '../../../src/landmarks.data'
 import { viaductSections } from '../../../src/viaduct.sections.data'
 import type { StudioStage } from '../adapters/types'
 import { leaseKit, markShared } from './kit'
+import { createLayerApplier, isLayerShown } from './layers'
+import { createTimings } from './timings'
 
 export type Resolution = 'game' | 'low' | 'studio'
 
@@ -115,17 +117,21 @@ export async function createWorld3d(
     progressSink = (percent, label, detail) => onProgress(`${label}${detail ? ' · ' + detail : ''} (${Math.round(percent)}%)`)
     cleanups.push(() => (progressSink = null))
 
+    const timings = createTimings()
     onProgress('Building the shared models…')
-    const lease = await leaseKit(stage)
+    const lease = await leaseKit(stage, timings.mark)
+    timings.mark('leaseKit: ready')
     cleanups.push(() => lease.close())
     check()
 
     onProgress('Loading station lettering…')
     await document.fonts.load('bold 24px "Noto Sans Bengali"', stations.map((s) => s.bn).join(''))
+    timings.mark('station lettering font')
     check()
 
     onProgress('Reading the baked map data…')
     await rereadBaked()
+    timings.mark('rereadBaked')
     check()
 
     const quality = getActiveQuality()
@@ -153,7 +159,16 @@ export async function createWorld3d(
       buildings,
       setStationDebug,
       stationLodCounts,
-    } = await scenery(holder as unknown as T.Scene, worldRoot, start, Promise.resolve(lease.kit), clock)
+    } = await scenery(
+      holder as unknown as T.Scene,
+      worldRoot,
+      start,
+      Promise.resolve(lease.kit),
+      clock,
+      undefined,
+      undefined,
+      timings.mark,
+    )
     check()
     cleanups.push(() => {
       lease.kit.fleet.removeFromParent()
@@ -172,10 +187,11 @@ export async function createWorld3d(
       shadowMap.render = drawShadows
       casters.dispose()
     })
+    timings.mark('shadow scene')
     // Picking: the buildings' own geometry is freed after upload, so only the shadow blocks answer.
     const blocks = worldRoot.children.find((c) => c.name === 'Shadow casters')
     ;(worldRoot as unknown as { raycast: (r: T.Raycaster, hits: T.Intersection[]) => boolean }).raycast = (raycaster, hits) => {
-      if (blocks) raycaster.intersectObject(blocks, true, hits)
+      if (blocks && isLayerShown('buildings')) raycaster.intersectObject(blocks, true, hits)
       return false
     }
 
@@ -205,6 +221,7 @@ export async function createWorld3d(
       newNetwork ? roads!.sections.groundAt : undefined,
     )
     let lampLevel = NaN
+    timings.mark('street lamps')
 
     // The hall of each of the two nearest stations, for the lamp light.
     const halls = night.uStationBox.value.map((m) => m.clone())
@@ -278,15 +295,23 @@ export async function createWorld3d(
     vehicles.setLight(stage.getDayState())
 
     onProgress('Putting up the buildings…')
+    let pieces = 0
     // The building workers answer nothing once the lease is closed, so the wait must also watch for that.
     let watch: ReturnType<typeof setInterval> | undefined
     await Promise.race([
-      buildings.load(start, camera.far, async (left) => onProgress(`Putting up the buildings · ${left} blocks left`)),
+      buildings.load(start, camera.far, async (left) => {
+        pieces = Math.max(pieces, left)
+        onProgress(`Putting up the buildings · ${left} blocks left`)
+      }),
       new Promise<never>((_, reject) => {
         watch = setInterval(() => isCurrent() || reject(new MountAborted()), 250)
       }),
     ]).finally(() => clearInterval(watch))
+    timings.mark(`buildings.load (${pieces} pieces)`)
     check()
+
+    const applyLayers = createLayerApplier({ holder, world: worldRoot, fleet: lease.kit.fleet, viaduct: viaduct?.root })
+    cleanups.push(() => (lease.kit.fleet.visible = true))
 
     function stream(budget: number, dt: number) {
       const range = stage.getShadowRange()
@@ -296,10 +321,32 @@ export async function createWorld3d(
       present(dt)
       street.update(at)
       if (casters.update(at, range, budget === Infinity)) stage.invalidateShadows()
+      // After everything that streams or shows itself, and before the frame is drawn.
+      applyLayers()
+    }
+
+    // The first frames compile shaders and upload what was built: the table waits for them.
+    let drawn = 0,
+      smooth = 0,
+      previousFrame = 0,
+      attached = 0
+    function watchFirstFrames() {
+      if (drawn < 0) return
+      const now = performance.now()
+      if (drawn === 1) timings.mark('first frame (shader compile + GPU upload)')
+      if (drawn) smooth = now - previousFrame < 40 ? smooth + 1 : 0
+      previousFrame = now
+      drawn++
+      if (smooth >= 20 || now - attached > 20000) {
+        timings.mark(`frames until stable (${drawn - 1}, 20 under 40 ms in a row)`)
+        timings.log()
+        drawn = -1
+      }
     }
 
     function update(dt: number) {
       if (disposed) return
+      watchFirstFrames()
       frameMs += 0.1 * (dt * 1000 - frameMs)
       if (stage.getQuality() !== qualityNow) {
         qualityNow = stage.getQuality()
@@ -336,12 +383,19 @@ export async function createWorld3d(
     }
 
     stream(Infinity, 0)
+    timings.mark('first stream pass')
     check()
     stage.adapterRoot.add(holder)
+    attached = performance.now()
     cleanups.push(() => holder.removeFromParent())
 
     return {
       update,
+      /** The layer choice (layers.ts) changed. */
+      applyLayers() {
+        applyLayers()
+        stage.invalidateShadows()
+      },
       /** The clock moved: the vehicles take the sky's light. */
       setLight() {
         vehicles.setLight(stage.getDayState())

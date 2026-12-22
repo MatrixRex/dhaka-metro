@@ -18,6 +18,7 @@ export function createBeams(parent: T.Object3D, capacity: number) {
     tails = createPatches(TAIL, capacity, level)
   const group = new T.Group()
   group.userData.ownShadows = group.userData.noSpot = true
+  group.userData.layer = 'traffic'
   for (const { mesh, tint } of [beams, tails]) {
     mesh.frustumCulled = false
     mesh.count = 0

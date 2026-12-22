@@ -48,6 +48,7 @@ export function createTrees(
 ) {
   const { kit } = models
   const group = new T.Group()
+  group.name = 'Trees'
   // The meshes say for themselves what casts and receives.
   group.userData.ownShadows = true
   group.userData.noSpot = true

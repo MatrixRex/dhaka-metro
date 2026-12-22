@@ -194,7 +194,18 @@ type Piece = { from: number; to: number; rail: boolean; groups: T.Group[]; build
 function stream(scene: T.Object3D, includeLegacyGuideway = true) {
   const pieces: Piece[] = []
   const piece = (from: number, to: number, rail: boolean, build: (group: T.Group) => Generator) => {
-    const p: Piece = { from, to, rail, groups: [], build: () => build((p.groups = [new T.Group()])[0]) }
+    const p: Piece = {
+      from,
+      to,
+      rail,
+      groups: [],
+      build: () => {
+        const group = new T.Group()
+        group.userData.layer = rail ? 'deck' : 'stations'
+        p.groups = [group]
+        return build(group)
+      },
+    }
     pieces.push(p)
   }
   const end = stations[stations.length - 1].at + 250
@@ -264,12 +275,16 @@ export async function scenery(
   clock = { hour: 12 },
   roadsMode: RoadsMode = getRoadsMode(),
   viaductMode: ViaductMode = getViaductMode(),
+  /** Told as each loading step ends; `parallel` for one of several running side by side. */
+  mark: (step: string, parallel?: boolean) => void = () => {},
 ) {
+  const timed = <V>(step: string, work: Promise<V>) => work.then((value) => (mark(step, true), value))
   const [surfaces, lineData, vehicles] = await Promise.all([
-    loadSurfaces(),
-    loadCorridor(),
+    timed('surface textures', loadSurfaces()),
+    timed('corridor data', loadCorridor()),
     fleet,
   ])
+  mark('scenery: surfaces + corridor')
   corridor = lineData
   concrete = surfaces.concrete
   platform = surfaces.platform
@@ -279,9 +294,12 @@ export async function scenery(
   if (roadsMode !== 'old' || viaductMode === 'new') {
     await stage(43, 'Loading road network…', roadsMode === 'mirpur' ? 'Mirpur 10' : 'MRT Line 6')
     sharedNetwork = await loadRoads('./route/roads.bin.gz')
+    mark('loadRoads (fetch + decode)')
     sharedSections = createRoadSections(sharedNetwork)
+    mark('createRoadSections')
   }
   const viaductPlan = viaductMode === 'new' ? planLine6(sharedSections, viaductSections) : undefined
+  mark('planLine6')
   let roads: GameRoads | undefined
   if (roadsMode !== 'old') {
     await stage(44, 'Preparing roads…', roadsMode === 'mirpur' ? 'Mirpur 10' : 'MRT Line 6')
@@ -290,11 +308,13 @@ export async function scenery(
       sections: sharedSections,
       pillars: viaductPlan?.footprints,
     })
+    mark('createGameRoads (islands, split, road textures)')
   }
   let viaduct: GameViaduct | undefined
   if (viaductMode === 'new') {
     await stage(44, 'Loading viaduct materials…', 'MRT Line 6')
     viaduct = await createGameViaduct(world, sharedSections, viaductPlan)
+    mark('createGameViaduct (textures, materials)')
   }
   await stage(45, 'Building city scenery…', 'Map data © OpenStreetMap contributors')
   const skipRoad = roads ? (roads.mode === 'new' ? 'all' : roads.covers) : undefined
@@ -322,6 +342,7 @@ export async function scenery(
   // The building worker gets going at once, alongside the rest of the loading.
   city.buildings.prefetch(start)
   const line = stream(world, viaductMode === 'old')
+  mark('city scenery (areas, shore, landmarks, trees, treeline, traffic)')
   const total = line.pending(start)
   for (let done = 0; line.pending(start); done++) {
     await stage(
@@ -333,6 +354,7 @@ export async function scenery(
     const left = line.pending(start)
     while (line.pending(start) === left) line.update(start, 0)
   }
+  mark(`stations (${total} sections)`)
   if (viaduct) {
     const vTotal = viaduct.pending(start)
     let done = 0
@@ -341,6 +363,7 @@ export async function scenery(
       viaduct.update(start, 1000, 0)
     }
     viaduct.update(start, 1000, 0)
+    mark(`viaduct segments (${vTotal})`)
   }
   const sections = city.pending(start)
   while (city.pending(start)) {
@@ -348,6 +371,7 @@ export async function scenery(
     const left = city.pending(start)
     while (city.pending(start) === left) city.update(start, 1000, 0)
   }
+  mark(`city road blocks (${sections})`)
   if (roads) {
     const roadTotal = roads.pending(start)
     let done = 0
@@ -356,6 +380,7 @@ export async function scenery(
       roads.update(start, 1000, 0)
     }
     roads.update(start, 1000, 0)
+    mark(`road chunks (${roadTotal} LOD meshes)`)
   }
   let stationDebugOn = false
   let stationDebugMats: T.MeshLambertMaterial[] | undefined

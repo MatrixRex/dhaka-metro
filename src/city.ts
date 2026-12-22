@@ -188,6 +188,7 @@ export function cityMeshes(
   function areas(from: number, to: number) {
     const g = group(from),
       [ox, oz] = corridor.origin(from)
+    g.userData.layer = 'areas'
     const green = new Soup(),
       bare = new Soup(),
       scrub = new Soup(),
@@ -209,10 +210,16 @@ export function cityMeshes(
       [paved, flat, 1.7],
     ] as const) {
       const patch = soup.mesh(g, material, order)
-      if (patch) patch.receiveShadow = true
+      if (patch) {
+        patch.receiveShadow = true
+        patch.userData.layer = 'landcover'
+      }
     }
     const sheet = blue.mesh(g, water, 3)
-    if (sheet) sheet.receiveShadow = true
+    if (sheet) {
+      sheet.receiveShadow = true
+      sheet.userData.layer = 'water'
+    }
     return g
   }
 
@@ -220,6 +227,7 @@ export function cityMeshes(
   function* near(j: number) {
     const g = group(j),
       [ox, oz] = corridor.origin(j)
+    g.userData.layer = 'roads'
     roads(g, corridor.features(j), ox, oz, 4)
     return g
   }
@@ -228,6 +236,7 @@ export function cityMeshes(
   function* far(j: number) {
     const g = group(j),
       [ox, oz] = corridor.origin(j)
+    g.userData.layer = 'roads'
     roads(g, corridor.features(j), ox, oz, 1)
     return g
   }

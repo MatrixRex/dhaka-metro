@@ -52,7 +52,9 @@ const BAKE = {
   dir: new T.Vector3(0.35, 0.87, 0.35).normalize(),
 }
 
-async function loadTrees(renderer: T.WebGLRenderer) {
+type Mark = (step: string, parallel?: boolean) => void
+
+async function loadTrees(renderer: T.WebGLRenderer, mark?: Mark) {
   const file = (name: string) => assetUrl('./trees/' + name)
   const textures = loadTreeTextures(
     {
@@ -68,6 +70,7 @@ async function loadTrees(renderer: T.WebGLRenderer) {
   type Built = Pick<TreeAsset, 'crown' | 'height' | 'drop'> &
     Record<'near' | 'mid', { foliage: Packed; bark: Packed }>
   const [maps, built] = await Promise.all([textures, build<Built[]>({ kind: 'trees', atlas })])
+  mark?.('trees: textures + model worker', true)
   const kit = new TreeKit(renderer, atlas, maps)
   const sizes: TreeSize[] = []
   const assets: TreeAsset[] = built.map((b, i) => {
@@ -100,6 +103,7 @@ async function loadTrees(renderer: T.WebGLRenderer) {
     kit.bakeImpostor(asset, { sun, hemi }, { cell: 128, light })
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
+  mark?.('trees: treeline + billboard bake', true)
   // The game draws with MSAA (post.ts); the billboard bake above does not.
   kit.materials.foliage.alphaToCoverage = true
   return { kit, assets, sizes, light, treeline }
@@ -107,10 +111,11 @@ async function loadTrees(renderer: T.WebGLRenderer) {
 export type TreeModels = Awaited<ReturnType<typeof loadTrees>>
 
 /** The building materials, with the shared textures made in the building worker. */
-async function loadBuildings(renderer: T.WebGLRenderer) {
+async function loadBuildings(renderer: T.WebGLRenderer, mark?: Mark) {
   // Two, so that the start is not held up and close-up detail keeps ahead of the train.
   const builders = [buildingWorker(), buildingWorker()]
   const { albedo, normal } = await builders[0]({ kind: 'textures' })
+  mark?.('buildings: texture worker', true)
   const array = (data: Uint8Array) => {
     const t = new T.DataArrayTexture(data as Uint8Array<ArrayBuffer>, TEX_SIZE, TEX_SIZE, LAYER_COUNT)
     t.wrapS = t.wrapT = T.RepeatWrapping
@@ -123,6 +128,7 @@ async function loadBuildings(renderer: T.WebGLRenderer) {
   }
   const textures = { albedo: array(albedo!), normal: array(normal!) }
   await loadBuildingMaps(textures, (name) => assetUrl('./buildings/' + name + '.png'))
+  mark?.('buildings: image maps', true)
   const offset = { value: new T.Vector3(0, -GROUND, 0) }
   const materials = createBuildingMaterials(renderer, {
     textures,
@@ -137,7 +143,8 @@ async function loadBuildings(renderer: T.WebGLRenderer) {
   return { materials, builders, offset }
 }
 
-export async function loadKits(sun: T.Vector3, renderer: T.WebGLRenderer) {
+export async function loadKits(sun: T.Vector3, renderer: T.WebGLRenderer, mark?: Mark) {
+  const timed = <V>(step: string, work: Promise<V>) => work.then((value) => (mark?.(step, true), value))
   const light = vehicleLight()
   light.lamps = night.uLamps
   light.lampBoost.value = 3
@@ -145,16 +152,19 @@ export async function loadKits(sun: T.Vector3, renderer: T.WebGLRenderer) {
   type Vehicle = { type: VehicleType; lod: Lod; geometry: Packed }
   const cng = cngVariant()
   const [materials, vehicles, trees, buildings] = await Promise.all([
-    loadVehicleMaterials(
-      sun,
-      { family: 'Noto Sans Bengali' },
-      (name) => assetUrl('./vehicles/' + name + '.webp'),
-      light,
-      cng,
+    timed(
+      'vehicle textures + materials',
+      loadVehicleMaterials(
+        sun,
+        { family: 'Noto Sans Bengali' },
+        (name) => assetUrl('./vehicles/' + name + '.webp'),
+        light,
+        cng,
+      ),
     ),
-    build<Vehicle[]>({ kind: 'vehicles', cng }),
-    loadTrees(renderer),
-    loadBuildings(renderer),
+    timed('vehicle model worker', build<Vehicle[]>({ kind: 'vehicles', cng })),
+    loadTrees(renderer, mark),
+    loadBuildings(renderer, mark),
   ])
   for (const m of Object.values(materials)) spotless(m, true)
   // Contact shadows ground the small LOD, which casts none.

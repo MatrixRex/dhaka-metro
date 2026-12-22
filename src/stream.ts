@@ -153,7 +153,8 @@ export function cityStream(
   // Everything that moves or changes detail picks what to draw once the camera is set.
   const moving = {
     present(view: View, dt = 0) {
-      traffic.present(view)
+      // Hidden only by the Studio's World 3D layers.
+      if (vehicles.fleet.visible) traffic.present(view)
       return trees.present(view, dt) || footbridges.present(view.eye, dt)
     },
     setQuality(next: LodQualityProfile) {

@@ -4,6 +4,7 @@
 import { line6 } from '../../../src/route'
 import { nearestChainage, viewPose } from '../../../src/worldmap/goto.ts'
 import { placeOf } from '../traffic-model'
+import { addLayerFolder } from '../world3d/layers-panel'
 import { MountAborted, createWorld3d, type Resolution, type World3d } from '../world3d/world'
 import { activeAdapterId, switchStudioAdapter, takeView } from '../world3d/target'
 import type { CameraPose, StudioAdapter } from './types'
@@ -89,6 +90,8 @@ export const adapter: StudioAdapter = {
       go.addBinding(state, 'x', { label: 'x m', step: 1 })
       go.addBinding(state, 'z', { label: 'z m', step: 1 })
       go.addButton({ title: 'Go to x, z' }).on('click', () => jump(state.x, state.z, nearestChainage(state.x, state.z)))
+
+      addLayerFolder(panel, () => live.applyLayers())
 
       const options = panel.addFolder({ title: 'View', expanded: true })
       options.addButton({ title: 'Reload baked world' }).on('click', () => void switchStudioAdapter('world3d'))

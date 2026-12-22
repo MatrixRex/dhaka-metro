@@ -35,9 +35,14 @@ const tails = new WeakMap<Builder, Promise<unknown>>()
 
 export type KitLease = { kit: FleetKit; close(): void }
 
-export async function leaseKit(stage: StudioStage): Promise<KitLease> {
-  const loading = (cached ??= loadKits(stage.getDayState().light, stage.renderer).then(async (kit) => {
+export async function leaseKit(
+  stage: StudioStage,
+  mark?: (step: string, parallel?: boolean) => void,
+): Promise<KitLease> {
+  const loading = (cached ??= loadKits(stage.getDayState().light, stage.renderer, mark).then(async (kit) => {
+    mark?.('leaseKit: loadKits (cold)')
     await kit.prebuild(68)
+    mark?.('leaseKit: prebuild vehicle batches')
     markShared(kit)
     return kit
   }))
