@@ -277,6 +277,11 @@ export async function scenery(
   viaductMode: ViaductMode = getViaductMode(),
   /** Told as each loading step ends; `parallel` for one of several running side by side. */
   mark: (step: string, parallel?: boolean) => void = () => {},
+  /**
+   * Builds only what is nearest `start` (one station section, one viaduct segment, four road
+   * meshes) and leaves the rest to updateScene. For the Studio; the game builds it all.
+   */
+  nearOnly = false,
 ) {
   const timed = <V>(step: string, work: Promise<V>) => work.then((value) => (mark(step, true), value))
   const [surfaces, lineData, vehicles] = await Promise.all([
@@ -344,7 +349,9 @@ export async function scenery(
   const line = stream(world, viaductMode === 'old')
   mark('city scenery (areas, shore, landmarks, trees, treeline, traffic)')
   const total = line.pending(start)
-  for (let done = 0; line.pending(start); done++) {
+  /** For the timings: how many of `all` were built. */
+  const built = (done: number, all: number) => (nearOnly ? `${done} of ${all}` : `${all}`)
+  for (let done = 0; line.pending(start) && !(nearOnly && done); done++) {
     await stage(
       49 + Math.floor((18 * done) / total),
       viaductMode === 'new' ? 'Building the stations…' : 'Building the route…',
@@ -354,16 +361,16 @@ export async function scenery(
     const left = line.pending(start)
     while (line.pending(start) === left) line.update(start, 0)
   }
-  mark(`stations (${total} sections)`)
+  mark(`stations (${built(total - line.pending(start), total)} sections)`)
   if (viaduct) {
     const vTotal = viaduct.pending(start)
     let done = 0
-    while (viaduct.pending(start)) {
+    while (viaduct.pending(start) && !(nearOnly && done)) {
       await stage(64, 'Building the viaduct…', ++done + ' of ' + vTotal + ' sections')
       viaduct.update(start, 1000, 0)
     }
-    viaduct.update(start, 1000, 0)
-    mark(`viaduct segments (${vTotal})`)
+    if (!nearOnly) viaduct.update(start, 1000, 0)
+    mark(`viaduct segments (${built(done, vTotal)})`)
   }
   const sections = city.pending(start)
   while (city.pending(start)) {
@@ -375,12 +382,13 @@ export async function scenery(
   if (roads) {
     const roadTotal = roads.pending(start)
     let done = 0
-    while (roads.pending(start)) {
+    // Near only: the four nearest meshes, the chunk at `start` at every LOD and the next one.
+    while (roads.pending(start) && !(nearOnly && done >= 4)) {
       await stage(68, 'Building the roads…', ++done + ' of ' + roadTotal + ' chunks')
       roads.update(start, 1000, 0)
     }
-    roads.update(start, 1000, 0)
-    mark(`road chunks (${roadTotal} LOD meshes)`)
+    if (!nearOnly) roads.update(start, 1000, 0)
+    mark(`road chunks (${built(done, roadTotal)} LOD meshes)`)
   }
   let stationDebugOn = false
   let stationDebugMats: T.MeshLambertMaterial[] | undefined
@@ -413,6 +421,8 @@ export async function scenery(
     trees: city.trees,
     buildings: city.buildings,
     steel: surfaces.steel,
+    /** Station and guideway sections still to be built around chainage `at`. */
+    linePending: line.pending,
     setStationDebug(on: boolean) {
       if (on === stationDebugOn) return
       stationDebugOn = on

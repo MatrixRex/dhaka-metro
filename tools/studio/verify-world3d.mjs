@@ -20,8 +20,10 @@ page.on('pageerror', (e) => problems.push('pageerror: ' + e.message))
 page.on('response', (r) => r.status() >= 400 && problems.push(`HTTP ${r.status()} ${r.url()}`))
 page.on('requestfailed', (r) => problems.push(`request failed ${r.url()}`))
 
+// The world is shown before it is complete: the timings table is logged once everything has streamed in.
 const ready = async () => {
   await page.waitForFunction(() => window.__studio?.getActive() === 'world3d' && document.getElementById('viewport-overlay')?.hidden === true, null, { timeout: 240000 })
+  await page.waitForFunction(() => window.__world3dTimings, null, { timeout: 240000 })
   await page.waitForTimeout(1500)
 }
 const shot = async (name) => {
@@ -113,7 +115,10 @@ try {
   const before = await memory()
   console.log('memory before reloads', JSON.stringify(before))
   for (let i = 1; i <= 5; i++) {
-    await page.evaluate(() => window.__studio.switchAdapter('world3d'))
+    await page.evaluate(() => {
+      delete window.__world3dTimings
+      return window.__studio.switchAdapter('world3d')
+    })
     await ready()
     console.log(`memory after reload ${i}`, JSON.stringify(await memory()))
   }

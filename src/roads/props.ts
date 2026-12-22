@@ -55,6 +55,8 @@ export type PropOptions = {
   lamps?: boolean
   /** Changes every random choice. */
   seed?: number
+  /** Test only: every point is tested against every junction, as the check for the junction grid. */
+  everyJunction?: boolean
 }
 
 export type PropBuildOptions = {
@@ -162,7 +164,49 @@ function onRect(o: Obstacle, x: number, z: number, margin: number) {
   return Math.abs(rx * o.dx + rz * o.dz) < o.half + margin && Math.abs(rx * o.dz - rz * o.dx) < o.halfWidth + margin
 }
 
-function clearance(network: RoadNetwork, obstacles: Obstacle[], islands: Island[]) {
+/**
+ * The junction outlines by cell, each in every cell its bounding box (grown by `pad`) touches,
+ * so that a point is only tested against the junctions near it. `every` walks all of them instead,
+ * checking the box first only where `boxed`, as before the grid.
+ */
+function junctionGrid(network: RoadNetwork, pad: number, every: boolean, boxed: boolean) {
+  const CELL = 40
+  const all = network.junctions.map((j) => {
+    const o = j.outline
+    let x0 = Infinity,
+      z0 = Infinity,
+      x1 = -Infinity,
+      z1 = -Infinity
+    for (let i = 0; i < o.length; i += 2) {
+      x0 = Math.min(x0, o[i])
+      z0 = Math.min(z0, o[i + 1])
+      x1 = Math.max(x1, o[i])
+      z1 = Math.max(z1, o[i + 1])
+    }
+    return { ring: o, x0: x0 - pad, z0: z0 - pad, x1: x1 + pad, z1: z1 + pad }
+  })
+  const cells = new Map<number, typeof all>()
+  const key = (i: number, j: number) => i * 100003 + j
+  for (const o of all)
+    for (let i = Math.floor(o.x0 / CELL); i <= Math.floor(o.x1 / CELL); i++)
+      for (let j = Math.floor(o.z0 / CELL); j <= Math.floor(o.z1 / CELL); j++) {
+        const list = cells.get(key(i, j))
+        if (list) list.push(o)
+        else cells.set(key(i, j), [o])
+      }
+  /** Whether x, z is in a junction or within `margin` of one; `margin` may not exceed `pad`. */
+  return (x: number, z: number, margin: number) => {
+    const near = every ? all : cells.get(key(Math.floor(x / CELL), Math.floor(z / CELL)))
+    if (near)
+      for (const o of near) {
+        if ((boxed || !every) && (x < o.x0 || x > o.x1 || z < o.z0 || z > o.z1)) continue
+        if (inside(x, z, o.ring) || distanceToRing(x, z, o.ring) < margin) return true
+      }
+    return false
+  }
+}
+
+function clearance(network: RoadNetwork, obstacles: Obstacle[], islands: Island[], every: boolean) {
   const CELL = 40
   const cells = new Map<number, Seg[]>()
   const key = (i: number, j: number) => i * 100003 + j
@@ -191,12 +235,7 @@ function clearance(network: RoadNetwork, obstacles: Obstacle[], islands: Island[
       add(Math.min(s.ax, s.bx) - reach, Math.min(s.az, s.bz) - reach, Math.max(s.ax, s.bx) + reach, Math.max(s.az, s.bz) + reach, s)
     }
   })
-  const outlines = network.junctions.map((j) => {
-    const box = new T.Box2()
-    for (let i = 0; i < j.outline.length; i += 2) box.expandByPoint(new T.Vector2(j.outline[i], j.outline[i + 1]))
-    return { ring: j.outline, box: box.expandByScalar(2) }
-  })
-  const at = new T.Vector2()
+  const inJunction = junctionGrid(network, 2, every, true)
   // Obstacles and islands by cell, so that thousands of pillars cost nothing.
   const things = new Map<number, ((x: number, z: number, margin: number) => boolean)[]>()
   const file = (x: number, z: number, reach: number, hit: (x: number, z: number, margin: number) => boolean) => {
@@ -217,11 +256,7 @@ function clearance(network: RoadNetwork, obstacles: Obstacle[], islands: Island[
   /** Whether a prop of the given radius at x, z stays off carriageways (but edge `self`'s), junctions and obstacles. */
   return function clear(x: number, z: number, margin: number, self = -1) {
     for (const hit of things.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) if (hit(x, z, margin)) return false
-    at.set(x, z)
-    for (const o of outlines) {
-      if (!o.box.containsPoint(at)) continue
-      if (inside(x, z, o.ring) || distanceToRing(x, z, o.ring) < margin) return false
-    }
+    if (inJunction(x, z, margin)) return false
     const list = cells.get(key(Math.floor(x / CELL), Math.floor(z / CELL)))
     if (list)
       for (const s of list) {
@@ -278,8 +313,8 @@ const idOf = (o: object | undefined) => (o ? (ids.get(o) ?? (ids.set(o, nextId),
 
 /** Every piece of the network, worked out once per network and set of options. */
 export function placeProps(network: RoadNetwork, options: PropOptions = {}): Piece[] {
-  const { obstacles = [], islands = [], beams = [], underLine, lamps = true, seed = 1 } = options
-  const tag = `${lamps}:${seed}:${obstacles.length}:${idOf(options.obstacles)}:${idOf(options.islands)}:${idOf(options.beams)}:${idOf(underLine)}`
+  const { obstacles = [], islands = [], beams = [], underLine, lamps = true, seed = 1, everyJunction = false } = options
+  const tag = `${everyJunction}:${lamps}:${seed}:${obstacles.length}:${idOf(options.obstacles)}:${idOf(options.islands)}:${idOf(options.beams)}:${idOf(underLine)}`
   const beamed = (x: number, z: number) => beams.some((o) => onRect(o, x, z, 0.3))
   let byOptions = placed.get(network)
   if (!byOptions) placed.set(network, (byOptions = new Map()))
@@ -287,14 +322,11 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
   if (known) return known
 
   const pieces: Piece[] = []
-  const clear = clearance(network, obstacles, islands)
+  const clear = clearance(network, obstacles, islands, everyJunction)
   const rand = (...keys: number[]) => hash01(seed, ...keys)
   const jitter = (c: Rgb, k: number, amount = 0.08) => shade(c, 1 - amount / 2 + amount * k)
-  const atJunction = (x: number, z: number) =>
-    network.junctions.some((j) => {
-      const o = j.outline
-      return distanceToRing(x, z, o) < 1.5 || inside(x, z, o)
-    })
+  const nearJunctions = junctionGrid(network, 1.5, everyJunction, false)
+  const atJunction = (x: number, z: number) => nearJunctions(x, z, 1.5)
 
   network.edges.forEach((edge, e) => {
     if (edge.rank > 2) return

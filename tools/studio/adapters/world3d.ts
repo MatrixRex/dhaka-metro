@@ -66,9 +66,17 @@ export const adapter: StudioAdapter = {
         },
         current,
       )
-      state.status = 'Ready. Differences from the game: no train, station spot lights, lamp glare or reflection probes; streaming follows the camera; traffic runs.'
-      folder.refresh()
       const live = world
+      let shown = -1
+      const report = () => {
+        if (live.left === shown) return
+        shown = live.left
+        state.status = shown
+          ? `Streaming… ${shown} left`
+          : 'Ready. Differences from the game: no train, station spot lights, lamp glare or reflection probes; streaming follows the camera; traffic runs.'
+        folder.refresh()
+      }
+      report()
 
       const jump = (x: number, z: number, chainage: number) => {
         const p = viewPose({ x, z, chainage })
@@ -106,6 +114,7 @@ export const adapter: StudioAdapter = {
         pose,
         update(dt) {
           live.update(dt)
+          report()
         },
         onHourChange() {
           live.setLight()

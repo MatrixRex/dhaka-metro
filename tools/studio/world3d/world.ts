@@ -159,6 +159,7 @@ export async function createWorld3d(
       buildings,
       setStationDebug,
       stationLodCounts,
+      linePending,
     } = await scenery(
       holder as unknown as T.Scene,
       worldRoot,
@@ -168,6 +169,8 @@ export async function createWorld3d(
       undefined,
       undefined,
       timings.mark,
+      // The nearest content only: the rest is streamed frame by frame once the world is shown.
+      true,
     )
     check()
     cleanups.push(() => {
@@ -313,17 +316,23 @@ export async function createWorld3d(
     const applyLayers = createLayerApplier({ holder, world: worldRoot, fleet: lease.kit.fleet, viaduct: viaduct?.root })
     cleanups.push(() => (lease.kit.fleet.visible = true))
 
-    function stream(budget: number, dt: number) {
+    function stream(budget: number, dt: number, allCasters = budget === Infinity) {
       const range = stage.getShadowRange()
       placeHalls(at)
       updateScene(at, camera.far, budget)
       viaduct?.updateLod(camera, origin)
       present(dt)
       street.update(at)
-      if (casters.update(at, range, budget === Infinity)) stage.invalidateShadows()
+      if (casters.update(at, range, allCasters)) stage.invalidateShadows()
       // After everything that streams or shows itself, and before the frame is drawn.
       applyLayers()
     }
+
+    /** Pieces still to be streamed around here. */
+    const pendingHere = () =>
+      (roads?.pending(at) ?? 0) + (viaduct?.pending(at) ?? 0) + linePending(at) + buildings.pending(at)
+    // Zero once everything around the first view is in; later streaming is not reported.
+    let left = pendingHere()
 
     // The first frames compile shaders and upload what was built: the table waits for them.
     let drawn = 0,
@@ -333,14 +342,28 @@ export async function createWorld3d(
     function watchFirstFrames() {
       if (drawn < 0) return
       const now = performance.now()
-      if (drawn === 1) timings.mark('first frame (shader compile + GPU upload)')
+      if (drawn === 1) timings.mark('first view (first frame: shader compile + GPU upload)')
       if (drawn) smooth = now - previousFrame < 40 ? smooth + 1 : 0
       previousFrame = now
       drawn++
-      if (smooth >= 20 || now - attached > 20000) {
+      if (!left && (smooth >= 20 || now - allStreamed > 20000)) {
         timings.mark(`frames until stable (${drawn - 1}, 20 under 40 ms in a row)`)
         timings.log()
         drawn = -1
+      }
+    }
+
+    let allStreamed = 0
+    /** After the stream pass of a frame, until the first view's surroundings are all in. */
+    function watchStreaming() {
+      if (!left) return
+      const now = pendingHere()
+      // Viaduct segments and road chunks appear inside their own roots, which the casters do not watch.
+      if (now < left) stage.invalidateShadows()
+      left = now
+      if (!left) {
+        allStreamed = performance.now()
+        timings.mark('all streamed')
       }
     }
 
@@ -358,6 +381,13 @@ export async function createWorld3d(
         applyLamps()
       }
       if (jumping) return
+      // The first frame only picks what to draw from the camera's pose: nothing is built ahead of it.
+      if (drawn === 1) {
+        viaduct?.updateLod(camera, origin)
+        present(dt)
+        applyLayers()
+        return
+      }
       const sx = camera.position.x + origin.x,
         sz = camera.position.z + origin.z
       if (Math.hypot(sx - lastX, sz - lastZ) > 5) {
@@ -380,10 +410,13 @@ export async function createWorld3d(
       }
       if (Math.hypot(camera.position.x, camera.position.z) > 1000) rebase(sx, sz)
       stream(8, dt)
+      watchStreaming()
     }
 
-    stream(Infinity, 0)
-    timings.mark('first stream pass')
+    stream(0, 0, true)
+    left = pendingHere()
+    if (!left) allStreamed = performance.now()
+    timings.mark(`first stream pass (${left} left to stream)`)
     check()
     stage.adapterRoot.add(holder)
     attached = performance.now()
@@ -391,6 +424,10 @@ export async function createWorld3d(
 
     return {
       update,
+      /** Pieces still to be streamed around the first view. */
+      get left() {
+        return left
+      },
       /** The layer choice (layers.ts) changed. */
       applyLayers() {
         applyLayers()
