@@ -280,6 +280,10 @@ export function createTraffic(
     get map() {
       return builtMap
     },
+    /** Vehicles the sim is sized for, after the quality setting and the fleet's capacity. */
+    get pool() {
+      return tune.pool
+    },
     get t() {
       return t
     },

@@ -4,7 +4,9 @@
 import { line6 } from '../../../src/route'
 import { nearestChainage, viewPose } from '../../../src/worldmap/goto.ts'
 import { placeOf } from '../traffic-model'
+import { isLayerShown } from '../world3d/layers'
 import { addLayerFolder } from '../world3d/layers-panel'
+import { createTrafficPanel, type TrafficPanel } from '../world3d/traffic-panel'
 import { MountAborted, createWorld3d, type Resolution, type World3d } from '../world3d/world'
 import { activeAdapterId, switchStudioAdapter, takeView } from '../world3d/target'
 import type { CameraPose, StudioAdapter } from './types'
@@ -43,6 +45,13 @@ export const adapter: StudioAdapter = {
     folder.addBinding(state, 'status', { label: 'Status', readonly: true, multiline: true, rows: 3 })
 
     let world: World3d | null = null
+    let trafficPanel: TrafficPanel | null = null
+    const close = () => {
+      trafficPanel?.dispose()
+      trafficPanel = null
+      world?.dispose()
+      world = null
+    }
     try {
       await wait.catch(() => undefined)
       if (!current()) throw new MountAborted()
@@ -101,6 +110,9 @@ export const adapter: StudioAdapter = {
 
       addLayerFolder(panel, () => live.applyLayers())
 
+      const traffic = (trafficPanel = await createTrafficPanel(stage, panel, live))
+      if (!current()) throw new MountAborted()
+
       const options = panel.addFolder({ title: 'View', expanded: true })
       options.addButton({ title: 'Reload baked world' }).on('click', () => void switchStudioAdapter('world3d'))
       options
@@ -112,8 +124,12 @@ export const adapter: StudioAdapter = {
 
       return {
         pose,
+        presets: traffic.presets,
+        save: () => traffic.save(),
         update(dt) {
           live.update(dt)
+          live.overlays.visible = isLayerShown('traffic')
+          traffic.update(dt)
           report()
         },
         onHourChange() {
@@ -124,15 +140,12 @@ export const adapter: StudioAdapter = {
           const place = placeOf(p.x, p.z)
           const lod = live.lod()
           const n = (c: { near: number; mid: number; far: number }) => `${c.near}/${c.mid}/${c.far}`
-          return `${place.km} · ${place.station} ${Math.round(place.away)} m · bld ${n(lod.buildings)} · trees ${n(lod.trees)} · veh ${n(lod.vehicles)} · ${live.frameMs.toFixed(1)} ms`
+          return `${place.km} · ${place.station} ${Math.round(place.away)} m · bld ${n(lod.buildings)} · trees ${n(lod.trees)} · veh ${n(lod.vehicles)} · ${live.frameMs.toFixed(1)} ms · ${traffic.stats()}`
         },
-        dispose() {
-          world?.dispose()
-          world = null
-        },
+        dispose: close,
       }
     } catch (error) {
-      world?.dispose()
+      close()
       if (error instanceof MountAborted) return { dispose() {} }
       throw error
     } finally {
