@@ -49,6 +49,7 @@ const BK_MAX = 240 // samples per booking (120 m of way)
 const BK_TIME = 0.3 // seconds kept clear either side of another booking (tight: drivers squeeze)
 const BK_PAD = 0.18 // metres kept clear around bodies
 const BK_SPOT = 1.5 // seconds a vehicle in the box keeps clear the spot where a later one stands
+const ZONE_OUT = 8 // metres of an exit road that still count as its junction's box zone (see placeZone)
 const STAT_PAD = 0.06 // metres kept clear of a standing vehicle (it does not drift; neighbours at the line stand close)
 const BK_LAG = 1.2 // metres behind its plan before a vehicle books again
 const BK_RETRY = 0.25 // seconds between tries to book
@@ -60,6 +61,8 @@ const BK_HOLDS = [0, 0.3, 0.6, 1, 1.5, 2, 2.75, 3.5, 4.5] // start delays a stan
 const BK_PACES = [1, 0.75, 0.55] // shares of its cruise a rolling vehicle tries
 /** A vehicle already in the box looks further ahead, so it always gets a slot that newcomers must leave it. */
 const BK_HOLDS_IN = [0, 0.3, 0.6, 1, 1.5, 2, 3, 4, 5.5, 7, 9, 12, 16]
+const BK_HOLDS_NOW = [0]
+const BK_HOLDS_NEAR = [0, 0.3, 0.6, 1, 1.5, 2] // start delays a vehicle in the box tries keeping clear of the others
 const BK_HOLD = 2.5 // seconds a vehicle that found no way on holds its spot before trying again
 const BK_TAIL = 10 // metres of exit road a booking reaches past the box, to space vehicles bound the same way
 /** A road this short between two junctions holds no queue: its end is never made to wait. */
@@ -135,6 +138,8 @@ type Vehicle = SimVehicle & {
   /** How long it has been held touching the same stopped vehicle (pool index lockBy). */
   lockT: number
   lockBy: number
+  /** The junction it last drove out of the box of, or -1 (see zoneOf). */
+  exitJ: number
   /** Order of entering the junction box: the earlier has right of way at conflict points. */
   order: number
   /** Debug only (Studio inspector): why it is not entering, what held it this step, and by whom. Never read by the logic. */
@@ -454,7 +459,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       pi: i, id: 0, type: 'sedan', seed: 0, x: 0, z: 0, heading: 0, travel: 0, rx: 0, rz: 0, wSin: 0, wCos: 1, placed: false, speed: 0, braking: false, parked: false, steer: 0, lean: 0,
       alive: false, mode: DRIVE, ti: 0, link: 0, s: 0, u: 0, ut: 0, uv: 0, hl: 0, hw: 0, desired: 0, think: 0,
       react: 0, patience: 0, wait: 0, stuck: 0, next: -1, move: null, junction: null, committed: false, q: 0, uIn: 0,
-      uOut: 0, cursor: 1, dwell: 0, served: -1, slot: -1, stand: -1, pullingOut: false, pullU: 0, steerDir: 0, steerHold: 0, ux: new Float32Array(21), uz: new Float32Array(21), ucum: new Float32Array(21), uLen: 0, angle: 0, gone: 0, snap: false, bk: newBooking(), bkRetry: 0, bkSeen: -1, yieldTo: -1, lockT: 0, lockBy: -1, order: 0, why: '', whyBy: -1, limit: '', limitBy: -1, hist: [], hKey: ['', '', '', '', ''],
+      uOut: 0, cursor: 1, dwell: 0, served: -1, slot: -1, stand: -1, pullingOut: false, pullU: 0, steerDir: 0, steerHold: 0, ux: new Float32Array(21), uz: new Float32Array(21), ucum: new Float32Array(21), uLen: 0, angle: 0, gone: 0, snap: false, bk: newBooking(), bkRetry: 0, bkSeen: -1, yieldTo: -1, lockT: 0, lockBy: -1, exitJ: -1, order: 0, why: '', whyBy: -1, limit: '', limitBy: -1, hist: [], hKey: ['', '', '', '', ''],
     })
 
   // Zero-allocation uniform 2D spatial hash grid of live vehicles.
@@ -504,6 +509,18 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
   let lastHitPi = -1
   /** The vehicle being placed has been held touching for a while: it may pull away even while turning a little. */
   let pullAway = false
+  /**
+   * The junction whose box zone the vehicle being placed is in (zoneOf), or -1. Vehicles crossing the same box
+   * never block each other in the 2D check: each drives its booked way on time, and the bookings already keep
+   * them apart (a little drift may show). Waiting on each other there is what froze junctions; even blocking only
+   * for one ahead chains up and locks. The zone runs a few metres out of the box, where a pair already overlapping
+   * (left the box so) may drive apart instead of locking on the exit road; no new overlap starts there.
+   */
+  let placeZone = -1
+  let placeCross = false
+  /** The junction whose box zone v is in: crossing it, or on the first ZONE_OUT m of a road out of it. Else -1. */
+  const zoneOf = (v: Vehicle) =>
+    v.mode === CROSS ? v.junction!.j.id : v.mode === DRIVE && v.s < ZONE_OUT && v.exitJ >= 0 && links[v.link].link.from === v.exitJ ? v.exitJ : -1
   function gHitsAny(
     selfPi: number,
     x: number,
@@ -533,6 +550,12 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
           if (idx === selfPi) continue
           const o = pool[idx]
           if (!o.alive) continue
+          if (
+            placeZone >= 0 &&
+            zoneOf(o) === placeZone &&
+            ((placeCross && o.mode === CROSS) || obbOverlap(oldX, oldZ, oldSin, oldCos, hl, hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw, 0))
+          )
+            continue
           if (!obbOverlap(x, z, sin, cos, hl, hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw, pad)) continue
           // Only what is in front holds a vehicle back: something centred behind its rear half (a rear corner swinging past
           // in a turn, a neighbour it scrapes pulling away) never does, so two touching vehicles cannot lock.
@@ -785,6 +808,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     v.committed = false
     v.next = -1
     v.served = v.slot = v.stand = -1
+    v.exitJ = -1
     v.pullingOut = false
     v.pullU = 0
     v.steerDir = 0
@@ -1508,11 +1532,14 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       for (const o of v.junction!.books)
         if (o !== v && o.next === v.next && Math.abs(o.uOut - u) < v.hw + o.hw + HARD) taken += o.hl * 2 + 1
       const need = v.hl * 2 + taken + 4
-      let ok = true
-      for (let i = 0; i < Lo.list.length; i++) {
+      // A short exit whose far light is not green fills up and stays full: count everyone on it as queued, and
+      // only go if v fits before that light. Else whoever went in last waits in the box.
+      const shortRed = out.to >= 0 && out.length < 40 && !ignoresSignal(Lo) && control.signal(out.to, Lo.arm, wallT) !== 'go'
+      let ok = !shortRed || need <= out.length - stopBack(Lo)
+      for (let i = 0; ok && i < Lo.list.length; i++) {
         const o = Lo.list[i]
         if (o.s - 6 > need) break
-        if (o.speed < 3 && o.s - o.hl < need && Math.abs(o.u - u) < v.hw + o.hw + HARD) {
+        if ((shortRed || o.speed < 1.5) && o.s - o.hl < need && Math.abs(o.u - u) < v.hw + o.hw + HARD) {
           ok = false
           break
         }
@@ -1610,6 +1637,10 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
   /** Debug: whose booking (or standing body) last stopped a booking, or -1. */
   let bkBy = -1
   let bkNow = 0
+  /** A rebook in the box that keeps clear of the others in it (only a near start: see rebook). */
+  let respectBox = false
+  /** A rebook in the box that ignores every clash and standing body: it plans to go at once (see rebook). */
+  let goNow = false
   const wpA: Point = { x: 0, z: 0, tx: 0, tz: 0 }
   const wpB: Point = { x: 0, z: 0, tx: 0, tz: 0 }
   const wpC: Point = { x: 0, z: 0, tx: 0, tz: 0 }
@@ -1811,6 +1842,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     const wx = chunkX,
       wz = chunkZ,
       wr = chunkR
+    if (goNow) return true
     // Anything standing in the way shuts it, unless it is already alongside where v stands now.
     for (const o of stat) {
       const oR = Math.hypot(o.hl, o.hw)
@@ -1834,13 +1866,15 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     let f = 0
     for (const o of js.books) {
       if (o === v) continue
+      // In the box, others in the box are no obstacle (see placeZone) unless it tries to keep clear of them first.
+      if (v.mode === CROSS && o.mode === CROSS && !respectBox) continue
       const b = o.bk
       if (!b.nc || (b.bx - wx) ** 2 + (b.bz - wz) ** 2 > (b.br + wr) ** 2) continue
       const rr = myR + Math.hypot(o.hl, o.hw) + BK_PAD
       const bump = v.mode === CROSS && o.mode === DRIVE && canStopAtLine(o)
-      // Inside the box the first one in goes first, and anyone in goes before anyone still on its approach: the
-      // other's plan gives way, and where it stands now counts only for a moment (BK_SPOT).
-      const later = v.mode === CROSS && !bump && (o.mode === DRIVE || o.order > v.order)
+      // Anyone in the box goes before anyone still on its approach: the other's plan gives way, and where it
+      // stands now counts only for a moment (BK_SPOT).
+      const later = v.mode === CROSS && !bump && o.mode === DRIVE
       for (let ci = 0; ci < mc; ci++) {
         const ccx = mcx[co + ci],
           ccz = mcz[co + ci],
@@ -1932,7 +1966,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     const cruise = cruiseOf(v)
     const rolling = v.speed > 0.8
     // Already in the box, or long kept waiting at the line: it claims a slot however far off, and newcomers keep out of it.
-    const holds = inBox || v.wait > 3 ? BK_HOLDS_IN : BK_HOLDS
+    const holds = goNow ? BK_HOLDS_NOW : respectBox ? BK_HOLDS_NEAR : inBox || v.wait > 3 ? BK_HOLDS_IN : BK_HOLDS
     const opts = rolling ? BK_PACES.length : holds.length
     for (let p = 0; p < opts; p++) {
       for (let li = 0; li < lines; li++) {
@@ -1955,7 +1989,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
               refuse(o, 'stops for a vehicle already in the box', v.id)
               o.bkRetry = t + BK_RETRY
             } else {
-              // Came in after v: plans again around it right away.
+              // Past its line and unable to stop: plans again around v right away.
               o.bk.h = 1e9
               o.bkRetry = t
             }
@@ -2034,7 +2068,16 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     v.bkRetry = t + BK_RETRY
     const js = v.junction!
     if (v.mode === CROSS) {
-      if (!book(v, js, t, 1)) holdSpot(v, t)
+      // Clear of the others in the box if it can go soon that way; else through them (see placeZone).
+      respectBox = true
+      const kept = book(v, js, t, 1)
+      respectBox = false
+      if (kept) return
+      // Never a plan to wait inside the box: that waits on someone who waits on it. It goes now; only bodies on
+      // the road (2D check) or the exit queue still hold it, and they get out of the way.
+      goNow = true
+      book(v, js, t, 1)
+      goNow = false
       return
     }
     if (exitOffsets(v, exits) && book(v, js, t, exits.length)) return
@@ -2219,6 +2262,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
           return
         }
         v.mode = DRIVE
+        v.exitJ = -1
         v.parked = false
         v.hl = x
         v.hw = y
@@ -2329,7 +2373,9 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     const speed0 = v.pullingOut ? Math.hypot(ds, du) / dt : ds / dt
     lastHit = -1
     pullAway = v.lockT > 0.5
+    placeZone = zoneOf(v)
     const alpha = validateAndPlace(v, s0, u0, 0, s0 + ds, u0 + du, 0, speed0, dt)
+    placeZone = -1
     pullAway = false
     lockTrack(v, alpha, ds > 1e-3, dt)
     // Debug only: what held it this step.
@@ -2350,9 +2396,11 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     if (v.pullingOut && v.speed < 0.05 && Math.abs(v.u - v.ut) < 0.2) v.pullingOut = false
 
     // Held up by something other than a police officer or a chosen stop.
-    if (v.speed < 0.15 && !holding && (!v.junction || v.committed || ignoresSignal(L) || control.signal(k.to, L.arm, wallT) === 'go')) v.stuck += dt
+    // A red light far ahead is no excuse for a parked vehicle right in front: that one is asked to move on too.
+    if (v.speed < 0.15 && !holding && (!v.junction || v.committed || ignoresSignal(L) || control.signal(k.to, L.arm, wallT) === 'go' || parkedAhead(L, v))) v.stuck += dt
     else if (v.speed > 1) v.stuck = 0
-    if (!v.pullingOut && v.speed < 0.15 && v.stuck > ASK_AFTER) moveOn(L, v)
+    // Pulling out too: it stays pulling out while something parked is in its way, so it must be able to ask.
+    if (v.speed < 0.15 && v.stuck > ASK_AFTER) moveOn(L, v)
     // Waiting behind other traffic is only a queue; deadlocks only clear out of sight.
     const heads = hard > 1e8 || leadKind !== 0 || (v.junction !== null && (v.committed || k.length - v.s - v.hl < 2))
     if (v.stuck > STUCK_LIMIT && v.speed < 0.15 && heads && !inSight(v, focus)) {
@@ -2402,7 +2450,11 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     const u1 = v.uIn + (v.uOut - v.uIn) * f1 * f1 * (3 - 2 * f1)
     lastHit = -1
     pullAway = v.lockT > 0.5
+    placeZone = zoneOf(v)
+    placeCross = true
     const alpha = validateAndPlace(v, v.s, u0, q0, v.s, u1, q0 + dq, dq / dt, dt)
+    placeZone = -1
+    placeCross = false
     pullAway = false
     lockTrack(v, alpha, dq > 1e-3, dt)
     // Debug only: what held it this step.
@@ -2476,6 +2528,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
         if (!gone && (to.active || links[v.link].active)) list[w++] = v
         else if (gone === 4 && to.active) {
           const s = v.q - moveLen(v)
+          v.exitJ = v.junction!.j.id
           uncommit(v)
           v.mode = DRIVE
           v.uLen = 0
@@ -2551,6 +2604,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     to.timer = Math.max(15, from.timer)
     v.stand = -1
     v.mode = DRIVE
+    v.exitJ = -1
     v.parked = false
     v.braking = false
     v.pullingOut = false
@@ -2570,6 +2624,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     const d = DIM[v.ti]
     v.stand = -1
     v.mode = DRIVE
+    v.exitJ = -1
     v.parked = false
     v.braking = false
     v.hl = d.L / 2
@@ -2586,10 +2641,17 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     plan(v)
   }
 
+  /** Whether o is parked right in v's way (the ones moveOn sends off). */
+  const inWay = (v: Vehicle, o: Vehicle) =>
+    o.mode === PARKED && o.s > v.s && o.s - o.hl - v.s - v.hl < PULL_OUT + 1.5 && Math.abs(o.u - v.u) < v.hw + o.hw + 0.3
+  function parkedAhead(L: LState, v: Vehicle) {
+    for (const o of L.list) if (inWay(v, o)) return true
+    return false
+  }
+
   /** Whoever is parked in the way of one that cannot get past is sent off. */
   function moveOn(L: LState, v: Vehicle) {
-    for (const o of L.list)
-      if (o.mode === PARKED && o.s > v.s && o.s - o.hl - v.s - v.hl < PULL_OUT + 1.5 && Math.abs(o.u - v.u) < v.hw + o.hw + 0.3) leave(o)
+    for (const o of L.list) if (inWay(v, o)) leave(o)
   }
 
   function stands(dt: number) {
