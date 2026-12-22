@@ -365,7 +365,7 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
             pz = f.z + Math.sin(arm.angle + f.dir) * t
           const q = nearTrack(px, pz, 64)
           if (q.d < 40 && Math.abs(q.u - VIADUCT) < CLEAR) {
-            fb.error(f.id, `arm ${k + 1} crosses the viaduct`, px, pz)
+            fb.warn(f.id, `arm ${k + 1} passes under the viaduct: keep clear of the pier columns`, px, pz)
             hit = true
           }
         }
@@ -384,7 +384,7 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
         pz = f.z + dz * t
       const q = nearTrack(px, pz, 64)
       if (q.d < 40 && Math.abs(q.u - VIADUCT) < CLEAR) {
-        fb.error(f.id, 'crosses the viaduct', px, pz)
+        fb.warn(f.id, 'passes under the viaduct: keep clear of the pier columns', px, pz)
         break
       }
     }

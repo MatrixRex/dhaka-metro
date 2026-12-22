@@ -162,7 +162,8 @@ test('footbridges: ranges, stairs and the viaduct', () => {
   const on = empty()
   const [x, z] = beside(4000, 0)
   on.footbridges.features.push(bridge({ x, z }))
-  assert.match(errors(on).map((i) => i.msg).join('|'), /crosses the viaduct/)
+  assert.equal(errors(on).length, 0)
+  assert.ok(validateAll(on).some((i) => i.level === 'warning' && /under the viaduct/.test(i.msg)))
 })
 
 test('junction footbridges: ranges, arms and the viaduct', () => {
@@ -210,5 +211,6 @@ test('junction footbridges: ranges, arms and the viaduct', () => {
   const [x, z] = beside(4000, 0)
   const on = empty()
   on.footbridges.features.push(junction({}, x, z))
-  assert.match(errors(on).map((i) => i.msg).join('|'), /arm \d crosses the viaduct/)
+  assert.equal(errors(on).length, 0)
+  assert.ok(validateAll(on).some((i) => i.level === 'warning' && /arm \d passes under the viaduct/.test(i.msg)))
 })

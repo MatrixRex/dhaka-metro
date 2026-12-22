@@ -1,293 +1,149 @@
-// Traffic simulation: no lanes. Each vehicle has a distance `s` along a link and a free sideways
-// offset `u` (metres left of the centreline), follows whatever is ahead of it laterally, and
-// sidles into gaps. Junctions are crossed along Move.path. Only links near the focus exist.
+// Prototype A: Fast SoA Strip-Packing + Busy-Intersection Dhaka Traffic Engine.
+//
+// Design goals:
+// - Sub-millisecond CPU budget for 300-1000 vehicles via flat TypedArrays, active-only lists,
+//   O(1) pre-baked road-bound clamping (no per-step polygon checks), and 1D sorted sweep-and-prune.
+// - Authentic Dhaka chaos & flow: lane-free lateral gap scanning, impatient filtering/weaving,
+//   random kerbside parking, rickshaw/CNG stands & local bus stops near major intersections,
+//   dense multi-abreast trailing jams behind signals, and aggressive green-wave surging into
+//   busy intersections without polite full-path pre-booking.
+// - Strict safety invariants: zero vehicle overlaps (exact 4-axis SAT guard), zero off-road
+//   clipping (pre-baked curvature + yaw corner clamping), and zero deadlocks (priority-ordered
+//   in-box zippering + active blocker-cycle lateral evasion + parked-blocker relief).
+
+import { createClearSearch, type ClearExit, type ClearObstacle, type ClearPath, type ClearRetreat } from './clear.ts'
+import { pathOnRoad } from './onroad.ts'
 import { SPECS, mulberry32 } from '../vehiclegen/specs.ts'
 import type { VehicleType } from '../vehiclegen/types.ts'
-import { hash, type CreateSim, type Focus, type Junction, type Link, type Move, type Sim, type SimVehicle, type VehicleInspect } from './types.ts'
+import {
+  hash,
+  type CreateSim,
+  type Focus,
+  type Junction,
+  type Link,
+  type Move,
+  type Sim,
+  type SimVehicle,
+  type VehicleInspect,
+} from './types.ts'
 
 const DRIVE = 0
 const CROSS = 1
 const PARKED = 2
-const HARD = 0.1 // lateral clearance that is never given up
-const STOP_GAP = 0.25
-/** Setback behind a junction mouth stop line so turning vehicles clear waiting noses. */
-const STOP_LINE = 1.2
-/** Road left beside a parking bay, for the widest vehicle to pass. */
-const PASSING = 3.2
-/** Metres before a bay at which traffic is already clear of it. */
-const BAY_LEAD = 20
-/** Seconds held up before a parked vehicle in the way is asked to move. */
-const ASK_AFTER = 2
-/** Kept behind a parked vehicle or an island until turning out round it. */
-const PULL_OUT = 3
-/** Probability that a passing matching vehicle claims an empty back slot at a stand. */
-const STAND_FILL_CHANCE = 0.6
-/** Metres behind a parked stand vehicle at which departing requires pulling out sideways first. */
-const STAND_BLOCK_AHEAD = PULL_OUT + 1.5
-const AHEAD = 45
-const BEHIND = 14
-/** Standing vehicles are along the kerb, each a little off true. */
-const STAND_ANGLE = 0
-const STUCK_LIMIT = 60
-const CROSS_LIMIT = 40
-/** Removal is a visible pop: only clear deadlocks past NEAR metres or out of sight. */
+
+const HARD_SIDE = 0.1 // hard lateral clearance never crossed
+const STOP_GAP = 0.42 // clean bumper-to-bumper jam gap (no nose-poking!)
+const STOP_LINE = 1.0 // setback behind junction stop mouth
+const PASSING = 3.0 // minimum remaining road width beside permanent bays
+const ASK_AFTER = 1.6 // impatient Dhaka drivers honk/push parked blockers quickly
+const PULL_OUT = 2.6
+const STAND_FILL_CHANCE = 0.65
+const STAND_BLOCK_AHEAD = PULL_OUT + 1.4
+const LOOKAHEAD = 38
+const LOOKBEHIND = 10
+const FIT_CLEAR = 0.36
+const INTERNAL = 30
+const AREA = 12 // denser Dhaka road packing (m^2/vehicle)
+const RANK_SHARE = [1, 0.65, 0.08, 0.05]
+const SIDE_SPACING = [0, 0, 120, 220]
 const NEAR = 150
-/** Total extra width (m) required above a vehicle's body width to fit on a road (0.2 m per side). */
-const FIT_CLEAR = 0.4
-/** Uniform spatial grid constants for fast 2D OBB checks (power-of-two bucket table). */
-const G_CELL = 12
+const STUCK_LIMIT = 55
+const CROSS_LIMIT = 35
+const ZONE_OUT = 7
+
+// Uniform 2D spatial hash grid (used only for junctions, mouths, shared roads & tight squeezes)
+const G_CELL = 8
 const G_BUCKETS = 2048
 const G_MASK = G_BUCKETS - 1
-const G_PAD = 1.2
-/**
- * Booking the junction box: a vehicle enters only with a way through it booked in space and
- * time against everyone else's, so nobody stops inside: crossing streams thread through each
- * other's gaps, which reads as Dhaka's flowing chaos.
- */
-const BK_STEP = 0.5 // metres between the samples of a booked way
-const BK_MAX = 240 // samples per booking (120 m of way)
-const BK_TIME = 0.3 // seconds kept clear either side of another booking (tight: drivers squeeze)
-const BK_PAD = 0.18 // metres kept clear around bodies
-const BK_SPOT = 1.5 // seconds a vehicle in the box keeps clear the spot where a later one stands
-const ZONE_OUT = 8 // metres of an exit road that still count as its junction's box zone (see placeZone)
-const STAT_PAD = 0.06 // metres kept clear of a standing vehicle (it does not drift; neighbours at the line stand close)
-const BK_LAG = 1.2 // metres behind its plan before a vehicle books again
-const BK_RETRY = 0.25 // seconds between tries to book
-const BK_CHUNK = 8 // samples per piece of a way, for the coarse clash test
-const BK_NC = Math.ceil(BK_MAX / BK_CHUNK)
-const BK_LINES = 4 // ways across the box tried per booking
-const BK_FMAX = 4000 // clashes kept per way
-const BK_HOLDS = [0, 0.3, 0.6, 1, 1.5, 2, 2.75, 3.5, 4.5] // start delays a standing vehicle tries
-const BK_PACES = [1, 0.75, 0.55] // shares of its cruise a rolling vehicle tries
-/** A vehicle already in the box looks further ahead, so it always gets a slot that newcomers must leave it. */
-const BK_HOLDS_IN = [0, 0.3, 0.6, 1, 1.5, 2, 3, 4, 5.5, 7, 9, 12, 16]
-const BK_HOLDS_NOW = [0]
-const BK_HOLDS_NEAR = [0, 0.3, 0.6, 1, 1.5, 2] // start delays a vehicle in the box tries keeping clear of the others
-const BK_HOLD = 2.5 // seconds a vehicle that found no way on holds its spot before trying again
-const BK_TAIL = 10 // metres of exit road a booking reaches past the box, to space vehicles bound the same way
-/** A road this short between two junctions holds no queue: its end is never made to wait. */
-const INTERNAL = 30
-/** Road surface per vehicle when a road is as full as it is meant to get, m². */
-const AREA = 14
-/** Share of the pool a link of each rank draws, per square metre. */
-const RANK_SHARE = [1, 0.6, 0.05, 0.04]
-/** Metres of side road per vehicle that it gets whatever the big roads want. */
-const SIDE_SPACING = [0, 0, 150, 260]
+const G_PAD = 1.6
 
-type Vehicle = SimVehicle & {
-  pi: number
-  alive: boolean
-  mode: number
-  ti: number
-  link: number
-  s: number
-  u: number
-  ut: number
-  uv: number
-  /** Footprint half sizes along and across the link. */
-  hl: number
-  hw: number
-  desired: number
-  /** Where the rear axle is. */
-  rx: number
-  rz: number
-  /** Cached sin/cos of current world heading for fast SAT OBB tests. */
-  wSin: number
-  wCos: number
-  placed: boolean
-  think: number
-  react: number
-  patience: number
-  wait: number
-  stuck: number
-  next: number
-  move: Move | null
-  junction: JState | null
-  committed: boolean
-  q: number
-  uIn: number
-  uOut: number
-  cursor: number
-  dwell: number
-  served: number
-  slot: number
-  /** Parked at a stand (index into slots), -2 kerb parked, -1 neither. */
-  stand: number
-  /** True while steering sideways out from behind a parked vehicle in a stand. */
-  pullingOut: boolean
-  pullU: number
-  /** Committed overtaking side (-1 right/offside, +1 left/kerb, 0 none) and remaining hold time (s). */
-  steerDir: number
-  steerHold: number
-  /** Pre-allocated world-space cubic path for non-roundabout U-turns (uLen > 0 when active). */
-  ux: Float32Array
-  uz: Float32Array
-  ucum: Float32Array
-  uLen: number
-  angle: number
-  gone: number
-  snap: boolean
-  /** Its booked way through the junction box (valid while committed). */
-  bk: Booking
-  /** Sim time of its next try to book. */
-  bkRetry: number
-  /** Booking version of the junction when its last try found no gap (-1: retry freely). */
-  bkSeen: number
-  /** Debug: the vehicle whose booking it last had to wait for, or -1. */
-  yieldTo: number
-  /** How long it has been held touching the same stopped vehicle (pool index lockBy). */
-  lockT: number
-  lockBy: number
-  /** The junction it last drove out of the box of, or -1 (see zoneOf). */
-  exitJ: number
-  /** Order of entering the junction box: the earlier has right of way at conflict points. */
-  order: number
-  /** Debug only (Studio inspector): why it is not entering, what held it this step, and by whom. Never read by the logic. */
-  why: string
-  whyBy: number
-  limit: string
-  limitBy: number
-  /** Debug only: recent changes of the above, newest last (see record). */
-  hist: HistEntry[]
-  hKey: string[]
-}
+// Pre-sampled Bezier points per vehicle for non-roundabout direct turns (left / uturn)
+const TURN_PTS = 17
 
-/** Debug only: one line of a vehicle's history; repeats of the same line are merged. */
 type HistEntry = { t0: number; t1: number; kind: string; text: string; by: number; n: number }
 const HIST_MAX = 40
-
-/**
- * A booked way through a junction box: the body's pose every BK_STEP m of path and when it is
- * there, and the speed plan behind it: from path distance qs at time t0, hold h s, go from v0
- * to vc at a (signed) over t1 s and d1 m, then keep vc.
- */
-type Booking = {
-  n: number
-  x: Float64Array
-  z: Float64Array
-  sn: Float64Array
-  cs: Float64Array
-  tIn: Float64Array
-  tOut: Float64Array
-  /** Bounding circles (body included) of each BK_CHUNK samples, and of the whole way. */
-  nc: number
-  cx: Float64Array
-  cz: Float64Array
-  cr: Float64Array
-  bx: number
-  bz: number
-  br: number
-  qs: number
-  t0: number
-  h: number
-  v0: number
-  vc: number
-  a: number
-  t1: number
-  d1: number
-}
-const newBooking = (): Booking => ({
-  n: 0,
-  x: new Float64Array(BK_MAX),
-  z: new Float64Array(BK_MAX),
-  sn: new Float64Array(BK_MAX),
-  cs: new Float64Array(BK_MAX),
-  tIn: new Float64Array(BK_MAX),
-  tOut: new Float64Array(BK_MAX),
-  nc: 0,
-  cx: new Float64Array(BK_NC),
-  cz: new Float64Array(BK_NC),
-  cr: new Float64Array(BK_NC),
-  bx: 0,
-  bz: 0,
-  br: 0,
-  qs: 0,
-  t0: 0,
-  h: 0,
-  v0: 0,
-  vc: 1,
-  a: 1,
-  t1: 0,
-  d1: 0,
-})
-/** Numbers dropped, so that "stop line (3.1 m)" and "stop line (2.9 m)" count as the same line. */
 const histKey = (s: string) => s.replace(/-?\d+(\.\d+)?/g, '#')
 
+type CachedMove = {
+  x: Float32Array
+  z: Float32Array
+  tx: Float32Array
+  tz: Float32Array
+  cum: Float32Array
+  len: number
+}
+
 type LState = {
+  id: number
   link: Link
-  list: Vehicle[]
+  /** Pool indices currently on this link, maintained sorted by s ascending. */
+  list: number[]
   active: boolean
   dist: number
   inflow: number
   preds: number[]
   hasPrev: boolean
   arm: number
-  /** Short road from one junction to the next. */
   internal: boolean
-  /** Vehicles cleared to cross a junction into this link, and the widest half width among them. */
   coming: number
   comingHw: number
-  /** Narrowest carriageway width along the link, metres. */
   minWidth: number
+  /** True if width is uniform and curvature is negligible along the link (enables O(1) limits without binary search). */
+  uniform: boolean
+  /** Pre-baked signed curvature 1/R at each polyline vertex (+ = curves left, - = curves right). */
+  curv: Float32Array
+  /** Pre-baked unit segment tangents for fast O(1) sampling without hypot. */
+  segTx: Float32Array
+  segTz: Float32Array
   obstacles: { s: number; u: number; hl: number; hw: number }[]
   stops: number[]
   slots: number[]
-  /** Kerb strips kept for waiting vehicles. Moving traffic stays out of them, empty or not. */
   bays: { from: number; to: number; width: number }[]
-  /** Where somebody may be parked at the kerb, outside the stands. */
   spots: { ti: number; s: number; u: number; seed: number }[]
   box: [number, number, number, number]
-  /** Vehicles this link should hold now. */
   target: number
-  /** Metres from the middle of the link to the metro line, -1 until asked. */
   line: number
 }
 
 type JState = {
   j: Junction
-  inside: Vehicle[]
-  /** Vehicles holding a booking through the box (everyone inside, and some still on their way to it). */
-  books: Vehicle[]
-  bkDirty: boolean
-  /** Bumped on every change of the bookings: a vehicle refused a booking only tries again after one. */
-  bkVer: number
-  /** Committed vehicles per move index. */
-  held: Int16Array
+  /** Pool indices currently inside the junction box. */
+  inside: number[]
+  active: boolean
   total: number
   cap: number
   moveIndex: Map<number, number>
   byArm: Move[][]
+  /** Precomputed move-pair conflict table: conflicts[mi * nMoves + mj] === 1 if moves cross/merge. */
+  conflicts: Uint8Array
+  nMoves: number
+  /** Lazily cached pre-sampled move polylines. */
+  movePaths: (CachedMove | null)[]
+  /** Intersection Traffic Overseer: steps in when traffic fails to resolve, holds all signals RED, clears the box, then returns normal control. */
+  overseerActive: boolean
+  overseerTimer: number
+  overseerElapsed: number
+  /** Seconds since anything inside last moved or was sent off. */
+  overseerIdle: number
+  onRoad: ((x: number, z: number) => boolean) | null
+  overseerCool: number
+  lastExitT: number
 }
 
-type Slot = { link: number; s: number; u: number; type: VehicleType; used: Vehicle | null; claim: Vehicle | null; timer: number }
-
-type Point = { x: number; z: number; tx: number; tz: number }
-
-/** Position and smoothed tangent at `s` along a polyline with cumulative lengths. */
-function along(x: Float32Array, z: Float32Array, cum: Float32Array, s: number, out: Point, hint: number): number {
-  const n = x.length
-  let i = Math.min(Math.max(hint, 1), n - 1)
-  while (i > 1 && cum[i - 1] > s) i--
-  while (i < n - 1 && cum[i] < s) i++
-  const a = i - 1
-  const span = cum[i] - cum[a] || 1
-  const f = Math.min(1, Math.max(0, (s - cum[a]) / span))
-  out.x = x[a] + (x[i] - x[a]) * f
-  out.z = z[a] + (z[i] - z[a]) * f
-  const p = a > 0 ? a - 1 : a
-  const r = i < n - 1 ? i + 1 : i
-  const tx = (x[i] - x[p]) * (1 - f) + (x[r] - x[a]) * f
-  const tz = (z[i] - z[p]) * (1 - f) + (z[r] - z[a]) * f
-  const l = Math.hypot(tx, tz) || 1
-  out.tx = tx / l
-  out.tz = tz / l
-  return i
+type Slot = {
+  link: number
+  s: number
+  u: number
+  type: VehicleType
+  used: number // pool index or -1
+  claim: number // pool index or -1
+  timer: number
 }
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v)
 const wrap = (a: number) => a - Math.PI * 2 * Math.round(a / (Math.PI * 2))
 
-/** Exact 4-axis Separating Axis Theorem overlap check between two 2D oriented boxes. */
+/** Exact 4-axis SAT overlap check with fast bounding-circle early rejection. */
 function obbOverlap(
   ax: number,
   az: number,
@@ -295,36 +151,34 @@ function obbOverlap(
   aCos: number,
   aHL: number,
   aHW: number,
+  aBr: number,
   bx: number,
   bz: number,
   bSin: number,
   bCos: number,
   bHL: number,
   bHW: number,
+  bBr: number,
   pad = 0,
 ): boolean {
   const dx = bx - ax
   const dz = bz - az
-  const rSum = aHL + aHW + bHL + bHW + pad * 2
-  if (Math.abs(dx) > rSum || Math.abs(dz) > rSum) return false
-  const eAHL = aHL + pad,
-    eAHW = aHW + pad,
-    eBHL = bHL + pad,
-    eBHW = bHW + pad
-  // Axis 1: A forward (aSin, aCos)
+  const rSum = aBr + bBr + pad * 2
+  if (dx * dx + dz * dz >= rSum * rSum) return false
+  const eAHL = aHL + pad
+  const eAHW = aHW + pad
+  const eBHL = bHL + pad
+  const eBHW = bHW + pad
   const cc = Math.abs(aSin * bSin + aCos * bCos)
   const cs = Math.abs(aSin * bCos - aCos * bSin)
   if (Math.abs(dx * aSin + dz * aCos) >= eAHL + eBHL * cc + eBHW * cs) return false
-  // Axis 2: A right (aCos, -aSin)
   if (Math.abs(dx * aCos - dz * aSin) >= eAHW + eBHL * cs + eBHW * cc) return false
-  // Axis 3: B forward (bSin, bCos)
   if (Math.abs(dx * bSin + dz * bCos) >= eBHL + eAHL * cc + eAHW * cs) return false
-  // Axis 4: B right (bCos, -bSin)
   if (Math.abs(dx * bCos - dz * bSin) >= eBHW + eAHL * cs + eAHW * cc) return false
   return true
 }
 
-/** Signed SAT penetration depth between two 2D oriented boxes (<= 0 when separated, > 0 when overlapping). */
+/** Signed SAT penetration depth (> 0 when overlapping, <= 0 when separated). */
 function obbDepth(
   ax: number,
   az: number,
@@ -343,9 +197,7 @@ function obbDepth(
   const dz = bz - az
   const cc = Math.abs(aSin * bSin + aCos * bCos)
   const cs = Math.abs(aSin * bCos - aCos * bSin)
-  let maxSep = -Infinity
-  const d1 = Math.abs(dx * aSin + dz * aCos) - (aHL + bHL * cc + bHW * cs)
-  if (d1 > maxSep) maxSep = d1
+  let maxSep = Math.abs(dx * aSin + dz * aCos) - (aHL + bHL * cc + bHW * cs)
   const d2 = Math.abs(dx * aCos - dz * aSin) - (aHW + bHL * cs + bHW * cc)
   if (d2 > maxSep) maxSep = d2
   const d3 = Math.abs(dx * bSin + dz * bCos) - (bHL + aHL * cc + aHW * cs)
@@ -355,115 +207,496 @@ function obbDepth(
   return -maxSep
 }
 
-export const createSim: CreateSim = (graph, routes, control, params, seed, lineDistance) => {
+/** Fast polyline sampling using precomputed unit segment tangents. */
+let ptX = 0
+let ptZ = 0
+let ptTx = 0
+let ptTz = 1
+function sampleLink(L: LState, s: number, hint: number): number {
+  const k = L.link
+  const x = k.x
+  const z = k.z
+  const cum = k.cum
+  const n = x.length
+  let i = hint < 1 ? 1 : hint >= n ? n - 1 : hint
+  while (i > 1 && cum[i - 1] > s) i--
+  while (i < n - 1 && cum[i] < s) i++
+  const a = i - 1
+  const span = cum[i] - cum[a] || 1
+  let f = (s - cum[a]) / span
+  if (f < 0) f = 0
+  else if (f > 1) f = 1
+  ptX = x[a] + (x[i] - x[a]) * f
+  ptZ = z[a] + (z[i] - z[a]) * f
+  if (n === 2) {
+    ptTx = L.segTx[0]
+    ptTz = L.segTz[0]
+  } else {
+    const p = a > 0 ? a - 1 : a
+    const r = i < n - 1 ? i + 1 : i
+    const tx = (x[i] - x[p]) * (1 - f) + (x[r] - x[a]) * f
+    const tz = (z[i] - z[p]) * (1 - f) + (z[r] - z[a]) * f
+    const l = Math.hypot(tx, tz) || 1
+    ptTx = tx / l
+    ptTz = tz / l
+  }
+  return i
+}
+
+function samplePolyline(
+  x: Float32Array,
+  z: Float32Array,
+  cum: Float32Array,
+  s: number,
+  hint: number,
+): number {
+  const n = x.length
+  let i = hint < 1 ? 1 : hint >= n ? n - 1 : hint
+  while (i > 1 && cum[i - 1] > s) i--
+  while (i < n - 1 && cum[i] < s) i++
+  const a = i - 1
+  const span = cum[i] - cum[a] || 1
+  let f = (s - cum[a]) / span
+  if (f < 0) f = 0
+  else if (f > 1) f = 1
+  ptX = x[a] + (x[i] - x[a]) * f
+  ptZ = z[a] + (z[i] - z[a]) * f
+  const p = a > 0 ? a - 1 : a
+  const r = i < n - 1 ? i + 1 : i
+  const tx = (x[i] - x[p]) * (1 - f) + (x[r] - x[a]) * f
+  const tz = (z[i] - z[p]) * (1 - f) + (z[r] - z[a]) * f
+  const l = Math.hypot(tx, tz) || 1
+  ptTx = tx / l
+  ptTz = tz / l
+  return i
+}
+
+export type SimA = Sim & {
+  readonly dropped: number
+  overseerActive(junction: number): boolean
+  overseerStats(): { activeJunctions: number[]; activations: number; cleared: number }
+}
+
+export function createSimA(
+  graph: Parameters<CreateSim>[0],
+  routes: Parameters<CreateSim>[1],
+  control: Parameters<CreateSim>[2],
+  params: Parameters<CreateSim>[3],
+  seed: Parameters<CreateSim>[4],
+  lineDistance?: Parameters<CreateSim>[5],
+): SimA {
   const TYPES = Object.keys(params.vehicles) as VehicleType[]
   const RULE = TYPES.map((t) => params.vehicles[t])
   const DIM = TYPES.map((t) => SPECS[t].dims)
-  /** Metres a vehicle can move across the road for each metre it rolls: less the longer it is. */
-  const SWERVE = DIM.map((d) => 0.55 / Math.sqrt(d.wb))
+  const SWERVE = DIM.map((d) => 0.62 / Math.sqrt(d.wb))
   const MOTO = TYPES.indexOf('motorcycle')
   const BUS = TYPES.indexOf('city-bus')
   const TRUCK = TYPES.indexOf('truck')
+  const MICROBUS = TYPES.indexOf('microbus')
+  const PICKUP = TYPES.indexOf('pickup')
+  const RICKSHAW = TYPES.indexOf('cycle-rickshaw')
+  const CNG = TYPES.indexOf('cng')
+  /** Big/long vehicles that should avoid U-turns whenever any other exit exists. */
+  const IS_BIG = TYPES.map((_t, i) => i === BUS || i === TRUCK || i === MICROBUS || i === PICKUP || DIM[i].L >= 4.9)
+  /** Weight class per vehicle (heavier vehicles hold ground in standoffs; lighter vehicles back down first). */
+  const WEIGHT = new Uint8Array(TYPES.length)
+  for (let i = 0; i < TYPES.length; i++) {
+    const t = TYPES[i]
+    if (t === 'city-bus' || t === 'truck') WEIGHT[i] = 5
+    else if (t === 'microbus' || t === 'pickup') WEIGHT[i] = 4
+    else if (t === 'sedan') WEIGHT[i] = 3
+    else if (t === 'cng' || t === 'cycle-van') WEIGHT[i] = 2
+    else if (t === 'cycle-rickshaw' || t === 'motorcycle') WEIGHT[i] = 1
+    else WEIGHT[i] = DIM[i].L >= 7 ? 5 : DIM[i].L >= 4.8 ? 4 : DIM[i].L >= 3.8 ? 3 : DIM[i].L >= 2.6 ? 2 : 1
+  }
   const B = params.behaviour
+  const P = params.pool
 
-  const links: LState[] = []
+  // ---- Build pre-baked link & junction state --------------------------------
+  const links: LState[] = new Array(graph.links.length)
   const all: LState[] = []
   const junctions = new Map<number, JState>()
+  const junctionList: JState[] = []
   const slots: Slot[] = []
 
   for (const link of graph.links) {
+    const n = link.x.length
     let x0 = Infinity,
       z0 = Infinity,
       x1 = -Infinity,
       z1 = -Infinity
-    for (let i = 0; i < link.x.length; i++) {
-      x0 = Math.min(x0, link.x[i])
-      x1 = Math.max(x1, link.x[i])
-      z0 = Math.min(z0, link.z[i])
-      z1 = Math.max(z1, link.z[i])
-    }
     let minWidth = Infinity
-    for (let i = 0; i < link.inner.length; i++) minWidth = Math.min(minWidth, link.outer[i] - link.inner[i])
-    const L: LState = { link, list: [], active: false, dist: 0, inflow: 0, preds: [], hasPrev: false, arm: -1, internal: link.from >= 0 && link.to >= 0 && link.length < INTERNAL, coming: 0, comingHw: 0, minWidth, obstacles: [], stops: [], slots: [], bays: [], spots: [], box: [x0, z0, x1, z1], target: 0, line: -1 }
+    for (let i = 0; i < n; i++) {
+      const lx = link.x[i],
+        lz = link.z[i]
+      if (lx < x0) x0 = lx
+      if (lx > x1) x1 = lx
+      if (lz < z0) z0 = lz
+      if (lz > z1) z1 = lz
+      const w = link.outer[i] - link.inner[i]
+      if (w < minWidth) minWidth = w
+    }
+    const segTx = new Float32Array(Math.max(1, n - 1))
+    const segTz = new Float32Array(Math.max(1, n - 1))
+    for (let i = 0; i < n - 1; i++) {
+      const dx = link.x[i + 1] - link.x[i]
+      const dz = link.z[i + 1] - link.z[i]
+      const d = Math.hypot(dx, dz) || 1
+      segTx[i] = dx / d
+      segTz[i] = dz / d
+    }
+    // Pre-bake signed curvature (1/R) at each vertex: + curves left (+u), - curves right (-u).
+    const curv = new Float32Array(n)
+    for (let i = 1; i < n - 1; i++) {
+      const tx0 = segTx[i - 1],
+        tz0 = segTz[i - 1]
+      const tx1 = segTx[i],
+        tz1 = segTz[i]
+      // Left normal of seg0 is (tz0, -tx0).
+      const sinA = tx1 * tz0 - tz1 * tx0
+      const cosA = clamp(tx0 * tx1 + tz0 * tz1, -1, 1)
+      const angle = Math.atan2(sinA, cosA)
+      const ds = 0.5 * ((link.cum[i] - link.cum[i - 1]) + (link.cum[i + 1] - link.cum[i])) || 1
+      curv[i] = angle / ds
+    }
+    if (n >= 3) {
+      curv[0] = curv[1]
+      curv[n - 1] = curv[n - 2]
+    }
+
+    let uniform = true
+    const in0 = link.inner[0],
+      out0 = link.outer[0]
+    for (let i = 0; i < n; i++) {
+      if (Math.abs(link.inner[i] - in0) > 0.02 || Math.abs(link.outer[i] - out0) > 0.02 || Math.abs(curv[i]) > 1e-4) {
+        uniform = false
+        break
+      }
+    }
+
+    const L: LState = {
+      id: link.id,
+      link,
+      list: [],
+      active: false,
+      dist: 0,
+      inflow: 0,
+      preds: [],
+      hasPrev: false,
+      arm: -1,
+      internal: link.from >= 0 && link.to >= 0 && link.length < INTERNAL,
+      coming: 0,
+      comingHw: 0,
+      minWidth,
+      uniform,
+      curv,
+      segTx,
+      segTz,
+      obstacles: [],
+      stops: [],
+      slots: [],
+      bays: [],
+      spots: [],
+      box: [x0, z0, x1, z1],
+      target: 0,
+      line: -1,
+    }
     links[link.id] = L
     all.push(L)
   }
+
   for (const link of graph.links) for (const nxt of link.next) links[nxt].hasPrev = true
+
   for (const j of graph.junctions) {
     const moveIndex = new Map<number, number>()
     j.moves.forEach((m, i) => moveIndex.set(m.id, i))
-    junctions.set(j.id, {
+    const nMoves = j.moves.length
+    const conflicts = new Uint8Array(nMoves * nMoves)
+    let hasExplicit = false
+    for (let i = 0; i < nMoves; i++) {
+      if (j.moves[i].conflicts.length) {
+        hasExplicit = true
+        for (const cid of j.moves[i].conflicts) {
+          const ci = moveIndex.get(cid)
+          if (ci !== undefined) {
+            conflicts[i * nMoves + ci] = 1
+            conflicts[ci * nMoves + i] = 1
+          }
+        }
+      }
+    }
+    if (!hasExplicit) {
+      // Fallback for synthetic graphs without pre-populated m.conflicts
+      for (let i = 0; i < nMoves; i++) {
+        const a = j.moves[i]
+        for (let k = i + 1; k < nMoves; k++) {
+          const b = j.moves[k]
+          if (a.from === b.from) continue
+          const sameTo = a.to === b.to
+          const oppNonCross =
+            !sameTo &&
+            a.turn === b.turn &&
+            (a.turn === 'straight' || a.turn === 'left') &&
+            Math.abs(((j.arms[a.from].bearing - j.arms[b.from].bearing + 540) % 360) - 180) > 135
+          if (sameTo || !oppNonCross) {
+            conflicts[i * nMoves + k] = 1
+            conflicts[k * nMoves + i] = 1
+          }
+        }
+      }
+    }
+    const js: JState = {
       j,
       inside: [],
-      books: [],
-      bkDirty: true,
-      bkVer: 0,
-      held: new Int16Array(j.moves.length),
+      active: false,
       total: 0,
-      cap: Math.max(4, Math.floor((j.radius * j.radius) / 10)),
+      cap: Math.max(8, Math.floor((j.radius * j.radius) / 5.5)), // Busy Dhaka capacity!
       moveIndex,
       byArm: j.arms.map((a) => j.moves.filter((m) => m.from === a.index && j.arms[m.to].out >= 0)),
-    })
+      conflicts,
+      nMoves,
+      movePaths: new Array(nMoves).fill(null),
+      overseerActive: false,
+      overseerTimer: 0,
+      overseerElapsed: 0,
+      overseerIdle: 0,
+      onRoad: null,
+      overseerCool: 0,
+      lastExitT: 0,
+    }
+    junctions.set(j.id, js)
+    junctionList.push(js)
     for (const a of j.arms) if (a.in >= 0) links[a.in].arm = a.index
   }
+
+  // Coarse 200 m spatial grid over links so refresh() checks ~120 nearby links instead of all 3,828!
+  const L_CELL = 200
+  const linkGrid = new Map<number, LState[]>()
+  const lKey = (cx: number, cz: number) => cx * 100003 + cz
+  for (const L of all) {
+    const [x0, z0, x1, z1] = L.box
+    for (let cx = Math.floor(x0 / L_CELL); cx <= Math.floor(x1 / L_CELL); cx++) {
+      for (let cz = Math.floor(z0 / L_CELL); cz <= Math.floor(z1 / L_CELL); cz++) {
+        const key = lKey(cx, cz)
+        let bucket = linkGrid.get(key)
+        if (!bucket) linkGrid.set(key, (bucket = []))
+        bucket.push(L)
+      }
+    }
+  }
+  const linkVisit = new Int32Array(all.length)
+  let linkStamp = 0
+
   for (const L of all) {
     for (const n of L.link.next) links[n].preds.push(L.link.id)
-    if (L.link.from >= 0)
-      for (const a of junctions.get(L.link.from)!.j.arms) if (a.in >= 0 && a.in !== L.link.twin) L.preds.push(a.in)
+    if (L.link.from >= 0) {
+      for (const a of junctions.get(L.link.from)!.j.arms)
+        if (a.in >= 0 && a.in !== L.link.twin) L.preds.push(a.in)
+    }
   }
-  for (const o of graph.obstacles)
-    links[o.link].obstacles.push({ s: o.s, u: (o.uMin + o.uMax) / 2, hl: o.length / 2, hw: (o.uMax - o.uMin) / 2 })
+
+  for (const o of graph.obstacles) {
+    links[o.link].obstacles.push({
+      s: o.s,
+      u: (o.uMin + o.uMax) / 2,
+      hl: o.length / 2,
+      hw: (o.uMax - o.uMin) / 2,
+    })
+  }
+
+  // Bus stops: marked stops + automatic local bus stops just past major police intersection mouths!
   for (const b of routes.busStops) links[b.link].stops.push(b.s)
+  for (const j of graph.junctions) {
+    if (j.control !== 'police' && !j.roundabout) continue
+    for (const a of j.arms) {
+      if (a.out < 0) continue
+      const L = links[a.out]
+      if (!routes.busLinks.has(L.id) || L.link.length < 35) continue
+      if (L.stops.some((s) => s < 35)) continue
+      // Local buses love stopping right after big intersections to pick up passengers
+      if (hash(seed, j.id, a.index, 41) < 0.7) L.stops.push(Math.min(18, L.link.length * 0.35))
+    }
+  }
   for (const L of all) L.stops.sort((a, b) => a - b)
+
+  // Rickshaw & CNG stands near intersections (dense Dhaka stands!)
   for (const st of routes.stands) {
     const arm = junctions.get(st.junction)?.j.arms[st.arm]
     if (!arm || arm.out < 0) continue
     const L = links[arm.out]
     const type: VehicleType = st.kind === 'cng' ? 'cng' : 'cycle-rickshaw'
     const d = DIM[TYPES.indexOf(type)]
-    const c = Math.cos(STAND_ANGLE),
-      sn = Math.sin(STAND_ANGLE)
-    const len = c * d.L + sn * d.W,
-      wid = sn * d.L + c * d.W
+    const len = d.L,
+      wid = d.W
     const some = B.standSize[0] + Math.floor(hash(seed, st.junction, st.arm, 5) * (B.standSize[1] - B.standSize[0] + 1))
-    // Auto-rickshaws wait in ones and twos.
-    const n = st.kind === 'cng' ? Math.min(2, some) : some
-    // Behind any other stand on this kerb, with room to pull out between them.
+    const n = st.kind === 'cng' ? Math.min(3, some) : some
     let s = 3 + len / 2
     for (const k of L.slots) s = Math.max(s, slots[k].s + DIM[TYPES.indexOf(slots[k].type)].L / 2 + PULL_OUT + len / 2)
-    for (let i = 0; i < n; i++, s += len + 0.3 + 1.2 * hash(seed, st.junction, st.arm, i, 6)) {
+    for (let i = 0; i < n; i++, s += len + 0.3 + 0.9 * hash(seed, st.junction, st.arm, i, 6)) {
       if (s + len / 2 > L.link.length - 6) break
       let outer = Infinity,
         inner = -Infinity
       for (let k = 0; k < L.link.x.length; k++) {
-        outer = Math.min(outer, L.link.outer[k])
-        inner = Math.max(inner, L.link.inner[k])
+        if (L.link.outer[k] < outer) outer = L.link.outer[k]
+        if (L.link.inner[k] > inner) inner = L.link.inner[k]
       }
       if (outer - inner < wid + PASSING) break
       L.slots.push(slots.length)
-      slots.push({ link: L.link.id, s, u: outer - wid / 2 - 0.1 - 0.35 * hash(seed, st.junction, st.arm, i, 7), type, used: null, claim: null, timer: 0 })
+      slots.push({
+        link: L.id,
+        s,
+        u: outer - wid / 2 - 0.1 - 0.3 * hash(seed, st.junction, st.arm, i, 7),
+        type,
+        used: -1,
+        claim: -1,
+        timer: 0,
+      })
     }
   }
 
-  let rng = mulberry32(seed)
-  let nextId = 1
-  let used = 0
-  let lastFx = Infinity,
-    lastFz = Infinity,
-    refreshIn = 0
-  let dropped = 0
-  const pool: Vehicle[] = []
-  const free: Vehicle[] = []
-  for (let i = 0; i < params.pool; i++)
-    pool.push({
-      pi: i, id: 0, type: 'sedan', seed: 0, x: 0, z: 0, heading: 0, travel: 0, rx: 0, rz: 0, wSin: 0, wCos: 1, placed: false, speed: 0, braking: false, parked: false, steer: 0, lean: 0,
-      alive: false, mode: DRIVE, ti: 0, link: 0, s: 0, u: 0, ut: 0, uv: 0, hl: 0, hw: 0, desired: 0, think: 0,
-      react: 0, patience: 0, wait: 0, stuck: 0, next: -1, move: null, junction: null, committed: false, q: 0, uIn: 0,
-      uOut: 0, cursor: 1, dwell: 0, served: -1, slot: -1, stand: -1, pullingOut: false, pullU: 0, steerDir: 0, steerHold: 0, ux: new Float32Array(21), uz: new Float32Array(21), ucum: new Float32Array(21), uLen: 0, angle: 0, gone: 0, snap: false, bk: newBooking(), bkRetry: 0, bkSeen: -1, yieldTo: -1, lockT: 0, lockBy: -1, exitJ: -1, order: 0, why: '', whyBy: -1, limit: '', limitBy: -1, hist: [], hKey: ['', '', '', '', ''],
-    })
+  // ---- SoA Vehicle Pool -----------------------------------------------------
+  const alive = new Uint8Array(P)
+  const mode = new Uint8Array(P)
+  const tiArr = new Uint8Array(P)
+  const idArr = new Int32Array(P)
+  const seedArr = new Int32Array(P)
+  const linkArr = new Int32Array(P)
+  const nextArr = new Int32Array(P)
+  const juncArr = new Int32Array(P) // junction id or -1
+  const moveArr = new Int32Array(P) // index in js.j.moves or -1
+  const sArr = new Float64Array(P)
+  const uArr = new Float32Array(P)
+  const utArr = new Float32Array(P)
+  const uvArr = new Float32Array(P)
+  const qArr = new Float32Array(P)
+  const uInArr = new Float32Array(P)
+  const uOutArr = new Float32Array(P)
+  const uDodgeArr = new Float32Array(P)
+  const hlArr = new Float32Array(P)
+  const hwArr = new Float32Array(P)
+  const brArr = new Float32Array(P) // bounding radius hypot(hl, hw)
+  const xArr = new Float64Array(P)
+  const zArr = new Float64Array(P)
+  const rxArr = new Float64Array(P)
+  const rzArr = new Float64Array(P)
+  const headArr = new Float32Array(P)
+  const sinArr = new Float32Array(P)
+  const cosArr = new Float32Array(P)
+  const speedArr = new Float32Array(P)
+  const desiredArr = new Float32Array(P)
+  const travelArr = new Float64Array(P)
+  const steerArr = new Float32Array(P)
+  const leanArr = new Float32Array(P)
+  const brakingArr = new Uint8Array(P)
+  const parkedArr = new Uint8Array(P)
+  const cursorArr = new Int32Array(P)
+  const thinkArr = new Float32Array(P)
+  const reactArr = new Float32Array(P)
+  const patienceArr = new Float32Array(P)
+  const impatienceArr = new Float32Array(P)
+  const waitArr = new Float32Array(P)
+  const stuckArr = new Float32Array(P)
+  const dwellArr = new Float32Array(P)
+  const servedArr = new Int16Array(P)
+  const slotArr = new Int32Array(P)
+  const standArr = new Int32Array(P)
+  const pullOutArr = new Uint8Array(P)
+  const pullUArr = new Float32Array(P)
+  const steerDirArr = new Int8Array(P)
+  const steerHoldArr = new Float32Array(P)
+  const orderArr = new Int32Array(P)
+  const blockerArr = new Int32Array(P)
+  const goneArr = new Uint8Array(P)
+  const snapArr = new Uint8Array(P)
+  const placedArr = new Uint8Array(P)
+  const exitJArr = new Int32Array(P)
+  const lockTArr = new Float32Array(P)
+  const lockByArr = new Int32Array(P)
+  /** Calm hold timer after yielding/backing in a box standoff so a car doesn't immediately poke back forward. */
+  const yieldHoldArr = new Float32Array(P)
+  /** Vehicle we are holding still for after backing out of its way (releases immediately once it passes!). */
+  const holdForArr = new Int32Array(P)
+  /** Cooldown when a vehicle tried to back up in a standoff but was blocked behind (lets the other vehicle back instead). */
+  const cantBackArr = new Float32Array(P)
+  /** Persistent target vehicle we are currently backing up to clear (never drops mid-maneuver!). */
+  const backingForArr = new Int32Array(P)
 
-  // Zero-allocation uniform 2D spatial hash grid of live vehicles.
-  const G_MAX = params.pool * 9 + 256
+  // Flat pre-allocated Bezier path storage for direct turns (TURN_PTS per vehicle)
+  const turnX = new Float32Array(P * TURN_PTS)
+  const turnZ = new Float32Array(P * TURN_PTS)
+  const turnCum = new Float32Array(P * TURN_PTS)
+  const turnLen = new Float32Array(P)
+  // Flat pre-baked 9-point exact world-space path inside a junction box (for flicker-free conflict-zone yielding)
+  const BOX_PTS = 9
+  const boxX = new Float32Array(P * BOX_PTS)
+  const boxZ = new Float32Array(P * BOX_PTS)
+  const boxQ = new Float32Array(P * BOX_PTS)
+  const boxMinX = new Float32Array(P)
+  const boxMaxX = new Float32Array(P)
+  const boxMinZ = new Float32Array(P)
+  const boxMaxZ = new Float32Array(P)
+  const pathVerArr = new Uint32Array(P)
+  const uDodgeTargetArr = new Float32Array(P)
+  const bakedDodgeArr = new Float32Array(P)
+  const boxThinkArr = new Float32Array(P)
+  const boxOvertakingArr = new Uint8Array(P)
+  /** q position of last reverse maneuver inside the current junction (prevents reversing twice at the same spot!). */
+  const lastBackQArr = new Float32Array(P)
+  /** Intersection Traffic Overseer role: 0 = normal, 1 = GO (drain out), 2 = HOLD (wait still), 3 = GO while reversing round something. */
+  const overseerRoleArr = new Uint8Array(P)
+  let overseerActivations = 0
+  let overseerCleared = 0
+
+  // Zero-GC pairwise conflict-zone cache (invalidated automatically via pathVerArr when a vehicle enters or overtakes)
+  const CONF_SIZE = 2048
+  const CONF_MASK = CONF_SIZE - 1
+  const cKeyA = new Int32Array(CONF_SIZE).fill(-1)
+  const cKeyB = new Int32Array(CONF_SIZE).fill(-1)
+  const cVerA = new Uint32Array(CONF_SIZE)
+  const cVerB = new Uint32Array(CONF_SIZE)
+  const cHit = new Uint8Array(CONF_SIZE)
+  const cVF = new Float32Array(CONF_SIZE)
+  const cVL = new Float32Array(CONF_SIZE)
+  const cOF = new Float32Array(CONF_SIZE)
+  const cOL = new Float32Array(CONF_SIZE)
+
+  // Pre-allocated SimVehicle view objects for zero-GC forEach
+  const views: SimVehicle[] = new Array(P)
+  for (let i = 0; i < P; i++) {
+    views[i] = {
+      id: 0,
+      type: 'sedan',
+      seed: 0,
+      x: 0,
+      z: 0,
+      heading: 0,
+      speed: 0,
+      travel: 0,
+      braking: false,
+      parked: false,
+      steer: 0,
+      lean: 0,
+    }
+  }
+
+  // Debug/Inspector state (populated only when recording or inspecting)
+  const whyStr: string[] = new Array(P).fill('')
+  const whyBy = new Int32Array(P).fill(-1)
+  const limStr: string[] = new Array(P).fill('')
+  const limBy = new Int32Array(P).fill(-1)
+  const yieldToArr = new Int32Array(P).fill(-1)
+  const histArr: HistEntry[][] = Array.from({ length: P }, () => [])
+  const hKeyArr: string[][] = Array.from({ length: P }, () => ['', '', '', '', ''])
+
+  const freeStack = new Int32Array(P)
+  let freeTop = 0
+
+  // Compact active lists (rebuilt only in refresh, ~60 links & ~15 junctions instead of 3828 / 866!)
+  const activeLinks: LState[] = []
+  const activeJunctions: JState[] = []
+
+  // Zero-allocation uniform 2D spatial hash grid
+  const G_MAX = P * 9 + 256
   const gHead = new Int32Array(G_BUCKETS)
   const gStamp = new Int32Array(G_BUCKETS)
   const gNext = new Int32Array(G_MAX)
@@ -471,6 +704,7 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
   let gCur = 1
   let gCount = 0
   const gHash = (cx: number, cz: number) => ((Math.imul(cx, 73856093) ^ Math.imul(cz, 19349663)) >>> 0) & G_MASK
+
   function gClear() {
     gCur++
     if (gCur > 0x7ffffff0) {
@@ -479,137 +713,138 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     }
     gCount = 0
   }
-  function gInsert(v: Vehicle) {
-    const r = Math.hypot(v.hl, v.hw) + G_PAD
-    const x0 = Math.floor((v.x - r) / G_CELL),
-      x1 = Math.floor((v.x + r) / G_CELL)
-    const z0 = Math.floor((v.z - r) / G_CELL),
-      z1 = Math.floor((v.z + r) / G_CELL)
+
+  function gInsert(i: number) {
+    const r = brArr[i] + G_PAD
+    const vx = xArr[i],
+      vz = zArr[i]
+    const x0 = Math.floor((vx - r) / G_CELL)
+    const x1 = Math.floor((vx + r) / G_CELL)
+    const z0 = Math.floor((vz - r) / G_CELL)
+    const z1 = Math.floor((vz + r) / G_CELL)
     for (let cx = x0; cx <= x1; cx++) {
       for (let cz = z0; cz <= z1; cz++) {
         if (gCount >= G_MAX) return
         const b = gHash(cx, cz)
         gNext[gCount] = gStamp[b] === gCur ? gHead[b] : -1
-        gItem[gCount] = v.pi
+        gItem[gCount] = i
         gHead[b] = gCount
         gStamp[b] = gCur
         gCount++
       }
     }
   }
+
   function gBuild() {
     gClear()
-    for (let i = 0; i < pool.length; i++) {
-      const v = pool[i]
-      if (v.alive) gInsert(v)
-    }
+    for (let i = 0; i < P; i++) if (alive[i]) gInsert(i)
   }
-  /** Debug only: the vehicle the last failed 2D placement check touched. */
+
   let lastHit = -1
   let lastHitPi = -1
-  /** The vehicle being placed has been held touching for a while: it may pull away even while turning a little. */
   let pullAway = false
-  /**
-   * The junction whose box zone the vehicle being placed is in (zoneOf), or -1. Vehicles crossing the same box
-   * never block each other in the 2D check: each drives its booked way on time, and the bookings already keep
-   * them apart (a little drift may show). Waiting on each other there is what froze junctions; even blocking only
-   * for one ahead chains up and locks. The zone runs a few metres out of the box, where a pair already overlapping
-   * (left the box so) may drive apart instead of locking on the exit road; no new overlap starts there.
-   */
-  let placeZone = -1
-  let placeCross = false
-  /** The junction whose box zone v is in: crossing it, or on the first ZONE_OUT m of a road out of it. Else -1. */
-  const zoneOf = (v: Vehicle) =>
-    v.mode === CROSS ? v.junction!.j.id : v.mode === DRIVE && v.s < ZONE_OUT && v.exitJ >= 0 && links[v.link].link.from === v.exitJ ? v.exitJ : -1
+
+  // Deduplication stamp so multi-cell vehicles are only tested once per gHitsAny query
+  const gSeen = new Int32Array(P)
+  let gQuery = 1
+
+  /** Exact 2D OBB check against the spatial grid; allows moving strictly apart if grazing. */
   function gHitsAny(
-    selfPi: number,
-    x: number,
-    z: number,
-    sin: number,
-    cos: number,
+    self: number,
+    px: number,
+    pz: number,
+    pSin: number,
+    pCos: number,
     hl: number,
     hw: number,
+    br: number,
     pad: number,
     allowEscape = false,
-    oldX = 0,
-    oldZ = 0,
-    oldSin = 0,
-    oldCos = 1,
   ): boolean {
-    const r = Math.hypot(hl, hw) + pad
-    const x0 = Math.floor((x - r) / G_CELL),
-      x1 = Math.floor((x + r) / G_CELL)
-    const z0 = Math.floor((z - r) / G_CELL),
-      z1 = Math.floor((z + r) / G_CELL)
+    const r = br + pad + G_PAD
+    const x0 = Math.floor((px - r) / G_CELL)
+    const x1 = Math.floor((px + r) / G_CELL)
+    const z0 = Math.floor((pz - r) / G_CELL)
+    const z1 = Math.floor((pz + r) / G_CELL)
+    const ox0 = xArr[self],
+      oz0 = zArr[self],
+      oSin0 = sinArr[self],
+      oCos0 = cosArr[self]
+    const qStamp = ++gQuery
+    if (qStamp > 0x7ffffff0) {
+      gSeen.fill(0)
+      gQuery = 1
+    }
+    const pad2 = pad * 2
     for (let cx = x0; cx <= x1; cx++) {
       for (let cz = z0; cz <= z1; cz++) {
         const b = gHash(cx, cz)
         if (gStamp[b] !== gCur) continue
         for (let e = gHead[b]; e !== -1; e = gNext[e]) {
-          const idx = gItem[e]
-          if (idx === selfPi) continue
-          const o = pool[idx]
-          if (!o.alive) continue
+          const o = gItem[e]
+          if (o === self || gSeen[o] === qStamp || !alive[o]) continue
+          gSeen[o] = qStamp
+          const dx = xArr[o] - px
+          const dz = zArr[o] - pz
+          const rSum = br + brArr[o] + pad2
+          if (dx * dx + dz * dz >= rSum * rSum) continue
           if (
-            placeZone >= 0 &&
-            zoneOf(o) === placeZone &&
-            ((placeCross && o.mode === CROSS) || obbOverlap(oldX, oldZ, oldSin, oldCos, hl, hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw, 0))
+            !obbOverlap(
+              px,
+              pz,
+              pSin,
+              pCos,
+              hl,
+              hw,
+              br,
+              xArr[o],
+              zArr[o],
+              sinArr[o],
+              cosArr[o],
+              hlArr[o],
+              hwArr[o],
+              brArr[o],
+              pad,
+            )
           )
             continue
-          if (!obbOverlap(x, z, sin, cos, hl, hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw, pad)) continue
-          // Only what is in front holds a vehicle back: something centred behind its rear half (a rear corner swinging past
-          // in a turn, a neighbour it scrapes pulling away) never does, so two touching vehicles cannot lock.
-          if (allowEscape && (o.x - x) * sin + (o.z - z) * cos < -0.5 * hl) continue
-          // Never weld vehicles that are still physically separated or moving apart (exact SAT depth).
           if (allowEscape) {
-            const newD = obbDepth(x, z, sin, cos, hl, hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw)
+            const newD = obbDepth(px, pz, pSin, pCos, hl, hw, xArr[o], zArr[o], sinArr[o], cosArr[o], hlArr[o], hwArr[o])
             if (newD <= -0.002) continue
-            const oldD = obbDepth(oldX, oldZ, oldSin, oldCos, hl, hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw)
-            if (newD <= oldD + 1e-6) continue
-            const odx = o.x - oldX,
-              odz = o.z - oldZ
-            const fwd = odx * oldSin + odz * oldCos
-            const ndx = o.x - x,
-              ndz = o.z - z
-            if (fwd < -hl * 0.25 && ndx * ndx + ndz * ndz > odx * odx + odz * odz + 1e-4 && newD < 0.08) continue
-            // Stuck a while and pulling away from what it touches (centres part), even if turning a little: let
-            // it go, or two touching vehicles lock each other forever.
-            if (pullAway && newD < 0.08 && newD < oldD + 0.02 && ndx * ndx + ndz * ndz > odx * odx + odz * odz + 1e-4) continue
+            const oldD = obbDepth(ox0, oz0, oSin0, oCos0, hl, hw, xArr[o], zArr[o], sinArr[o], cosArr[o], hlArr[o], hwArr[o])
+            // Strictly reducing an existing graze is always allowed
+            if (oldD > 0 && newD < oldD - 1e-5) continue
+            // Never weld side-by-side or front-to-rear cars: if o is behind our front half and
+            // centers are moving farther apart, allow clean forward escape without deepening overlap!
+            const dxo = xArr[o] - px,
+              dzo = zArr[o] - pz
+            const odx = xArr[o] - ox0,
+              odz = zArr[o] - oz0
+            const fwdO = dxo * pSin + dzo * pCos
+            const parting = dxo * dxo + dzo * dzo > odx * odx + odz * odz + 1e-5
+            if (parting && fwdO < -0.25 * hl && newD < 0.14 && newD <= oldD + 0.025) continue
+            if (parting && pullAway && newD < 0.06 && newD <= oldD + 0.02) continue
           }
-          lastHit = o.id
-          lastHitPi = idx
+          lastHit = idArr[o]
+          lastHitPi = o
           return true
         }
       }
     }
     return false
   }
-  const hasRoadCheck = typeof graph.isOnDrivable === 'function'
-  function cornersOnRoad(x: number, z: number, sin: number, cos: number, hl: number, hw: number): boolean {
-    if (!hasRoadCheck) return true
-    const check = graph.isOnDrivable!
-    const fx = sin * hl,
-      fz = cos * hl
-    const rx = cos * hw,
-      rz = -sin * hw
-    return (
-      check(x + fx + rx, z + fz + rz) &&
-      check(x + fx - rx, z + fz - rz) &&
-      check(x - fx + rx, z - fz + rz) &&
-      check(x - fx - rx, z - fz - rz)
-    )
-  }
 
-  // Neighbours of the vehicle being updated, in its own link's frame.
-  const MAXN = 192
-  const nS = new Float64Array(MAXN),
-    nU = new Float64Array(MAXN),
-    nHL = new Float64Array(MAXN),
-    nHW = new Float64Array(MAXN),
-    nV = new Float64Array(MAXN),
-    nK = new Uint8Array(MAXN) // 0 traffic, 1 oncoming, 2 standing for good
+  // ---- Neighbour scratch arrays (for 1D sweep-and-prune on links) -----------
+  const MAXN = 128
+  const nS = new Float64Array(MAXN)
+  const nU = new Float32Array(MAXN)
+  const nHL = new Float32Array(MAXN)
+  const nHW = new Float32Array(MAXN)
+  const nV = new Float32Array(MAXN)
+  const nK = new Uint8Array(MAXN) // 0 moving, 1 oncoming, 2 parked/obstacle
+  const nPi = new Int32Array(MAXN)
   let nn = 0
-  function add(s: number, u: number, hl: number, hw: number, v: number, kind = 0) {
+  function addN(s: number, u: number, hl: number, hw: number, v: number, kind = 0, pi = -1) {
     if (nn >= MAXN) return
     nS[nn] = s
     nU[nn] = u
@@ -617,147 +852,218 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     nHW[nn] = hw
     nV[nn] = v
     nK[nn] = kind
+    nPi[nn] = pi
     nn++
   }
 
+  let rng = mulberry32(seed)
+  let nextId = 1
+  let used = 0
+  let dropped = 0
   let boxOrder = 0
-  /** Debug only: time of the last step, for the inspector's signal. */
-  /**
-   * Two clocks. wallT is the caller's clock (time of day: signals and demand read it); it may jump or wrap at
-   * midnight. Everything the sim times itself (bookings, retries, waits, history) runs on lastT, which only moves
-   * forward by the steps taken: a booking made before a jump back would otherwise start hours in the future.
-   */
+  let lastFx = Infinity,
+    lastFz = Infinity,
+    refreshIn = 0
   let lastT = 0
   let wallT = 0
   let recording = false
-  const pa: Point = { x: 0, z: 0, tx: 0, tz: 0 }
-  const pb: Point = { x: 0, z: 0, tx: 0, tz: 0 }
-  const pc: Point = { x: 0, z: 0, tx: 0, tz: 0 }
-  const cums = new Map<Move, { x: Float32Array; z: Float32Array; cum: Float32Array }>()
-  function pathOf(m: Move) {
-    let p = cums.get(m)
-    if (!p) {
-      const n = m.path.length / 2
-      p = { x: new Float32Array(n), z: new Float32Array(n), cum: new Float32Array(n) }
-      for (let i = 0; i < n; i++) {
-        p.x[i] = m.path[i * 2]
-        p.z[i] = m.path[i * 2 + 1]
-        if (i) p.cum[i] = p.cum[i - 1] + Math.hypot(p.x[i] - p.x[i - 1], p.z[i] - p.z[i - 1])
-      }
-      cums.set(m, p)
+
+  // ---- Move path cache ------------------------------------------------------
+  function getMovePath(js: JState, mi: number): CachedMove {
+    let cm = js.movePaths[mi]
+    if (cm) return cm
+    const m = js.j.moves[mi]
+    const raw = graph.isOnDrivable && m.turn !== 'uturn' ? pathOnRoad(m.path, graph.isOnDrivable) : m.path
+    const n = raw.length >> 1
+    const x = new Float32Array(n)
+    const z = new Float32Array(n)
+    const tx = new Float32Array(n)
+    const tz = new Float32Array(n)
+    const cum = new Float32Array(n)
+    for (let i = 0; i < n; i++) {
+      x[i] = raw[i * 2]
+      z[i] = raw[i * 2 + 1]
+      if (i) cum[i] = cum[i - 1] + Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1])
     }
-    return p
-  }
-  const lengthOf = (m: Move) => {
-    const c = pathOf(m).cum
-    return c[c.length - 1]
+    for (let i = 0; i < n; i++) {
+      const a = i > 0 ? i - 1 : 0
+      const b = i < n - 1 ? i + 1 : n - 1
+      const dx = x[b] - x[a],
+        dz = z[b] - z[a]
+      const d = Math.hypot(dx, dz) || 1
+      tx[i] = dx / d
+      tz[i] = dz / d
+    }
+    cm = { x, z, tx, tz, cum, len: Math.max(0.2, cum[n - 1]) }
+    js.movePaths[mi] = cm
+    return cm
   }
 
-  /** Whether a vehicle of half-width hw strictly fits the carriageway along the link. */
-  const fits = (L: LState, hw: number) => L.minWidth >= hw * 2 + FIT_CLEAR
-  /** Only tiny stub links (< 10 m) between two junctions bypass their signal; short police arms obey signals. */
-  const ignoresSignal = (L: LState) => L.internal && L.link.length < 10
-  const stopBack = (L: LState) =>
-    ignoresSignal(L)
-      ? 0.1
-      : L.link.shared || (L.link.inner[L.link.inner.length - 1] < 0.3 && L.minWidth < 3.5)
-        ? 3.5
-        : STOP_LINE
-  const moveLen = (v: Vehicle) => (v.uLen > 0 ? v.uLen : lengthOf(v.move!))
+  function moveLenOf(i: number): number {
+    if (turnLen[i] > 0) return turnLen[i]
+    const js = junctions.get(juncArr[i])!
+    return getMovePath(js, moveArr[i]).len
+  }
 
-  /** Builds a smooth world-space cubic Bezier curve for non-roundabout U-turns and left turns. */
-  function buildDirectTurnPath(v: Vehicle) {
-    const a = links[v.link].link
-    const b = links[v.next].link
-    along(a.x, a.z, a.cum, a.length, pb, a.x.length - 1)
-    along(b.x, b.z, b.cum, 0, pc, 1)
-    const p0x = pb.x + pb.tz * v.uIn,
-      p0z = pb.z - pb.tx * v.uIn
-    const p3x = pc.x + pc.tz * v.uOut,
-      p3z = pc.z - pc.tx * v.uOut
+  function buildDirectTurn(i: number) {
+    const La = links[linkArr[i]]
+    const Lb = links[nextArr[i]]
+    const a = La.link,
+      b = Lb.link
+    sampleLink(La, a.length, a.x.length - 1)
+    const ax = ptX,
+      az = ptZ,
+      atx = ptTx,
+      atz = ptTz
+    sampleLink(Lb, 0, 1)
+    const bx = ptX,
+      bz = ptZ,
+      btx = ptTx,
+      btz = ptTz
+    const p0x = ax + atz * uInArr[i],
+      p0z = az - atx * uInArr[i]
+    const p3x = bx + btz * uOutArr[i],
+      p3z = bz - btx * uOutArr[i]
     const dx = p3x - p0x,
       dz = p3z - p0z
     const span = Math.hypot(dx, dz)
+    const js = junctions.get(juncArr[i])!
+    const m = js.j.moves[moveArr[i]]
     let h1: number, h2: number
-    if (v.move!.turn === 'uturn') {
-      h1 = h2 = clamp(span * 0.65, 2.5, Math.max(4, v.junction!.j.radius * 0.85))
+    if (m.turn === 'uturn') {
+      h1 = h2 = clamp(span * 0.65, 2.5, Math.max(4, js.j.radius * 0.85))
     } else {
-      const dot0 = dx * pb.tx + dz * pb.tz
-      const dot3 = dx * pc.tx + dz * pc.tz
+      const dot0 = dx * atx + dz * atz
+      const dot3 = dx * btx + dz * btz
       const maxH = Math.max(0.4, span * 0.55)
-      h1 = clamp(dot0 > 0 ? Math.min(dot0 * 0.55, Math.max(1.0, dot3 * 0.85)) : span * 0.25, 0.4, maxH)
+      const minEntryH = Math.min(maxH, Math.max(2.8, hlArr[i] * 1.15))
+      h1 = clamp(dot0 > 0 ? Math.min(dot0 * 0.55, Math.max(minEntryH, dot3 * 0.85)) : Math.max(minEntryH, span * 0.25), minEntryH, maxH)
       h2 = clamp(dot3 > 0 ? Math.max(dot3 * 0.55, Math.min(dot3 * 0.95, dot0 * 0.55)) : span * 0.25, 0.4, maxH)
     }
-    const c1x = p0x + pb.tx * h1,
-      c1z = p0z + pb.tz * h1
-    const c2x = p3x - pc.tx * h2,
-      c2z = p3z - pc.tz * h2
-    v.ucum[0] = 0
-    for (let k = 0; k <= 20; k++) {
-      const f = k / 20
-      const s = 1 - f
-      const x = s * s * s * p0x + 3 * s * s * f * c1x + 3 * s * f * f * c2x + f * f * f * p3x
-      const z = s * s * s * p0z + 3 * s * s * f * c1z + 3 * s * f * f * c2z + f * f * f * p3z
-      v.ux[k] = x
-      v.uz[k] = z
-      if (k > 0) v.ucum[k] = v.ucum[k - 1] + Math.hypot(x - v.ux[k - 1], z - v.uz[k - 1])
+    const c1x = p0x + atx * h1,
+      c1z = p0z + atz * h1
+    const c2x = p3x - btx * h2,
+      c2z = p3z - btz * h2
+    const off = i * TURN_PTS
+    turnCum[off] = 0
+    const segs = TURN_PTS - 1
+    for (let k = 0; k <= segs; k++) {
+      const f = k / segs
+      const om = 1 - f
+      const x = om * om * om * p0x + 3 * om * om * f * c1x + 3 * om * f * f * c2x + f * f * f * p3x
+      const z = om * om * om * p0z + 3 * om * om * f * c1z + 3 * om * f * f * c2z + f * f * f * p3z
+      turnX[off + k] = x
+      turnZ[off + k] = z
+      if (k > 0) turnCum[off + k] = turnCum[off + k - 1] + Math.hypot(x - turnX[off + k - 1], z - turnZ[off + k - 1])
     }
-    v.uLen = Math.max(0.2, v.ucum[20])
+    turnLen[i] = Math.max(0.2, turnCum[off + segs])
   }
 
-  function rawBoundsAt(link: Link, s: number): [number, number] {
-    const c = link.cum
+  // ---- O(1) Pre-baked road bounds (zero polygon checks!) --------------------
+  let lo = 0
+  let hi = 0
+  let rawIn = 0
+  let rawOut = 0
+  let curCurv = 0
+  let limEdgeIn = 0
+  let limEdgeOut = 0
+
+  function rawBoundsAt(L: LState, s: number) {
+    const k = L.link
+    const c = k.cum
+    const n = c.length
+    if (n === 2) {
+      const f = clamp(s / (c[1] || 1), 0, 1)
+      rawIn = k.inner[0] + (k.inner[1] - k.inner[0]) * f
+      rawOut = k.outer[0] + (k.outer[1] - k.outer[0]) * f
+      curCurv = 0
+      return
+    }
     let a = 0,
-      b = c.length - 1
+      b = n - 1
     while (b - a > 1) {
       const m = (a + b) >> 1
       if (c[m] <= s) a = m
       else b = m
     }
     const f = clamp((s - c[a]) / (c[b] - c[a] || 1), 0, 1)
-    return [
-      link.inner[a] + (link.inner[b] - link.inner[a]) * f,
-      link.outer[a] + (link.outer[b] - link.outer[a]) * f,
-    ]
+    rawIn = k.inner[a] + (k.inner[b] - k.inner[a]) * f
+    rawOut = k.outer[a] + (k.outer[b] - k.outer[a]) * f
+    curCurv = L.curv[a] + (L.curv[b] - L.curv[a]) * f
   }
 
-  /** Width limits at s, for the vehicle's centre. */
-  let lo = 0,
-    hi = 0
-  /** Sets lo and hi; `parking` lets into the bays whoever is pulling in. When `hl > 0`, checks front/mid/rear plus curve sagitta. */
-  function limits(link: Link, s: number, hw: number, parking = false, hl = 0) {
-    let [inner, outer] = rawBoundsAt(link, s)
-    if (hl > 0.1) {
-      const [i0, o0] = rawBoundsAt(link, clamp(s - hl, 0, link.length))
-      const [i1, o1] = rawBoundsAt(link, clamp(s + hl, 0, link.length))
-      inner = Math.max(inner, i0, i1)
-      outer = Math.min(outer, o0, o1)
+  /**
+   * Computes corner-safe lateral limits [lo, hi] for a vehicle center in O(1),
+   * using pre-baked curvature sagitta + optional rotated half-width.
+   */
+  function limits(L: LState, s: number, hw: number, parking = false, hl = 0) {
+    const k = L.link
+    let inner: number
+    let outer: number
+    let cMax: number
+    if (L.uniform) {
+      inner = k.inner[0]
+      outer = k.outer[0]
+      cMax = 0
+      curCurv = 0
+    } else {
+      rawBoundsAt(L, s)
+      inner = rawIn
+      outer = rawOut
+      cMax = curCurv
+      if (hl > 0.1 && k.cum.length > 2) {
+        rawBoundsAt(L, clamp(s - hl, 0, k.length))
+        if (rawIn > inner) inner = rawIn
+        if (rawOut < outer) outer = rawOut
+        if (Math.abs(curCurv) > Math.abs(cMax)) cMax = curCurv
+        rawBoundsAt(L, clamp(s + hl, 0, k.length))
+        if (rawIn > inner) inner = rawIn
+        if (rawOut < outer) outer = rawOut
+        if (Math.abs(curCurv) > Math.abs(cMax)) cMax = curCurv
+      }
     }
+    limEdgeIn = inner
+    limEdgeOut = outer
     const kerbPad = Math.min(0.22, Math.max(0.1, (outer - inner - hw * 2) * 0.08))
     lo = inner + hw + kerbPad
     hi = outer - hw - kerbPad
-    if (hl > 0.5 && link.x.length > 2) {
-      along(link.x, link.z, link.cum, clamp(s - hl, 0, link.length), pb, 1)
-      along(link.x, link.z, link.cum, clamp(s + hl, 0, link.length), pc, 1)
-      const cos = pb.tx * pc.tx + pb.tz * pc.tz
-      if (cos < 0.999) {
-        const sag = hl * Math.sqrt(Math.max(0, (1 - cos) / 2)) * 1.1
-        if (lo + sag <= hi - sag) {
-          lo += sag
-          hi -= sag
+    // Account for rigid body corner overhang on curves (exact circular arc sagitta = hl^2 / (2R))
+    if (hl > 0.5 && Math.abs(cMax) > 1e-4) {
+      const sag = 0.55 * Math.abs(cMax) * hl * hl + 0.06
+      if (cMax < 0) {
+        // Road curves right (-u): outer (+u) corners swing out; inner bows slightly on chord
+        hi -= sag
+        lo += Math.min(0.08, sag * 0.25)
+      } else {
+        // Road curves left (+u): inner (-u) corners swing out
+        lo += sag
+        hi -= Math.min(0.08, sag * 0.25)
+      }
+    }
+    if (!parking && L.bays.length) {
+      for (let bi = 0; bi < L.bays.length; bi++) {
+        const bay = L.bays[bi]
+        if (s + 16 >= bay.from && s - 8 <= bay.to) {
+          const cap = outer - bay.width - hw - 0.1
+          if (cap < hi) hi = cap
         }
       }
     }
-    if (!parking)
-      for (const bay of links[link.id].bays)
-        // Early enough to steer clear of it, also out of a junction.
-        if (s + BAY_LEAD >= bay.from && s - BAY_LEAD / 2 <= bay.to) hi = Math.min(hi, outer - bay.width - hw - 0.1)
-    if (lo > hi) lo = hi = (lo + hi) / 2
+    if (lo > hi) lo = hi = (lo + hi) * 0.5
   }
+
+  const fits = (L: LState, hw: number) => L.minWidth >= hw * 2 + FIT_CLEAR
+  const ignoresSignal = (L: LState) => L.internal && L.link.length < 10
+  const stopBack = (L: LState) =>
+    ignoresSignal(L)
+      ? 0.1
+      : L.link.shared || (L.link.inner[L.link.inner.length - 1] < 0.3 && L.minWidth < 3.5)
+        ? 3.2
+        : STOP_LINE
 
   function pickType(L: LState): number {
     const rank = Math.min(3, L.link.rank)
-    const bus = routes.busLinks.has(L.link.id)
+    const bus = routes.busLinks.has(L.id)
     let total = 0
     let fallback = -1
     for (let i = 0; i < TYPES.length; i++) {
@@ -774,254 +1080,254 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     return fallback
   }
 
-  function acquire(ti: number, link: number, s: number, u: number): Vehicle | null {
-    const v = free.pop()
-    if (!v) return null
+  function acquire(ti: number, linkId: number, s: number, u: number): number {
+    if (freeTop <= 0) return -1
+    const i = freeStack[--freeTop]
     used++
-    const d = DIM[ti],
-      r = RULE[ti]
-    v.alive = true
-    v.id = nextId++
-    v.ti = ti
-    v.type = TYPES[ti]
-    v.seed = Math.floor(rng() * 100000)
-    v.mode = DRIVE
-    v.link = link
-    v.s = s
-    v.u = v.ut = u
-    v.uv = 0
-    v.hl = d.L / 2
-    v.hw = d.W / 2
-    v.desired = r.speed[0] + rng() * (r.speed[1] - r.speed[0])
-    v.speed = 0
-    v.travel = 0
-    v.think = rng() * 0.4
-    v.react = B.reaction[0] + rng() * (B.reaction[1] - B.reaction[0])
-    v.patience = B.patience[0] + rng() * (B.patience[1] - B.patience[0])
-    v.wait = v.stuck = v.dwell = v.q = v.gone = 0
-    v.hist.length = 0
-    v.hKey.fill('')
-    v.why = v.limit = ''
-    v.whyBy = v.limitBy = -1
-    v.move = null
-    v.junction = null
-    v.committed = false
-    v.next = -1
-    v.served = v.slot = v.stand = -1
-    v.exitJ = -1
-    v.pullingOut = false
-    v.pullU = 0
-    v.steerDir = 0
-    v.steerHold = 0
-    v.uLen = 0
-    v.steer = 0
-    v.lean = 0
-    v.angle = 0
-    v.cursor = 1
-    v.braking = v.parked = false
-    v.placed = false
-    v.snap = true
-    return v
+    const d = DIM[ti]
+    const r = RULE[ti]
+    alive[i] = 1
+    idArr[i] = nextId++
+    tiArr[i] = ti
+    seedArr[i] = Math.floor(rng() * 100000)
+    mode[i] = DRIVE
+    linkArr[i] = linkId
+    sArr[i] = s
+    uArr[i] = utArr[i] = u
+    uvArr[i] = 0
+    hlArr[i] = d.L / 2
+    hwArr[i] = d.W / 2
+    brArr[i] = Math.hypot(d.L / 2, d.W / 2)
+    desiredArr[i] = r.speed[0] + rng() * (r.speed[1] - r.speed[0])
+    speedArr[i] = 0
+    travelArr[i] = 0
+    thinkArr[i] = rng() * 0.25
+    reactArr[i] = B.reaction[0] + rng() * (B.reaction[1] - B.reaction[0])
+    patienceArr[i] = B.patience[0] + rng() * (B.patience[1] - B.patience[0])
+    impatienceArr[i] = 0
+    waitArr[i] = stuckArr[i] = dwellArr[i] = qArr[i] = 0
+    goneArr[i] = 0
+    nextArr[i] = -1
+    juncArr[i] = -1
+    moveArr[i] = -1
+    uInArr[i] = uOutArr[i] = uDodgeArr[i] = 0
+    servedArr[i] = -1
+    slotArr[i] = -1
+    standArr[i] = -1
+    exitJArr[i] = -1
+    pullOutArr[i] = 0
+    pullUArr[i] = 0
+    steerDirArr[i] = 0
+    steerHoldArr[i] = 0
+    orderArr[i] = 0
+    blockerArr[i] = -1
+    turnLen[i] = 0
+    steerArr[i] = 0
+    leanArr[i] = 0
+    cursorArr[i] = 1
+    brakingArr[i] = 0
+    parkedArr[i] = 0
+    placedArr[i] = 0
+    snapArr[i] = 1
+    lockTArr[i] = 0
+    lockByArr[i] = -1
+    yieldHoldArr[i] = 0
+    holdForArr[i] = -1
+    cantBackArr[i] = 0
+    backingForArr[i] = -1
+    uDodgeTargetArr[i] = 0
+    bakedDodgeArr[i] = 0
+    boxThinkArr[i] = 0
+    boxOvertakingArr[i] = 0
+    lastBackQArr[i] = -99
+    whyStr[i] = ''
+    whyBy[i] = -1
+    limStr[i] = ''
+    limBy[i] = -1
+    yieldToArr[i] = -1
+    histArr[i].length = 0
+    hKeyArr[i].fill('')
+    return i
   }
 
-  function uncommit(v: Vehicle) {
-    if (!v.committed || !v.junction || !v.move) return
-    v.junction.held[v.junction.moveIndex.get(v.move.id)!]--
-    v.junction.total--
-    links[v.next].coming--
-    v.committed = false
-    v.yieldTo = -1
-    const books = v.junction.books
-    const i = books.indexOf(v)
-    if (i >= 0) {
-      books.splice(i, 1)
-      v.junction.bkDirty = true
-      v.junction.bkVer++
+  function release(i: number) {
+    if (!alive[i]) return
+    if (mode[i] === CROSS && juncArr[i] >= 0) {
+      const js = junctions.get(juncArr[i])!
+      js.total = Math.max(0, js.total - 1)
+      if (nextArr[i] >= 0) links[nextArr[i]].coming = Math.max(0, links[nextArr[i]].coming - 1)
     }
-  }
-
-  /** Frees the vehicle; the caller takes it out of whichever list holds it. */
-  function release(v: Vehicle) {
-    uncommit(v)
-    if (v.stand >= 0) slots[v.stand].used = null
-    if (v.slot >= 0) slots[v.slot].claim = null
-    v.alive = false
+    if (standArr[i] >= 0) slots[standArr[i]].used = -1
+    if (slotArr[i] >= 0) slots[slotArr[i]].claim = -1
+    alive[i] = 0
+    wayArr[i] = null
     used--
-    free.push(v)
-  }
-
-  function moveWeight(v: Vehicle, js: JState, m: Move) {
-    const outState = links[js.j.arms[m.to].out]
-    if (!fits(outState, v.hw)) return 0
-    const out = outState.link
-    if (m.turn === 'uturn' && !js.j.roundabout) {
-      const inL = links[v.link].link
-      const maxSpan = inL.outer[inL.outer.length - 1] + out.outer[0]
-      if (inL.shared || out.shared || js.j.radius < 8 || maxSpan < DIM[v.ti].wb * 1.6) {
-        if (js.byArm[links[v.link].arm].some((o) => o !== m && fits(links[js.j.arms[o.to].out], v.hw))) return 0
-      }
-    }
-    let w = Math.max(0.001, m.weight)
-    if (v.ti === BUS) w *= routes.busLinks.has(out.id) ? (m.turn === 'uturn' ? 0.05 : 50) : out.rank >= 2 ? 0.001 : 0.05
-    else if (v.ti === TRUCK && out.rank >= 2) w *= 0.03
-    return w * pull(outState)
+    freeStack[freeTop++] = i
   }
 
   const holds = (L: LState) => L.list.length + L.coming
-
-  /** Drivers drift towards the roads that are short of traffic. */
   function pull(L: LState) {
     if (!L.active) return 0.3
-    // Down a dead end is out of the world.
     if (L.link.to < 0 && !L.link.next.length) return 0.05
     return L.target > 0 ? clamp((L.target + 0.5) / (holds(L) + 0.5), 0.1, 5) : 1
   }
 
-  /** Picks where to go at the far end of the current link. */
-  function plan(v: Vehicle, not: Move | null = null) {
-    const link = links[v.link].link
-    v.move = null
-    v.junction = null
-    v.next = -1
-    if (link.to >= 0) {
-      const js = junctions.get(link.to)!
-      const arm = links[v.link].arm
-      const moves = arm >= 0 ? js.byArm[arm] : []
+  function moveWeight(i: number, js: JState, m: Move) {
+    const outState = links[js.j.arms[m.to].out]
+    if (!fits(outState, hwArr[i])) return 0
+    const out = outState.link
+    const ti = tiArr[i]
+    const bFrom = js.j.arms[m.from].bearing
+    const bTo = js.j.arms[m.to].bearing
+    const armApart = Math.abs(((bFrom - bTo + 540) % 360) - 180)
+    // Parallel-arm hairpins (e.g. a 5 m service lane 5° from a main arm) sweep 175° straight across
+    // the main arm's stop line; exclude them whenever another exit exists.
+    if (armApart < 25 && m.turn !== 'uturn') {
+      const hasOther = js.byArm[links[linkArr[i]].arm].some((o) => o !== m && fits(links[js.j.arms[o.to].out], hwArr[i]))
+      if (hasOther) return 0
+    }
+    if (m.turn === 'uturn') {
+      const hasOther = js.byArm[links[linkArr[i]].arm].some((o) => o !== m && fits(links[js.j.arms[o.to].out], hwArr[i]))
+      // Big vehicles (buses, trucks, microbuses, pickups) NEVER U-turn when any other exit exists.
+      if (IS_BIG[ti] && hasOther) return 0
+      if (!js.j.roundabout && hasOther) {
+        const inL = links[linkArr[i]].link
+        const maxSpan = inL.outer[inL.outer.length - 1] + out.outer[0]
+        if (inL.shared || out.shared || js.j.radius < 10 || maxSpan < DIM[ti].wb * 1.8) return 0
+      }
+    }
+    let w = Math.max(0.001, m.weight)
+    // Reduce U-turns overall; only rare nimble bikes/CNGs/rickshaws (and very rarely sedans) do them.
+    if (m.turn === 'uturn') {
+      w *= ti === MOTO || ti === RICKSHAW || ti === CNG ? 0.35 : 0.12
+    }
+    if (ti === BUS) w *= routes.busLinks.has(out.id) ? (m.turn === 'uturn' ? 0.001 : 50) : out.rank >= 2 ? 0.001 : 0.05
+    else if (ti === TRUCK && out.rank >= 2) w *= 0.03
+    return w * pull(outState)
+  }
+
+  function plan(i: number, notMove = -1) {
+    const L = links[linkArr[i]]
+    const k = L.link
+    juncArr[i] = -1
+    moveArr[i] = -1
+    nextArr[i] = -1
+    if (k.to >= 0) {
+      const js = junctions.get(k.to)!
+      juncArr[i] = k.to
+      const moves = L.arm >= 0 ? js.byArm[L.arm] : []
       let total = 0
-      for (const m of moves) if (m !== not) total += moveWeight(v, js, m)
+      for (let m = 0; m < moves.length; m++) {
+        const mi = js.moveIndex.get(moves[m].id)!
+        if (mi !== notMove) total += moveWeight(i, js, moves[m])
+      }
+      let picked: Move | null = null
       if (total > 0) {
         let roll = rng() * total
-        for (const m of moves) {
-          if (m === not) continue
-          const mw = moveWeight(v, js, m)
+        for (let m = 0; m < moves.length; m++) {
+          const mi = js.moveIndex.get(moves[m].id)!
+          if (mi === notMove) continue
+          const mw = moveWeight(i, js, moves[m])
           if (mw <= 0) continue
-          v.move = m
+          picked = moves[m]
           if ((roll -= mw) < 0) break
         }
       }
-      if (!v.move && not && moveWeight(v, js, not) > 0) v.move = not
-      if (v.move) {
-        v.junction = js
-        v.next = js.j.arms[v.move.to].out
-      } else {
-        v.junction = js
+      if (!picked && notMove >= 0) {
+        const nm = js.j.moves[notMove]
+        if (nm && moveWeight(i, js, nm) > 0) picked = nm
       }
-    } else if (link.next.length) {
-      const fit = link.next.filter((id) => fits(links[id], v.hw))
-      if (fit.length) v.next = fit[Math.floor(rng() * fit.length)]
+      if (picked) {
+        moveArr[i] = js.moveIndex.get(picked.id)!
+        nextArr[i] = js.j.arms[picked.to].out
+      }
+    } else if (k.next.length) {
+      let fitCount = 0
+      for (let n = 0; n < k.next.length; n++) if (fits(links[k.next[n]], hwArr[i])) fitCount++
+      if (fitCount > 0) {
+        let pick = Math.floor(rng() * fitCount)
+        for (let n = 0; n < k.next.length; n++) {
+          if (fits(links[k.next[n]], hwArr[i]) && pick-- === 0) {
+            nextArr[i] = k.next[n]
+            break
+          }
+        }
+      }
     }
   }
 
-  /** Whether a box at (s, u) on the link is clear of everything on it (both directions). */
-  function clear(L: LState, s: number, u: number, hl: number, hw: number, self: Vehicle | null, pad = 0.4) {
-    for (const o of L.list)
-      if (o !== self && Math.abs(o.s - s) < hl + o.hl + pad && Math.abs(o.u - u) < hw + o.hw + HARD + 0.05) return false
-    for (const o of L.obstacles)
-      if (Math.abs(o.s - s) < hl + o.hl + pad && Math.abs(o.u - u) < hw + o.hw + HARD + 0.05) return false
+  function clearOnLink(L: LState, s: number, u: number, hl: number, hw: number, self: number, pad = 0.35): boolean {
+    const list = L.list
+    for (let k = 0; k < list.length; k++) {
+      const o = list[k]
+      if (o === self) continue
+      if (Math.abs(sArr[o] - s) < hl + hlArr[o] + pad && Math.abs(uArr[o] - u) < hw + hwArr[o] + HARD_SIDE + 0.05) return false
+    }
+    for (let k = 0; k < L.obstacles.length; k++) {
+      const o = L.obstacles[k]
+      if (Math.abs(o.s - s) < hl + o.hl + pad && Math.abs(o.u - u) < hw + o.hw + HARD_SIDE + 0.05) return false
+    }
     if (L.link.shared && L.link.twin >= 0) {
-      for (const o of links[L.link.twin].list)
-        if (o !== self && Math.abs(L.link.length - o.s - s) < hl + o.hl + pad && Math.abs(-o.u - u) < hw + o.hw + HARD + 0.05) return false
+      const tList = links[L.link.twin].list
+      const len = L.link.length
+      for (let k = 0; k < tList.length; k++) {
+        const o = tList[k]
+        if (o === self) continue
+        if (Math.abs(len - sArr[o] - s) < hl + hlArr[o] + pad && Math.abs(-uArr[o] - u) < hw + hwArr[o] + HARD_SIDE + 0.05) return false
+      }
     }
     return true
   }
 
-  /** A vehicle may only enter a link it strictly fits; narrow shared lanes also check oncoming width. */
-  function canEnter(L: LState, hw: number) {
+  function stripClear(L: LState, s: number, u0: number, u1: number, hl: number, hw: number, self: number, pad = 0.1): boolean {
+    const minU = Math.min(u0, u1) - hw - HARD_SIDE
+    const maxU = Math.max(u0, u1) + hw + HARD_SIDE
+    for (let k = 0; k < L.list.length; k++) {
+      const o = L.list[k]
+      if (o === self) continue
+      if (Math.abs(sArr[o] - s) < hl + hlArr[o] + pad && uArr[o] + hwArr[o] > minU && uArr[o] - hwArr[o] < maxU) return false
+    }
+    for (let k = 0; k < L.obstacles.length; k++) {
+      const o = L.obstacles[k]
+      if (Math.abs(o.s - s) < hl + o.hl + pad && o.u + o.hw > minU && o.u - o.hw < maxU) return false
+    }
+    if (L.link.shared && L.link.twin >= 0) {
+      const tList = links[L.link.twin].list
+      const len = L.link.length
+      for (let k = 0; k < tList.length; k++) {
+        const o = tList[k]
+        if (o === self) continue
+        if (Math.abs(len - sArr[o] - s) < hl + hlArr[o] + pad && -uArr[o] + hwArr[o] > minU && -uArr[o] - hwArr[o] < maxU) return false
+      }
+    }
+    return true
+  }
+
+  const MEET_SLACK = 1.3
+  function canEnter(L: LState, hw: number): boolean {
     if (!fits(L, hw)) return false
     const k = L.link
     if (!k.shared || k.twin < 0) return true
     const other = links[k.twin]
-    const spare = (L.minWidth - 0.85) / 2 - hw
+    // Kerb margins on both sides plus a gap in the middle: with less, two drivers meet nose to nose and neither gets by
+    const spare = (L.minWidth - MEET_SLACK) / 2 - hw
     if (other.coming > 0 && other.comingHw > spare) return false
-    for (const o of other.list) if (o.mode !== PARKED && o.hw > spare) return false
-    return true
-  }
-
-  // ---- streaming ------------------------------------------------------------
-
-  function distanceTo(L: LState, x: number, z: number, limit: number) {
-    const [x0, z0, x1, z1] = L.box
-    const bx = Math.max(x0 - x, 0, x - x1),
-      bz = Math.max(z0 - z, 0, z - z1)
-    const bound = Math.hypot(bx, bz)
-    if (bound > limit) return bound
-    const k = L.link
-    let best = Infinity
-    for (let i = 1; i < k.x.length; i++) {
-      const dx = k.x[i] - k.x[i - 1],
-        dz = k.z[i] - k.z[i - 1]
-      const t = clamp(((x - k.x[i - 1]) * dx + (z - k.z[i - 1]) * dz) / (dx * dx + dz * dz || 1), 0, 1)
-      best = Math.min(best, Math.hypot(x - k.x[i - 1] - dx * t, z - k.z[i - 1] - dz * t))
+    for (let i = 0; i < other.list.length; i++) {
+      const o = other.list[i]
+      if (mode[o] !== PARKED && hwArr[o] > spare) return false
     }
-    return best
-  }
-
-  /** Whether a lateral strip between u0 and u1 at s is clear of traffic, obstacles and oncoming shared traffic. */
-  function stripClear(L: LState, s: number, u0: number, u1: number, hl: number, hw: number, self: Vehicle | null, pad = 0.1) {
-    const minU = Math.min(u0, u1) - hw - HARD
-    const maxU = Math.max(u0, u1) + hw + HARD
-    for (const o of L.list)
-      if (o !== self && Math.abs(o.s - s) < hl + o.hl + pad && o.u + o.hw > minU && o.u - o.hw < maxU) return false
-    for (const o of L.obstacles)
-      if (Math.abs(o.s - s) < hl + o.hl + pad && o.u + o.hw > minU && o.u - o.hw < maxU) return false
-    if (L.link.shared && L.link.twin >= 0) {
-      for (const o of links[L.link.twin].list)
-        if (o !== self && Math.abs(L.link.length - o.s - s) < hl + o.hl + pad && -o.u + o.hw > minU && -o.u - o.hw < maxU) return false
+    // Someone coming out may have entered the junction already and still fill the mouth
+    const js = junctions.get(k.from)
+    if (js) {
+      for (let i = 0; i < js.inside.length; i++) {
+        const o = js.inside[i]
+        if (linkArr[o] === k.twin && hwArr[o] > spare && !wayArr[o] && qArr[o] < hlArr[o] + 2) return false
+      }
     }
     return true
   }
 
-  function parkedVehicle(v: Vehicle, angle: number) {
-    const d = DIM[v.ti]
-    const c = Math.cos(angle),
-      s = Math.abs(Math.sin(angle))
-    v.mode = PARKED
-    v.parked = true
-    v.braking = false
-    v.pullingOut = false
-    v.steerDir = 0
-    v.steerHold = 0
-    v.uLen = 0
-    v.steer = 0
-    v.lean = 0
-    v.speed = v.uv = 0
-    v.angle = angle
-    v.hl = (c * d.L + s * d.W) / 2
-    v.hw = (s * d.L + c * d.W) / 2
-  }
-
-  function fillParked(L: LState) {
-    const k = L.link
-    for (const i of L.slots) {
-      const slot = slots[i]
-      slot.timer = 40 + rng() * 160
-      if (hash(seed, i, 3) < 0.2) continue
-      const ti = TYPES.indexOf(slot.type)
-      if (!fits(L, DIM[ti].W / 2)) continue
-      const v = acquire(ti, k.id, slot.s, slot.u)
-      if (!v) return
-      parkedVehicle(v, STAND_ANGLE)
-      v.stand = i
-      slot.used = v
-      place(v, 0)
-      gInsert(v)
-      L.list.push(v)
-    }
-    for (const spot of L.spots) {
-      const d = DIM[spot.ti]
-      if (!fits(L, d.W / 2) || !clear(L, spot.s, spot.u, d.L / 2, d.W / 2, null, 1)) continue
-      const v = acquire(spot.ti, k.id, spot.s, spot.u)
-      if (!v) return
-      v.seed = spot.seed
-      parkedVehicle(v, 0)
-      v.stand = -2
-      place(v, 0)
-      gInsert(v)
-      L.list.push(v)
-    }
-  }
-
-  /** Fixes, once, the stands' strips and the places along the kerbs where anybody may park. */
+  // ---- Bays & random Dhaka kerb parking ------------------------------------
   function layBays() {
     for (const L of all) {
       const k = L.link
@@ -1033,57 +1339,134 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
           const d = DIM[TYPES.indexOf(slots[i].type)]
           from = Math.min(from, slots[i].s - d.L / 2)
           to = Math.max(to, slots[i].s + d.L / 2)
-          width = Math.max(width, d.W + 0.45)
+          width = Math.max(width, d.W + 0.4)
         }
         L.bays.push({ from, to, width })
       }
-      if (L.internal || k.length < 30) continue
-      const rate = B.parkedPer100m[Math.min(3, k.rank)] ?? 0
+      if (L.internal || k.length < 26) continue
+      // Authentic Dhaka: vehicles park anywhere along rank 0-3 kerbs where road is wide enough!
+      const baseRate = B.parkedPer100m[Math.min(3, k.rank)] ?? 0
+      const rate = k.rank === 0 ? Math.max(baseRate, 0.25) : baseRate * 1.25
       const n = Math.floor((k.length / 100) * rate + hash(seed, k.id, 1))
       const narrow = k.rank >= 2
       const kinds: VehicleType[] = narrow
         ? ['cycle-rickshaw', 'cycle-rickshaw', 'cycle-rickshaw', 'cycle-van', 'motorcycle', 'sedan']
-        : ['cycle-rickshaw', 'cycle-rickshaw', 'cycle-rickshaw', 'sedan', 'motorcycle', 'microbus', 'pickup', 'cng']
+        : ['cycle-rickshaw', 'cycle-rickshaw', 'cng', 'sedan', 'motorcycle', 'microbus', 'pickup', 'city-bus']
       for (let i = 0; i < n; i++) {
         const ti = TYPES.indexOf(kinds[Math.floor(hash(seed, k.id, i, 2) * kinds.length)])
+        if (ti === BUS && !routes.busLinks.has(L.id)) continue
         const d = DIM[ti]
         if (!fits(L, d.W / 2)) continue
-        const s = 12 + hash(seed, k.id, i, 3) * (k.length - 24)
-        limits(k, s, 0, true, d.L / 2)
-        // A shared road has to stay passable both ways.
-        if (hi - lo < d.W + (k.shared ? 4.6 : PASSING)) continue
+        const s = 10 + hash(seed, k.id, i, 3) * (k.length - 20)
+        limits(L, s, 0, true, d.L / 2)
+        if (hi - lo < d.W + (k.shared ? 4.4 : PASSING)) continue
         const from = s - d.L / 2,
           to = s + d.L / 2
-        if (L.stops.some((b) => Math.abs(b - s) < 14)) continue
+        if (L.stops.some((b) => Math.abs(b - s) < 12)) continue
         if (L.bays.some((b) => from < b.to + 1 && to > b.from - 1)) continue
-        L.bays.push({ from, to, width: d.W + 0.2 })
+        L.bays.push({ from, to, width: d.W + 0.15 })
         L.spots.push({ ti, s, u: hi - d.W / 2, seed: Math.floor(hash(seed, k.id, i, 4) * 100000) })
       }
     }
   }
 
-  const QGAP = 0.7
-  const busyness = (L: LState, t: number) =>
-    clamp(control.demand(L.link.id, wallT) / (params.demand.rankPerSecond[Math.min(3, L.link.rank)] || 1), 0, 1)
+  function setParked(i: number) {
+    const d = DIM[tiArr[i]]
+    mode[i] = PARKED
+    parkedArr[i] = 1
+    brakingArr[i] = 0
+    pullOutArr[i] = 0
+    steerDirArr[i] = 0
+    steerHoldArr[i] = 0
+    turnLen[i] = 0
+    steerArr[i] = 0
+    leanArr[i] = 0
+    speedArr[i] = uvArr[i] = 0
+    hlArr[i] = d.L / 2
+    hwArr[i] = d.W / 2
+    brArr[i] = Math.hypot(hlArr[i], hwArr[i])
+  }
 
-  /** Shares the pool among the live links: big roads near the line first, a few for every other. */
-  function allocate(t: number) {
+  function fillParked(L: LState) {
+    for (let si = 0; si < L.slots.length; si++) {
+      const idx = L.slots[si]
+      const slot = slots[idx]
+      slot.timer = 25 + rng() * 110
+      if (hash(seed, idx, 3) < 0.15) continue
+      const ti = TYPES.indexOf(slot.type)
+      if (!fits(L, DIM[ti].W / 2)) continue
+      const v = acquire(ti, L.id, slot.s, slot.u)
+      if (v < 0) return
+      setParked(v)
+      standArr[v] = idx
+      slot.used = v
+      placePose(v, 0)
+      if (gHitsAny(v, xArr[v], zArr[v], sinArr[v], cosArr[v], hlArr[v], hwArr[v], brArr[v], 0.05)) {
+        release(v)
+        continue
+      }
+      gInsert(v)
+      L.list.push(v)
+    }
+    for (let si = 0; si < L.spots.length; si++) {
+      const spot = L.spots[si]
+      const d = DIM[spot.ti]
+      if (!fits(L, d.W / 2) || !clearOnLink(L, spot.s, spot.u, d.L / 2, d.W / 2, -1, 0.8)) continue
+      const v = acquire(spot.ti, L.id, spot.s, spot.u)
+      if (v < 0) return
+      seedArr[v] = spot.seed
+      setParked(v)
+      standArr[v] = -2
+      placePose(v, 0)
+      if (gHitsAny(v, xArr[v], zArr[v], sinArr[v], cosArr[v], hlArr[v], hwArr[v], brArr[v], 0.05)) {
+        release(v)
+        continue
+      }
+      gInsert(v)
+      L.list.push(v)
+    }
+  }
+
+  // ---- Streaming & Pool Allocation -----------------------------------------
+  function distanceTo(L: LState, fx: number, fz: number, limit: number): number {
+    const [x0, z0, x1, z1] = L.box
+    const bx = Math.max(x0 - fx, 0, fx - x1)
+    const bz = Math.max(z0 - fz, 0, fz - z1)
+    const bound = Math.hypot(bx, bz)
+    if (bound > limit) return bound
+    const k = L.link
+    let best = Infinity
+    for (let i = 1; i < k.x.length; i++) {
+      const dx = k.x[i] - k.x[i - 1],
+        dz = k.z[i] - k.z[i - 1]
+      const t = clamp(((fx - k.x[i - 1]) * dx + (fz - k.z[i - 1]) * dz) / (dx * dx + dz * dz || 1), 0, 1)
+      const d = Math.hypot(fx - k.x[i - 1] - dx * t, fz - k.z[i - 1] - dz * t)
+      if (d < best) best = d
+    }
+    return best
+  }
+
+  const busyness = (L: LState) =>
+    clamp(control.demand(L.id, wallT) / (params.demand.rankPerSecond[Math.min(3, L.link.rank)] || 1), 0, 1)
+
+  function allocate() {
     let floor = 0,
       sum = 0
     const main: { L: LState; w: number; cap: number }[] = []
-    for (const L of all) {
+    for (let li = 0; li < activeLinks.length; li++) {
+      const L = activeLinks[li]
       L.target = 0
-      if (!L.active || L.internal) continue
+      if (L.internal) continue
       if (!TYPES.some((_, i) => fits(L, DIM[i].W / 2))) continue
       const k = L.link,
         rank = Math.min(3, k.rank)
-      const busy = busyness(L, t)
+      const busy = busyness(L)
       if (busy <= 0) continue
       if (L.line < 0) {
         L.line = 0
         if (lineDistance) {
-          const i = k.x.length >> 1
-          L.line = lineDistance((k.x[i - 1] + k.x[i]) / 2, (k.z[i - 1] + k.z[i]) / 2)
+          const mid = k.x.length >> 1
+          L.line = lineDistance((k.x[mid - 1] + k.x[mid]) * 0.5, (k.z[mid - 1] + k.z[mid]) * 0.5)
         }
       }
       const width = (k.outer[0] - k.inner[0]) / (k.shared ? 2 : 1)
@@ -1098,12 +1481,12 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       main.push({ L, w, cap: room })
       sum += w
     }
-    let budget = Math.max(0, params.pool * 0.97 - floor)
-    // Twice over, so that what a full road cannot take goes to the others.
+    let budget = Math.max(0, P * 0.97 - floor)
     for (let pass = 0; pass < 3 && budget > 1 && sum > 0; pass++) {
       const per = budget / sum
       sum = 0
-      for (const m of main) {
+      for (let i = 0; i < main.length; i++) {
+        const m = main[i]
         if (m.cap <= 0) continue
         const give = Math.min(m.cap, m.w * per)
         m.L.target += give
@@ -1114,25 +1497,24 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     }
   }
 
-  /** Where a fresh vehicle of type ti would go on the link at s; NaN if it does not fit. */
-  function freeSpot(L: LState, ti: number, s: number, pad: number) {
+  function freeSpot(L: LState, ti: number, s: number, pad: number): number {
     const hl = DIM[ti].L / 2,
       hw = DIM[ti].W / 2
     const k = L.link
     if (s < hl || s > k.length - hl || !canEnter(L, hw)) return NaN
-    limits(k, s, hw)
-    const from = k.shared ? Math.max(lo, Math.min(hw + HARD, hi)) : lo
+    limits(L, s, hw, false, hl)
+    const from = k.shared ? Math.max(lo, Math.min(hw + HARD_SIDE, hi)) : lo
     const u = from + (hi - from) * rng()
-    return clear(L, s, u, hl, hw, null, pad) ? u : NaN
+    return clearOnLink(L, s, u, hl, hw, -1, pad) ? u : NaN
   }
 
-  function spawn(L: LState, ti: number, s: number, u: number, speed: number) {
+  function spawn(L: LState, ti: number, s: number, u: number, speedFrac: number): boolean {
     if (ti < 0) return false
-    const v = acquire(ti, L.link.id, s, u)
-    if (!v) return false
-    v.speed = v.desired * speed
-    place(v, 0)
-    if (gHitsAny(v.pi, v.x, v.z, v.wSin, v.wCos, v.hl, v.hw, 0.1) || !cornersOnRoad(v.x, v.z, v.wSin, v.wCos, v.hl, v.hw)) {
+    const v = acquire(ti, L.id, s, u)
+    if (v < 0) return false
+    speedArr[v] = desiredArr[v] * speedFrac
+    placePose(v, 0)
+    if (gHitsAny(v, xArr[v], zArr[v], sinArr[v], cosArr[v], hlArr[v], hwArr[v], brArr[v], 0.1)) {
       release(v)
       return false
     }
@@ -1142,49 +1524,60 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     return true
   }
 
-  function fillMoving(L: LState, t: number) {
+  const QGAP = 0.45
+  function fillMoving(L: LState) {
     const k = L.link
-    const reserve = params.pool * 0.98
-    // Without any demand there is no share to keep to, and only the queue is made.
-    const want = busyness(L, t) > 0 ? Math.round(L.target) : Infinity
+    const reserve = P * 0.98
+    const want = busyness(L) > 0 ? Math.round(L.target) : Infinity
     const queue = Math.min(k.length, control.queue(k.id, wallT))
     let misses = 0
+    // Pack dense multi-abreast trailing queue behind traffic signals!
     while (queue > 4 && used < reserve && L.list.length < want && misses < 6) {
       const ti = pickType(L)
       if (ti < 0) break
       const hl = DIM[ti].L / 2,
         hw = DIM[ti].W / 2
-      // The sideways position that gets this vehicle furthest forward.
+      limits(L, Math.max(0, k.length - 2), hw, false, hl)
+      const from = k.shared ? Math.max(lo, Math.min(hw + HARD_SIDE, hi)) : lo
+      const to = hi
+      const jitter = rng() * 0.25
       let bestFront = -Infinity,
-        bestU = 0
-      limits(k, k.length - 2, hw, false, hl)
-      const from = k.shared ? Math.max(lo, Math.min(hw + HARD, hi)) : lo,
-        to = hi
-      const jitter = rng() * 0.3
+        bestU = from
       for (let u = from; u <= to + 1e-6; u += 0.35) {
         const at = Math.min(to, u + jitter)
         let front = k.length - Math.max(0.3, stopBack(L))
-        for (const o of L.list) if (Math.abs(o.u - at) < hw + o.hw + 0.25) front = Math.min(front, o.s - o.hl - QGAP)
-        for (const o of L.obstacles) if (Math.abs(o.u - at) < hw + o.hw + 0.25) front = Math.min(front, o.s - o.hl - QGAP)
-        // Kerb lovers prefer the kerb among nearly equal places.
-        const score = front + RULE[ti].kerb * (at - from) * 0.3 + rng() * 0.3
+        for (let j = 0; j < L.list.length; j++) {
+          const o = L.list[j]
+          if (Math.abs(uArr[o] - at) < hw + hwArr[o] + 0.2) front = Math.min(front, sArr[o] - hlArr[o] - QGAP)
+        }
+        for (let j = 0; j < L.obstacles.length; j++) {
+          const o = L.obstacles[j]
+          if (Math.abs(o.u - at) < hw + o.hw + 0.2) front = Math.min(front, o.s - o.hl - QGAP)
+        }
+        const score = front + RULE[ti].kerb * (at - from) * 0.25 + rng() * 0.3
         if (score > bestFront) {
           bestFront = score
           bestU = at
         }
       }
       let front = k.length - Math.max(0.3, stopBack(L))
-      for (const o of L.list) if (Math.abs(o.u - bestU) < hw + o.hw + 0.25) front = Math.min(front, o.s - o.hl - QGAP)
-      for (const o of L.obstacles) if (Math.abs(o.u - bestU) < hw + o.hw + 0.25) front = Math.min(front, o.s - o.hl - QGAP)
+      for (let j = 0; j < L.list.length; j++) {
+        const o = L.list[j]
+        if (Math.abs(uArr[o] - bestU) < hw + hwArr[o] + 0.2) front = Math.min(front, sArr[o] - hlArr[o] - QGAP)
+      }
+      for (let j = 0; j < L.obstacles.length; j++) {
+        const o = L.obstacles[j]
+        if (Math.abs(o.u - bestU) < hw + o.hw + 0.2) front = Math.min(front, o.s - o.hl - QGAP)
+      }
       const s = front - hl
-      if (s - hl < k.length - queue || s < hl || !canEnter(L, hw) || !clear(L, s, bestU, hl, hw, null, 0.3)) {
+      if (s - hl < k.length - queue || s < hl || !canEnter(L, hw) || !clearOnLink(L, s, bestU, hl, hw, -1, 0.28)) {
         misses++
         continue
       }
       const v = acquire(ti, k.id, s, bestU)
-      if (!v) return
-      place(v, 0)
-      if (gHitsAny(v.pi, v.x, v.z, v.wSin, v.wCos, v.hl, v.hw, 0.08)) {
+      if (v < 0) return
+      placePose(v, 0)
+      if (gHitsAny(v, xArr[v], zArr[v], sinArr[v], cosArr[v], hlArr[v], hwArr[v], brArr[v], 0.08)) {
         release(v)
         misses++
         continue
@@ -1200,103 +1593,164 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       const hl = DIM[ti].L / 2
       if (k.length < hl * 2 + 0.5) continue
       const s = hl + rng() * (k.length - hl * 2)
-      const u = freeSpot(L, ti, s, 1.2)
+      const u = freeSpot(L, ti, s, 1.0)
       if (!Number.isNaN(u)) spawn(L, ti, s, u, 0.7)
     }
   }
 
-  /** Takes up to n vehicles off over-full links, far from the focus, the farthest first. */
   function cull(n: number, focus: Focus) {
-    const spare: { L: LState; v: Vehicle; d: number }[] = []
-    for (const L of all) {
-      if (!L.active || L.internal) continue
-      if (!TYPES.some((_, i) => fits(L, DIM[i].W / 2))) continue
+    const spare: { L: LState; v: number; d: number }[] = []
+    for (let li = 0; li < activeLinks.length; li++) {
+      const L = activeLinks[li]
+      if (L.internal) continue
       let over = Math.floor(holds(L) - L.target)
       for (let i = 0; i < L.list.length && over > 0; i++) {
         const v = L.list[i]
-        const d = Math.hypot(v.x - focus.x, v.z - focus.z)
-        if (v.snap || d < NEAR) continue
+        const d = Math.hypot(xArr[v] - focus.x, zArr[v] - focus.z)
+        if (snapArr[v] || d < NEAR) continue
         spare.push({ L, v, d })
         over--
       }
     }
-    spare.sort((a, b) => b.d - a.d || a.v.id - b.v.id)
+    spare.sort((a, b) => b.d - a.d || idArr[a.v] - idArr[b.v])
     for (let i = 0; i < spare.length && i < n; i++) {
       const { L, v } = spare[i]
-      L.list.splice(L.list.indexOf(v), 1)
+      const idx = L.list.indexOf(v)
+      if (idx >= 0) L.list.splice(idx, 1)
       release(v)
     }
   }
 
-  /** Moves the pool towards the targets, only out of sight: beyond NEAR metres. */
   function balance(focus: Focus) {
     const short: { L: LState; n: number }[] = []
     let total = 0
-    for (const L of all) {
-      if (!L.active || L.internal) continue
-      if (!TYPES.some((_, i) => fits(L, DIM[i].W / 2))) continue
+    for (let li = 0; li < activeLinks.length; li++) {
+      const L = activeLinks[li]
+      if (L.internal) continue
       const n = Math.floor(L.target - holds(L))
       if (n < 1) continue
       short.push({ L, n })
       total += n
     }
     if (!total) return
-    short.sort((a, b) => b.n - a.n || a.L.link.id - b.L.link.id)
-    if (used > params.pool * 0.93) cull(Math.min(6, total), focus)
+    short.sort((a, b) => b.n - a.n || a.L.id - b.L.id)
+    if (used > P * 0.93) cull(Math.min(6, total), focus)
     let budget = 8
-    for (const { L, n } of short) {
+    for (let si = 0; si < short.length && budget > 0; si++) {
+      const { L, n } = short[si]
       const k = L.link
-      for (let tries = Math.min(n, 3) * 2; tries > 0 && budget > 0 && used < params.pool * 0.98; tries--) {
+      for (let tries = Math.min(n, 3) * 2; tries > 0 && budget > 0 && used < P * 0.98; tries--) {
         const ti = pickType(L)
         if (ti < 0) break
         const s = rng() * k.length
-        along(k.x, k.z, k.cum, s, pa, 1)
-        if (Math.hypot(pa.x - focus.x, pa.z - focus.z) < NEAR) continue
-        const u = freeSpot(L, ti, s, 1.5)
+        sampleLink(L, s, 1)
+        if (Math.hypot(ptX - focus.x, ptZ - focus.z) < NEAR) continue
+        const u = freeSpot(L, ti, s, 1.2)
         if (Number.isNaN(u)) continue
-        if (spawn(L, ti, s, u, 0.4)) budget--
+        if (spawn(L, ti, s, u, 0.5)) budget--
       }
-      if (budget <= 0) return
     }
   }
 
-  function refresh(t: number, focus: Focus) {
+  function refresh(focus: Focus) {
     lastFx = focus.x
     lastFz = focus.z
     const entering: LState[] = []
-    for (const L of all) {
-      const limit = L.active ? focus.radius + 30 : focus.radius
-      L.dist = distanceTo(L, focus.x, focus.z, focus.radius + 30)
-      // A junction's short links go by the radius alone, so that nobody vanishes while crossing.
-      const active = L.dist <= limit && (L.internal || !focus.sees || focus.sees(L.link))
-      if (active && !L.active) entering.push(L)
-      else if (!active && L.active) {
-        for (const v of L.list) release(v)
+    const nextActive: LState[] = []
+    const reach = focus.radius + 30
+    linkStamp++
+
+    // 1. Check previously active links (may stay active or deactivate)
+    for (let i = 0; i < activeLinks.length; i++) {
+      const L = activeLinks[i]
+      linkVisit[L.id] = linkStamp
+      L.dist = distanceTo(L, focus.x, focus.z, reach)
+      const active = L.dist <= reach && (L.internal || !focus.sees || focus.sees(L.link))
+      if (active) nextActive.push(L)
+      else {
+        for (let k = 0; k < L.list.length; k++) release(L.list[k])
         L.list.length = 0
+        L.active = false
       }
-      L.active = active
     }
-    allocate(t)
-    let need = -(params.pool * 0.98 - used)
-    for (const L of entering) need += L.target
+
+    // 2. Query only nearby 200 m grid cells for newly entering links (~120 links instead of 3,828!)
+    const cx0 = Math.floor((focus.x - focus.radius) / L_CELL)
+    const cx1 = Math.floor((focus.x + focus.radius) / L_CELL)
+    const cz0 = Math.floor((focus.z - focus.radius) / L_CELL)
+    const cz1 = Math.floor((focus.z + focus.radius) / L_CELL)
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const bucket = linkGrid.get(lKey(cx, cz))
+        if (!bucket) continue
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const L = bucket[bi]
+          if (linkVisit[L.id] === linkStamp) continue
+          linkVisit[L.id] = linkStamp
+          L.dist = distanceTo(L, focus.x, focus.z, focus.radius)
+          if (L.dist <= focus.radius && (L.internal || !focus.sees || focus.sees(L.link))) {
+            L.active = true
+            entering.push(L)
+            nextActive.push(L)
+          }
+        }
+      }
+    }
+
+    activeLinks.length = 0
+    for (let i = 0; i < nextActive.length; i++) activeLinks.push(nextActive[i])
+
+    // 3. Rebuild active junctions ONLY from active links + previously active junctions
+    const jSeen = new Set<number>()
+    const prevJ = activeJunctions.slice()
+    activeJunctions.length = 0
+    const touchJ = (jid: number) => {
+      if (jid < 0 || jSeen.has(jid)) return
+      jSeen.add(jid)
+      const js = junctions.get(jid)!
+      js.active = true
+      activeJunctions.push(js)
+    }
+    for (let i = 0; i < activeLinks.length; i++) {
+      const k = activeLinks[i].link
+      touchJ(k.from)
+      touchJ(k.to)
+    }
+    for (let i = 0; i < prevJ.length; i++) {
+      const js = prevJ[i]
+      if (!jSeen.has(js.j.id)) {
+        if (js.inside.length > 0) touchJ(js.j.id)
+        else js.active = false
+      }
+    }
+
+    allocate()
+    let need = -(P * 0.98 - used)
+    for (let i = 0; i < entering.length; i++) need += entering[i].target
     if (need > 0) cull(Math.ceil(need), focus)
     gBuild()
-    entering.sort((a, b) => a.dist + a.link.rank * 90 - (b.dist + b.link.rank * 90) || a.link.id - b.link.id)
-    for (const L of entering) {
+    entering.sort((a, b) => a.dist + a.link.rank * 90 - (b.dist + b.link.rank * 90) || a.id - b.id)
+    for (let i = 0; i < entering.length; i++) {
+      const L = entering[i]
       fillParked(L)
-      fillMoving(L, t)
-      sort(L.list)
+      fillMoving(L)
+      sortList(L.list)
     }
     balance(focus)
   }
 
-  function inflow(dt: number, t: number) {
-    for (const L of all) {
-      if (!L.active) continue
+  function inflow(dt: number) {
+    for (let li = 0; li < activeLinks.length; li++) {
+      const L = activeLinks[li]
       let fed = false
-      for (const p of L.preds) if (links[p].active) fed = true
+      for (let p = 0; p < L.preds.length; p++) {
+        if (links[L.preds[p]].active) {
+          fed = true
+          break
+        }
+      }
       if (fed || (L.target > 0 && holds(L) >= L.target)) continue
-      L.inflow = Math.min(2, L.inflow + control.demand(L.link.id, wallT) * dt)
+      L.inflow = Math.min(2.5, L.inflow + control.demand(L.id, wallT) * dt)
       if (L.inflow < 1) continue
       const k = L.link
       const ti = pickType(L)
@@ -1304,15 +1758,15 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       const hl = DIM[ti].L / 2,
         hw = DIM[ti].W / 2
       if (k.length < hl * 2) continue
-      limits(k, hl, hw, false, hl)
-      const from = k.shared ? Math.max(lo, Math.min(hw + HARD, hi)) : lo
+      limits(L, hl, hw, false, hl)
+      const from = k.shared ? Math.max(lo, Math.min(hw + HARD_SIDE, hi)) : lo
       const u = from + (hi - from) * rng()
-      if (!canEnter(L, hw) || !clear(L, hl, u, hl, hw, null, 1.5)) continue
-      const v = acquire(ti, k.id, hl, u)
-      if (!v) return
-      v.speed = v.desired * 0.6
-      place(v, 0)
-      if (gHitsAny(v.pi, v.x, v.z, v.wSin, v.wCos, v.hl, v.hw, 0.15) || !cornersOnRoad(v.x, v.z, v.wSin, v.wCos, v.hl, v.hw)) {
+      if (!canEnter(L, hw) || !clearOnLink(L, hl, u, hl, hw, -1, 1.2)) continue
+      const v = acquire(ti, L.id, hl, u)
+      if (v < 0) return
+      speedArr[v] = desiredArr[v] * 0.65
+      placePose(v, 0)
+      if (gHitsAny(v, xArr[v], zArr[v], sinArr[v], cosArr[v], hlArr[v], hwArr[v], brArr[v], 0.12)) {
         release(v)
         continue
       }
@@ -1323,11 +1777,12 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     }
   }
 
-  function sort(list: Vehicle[]) {
+  function sortList(list: number[]) {
     for (let i = 1; i < list.length; i++) {
       const v = list[i]
+      const sv = sArr[v]
       let j = i - 1
-      while (j >= 0 && list[j].s > v.s) {
+      while (j >= 0 && sArr[list[j]] > sv) {
         list[j + 1] = list[j]
         j--
       }
@@ -1335,72 +1790,125 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     }
   }
 
-  // ---- neighbours -------------------------------------------------------------
-
-  function gather(L: LState, i: number, v: Vehicle) {
+  let near2D = false
+  // ---- 1D Neighbour Gathering & Lateral Gap Scan (Dhaka Lane-Free) ----------
+  function gather(L: LState, idxInList: number, v: number) {
     nn = 0
-    const list = L.list,
-      k = L.link
-    for (let j = i + 1; j < list.length; j++) {
+    near2D = false
+    const list = L.list
+    const k = L.link
+    const vs = sArr[v]
+    const vu = uArr[v]
+    const vhl = hlArr[v]
+    const vhw = hwArr[v]
+    for (let j = idxInList + 1; j < list.length; j++) {
       const o = list[j]
-      if (o.s - v.s > AHEAD) break
-      if (o.alive && o !== v) add(o.s, o.u, o.hl, o.hw, o.speed, o.mode === PARKED ? 2 : 0)
-    }
-    for (let j = i - 1; j >= 0; j--) {
-      const o = list[j]
-      if (v.s - o.s > BEHIND) break
-      if (o.alive && o !== v) add(o.s, o.u, o.hl, o.hw, o.speed, o.mode === PARKED ? 2 : 0)
-    }
-    for (const o of L.obstacles) if (o.s - v.s < AHEAD && v.s - o.s < BEHIND) add(o.s, o.u, o.hl, o.hw, 0, 2)
-    if (k.shared && k.twin >= 0) {
-      for (const o of links[k.twin].list) {
-        const s = k.length - o.s
-        if (s - v.s < AHEAD && v.s - s < BEHIND) add(s, -o.u, o.hl, o.hw, o.mode === PARKED ? 0 : -o.speed, o.mode === PARKED ? 2 : 1)
+      const ds = sArr[o] - vs
+      if (ds > LOOKAHEAD) break
+      if (alive[o] && o !== v) {
+        if (!near2D && ds < vhl + hlArr[o] + 1.5 && Math.abs(uArr[o] - vu) < vhw + hwArr[o] + 0.85) near2D = true
+        addN(sArr[o], uArr[o], hlArr[o], hwArr[o], speedArr[o], mode[o] === PARKED ? 2 : 0, o)
       }
     }
-    const reach = k.length - v.s
-    if (reach > AHEAD) return
-    if (v.junction) {
-      for (const o of v.junction.inside)
-        if (o.link === k.id) add(k.length + o.q, o.u, o.hl, o.hw, o.speed)
-    } else if (v.next >= 0) {
-      const list2 = links[v.next].list
+    for (let j = idxInList - 1; j >= 0; j--) {
+      const o = list[j]
+      const ds = vs - sArr[o]
+      if (ds > LOOKBEHIND) break
+      if (alive[o] && o !== v) {
+        if (!near2D && ds < vhl + hlArr[o] + 1.5 && Math.abs(uArr[o] - vu) < vhw + hwArr[o] + 0.85) near2D = true
+        addN(sArr[o], uArr[o], hlArr[o], hwArr[o], speedArr[o], mode[o] === PARKED ? 2 : 0, o)
+      }
+    }
+    for (let j = 0; j < L.obstacles.length; j++) {
+      const o = L.obstacles[j]
+      if (o.s - vs < LOOKAHEAD && vs - o.s < LOOKBEHIND) addN(o.s, o.u, o.hl, o.hw, 0, 2, -1)
+    }
+    if (k.shared && k.twin >= 0) {
+      const tList = links[k.twin].list
+      const len = k.length
+      for (let j = 0; j < tList.length; j++) {
+        const o = tList[j]
+        const s = len - sArr[o]
+        if (s - vs < LOOKAHEAD && vs - s < LOOKBEHIND)
+          addN(s, -uArr[o], hlArr[o], hwArr[o], mode[o] === PARKED ? 0 : -speedArr[o], mode[o] === PARKED ? 2 : 1, o)
+      }
+    }
+    const reach = k.length - vs
+    if (reach > LOOKAHEAD) return
+    if (juncArr[v] >= 0) {
+      const js = junctions.get(juncArr[v])!
+      for (let j = 0; j < js.inside.length; j++) {
+        const o = js.inside[j]
+        if (linkArr[o] === k.id) addN(k.length + qArr[o], uArr[o], hlArr[o], hwArr[o], speedArr[o], 0, o)
+      }
+    } else if (nextArr[v] >= 0) {
+      const list2 = links[nextArr[v]].list
       for (let j = 0; j < list2.length; j++) {
         const o = list2[j]
-        if (o.s + reach > AHEAD) break
-        add(k.length + o.s, o.u, o.hl, o.hw, o.speed)
+        if (sArr[o] + reach > LOOKAHEAD) break
+        addN(k.length + sArr[o], uArr[o], hlArr[o], hwArr[o], speedArr[o], mode[o] === PARKED ? 2 : 0, o)
       }
     }
   }
 
   let leadV = 0
   let leadKind = 0
-  /** Free road in front of the vehicle if it were at offset u. */
-  function room(s: number, hl: number, hw: number, u: number, margin: number) {
+  let leadPi = -1
+  let softRoomOut = 1e9
+  let hardRoomOut = 1e9
+
+  function roomAhead(s: number, hl: number, hw: number, u: number, margin: number): number {
     let best = 1e9
     leadV = 0
     leadKind = 0
+    leadPi = -1
     const front = s + hl
     for (let i = 0; i < nn; i++) {
       if (Math.abs(u - nU[i]) >= hw + nHW[i] + margin) continue
       let d = nS[i] - nHL[i] - front
-      // Anything not wholly ahead is alongside or behind.
       if (d < -0.05) continue
-      if (nK[i] === 1) d /= 2
+      if (nK[i] === 1) d *= 0.5
       if (d < best) {
         best = d
         leadV = nV[i]
         leadKind = nK[i]
+        leadPi = nPi[i]
       }
     }
     return best
   }
 
-  /** Whether sliding from u0 to u1 would run into something alongside. */
-  function blockedSide(s: number, hl: number, hw: number, u0: number, u1: number) {
+  /** Computes both soft-margin and hard-margin clearance in a single scan over nn. */
+  function roomBoth(s: number, hl: number, hw: number, u: number, softMargin: number) {
+    let bestSoft = 1e9
+    let bestHard = 1e9
+    leadV = 0
+    leadKind = 0
+    leadPi = -1
+    const front = s + hl
+    for (let i = 0; i < nn; i++) {
+      const du = Math.abs(u - nU[i])
+      const wBase = hw + nHW[i]
+      if (du >= wBase + softMargin) continue
+      let d = nS[i] - nHL[i] - front
+      if (d < -0.05) continue
+      if (nK[i] === 1) d *= 0.5
+      if (d < bestSoft) bestSoft = d
+      if (du < wBase + HARD_SIDE && d < bestHard) {
+        bestHard = d
+        leadV = nV[i]
+        leadKind = nK[i]
+        leadPi = nPi[i]
+      }
+    }
+    softRoomOut = bestSoft
+    hardRoomOut = bestHard
+  }
+
+  function blockedSide(s: number, hl: number, hw: number, u0: number, u1: number): boolean {
     for (let i = 0; i < nn; i++) {
       if (Math.abs(nS[i] - s) >= hl + nHL[i] + 0.08) continue
-      const w = hw + nHW[i] + HARD
+      const w = hw + nHW[i] + HARD_SIDE
       const d0 = u0 - nU[i],
         d1 = u1 - nU[i]
       if ((Math.abs(d1) < w && Math.abs(d1) < Math.abs(d0)) || (d0 * d1 < 0 && Math.abs(d0) >= w)) return true
@@ -1408,832 +1916,893 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     return false
   }
 
-  const OFFSETS = [0, -0.45, 0.45, -1.1, 1.1, -2.2, 2.2, -3.8, 3.8]
-  function seek(v: Vehicle, kerbPull: number, dt: number) {
-    const r = RULE[v.ti]
-    if (v.slot >= 0) {
-      v.ut = slots[v.slot].u
-      v.steerDir = 0
-      v.steerHold = 0
+  // Fast 9-candidate lateral gap scanner with impatience & Dhaka filtering
+  const candU = new Float32Array(10)
+  function seekGap(v: number, dt: number) {
+    const ti = tiArr[v]
+    const r = RULE[ti]
+    if (slotArr[v] >= 0) {
+      utArr[v] = slots[slotArr[v]].u
+      steerDirArr[v] = 0
+      steerHoldArr[v] = 0
       return
     }
-    const kerb = v.dwell > 0 ? 3 : r.kerb * kerbPull
-    const cost = v.ti === MOTO ? 0.3 : 0.9
-    if (v.steerHold > 0) v.steerHold = Math.max(0, v.steerHold - dt)
-    const aheadRoom = room(v.s, v.hl, v.hw, v.u, r.side)
-    // Hold the chosen side steadily while moving; allow quick sidling when slow/stopped in a queue.
-    if (v.speed < 0.5 || (v.steerHold <= 0 && (Math.abs(v.ut - v.u) < 0.15 || aheadRoom > 22))) v.steerDir = 0
-    const uturnFilter =
-      v.junction !== null &&
-      v.move?.turn === 'uturn' &&
-      !v.junction.j.roundabout &&
-      links[v.link].link.length - v.s < 50
-    const scoreAt = (u: number, isCurrentTarget: boolean, isStay: boolean) => {
-      const clearAhead = Math.min(room(v.s, v.hl, v.hw, u, r.side), 30)
-      const delta = u - v.u
-      let bonus = 0
-      // Prefer finishing the already-chosen target instead of oscillating between sides.
-      if (isCurrentTarget) bonus += 1.2
-      else if (isStay) bonus += 0.7
-      // Keep committing to the same overtaking side while steerHold is active.
-      if (v.steerDir !== 0 && delta * v.steerDir > 0.1) bonus += 0.9
-      else if (v.steerDir !== 0 && delta * v.steerDir < -0.25) bonus -= 1.4
-      // Slight tie-break to overtake on the offside (right, smaller u) on left-hand roads.
-      if (aheadRoom < 18 && delta < -0.2) bonus += 0.18
-      const laneCost = uturnFilter ? 1.8 * Math.abs(u - lo) : kerb * Math.abs(hi - u)
-      return clearAhead - cost * Math.abs(delta) - laneCost + bonus
+    const imp = impatienceArr[v]
+    // Impatient Dhaka drivers pack multi-abreast while rolling up to queues, but stay calm once stopped
+    const rolling = speedArr[v] >= 0.15
+    const sideMargin = rolling ? Math.max(HARD_SIDE + 0.05, r.side * (1 - imp * 0.45)) : Math.max(HARD_SIDE + 0.1, r.side * 0.8)
+    const kerb = dwellArr[v] > 0 ? 3.5 : r.kerb * (1 - imp * 0.4)
+    const moveCost = ti === MOTO ? 0.25 : ti === RICKSHAW || ti === CNG ? 0.55 : 0.9 * (1 - imp * 0.25)
+    if (steerHoldArr[v] > 0) steerHoldArr[v] = Math.max(0, steerHoldArr[v] - dt)
+
+    const u = uArr[v]
+    const s = sArr[v],
+      hl = hlArr[v],
+      hw = hwArr[v]
+    const aheadRoom = roomAhead(s, hl, hw, u, sideMargin)
+    const immediateBlocker = leadPi
+
+    if (speedArr[v] < 0.5 || (steerHoldArr[v] <= 0 && (Math.abs(utArr[v] - u) < 0.15 || aheadRoom > 20))) {
+      steerDirArr[v] = 0
     }
-    const curU = clamp(v.ut, lo, hi)
-    const curScore =
-      Math.abs(curU - v.u) > 0.05 && blockedSide(v.s, v.hl, v.hw, v.u, curU)
-        ? -Infinity
-        : scoreAt(curU, Math.abs(curU - v.u) > 0.15, Math.abs(curU - v.u) <= 0.15)
-    let best = curScore
-    let bestU = curScore > -Infinity ? curU : v.u
-    for (let c = 0; c <= OFFSETS.length; c++) {
-      const u = clamp(c === OFFSETS.length ? hi : v.u + OFFSETS[c], lo, hi)
-      const switchingSide = v.speed >= 0.5 && v.steerDir !== 0 && (u - v.u) * v.steerDir < -0.15
-      // Stay committed to the chosen side while steerHold is active (brake instead of whipping across).
-      if (switchingSide && v.steerHold > 0) continue
-      if (Math.abs(u - v.u) > 0.05 && blockedSide(v.s, v.hl, v.hw, v.u, u)) continue
-      const score = scoreAt(u, false, c === 0)
-      if (score > best + (switchingSide ? 2.5 : c === 0 ? 0 : 1.5)) {
-        best = score
+
+    const js = juncArr[v] >= 0 ? junctions.get(juncArr[v])! : null
+    const m = js && moveArr[v] >= 0 ? js.j.moves[moveArr[v]] : null
+    const distEnd = links[linkArr[v]].link.length - s
+    const uturnFilter = js !== null && m?.turn === 'uturn' && !js.j.roundabout && distEnd < 50
+    // Gentle Dhaka pre-positioning near intersections: right-turners nudge offside, left-turners nudge kerbside
+    const turnBias = js !== null && m !== null && distEnd < 35 ? (m.turn === 'right' ? -0.55 : m.turn === 'left' ? 0.45 : 0) : 0
+
+    // Build smart candidates: stay, current target, immediately left/right of front blocker, kerb, offside, ±1.4, ±2.8
+    let nc = 0
+    candU[nc++] = u
+    candU[nc++] = clamp(utArr[v], lo, hi)
+    if (immediateBlocker >= 0 && aheadRoom < 22) {
+      const bu = uArr[immediateBlocker]
+      const bhw = hwArr[immediateBlocker]
+      const step = hw + bhw + sideMargin + 0.12
+      candU[nc++] = clamp(bu - step, lo, hi)
+      candU[nc++] = clamp(bu + step, lo, hi)
+    }
+    candU[nc++] = clamp(u - 1.2, lo, hi)
+    candU[nc++] = clamp(u + 1.2, lo, hi)
+    candU[nc++] = clamp(u - 2.6, lo, hi)
+    candU[nc++] = clamp(u + 2.6, lo, hi)
+    candU[nc++] = lo
+    candU[nc++] = hi
+
+    let bestScore = -Infinity
+    let bestU = u
+    for (let c = 0; c < nc; c++) {
+      const cu = candU[c]
+      const delta = cu - u
+      const switchingSide = speedArr[v] >= 0.5 && steerDirArr[v] !== 0 && delta * steerDirArr[v] < -0.15
+      if (switchingSide && steerHoldArr[v] > 0) continue
+      if (Math.abs(delta) > 0.05 && blockedSide(s, hl, hw, u, cu)) continue
+      const clearAhead = Math.min(roomAhead(s, hl, hw, cu, sideMargin), 32)
+      let bonus = 0
+      if (c === 1 && Math.abs(cu - u) > 0.15) bonus += 1.0
+      else if (c === 0) bonus += 0.65
+      if (steerDirArr[v] !== 0 && delta * steerDirArr[v] > 0.1) bonus += 0.8
+      else if (steerDirArr[v] !== 0 && delta * steerDirArr[v] < -0.25) bonus -= 1.2
+      // Slight bias toward overtaking on the offside (smaller u), though Dhaka drivers pass anywhere
+      if (aheadRoom < 18 && delta < -0.2) bonus += 0.15
+      // Motorcycles & rickshaws smoothly filter forward when a genuine open pocket (> 3.5 m deeper) exists
+      if ((ti === MOTO || ti === RICKSHAW || ti === CNG) && speedArr[v] < 2.0 && clearAhead > aheadRoom + 3.5) bonus += 1.2
+      const laneCost = uturnFilter
+        ? 1.8 * Math.abs(cu - lo)
+        : turnBias < 0
+          ? -turnBias * Math.abs(cu - lo) + kerb * 0.4 * Math.abs(hi - cu)
+          : (kerb + turnBias) * Math.abs(hi - cu)
+      const score = clearAhead - moveCost * Math.abs(delta) - laneCost + bonus
+      // Stopped vehicles only change target for a genuinely better pocket (prevents twitchy queue poking)
+      const baseThresh = !rolling ? 2.0 : 1.35 - imp * 0.3
+      const thresh = c === 0 ? 0 : switchingSide ? 2.5 : baseThresh
+      if (score > bestScore + (bestScore === -Infinity ? 0 : thresh)) {
+        bestScore = score
+        bestU = cu
+      }
+    }
+    const shift = bestU - u
+    if (speedArr[v] >= 0.5 && Math.abs(shift) > 0.35 && Math.sign(shift) !== steerDirArr[v]) {
+      steerDirArr[v] = Math.sign(shift)
+      steerHoldArr[v] = ti === MOTO ? 1.8 : 2.6
+    }
+    utArr[v] = bestU
+  }
+
+  // ---- Busy Intersection Entry & Flow (NO full-path booking delay!) ---------
+  function pickExitOffset(v: number): number {
+    if (nextArr[v] < 0) return NaN
+    const Lf = links[linkArr[v]]
+    const Lo = links[nextArr[v]]
+    const out = Lo.link
+    if (!canEnter(Lo, hwArr[v])) return NaN
+    limits(Lf, Lf.link.length, hwArr[v], false, hlArr[v])
+    const frac = hi > lo ? clamp((uArr[v] - lo) / (hi - lo), 0, 1) : 0.5
+    limits(out.id >= 0 ? Lo : Lf, 0, hwArr[v], false, hlArr[v])
+    const a = out.shared ? Math.max(lo, Math.min(hwArr[v] + HARD_SIDE, hi)) : lo
+    const bayPad = hlArr[v] > 2.5 && Lo.bays.some((bay) => bay.from < 20) ? 0.8 : 0
+    const b = Math.max(a, hi - bayPad)
+    let want = a + (b - a) * frac
+    const js = junctions.get(juncArr[v])!
+    const m = js.j.moves[moveArr[v]]
+    if (m.turn === 'uturn' && !js.j.roundabout) {
+      const minSpan = DIM[tiArr[v]].wb * 1.9
+      const innerWant = a + Math.min(1.0, (b - a) * 0.25)
+      want = clamp(Math.max(innerWant, minSpan - uArr[v]), a, b)
+    } else if (m.turn !== 'straight' && hlArr[v] > 2.5 && b - a > 1.2) {
+      want = Math.max(want, a + 0.6)
+    }
+    if (!Lo.active) return want
+    // Pick the exit offset (starting from natural `want`) with the most free space at the exit mouth
+    // AND separated from vehicles already inside the junction box heading to the same exit (prevents V-pinches!).
+    const shifts = [0, -1.4, 1.4, -2.8, 2.8, -4.2, 4.2]
+    let bestU = want
+    let bestScore = -Infinity
+    const vhw = hwArr[v]
+    for (let c = 0; c < shifts.length; c++) {
+      const u = clamp(want + shifts[c], a, b)
+      let space = 30
+      for (let i = 0; i < Lo.list.length; i++) {
+        const o = Lo.list[i]
+        if (sArr[o] - hlArr[o] > 25) break
+        if (Math.abs(uArr[o] - u) < vhw + hwArr[o] + HARD_SIDE) {
+          space = Math.min(space, sArr[o] - hlArr[o])
+        }
+      }
+      // Penalize converging onto the same exit strip as another vehicle currently in the box for this exit
+      let boxPenalty = 0
+      for (let i = 0; i < js.inside.length; i++) {
+        const o = js.inside[i]
+        if (o === v || !alive[o] || nextArr[o] !== nextArr[v]) continue
+        const sep = Math.abs(uOutArr[o] - u) - (vhw + hwArr[o] + 0.3)
+        if (sep < 0) boxPenalty += 12 - sep * 4
+        // Also avoid crossing a side-by-side same-arm neighbour's exit order
+        if (linkArr[o] === linkArr[v] && (uInArr[o] - uArr[v]) * (uOutArr[o] - u) < -0.05) boxPenalty += 18
+      }
+      if (out.shared && out.twin >= 0) {
+        const tList = links[out.twin].list
+        for (let i = tList.length - 1; i >= 0; i--) {
+          const o = tList[i]
+          const d = out.length - sArr[o] - hlArr[o]
+          if (d >= 16) break
+          if (Math.abs(-uArr[o] - u) < vhw + hwArr[o] + HARD_SIDE + 0.3) space = Math.min(space, d * 0.5)
+        }
+      }
+      const score = space - boxPenalty - Math.abs(shifts[c]) * 0.5
+      if (score > bestScore) {
+        bestScore = score
         bestU = u
       }
     }
-    const shift = bestU - v.u
-    if (v.speed >= 0.5 && Math.abs(shift) > 0.35 && Math.sign(shift) !== v.steerDir) {
-      v.steerDir = Math.sign(shift)
-      v.steerHold = v.ti === MOTO ? 2.5 : 3.2
-    }
-    v.ut = bestU
+    return bestU
   }
 
-  // ---- junctions --------------------------------------------------------------
-
-  /** Offset across the exit link this vehicle would take, or NaN if there is no room there. */
-  /** Exit offsets with room for v, best first (at most BK_LINES); returns how many. */
-  function exitOffsets(v: Vehicle, outs: number[]) {
-    outs.length = 0
-    if (v.next < 0) return 0
-    const from = links[v.link].link
-    const Lo = links[v.next]
-    const out = Lo.link
-    limits(from, from.length, v.hw, false, v.hl)
-    const frac = hi > lo ? clamp((v.u - lo) / (hi - lo), 0, 1) : 0.5
-    const fromLo = lo,
-      fromHi = hi
-    limits(out, 0, v.hw, false, v.hl)
-    const a = out.shared ? Math.max(lo, Math.min(v.hw + HARD, hi)) : lo
-    // Keep heavy vehicles away from kerbside bays near the exit mouth so their front swing clears parked vehicles.
-    const bayPad = v.hl > 2.5 && Lo.bays.some((bay) => bay.from < 20) ? 0.9 : 0
-    const b = Math.max(a, hi - bayPad)
-    let want = a + (b - a) * frac
-    if (v.move?.turn === 'uturn' && !v.junction!.j.roundabout) {
-      const minSpan = DIM[v.ti].wb * 1.9
-      const innerWant = a + Math.min(1.0, (b - a) * 0.25)
-      want = clamp(Math.max(innerWant, minSpan - v.u), a, b)
-    } else if (v.move && v.move.turn !== 'straight' && v.hl > 2.5 && b - a > 1.2) {
-      want = Math.max(want, a + 0.6)
+  /**
+   * Aggressive Dhaka entry: on green (or amber creep while rolling), surge straight into the
+   * intersection box across the full road width — NO polite full-path pre-booking!
+   * Only yields briefly if a conflicting cross-stream from a now-red arm is still draining out
+   * or a vehicle is sitting directly across our entry throat.
+   */
+  function canRushEnter(v: number, L: LState, t: number): boolean {
+    const js = junctions.get(juncArr[v])!
+    if (js.overseerActive) {
+      whyStr[v] = 'overseer: all red'
+      whyBy[v] = -1
+      return false
     }
-    if (!Lo.active) {
-      if (canEnter(Lo, v.hw)) outs.push(want)
-      return outs.length
+    const mi = moveArr[v]
+    if (mi < 0 || nextArr[v] < 0) {
+      whyStr[v] = 'no route onward'
+      whyBy[v] = -1
+      return false
     }
-    if (!canEnter(Lo, v.hw)) return 0
-    // Vehicles abreast of v at the line keep their side of it through the box: lines that cross a neighbour's
-    // run through its body while it still stands there, and two such neighbours each wait for the other forever.
-    let uMin = -Infinity,
-      uMax = Infinity
-    const Lf = links[v.link]
-    for (let i = 0; i < Lf.list.length; i++) {
-      const o = Lf.list[i]
-      if (o === v || o.next !== v.next || Math.abs(o.s - v.s) > v.hl + o.hl + 0.5) continue
-      // Booked: its line is set. Waiting too: both keep to their own side of the midway between their natural lines.
-      const oU = o.committed
-        ? o.uOut
-        : (a + (b - a) * (fromHi > fromLo ? clamp((o.u - fromLo) / (fromHi - fromLo), 0, 1) : 0.5) + a + (b - a) * frac) / 2
-      const gap = o.committed ? (v.hw + o.hw) * 0.5 : 0.05
-      if (o.u < v.u) uMin = Math.max(uMin, oU + gap)
-      else uMax = Math.min(uMax, oU - gap)
+    const sig = ignoresSignal(L) ? 'go' : control.signal(js.j.id, L.arm, wallT)
+    if (sig === 'stop') {
+      whyStr[v] = 'red light'
+      whyBy[v] = -1
+      return false
     }
-    const shifts = [0, -1.2, 1.2, -2.4, 2.4, -3.5, 3.5]
-    const tried: number[] = []
-    for (let c = 0; c < shifts.length; c++) {
-      const u = clamp(want + shifts[c], a, b)
-      if (u <= uMin || u >= uMax) continue
-      if (tried.some((prev) => Math.abs(prev - u) < 0.15)) continue
-      tried.push(u)
-      // Those already in the box for this part of the road will take the room first.
-      // Room on the exit for v, everyone booked that way before it, and a little more: a slow exit
-      // fills up, and whoever is in the box when it does is stuck there. Better to wait at the line.
-      let taken = 0
-      for (const o of v.junction!.books)
-        if (o !== v && o.next === v.next && Math.abs(o.uOut - u) < v.hw + o.hw + HARD) taken += o.hl * 2 + 1
-      const need = v.hl * 2 + taken + 4
-      // A short exit whose far light is not green fills up and stays full: count everyone on it as queued, and
-      // only go if v fits before that light. Else whoever went in last waits in the box.
-      const shortRed = out.to >= 0 && out.length < 40 && !ignoresSignal(Lo) && control.signal(out.to, Lo.arm, wallT) !== 'go'
-      let ok = !shortRed || need <= out.length - stopBack(Lo)
-      for (let i = 0; ok && i < Lo.list.length; i++) {
-        const o = Lo.list[i]
-        if (o.s - 6 > need) break
-        if ((shortRed || o.speed < 1.5) && o.s - o.hl < need && Math.abs(o.u - u) < v.hw + o.hw + HARD) {
-          ok = false
+    // During amber/creep, vehicles already rolling fast or impatient drivers right at the mouth
+    // punch through, unless a newly-green conflicting arm has already surged into the box.
+    if (sig === 'creep') {
+      if (speedArr[v] < 1.5 && hash(seedArr[v], Math.floor(t / 15), 9) > 0.4) {
+        whyStr[v] = 'amber: driver waits'
+        whyBy[v] = -1
+        return false
+      }
+    }
+    const Lo = links[nextArr[v]]
+    if (!canEnter(Lo, hwArr[v])) {
+      if (waitArr[v] > patienceArr[v] * 1.4 && js.byArm[L.arm].length > 1) {
+        plan(v, moveArr[v])
+        waitArr[v] = 0
+      }
+      whyStr[v] = 'narrow exit blocked'
+      whyBy[v] = -1
+      return false
+    }
+    if (Lo.link.shared && Lo.coming > 0) {
+      if (waitArr[v] > patienceArr[v] * 1.8 && js.byArm[L.arm].length > 1) {
+        plan(v, moveArr[v])
+        waitArr[v] = 0
+      }
+      whyStr[v] = 'narrow exit: one at a time'
+      whyBy[v] = -1
+      return false
+    }
+    if (js.total >= js.cap) {
+      whyStr[v] = 'junction full'
+      whyBy[v] = -1
+      return false
+    }
+    // Check if the exit road is jammed bumper-to-bumper right back into the box AND others are already queued for it
+    if (Lo.active && Lo.coming >= 2) {
+      let anyMouthRoom = false
+      limits(Lo, 0, hwArr[v], false, hlArr[v])
+      const uMid = (lo + hi) * 0.5
+      for (const testU of [lo, uMid, hi]) {
+        let front = 12
+        for (let i = 0; i < Lo.list.length; i++) {
+          const o = Lo.list[i]
+          if (sArr[o] - hlArr[o] > 12) break
+          if (Math.abs(uArr[o] - testU) < hwArr[v] + hwArr[o] + HARD_SIDE) front = Math.min(front, sArr[o] - hlArr[o])
+        }
+        if (front > hlArr[v] * 2 + 1.0) {
+          anyMouthRoom = true
           break
         }
       }
-      if (ok && out.shared && out.twin >= 0) {
-        const twinList = links[out.twin].list
-        for (let i = twinList.length - 1; i >= 0; i--) {
-          const o = twinList[i]
-          if (out.length - o.s - o.hl >= v.hl * 2 + 6) break
-          if (Math.abs(-o.u - u) < v.hw + o.hw + HARD + 0.35) {
-            ok = false
-            break
+      if (!anyMouthRoom) {
+        if (waitArr[v] > patienceArr[v] * 6 && js.byArm[L.arm].length > 1) {
+          plan(v, moveArr[v])
+          waitArr[v] = patienceArr[v] * 2
+        }
+        whyStr[v] = 'exit jammed solid'
+        whyBy[v] = -1
+        return false
+      }
+    }
+
+    // Drain-clearing & anti-pinwheel gate:
+    // - Same-arm vehicles ALWAYS surge in together (busy 4-5 abreast wave!).
+    // - Non-conflicting arms ALWAYS surge in together!
+    // - If a conflicting vehicle from a DIFFERENT arm is currently draining from a now-stopped/creep
+    //   arm (or is stuck inside the box), let it clear for 1-3 s instead of T-boning it into a pinwheel!
+    const myArm = L.arm
+    const myTurn = js.j.moves[mi].turn
+    const vx = xArr[v],
+      vz = zArr[v],
+      vs = sinArr[v],
+      vc = cosArr[v]
+    const throat = hlArr[v] + 2.4
+    const nMoves = js.nMoves
+    let crossConflictCount = 0
+    for (let i = 0; i < js.inside.length; i++) {
+      const o = js.inside[i]
+      const oLink = links[linkArr[o]]
+      const oArm = oLink.arm
+      if (oArm !== myArm && moveArr[o] >= 0 && js.conflicts[mi * nMoves + moveArr[o]]) {
+        const oSig = ignoresSignal(oLink) ? 'go' : control.signal(js.j.id, oArm, wallT)
+        const oLen = moveLenOf(o)
+        const oProgress = qArr[o] / oLen
+        // Stale cross-arm vehicle from a now-red/creep phase still clearing the intersection center:
+        // ignore vehicles not yet past their own entry edge (q < 8%) or already at their far exit (> 72%)
+        if (oSig !== 'go' && oProgress > 0.08 && oProgress < 0.72 && stuckArr[o] < 10) {
+          whyStr[v] = 'letting previous phase clear box'
+          whyBy[v] = idArr[o]
+          return false
+        }
+        // Creep runner must not jump in front of a newly-green conflicting vehicle already in the box
+        if (sig === 'creep' && oSig === 'go') {
+          whyStr[v] = 'cross green already entered'
+          whyBy[v] = idArr[o]
+          return false
+        }
+        // Don't pile onto a conflicting vehicle physically stuck in the center of the box
+        // (NEVER freeze our green wave just because a cross vehicle is peacefully zipper-yielding to us!)
+        if (stuckArr[o] > 2.5 && yieldToArr[o] < 0 && oProgress > 0.12 && oProgress < 0.70 && stuckArr[o] < 10) {
+          whyStr[v] = 'letting waiting cross vehicle clear'
+          whyBy[v] = idArr[o]
+          return false
+        }
+        // Only pace excessive simultaneous right-turners entering against an active opposing stream;
+        // NEVER freeze the main green straight wave at the stop line — let them rush and zipper inside!
+        if (oProgress < 0.65 && (myTurn === 'right' || myTurn === 'uturn')) {
+          crossConflictCount++
+          if (crossConflictCount >= 3 && waitArr[v] < 3.5) {
+            whyStr[v] = 'waiting for opposing gap'
+            whyBy[v] = idArr[o]
+            return false
           }
         }
       }
-      if (ok && outs.push(u) >= BK_LINES) break
-    }
-    return outs.length
-  }
-  const exitOne: number[] = []
-  const exitOffset = (v: Vehicle) => (exitOffsets(v, exitOne) ? exitOne[0] : NaN)
-
-  /** Records why a vehicle may not enter yet, for the inspector; always false. */
-  function refuse(v: Vehicle, why: string, by = -1) {
-    v.why = why
-    v.whyBy = by
-    return false
-  }
-
-  function tryCommit(v: Vehicle, t: number) {
-    const js = v.junction!,
-      m = v.move
-    if (!m || v.next < 0) return refuse(v, 'no route onward')
-    const L = links[v.link]
-    const signal = ignoresSignal(L) ? 'go' : control.signal(js.j.id, L.arm, wallT)
-    if (signal === 'stop' || (signal === 'creep' && hash(v.seed, Math.floor(t / 20), 9) > 0.35))
-      return refuse(v, signal === 'stop' ? 'red light' : 'amber: driver waits')
-    // Narrow shared lanes take one vehicle at a time through the junction, so the box never wedges.
-    if (links[v.next].link.shared && js.books.some((o) => o !== v && o.next === v.next)) return refuse(v, 'narrow exit: one at a time')
-    if (!exitOffsets(v, exits)) {
-      // Long shut out of its exit: it goes elsewhere instead.
-      if (v.wait > v.patience * 8 && js.byArm[L.arm].length > 1) {
-        plan(v, m)
-        v.wait = v.patience * 2
-      }
-      return refuse(v, 'no room on the exit road')
-    }
-    v.bkSeen = -1
-    if (!book(v, js, t, exits.length)) {
-      v.bkSeen = js.bkVer
-      return refuse(v, bkBy >= 0 ? 'no gap in the box yet' : 'no clear way across', bkBy)
-    }
-    v.committed = true
-    v.order = ++boxOrder
-    js.held[js.moveIndex.get(m.id)!]++
-    js.total++
-    const to = links[v.next]
-    to.comingHw = to.coming++ ? Math.max(to.comingHw, v.hw) : v.hw
-    v.wait = 0
-    v.stuck = 0
-    return true
-  }
-
-  // ---- booking the junction box -------------------------------------------------
-
-  const exits: number[] = []
-  /** The ways tried in one booking: samples (world centre, heading, path q) and their clashes. */
-  const lx = new Float64Array(BK_LINES * BK_MAX),
-    lz = new Float64Array(BK_LINES * BK_MAX),
-    lsn = new Float64Array(BK_LINES * BK_MAX),
-    lcs = new Float64Array(BK_LINES * BK_MAX),
-    lq = new Float64Array(BK_LINES * BK_MAX)
-  const ln = new Int32Array(BK_LINES)
-  /** Clash: sample index on the way, the time window it must keep out of, and whose booking it is. */
-  const fI = new Int32Array(BK_LINES * BK_FMAX),
-    fA = new Float64Array(BK_LINES * BK_FMAX),
-    fB = new Float64Array(BK_LINES * BK_FMAX),
-    fW = new Int32Array(BK_LINES * BK_FMAX)
-  const fn = new Int32Array(BK_LINES)
-  const lU = new Float64Array(BK_LINES)
-  /** Fastest a way can be planned: no faster than what goes ahead of it on the same exit strip. */
-  const lCap = new Float64Array(BK_LINES)
-  /** Standing vehicles near the box, which any way must miss outright. */
-  const stat: Vehicle[] = []
-  const statMark = new Int32Array(params.pool)
-  let statStamp = 0
-  const trial = newBooking()
-  /** Approaching vehicles whose bookings a vehicle already in the box overrides (they can still stop). */
-  const bumpMark = new Int32Array(params.pool)
-  let bumpStamp = 0
-  const canStopAtLine = (o: Vehicle) => {
-    const L = links[o.link]
-    return L.link.length - stopBack(L) - (o.s + o.hl) > (o.speed * o.speed) / (2 * RULE[o.ti].brake) + 0.3
-  }
-  /** Debug: whose booking (or standing body) last stopped a booking, or -1. */
-  let bkBy = -1
-  let bkNow = 0
-  /** A rebook in the box that keeps clear of the others in it (only a near start: see rebook). */
-  let respectBox = false
-  /** A rebook in the box that ignores every clash and standing body: it plans to go at once (see rebook). */
-  let goNow = false
-  const wpA: Point = { x: 0, z: 0, tx: 0, tz: 0 }
-  const wpB: Point = { x: 0, z: 0, tx: 0, tz: 0 }
-  const wpC: Point = { x: 0, z: 0, tx: 0, tz: 0 }
-
-  /** Steady speed through the box. */
-  function cruiseOf(v: Vehicle) {
-    const turn = v.move!.turn
-    const c = v.desired * (turn === 'straight' ? 0.85 : turn === 'uturn' ? 0.4 : 0.6)
-    return Math.max(1.5, turn === 'uturn' ? Math.min(c, 4) : c)
-  }
-
-  function setPlan(b: Booking, t: number, qs: number, h: number, v0: number, vc: number, ti: number) {
-    const r = RULE[ti]
-    b.t0 = t
-    b.qs = qs
-    b.h = h
-    b.v0 = v0
-    b.vc = vc
-    b.a = vc >= v0 ? r.accel : -r.brake * 0.6
-    b.t1 = Math.abs(vc - v0) / Math.abs(b.a)
-    b.d1 = ((v0 + vc) / 2) * b.t1
-  }
-
-  let planP = 0,
-    planV = 0
-  /** Where the plan has the vehicle at time t (path from qs, and speed). */
-  function planAt(b: Booking, t: number) {
-    const tau = t - b.t0 - b.h
-    if (tau <= 0) {
-      planP = 0
-      planV = b.h > 0 ? 0 : b.v0
-    } else if (tau < b.t1) {
-      planV = b.v0 + b.a * tau
-      planP = b.v0 * tau + 0.5 * b.a * tau * tau
-    } else {
-      planV = b.vc
-      planP = b.d1 + b.vc * (tau - b.t1)
-    }
-  }
-
-  /** When the plan reaches path P from qs. */
-  function planTime(b: Booking, P: number) {
-    if (P <= 0) return b.t0 + b.h
-    let tau: number
-    if (P < b.d1) {
-      if (Math.abs(b.a) < 1e-6) tau = P / Math.max(0.05, b.v0)
-      else tau = (-b.v0 + Math.sqrt(Math.max(0, b.v0 * b.v0 + 2 * b.a * P))) / b.a
-    } else tau = b.t1 + (P - b.d1) / b.vc
-    return b.t0 + b.h + tau
-  }
-
-  /** No faster than whatever goes ahead of v on its exit strip, already on the exit road (bookings to it are spaced by their tails). */
-  function exitCap(v: Vehicle, js: JState) {
-    let cap = 1e9
-    const Lo = links[v.next]
-    for (const o of Lo.list) {
-      if (o.s - o.hl > 30) break
-      if (Math.abs(o.u - v.uOut) < v.hw + o.hw + HARD) cap = Math.min(cap, Math.max(1, o.speed + 0.5 + (o.s - o.hl) * 0.15))
-    }
-    return cap
-  }
-
-  /** Lays the way a turn takes once its ends (uIn, uOut) are chosen. */
-  function prepareTurn(v: Vehicle) {
-    v.uLen = 0
-    const turn = v.move!.turn
-    if ((turn === 'uturn' || turn === 'left') && !v.junction!.j.roundabout) buildDirectTurnPath(v)
-  }
-
-  /** World centre of v at path distance q on its way: approach road, box, then exit road. */
-  function wayPoint(v: Vehicle, q: number, out: Point) {
-    const len = moveLen(v)
-    if (q <= len) {
-      crossPoint(v, q, out)
-      return
-    }
-    const b = links[v.next].link
-    along(b.x, b.z, b.cum, Math.min(q - len, b.length), sp, 1)
-    out.x = sp.x + sp.tz * v.uOut
-    out.z = sp.z - sp.tx * v.uOut
-  }
-
-  /** Slow vehicles around the box that hold no booking through it here (queues, parked, stalled). */
-  function gatherStatic(v: Vehicle, js: JState) {
-    stat.length = 0
-    statStamp++
-    const j = js.j,
-      R = j.radius + 14
-    const x0 = Math.floor((j.x - R) / G_CELL),
-      x1 = Math.floor((j.x + R) / G_CELL)
-    const z0 = Math.floor((j.z - R) / G_CELL),
-      z1 = Math.floor((j.z + R) / G_CELL)
-    for (let cx = x0; cx <= x1; cx++) {
-      for (let cz = z0; cz <= z1; cz++) {
-        const b = gHash(cx, cz)
-        if (gStamp[b] !== gCur) continue
-        for (let e = gHead[b]; e !== -1; e = gNext[e]) {
-          const idx = gItem[e]
-          if (idx === v.pi || statMark[idx] === statStamp) continue
-          statMark[idx] = statStamp
-          const o = pool[idx]
-          if (!o.alive || o.speed >= 1) continue
-          // In the box it is booked; on an approach it stands in the way until it rolls.
-          if (o.mode === CROSS && o.junction === js) continue
-          if ((o.x - j.x) ** 2 + (o.z - j.z) ** 2 > R * R) continue
-          stat.push(o)
-        }
-      }
-    }
-  }
-
-  /** My way's pieces, per way tried. */
-  const mcx = new Float64Array(BK_LINES * BK_NC),
-    mcz = new Float64Array(BK_LINES * BK_NC),
-    mcr = new Float64Array(BK_LINES * BK_NC)
-  let chunkX = 0,
-    chunkZ = 0,
-    chunkR = 0
-  /** Bounding circles of each BK_CHUNK samples (grown by reach) into cx/cz/cr at co; the whole way's into chunkX/Z/R. */
-  function chunkUp(x: Float64Array, z: Float64Array, off: number, n: number, reach: number, cx: Float64Array, cz: Float64Array, cr: Float64Array, co: number) {
-    let nc = 0,
-      sx = 0,
-      sz = 0
-    for (let i0 = 0; i0 < n; i0 += BK_CHUNK, nc++) {
-      const i1 = Math.min(n, i0 + BK_CHUNK)
-      let mx = 0,
-        mz = 0
-      for (let i = i0; i < i1; i++) {
-        mx += x[off + i]
-        mz += z[off + i]
-      }
-      mx /= i1 - i0
-      mz /= i1 - i0
-      let r2 = 0
-      for (let i = i0; i < i1; i++) r2 = Math.max(r2, (x[off + i] - mx) ** 2 + (z[off + i] - mz) ** 2)
-      cx[co + nc] = mx
-      cz[co + nc] = mz
-      cr[co + nc] = Math.sqrt(r2) + reach
-      sx += mx
-      sz += mz
-    }
-    chunkX = nc ? sx / nc : 0
-    chunkZ = nc ? sz / nc : 0
-    let br = 0
-    for (let c = 0; c < nc; c++) br = Math.max(br, Math.hypot(cx[co + c] - chunkX, cz[co + c] - chunkZ) + cr[co + c])
-    chunkR = br
-    return nc
-  }
-
-  /** Samples way li of v from qNow on and lists its clashes with others' bookings; false if something stands in it. */
-  function sampleWay(v: Vehicle, li: number, qNow: number, js: JState): boolean {
-    const len = moveLen(v)
-    const base = li * BK_MAX
-    // From where it is (or the last few metres of the approach): turns into the twin exit sweep over that bit.
-    const qa = Math.max(qNow, -v.hl - 6)
-    let n = 0
-    for (; n < BK_MAX; n++) {
-      const q = qa + n * BK_STEP
-      if (q - v.hl > len + BK_TAIL) break
-      wayPoint(v, q, wpC)
-      lx[base + n] = wpC.x
-      lz[base + n] = wpC.z
-      lq[base + n] = q
-    }
-    if (n < 2) return false
-    // Headings as the body really points: rear wheels trail a wheelbase behind on the way, so out of a
-    // turn the body is still angled across (evalPose's bicycle model).
-    const back = Math.max(1, Math.round(DIM[v.ti].wb / BK_STEP))
-    for (let i = 0; i < n; i++) {
-      let ax: number, az: number
-      if (i >= back) {
-        ax = lx[base + i - back]
-        az = lz[base + i - back]
-      } else {
-        wayPoint(v, lq[base + i] - back * BK_STEP, wpA)
-        ax = wpA.x
-        az = wpA.z
-      }
-      const bx = lx[base + i],
-        bz = lz[base + i]
-      let tx = bx - ax,
-        tz = bz - az
-      const l = Math.hypot(tx, tz)
-      if (l > 1e-4) {
-        tx /= l
-        tz /= l
-      } else {
-        tx = v.wSin
-        tz = v.wCos
-      }
-      lsn[base + i] = tx
-      lcs[base + i] = tz
-    }
-    ln[li] = n
-    fn[li] = 0
-    const myR = Math.hypot(v.hl, v.hw)
-    const co = li * BK_NC
-    const mc = chunkUp(lx, lz, base, n, myR + BK_PAD, mcx, mcz, mcr, co)
-    const wx = chunkX,
-      wz = chunkZ,
-      wr = chunkR
-    if (goNow) return true
-    // Anything standing in the way shuts it, unless it is already alongside where v stands now.
-    for (const o of stat) {
-      const oR = Math.hypot(o.hl, o.hw)
-      if ((o.x - wx) ** 2 + (o.z - wz) ** 2 > (wr + oR) ** 2) continue
-      if (obbOverlap(v.x, v.z, v.wSin, v.wCos, v.hl, v.hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw, BK_PAD)) continue
-      const rr = myR + oR + STAT_PAD
-      for (let i = 0; i < n; i++) {
-        // Where v already stands is no way on: the 2D check minds that.
-        if (lq[base + i] <= qNow + 0.01) continue
-        const dx = o.x - lx[base + i],
-          dz = o.z - lz[base + i]
-        if (dx * dx + dz * dz > rr * rr) continue
-        if (obbOverlap(lx[base + i], lz[base + i], lsn[base + i], lcs[base + i], v.hl, v.hw, o.x, o.z, o.wSin, o.wCos, o.hl, o.hw, STAT_PAD)) {
-          bkBy = o.id
+      // Immediate physical throat check (prevents nose-to-bumper lock right at the stop line)
+      const dx = xArr[o] - vx,
+        dz = zArr[o] - vz
+      const fwd = dx * vs + dz * vc
+      if (fwd > 0 && fwd < throat + brArr[o]) {
+        const lat = Math.abs(dx * vc - dz * vs)
+        if (lat < hwArr[v] + hwArr[o] + 0.35 && speedArr[o] < 1.5) {
+          whyStr[v] = 'throat occupied'
+          whyBy[v] = idArr[o]
           return false
         }
       }
     }
-    // Where its body would touch another booked body, and when that one is there: pieces first, then samples.
-    const fb = li * BK_FMAX
-    let f = 0
-    for (const o of js.books) {
-      if (o === v) continue
-      // In the box, others in the box are no obstacle (see placeZone) unless it tries to keep clear of them first.
-      if (v.mode === CROSS && o.mode === CROSS && !respectBox) continue
-      const b = o.bk
-      if (!b.nc || (b.bx - wx) ** 2 + (b.bz - wz) ** 2 > (b.br + wr) ** 2) continue
-      const rr = myR + Math.hypot(o.hl, o.hw) + BK_PAD
-      const bump = v.mode === CROSS && o.mode === DRIVE && canStopAtLine(o)
-      // Anyone in the box goes before anyone still on its approach: the other's plan gives way, and where it
-      // stands now counts only for a moment (BK_SPOT).
-      const later = v.mode === CROSS && !bump && o.mode === DRIVE
-      for (let ci = 0; ci < mc; ci++) {
-        const ccx = mcx[co + ci],
-          ccz = mcz[co + ci],
-          ccr = mcr[co + ci]
-        if ((b.bx - ccx) ** 2 + (b.bz - ccz) ** 2 > (b.br + ccr) ** 2) continue
-        const i0 = ci * BK_CHUNK,
-          i1 = Math.min(n, i0 + BK_CHUNK)
-        for (let cj = 0; cj < b.nc; cj++) {
-          const rs = ccr + b.cr[cj]
-          if ((b.cx[cj] - ccx) ** 2 + (b.cz[cj] - ccz) ** 2 > rs * rs) continue
-          const j0 = cj * BK_CHUNK,
-            j1 = Math.min(b.n, j0 + BK_CHUNK)
-          for (let i = i0; i < i1; i++) {
-            const x = lx[base + i],
-              z = lz[base + i]
-            for (let j = j0; j < j1; j++) {
-              const dx = b.x[j] - x,
-                dz = b.z[j] - z
-              if (dx * dx + dz * dz > rr * rr) continue
-              if (!obbOverlap(x, z, lsn[base + i], lcs[base + i], v.hl, v.hw, b.x[j], b.z[j], b.sn[j], b.cs[j], o.hl, o.hw, BK_PAD)) continue
-              // Already in the box, v comes first: whoever has yet to reach the line and can stop, waits.
-              if (bump || (later && b.tIn[j] > bkNow + 0.05)) {
-                bumpMark[o.pi] = bumpStamp
-                continue
-              }
-              // Where a later one stands now, it is told to move on: v keeps it free only a moment, not until
-              // whenever that one planned to go (which waits on v: both would slide later forever).
-              const spot = later
-              if (spot) bumpMark[o.pi] = bumpStamp
-              if (f >= BK_FMAX) return false
-              fI[fb + f] = i
-              fA[fb + f] = b.tIn[j] - BK_TIME
-              fB[fb + f] = spot ? Math.min(b.tOut[j], bkNow + BK_SPOT) + BK_TIME : b.tOut[j] + BK_TIME
-              fW[fb + f] = o.id
-              f++
-            }
-          }
-        }
-      }
-    }
-    fn[li] = f
+    whyStr[v] = sig === 'creep' ? 'rushing amber!' : 'rushing into intersection'
+    whyBy[v] = -1
     return true
   }
 
-  /** Whether plan b keeps way li clear of every clash. Where v already stands, others must mind it. */
-  function wayClear(li: number, b: Booking, qNow: number, t: number) {
-    const base = li * BK_MAX,
-      fb = li * BK_FMAX
-    const half = BK_STEP / 2
-    for (let k = 0; k < fn[li]; k++) {
-      const P = lq[base + fI[fb + k]] - qNow
-      if (P - half <= 0) continue
-      const tin = planTime(b, P - half),
-        tout = planTime(b, P + half)
-      if (tin < fB[fb + k] && tout > fA[fb + k]) {
-        bkBy = fW[fb + k]
-        return false
+  /** Pre-bakes 9 exact world-space points along a vehicle's crossing curve (including exact uIn -> uOut + uDodge). */
+  function bakeBoxPath(v: number) {
+    const off = v * BOX_PTS
+    const len = moveLenOf(v)
+    const dodge = uDodgeArr[v]
+    bakedDodgeArr[v] = dodge
+    pathVerArr[v] = (pathVerArr[v] + 1) >>> 0
+    let mnX = Infinity,
+      mxX = -Infinity,
+      mnZ = Infinity,
+      mxZ = -Infinity
+    const direct = turnLen[v] > 0
+    if (direct) {
+      const tOff = v * TURN_PTS
+      const subX = turnX.subarray(tOff, tOff + TURN_PTS)
+      const subZ = turnZ.subarray(tOff, tOff + TURN_PTS)
+      const subC = turnCum.subarray(tOff, tOff + TURN_PTS)
+      let cur = 1
+      for (let k = 0; k < BOX_PTS; k++) {
+        const q = (len * k) / (BOX_PTS - 1)
+        cur = samplePolyline(subX, subZ, subC, q, cur)
+        const wx = ptX + ptTz * dodge
+        const wz = ptZ - ptTx * dodge
+        boxX[off + k] = wx
+        boxZ[off + k] = wz
+        boxQ[off + k] = q
+        if (wx < mnX) mnX = wx
+        if (wx > mxX) mxX = wx
+        if (wz < mnZ) mnZ = wz
+        if (wz > mxZ) mxZ = wz
       }
+      boxMinX[v] = mnX
+      boxMaxX[v] = mxX
+      boxMinZ[v] = mnZ
+      boxMaxZ[v] = mxZ
+      return
     }
-    return true
+    const js = junctions.get(juncArr[v])!
+    const cm = getMovePath(js, moveArr[v])
+    const La = links[linkArr[v]]
+    const Lb = links[nextArr[v]]
+    sampleLink(La, La.link.length, La.link.x.length - 1)
+    const ax = ptX,
+      az = ptZ,
+      atx = ptTx,
+      atz = ptTz
+    sampleLink(Lb, 0, 1)
+    const bx = ptX,
+      bz = ptZ,
+      btx = ptTx,
+      btz = ptTz
+    const blend = Math.min(5, len * 0.5)
+    const nLast = cm.x.length - 1
+    let cur = 1
+    for (let k = 0; k < BOX_PTS; k++) {
+      const f = k / (BOX_PTS - 1)
+      const q = len * f
+      cur = samplePolyline(cm.x, cm.z, cm.cum, q, cur)
+      const wa = clamp(1 - q / blend, 0, 1)
+      const wb = clamp(1 - (len - q) / blend, 0, 1)
+      const x = ptX + (ax - cm.x[0]) * (1 - f) + (bx - cm.x[nLast]) * f
+      const z = ptZ + (az - cm.z[0]) * (1 - f) + (bz - cm.z[nLast]) * f
+      let tx = ptTx * (1 - wa - wb) + atx * wa + btx * wb
+      let tz = ptTz * (1 - wa - wb) + atz * wa + btz * wb
+      const l = Math.hypot(tx, tz) || 1
+      tx /= l
+      tz /= l
+      const u = uInArr[v] + (uOutArr[v] - uInArr[v]) * f * f * (3 - 2 * f) + dodge
+      const wx = x + tz * u
+      const wz = z - tx * u
+      boxX[off + k] = wx
+      boxZ[off + k] = wz
+      boxQ[off + k] = q
+      if (wx < mnX) mnX = wx
+      if (wx > mxX) mxX = wx
+      if (wz < mnZ) mnZ = wz
+      if (wz > mxZ) mxZ = wz
+    }
+    boxMinX[v] = mnX
+    boxMaxX[v] = mxX
+    boxMinZ[v] = mnZ
+    boxMaxZ[v] = mxZ
   }
 
+  const keepX = new Float32Array(TURN_PTS)
+  const keepZ = new Float32Array(TURN_PTS)
+  const keepPull = new Float32Array(TURN_PTS)
   /**
-   * Books v a way through the box: the earliest plan (soonest start, then the preferred way) that
-   * clears every other booking and every standing vehicle. Before the box it may pick among
-   * nExits ways (exits[]); inside, it keeps the way it is on and only replans its speed.
+   * Long multi-mouth junctions bend, so a curve shifted sideways or drawn straight to the exit can leave the asphalt.
+   * Pulls only the offending stretch back towards the junction's own centre path, eased in and out.
    */
-  function book(v: Vehicle, js: JState, t: number, nExits: number): boolean {
-    const inBox = v.mode === CROSS
-    const qNow = inBox ? v.q : v.s - links[v.link].link.length
-    bkBy = -1
-    bkNow = t
-    bumpStamp++
-    gatherStatic(v, js)
-    const lines = inBox ? 1 : Math.min(BK_LINES, nExits)
-    const uIn = v.u
+  function keepOnRoad(v: number) {
+    if (!graph.isOnDrivable) return
+    const js = junctions.get(juncArr[v])!
+    const cm = getMovePath(js, moveArr[v])
+    const last = TURN_PTS - 1
+    const off = v * TURN_PTS
+    if (turnLen[v] > 0) {
+      for (let k = 0; k <= last; k++) {
+        keepX[k] = turnX[off + k]
+        keepZ[k] = turnZ[off + k]
+      }
+    } else {
+      bakeBoxPath(v)
+      const b = v * BOX_PTS
+      for (let k = 0; k <= last; k++) {
+        const g = (k / last) * (BOX_PTS - 1)
+        const i = Math.min(BOX_PTS - 2, Math.floor(g))
+        keepX[k] = boxX[b + i] + (boxX[b + i + 1] - boxX[b + i]) * (g - i)
+        keepZ[k] = boxZ[b + i] + (boxZ[b + i + 1] - boxZ[b + i]) * (g - i)
+      }
+    }
+    const side = hwArr[v] + 0.15
     let any = false
-    for (let li = 0; li < lines; li++) {
-      if (!inBox) {
-        v.uIn = uIn
-        v.uOut = lU[li] = exits[li]
-        prepareTurn(v)
-      }
-      lCap[li] = exitCap(v, js)
-      if (sampleWay(v, li, qNow, js)) any = true
-      else ln[li] = 0
+    for (let k = 0; k <= last; k++) {
+      keepPull[k] = 0
+      if (k === 0 || k === last || graph.isOnDrivable(keepX[k], keepZ[k], side)) continue
+      any = true
+      samplePolyline(cm.x, cm.z, cm.cum, (cm.len * k) / last, 1)
+      let t = 0.2
+      while (t < 1 && !graph.isOnDrivable(keepX[k] + (ptX - keepX[k]) * t, keepZ[k] + (ptZ - keepZ[k]) * t, side)) t += 0.2
+      keepPull[k] = Math.min(1, t)
     }
-    if (!any) return false
-    const cruise = cruiseOf(v)
-    const rolling = v.speed > 0.8
-    // Already in the box, or long kept waiting at the line: it claims a slot however far off, and newcomers keep out of it.
-    const holds = goNow ? BK_HOLDS_NOW : respectBox ? BK_HOLDS_NEAR : inBox || v.wait > 3 ? BK_HOLDS_IN : BK_HOLDS
-    const opts = rolling ? BK_PACES.length : holds.length
-    for (let p = 0; p < opts; p++) {
-      for (let li = 0; li < lines; li++) {
-        if (!ln[li]) continue
-        const vc = Math.min(lCap[li], rolling ? Math.max(1, cruise * BK_PACES[p]) : cruise)
-        if (rolling) setPlan(trial, t, qNow, 0, v.speed, vc, v.ti)
-        else setPlan(trial, t, qNow, holds[p], p === 0 ? v.speed : 0, vc, v.ti)
-        if (!wayClear(li, trial, qNow, t)) continue
-        if (!inBox) {
-          v.uIn = uIn
-          v.uOut = lU[li]
-          prepareTurn(v)
+    if (!any) return
+    for (let k = 1; k < last; k++) keepPull[k] = Math.max(keepPull[k], keepPull[k - 1] - 0.22)
+    for (let k = last - 1; k > 0; k--) keepPull[k] = Math.max(keepPull[k], keepPull[k + 1] - 0.22)
+    turnCum[off] = 0
+    for (let k = 0; k <= last; k++) {
+      samplePolyline(cm.x, cm.z, cm.cum, (cm.len * k) / last, 1)
+      const x = (turnX[off + k] = keepX[k] + (ptX - keepX[k]) * keepPull[k])
+      const z = (turnZ[off + k] = keepZ[k] + (ptZ - keepZ[k]) * keepPull[k])
+      if (k) turnCum[off + k] = turnCum[off + k - 1] + Math.hypot(x - turnX[off + k - 1], z - turnZ[off + k - 1])
+    }
+    turnLen[v] = Math.max(0.2, turnCum[off + last])
+  }
+
+  /** Enters the junction box immediately. */
+  function enterBox(v: number) {
+    const js = junctions.get(juncArr[v])!
+    const L = links[linkArr[v]]
+    const uOut = pickExitOffset(v)
+    uInArr[v] = uArr[v]
+    uOutArr[v] = Number.isNaN(uOut) ? uArr[v] : uOut
+    uDodgeArr[v] = 0
+    uDodgeTargetArr[v] = 0
+    boxThinkArr[v] = 0
+    boxOvertakingArr[v] = 0
+    lastBackQArr[v] = -99
+    turnLen[v] = 0
+    const m = js.j.moves[moveArr[v]]
+    // Use smooth world-space cubic Bezier for ALL non-roundabout turns (left, right, uturn) so
+    // offset-shifting a bent centerline by large uOut never folds back into a cusp (e.g. tight T-junctions)!
+    if (m.turn !== 'straight' && !js.j.roundabout) buildDirectTurn(v)
+    keepOnRoad(v)
+    mode[v] = CROSS
+    qArr[v] = Math.max(0, sArr[v] - L.link.length)
+    cursorArr[v] = 1
+    orderArr[v] = ++boxOrder
+    blockerArr[v] = -1
+    backingForArr[v] = -1
+    holdForArr[v] = -1
+    yieldHoldArr[v] = 0
+    cantBackArr[v] = 0
+    backsArr[v] = 0
+    backedForArr[v] = -1
+    waitArr[v] = 0
+    stuckArr[v] = 0
+    overseerRoleArr[v] = 0
+    wayArr[v] = null
+    bakeBoxPath(v)
+    js.total++
+    js.inside.push(v)
+    const to = links[nextArr[v]]
+    to.comingHw = to.coming++ ? Math.max(to.comingHw, hwArr[v]) : hwArr[v]
+  }
+
+  // ---- Pose Evaluation & Zero-Overlap Placement -----------------------------
+  let candX = 0,
+    candZ = 0,
+    candH = 0,
+    candSin = 0,
+    candCos = 1,
+    candRx = 0,
+    candRz = 0,
+    candTravel = 0,
+    candCursor = 1,
+    candSteer = 0,
+    candLean = 0
+
+  function evalPose(v: number, s: number, u: number, q: number, speed: number, dt: number) {
+    let tx = 0,
+      tz = 1,
+      gx = 0,
+      gz = 0
+    const isCross = mode[v] === CROSS
+    const direct = isCross && turnLen[v] > 0
+    if (direct) {
+      const off = v * TURN_PTS
+      const subX = turnX.subarray(off, off + TURN_PTS)
+      const subZ = turnZ.subarray(off, off + TURN_PTS)
+      const subC = turnCum.subarray(off, off + TURN_PTS)
+      candCursor = samplePolyline(subX, subZ, subC, q, cursorArr[v])
+      tx = ptTx
+      tz = ptTz
+      const dodge = uDodgeArr[v]
+      gx = ptX + tz * dodge - xArr[v]
+      gz = ptZ - tx * dodge - zArr[v]
+    } else if (isCross) {
+      const js = junctions.get(juncArr[v])!
+      const cm = getMovePath(js, moveArr[v])
+      const len = cm.len
+      candCursor = samplePolyline(cm.x, cm.z, cm.cum, q, cursorArr[v])
+      const px = ptX,
+        pz = ptZ,
+        ptx = ptTx,
+        ptz = ptTz
+      const La = links[linkArr[v]]
+      const Lb = links[nextArr[v]]
+      sampleLink(La, La.link.length, La.link.x.length - 1)
+      const ax = ptX,
+        az = ptZ,
+        atx = ptTx,
+        atz = ptTz
+      sampleLink(Lb, 0, 1)
+      const bx = ptX,
+        bz = ptZ,
+        btx = ptTx,
+        btz = ptTz
+      const blend = Math.min(5, len * 0.5)
+      const wa = clamp(1 - q / blend, 0, 1)
+      const wb = clamp(1 - (len - q) / blend, 0, 1)
+      const f = clamp(q / len, 0, 1)
+      const nLast = cm.x.length - 1
+      const x = px + (ax - cm.x[0]) * (1 - f) + (bx - cm.x[nLast]) * f
+      const z = pz + (az - cm.z[0]) * (1 - f) + (bz - cm.z[nLast]) * f
+      tx = ptx * (1 - wa - wb) + atx * wa + btx * wb
+      tz = ptz * (1 - wa - wb) + atz * wa + btz * wb
+      const l = Math.hypot(tx, tz) || 1
+      tx /= l
+      tz /= l
+      const effU = u + uDodgeArr[v]
+      gx = x + tz * effU - xArr[v]
+      gz = z - tx * effU - zArr[v]
+    } else {
+      const L = links[linkArr[v]]
+      candCursor = sampleLink(L, s, cursorArr[v])
+      tx = ptTx
+      tz = ptTz
+      gx = ptX + tz * u - xArr[v]
+      gz = ptZ - tx * u - zArr[v]
+    }
+
+    const gap = snapArr[v] ? 0 : Math.hypot(gx, gz)
+    const absSpeed = Math.abs(speed)
+    if (isCross && speed < -0.01) {
+      // Backing straight along own rear axle to cleanly open space in a standoff
+      candX = xArr[v] + sinArr[v] * speed * dt
+      candZ = zArr[v] + cosArr[v] * speed * dt
+    } else {
+      const rawStep = absSpeed <= 0 ? 0 : Math.max(absSpeed * 1.5 * dt, gap - 0.12)
+      const step = (isCross || exitJArr[v] >= 0) && absSpeed > 0 ? Math.min(rawStep, absSpeed * 2.5 * dt + 0.06) : rawStep
+      const part = gap > step ? step / gap : 1
+      candX = xArr[v] + gx * part
+      candZ = zArr[v] + gz * part
+    }
+
+    const ti = tiArr[v]
+    const { L: lenD, wb, F } = DIM[ti]
+    const trail = wb + F - lenD * 0.5
+    candH = headArr[v]
+    candTravel = travelArr[v]
+    candSteer = steerArr[v]
+    candLean = leanArr[v]
+    if (snapArr[v]) {
+      const want = mode[v] !== PARKED ? (hash(seedArr[v], idArr[v]) - 0.5) * 0.12 : (hash(seedArr[v], 2) - 0.5) * 0.07
+      candH = Math.atan2(tx, tz) + want
+      candSteer = 0
+      candLean = 0
+    } else if (mode[v] !== PARKED && speed > 0.01) {
+      const most = (speed * dt) / wb
+      const turn = wrap(Math.atan2(candX - rxArr[v], candZ - rzArr[v]) - headArr[v])
+      const dH = clamp(turn, -most, most)
+      candH = wrap(headArr[v] + dH)
+      candTravel = travelArr[v] + speed * dt
+      const yawRate = dt > 1e-4 ? dH / dt : 0
+      const maxSteer = ti === MOTO ? 0.3 : 0.45
+      const rawSteer = clamp(Math.atan((wb * yawRate) / Math.max(speed, 1.5)), -maxSteer, maxSteer)
+      candSteer = steerArr[v] + (rawSteer - steerArr[v]) * Math.min(1, 10 * dt)
+      const rawLean = ti === MOTO ? clamp(Math.atan((speed * yawRate) / 9.81), -0.45, 0.45) : 0
+      candLean = leanArr[v] + (rawLean - leanArr[v]) * Math.min(1, 8 * dt)
+    } else if (mode[v] !== PARKED && speed < -0.01) {
+      // Backing off slightly to untangle a nose-to-nose standoff: keep heading steady
+      candTravel = travelArr[v] + speed * dt
+      candSteer = 0
+      candLean = 0
+    } else if (mode[v] === PARKED) {
+      candSteer = 0
+      candLean = 0
+    } else {
+      candLean = leanArr[v] * Math.max(0, 1 - 6 * dt)
+    }
+    candSin = Math.sin(candH)
+    candCos = Math.cos(candH)
+    candRx = candX - candSin * trail
+    candRz = candZ - candCos * trail
+  }
+
+  function commitPose(v: number) {
+    xArr[v] = candX
+    zArr[v] = candZ
+    headArr[v] = candH
+    sinArr[v] = candSin
+    cosArr[v] = candCos
+    rxArr[v] = candRx
+    rzArr[v] = candRz
+    travelArr[v] = candTravel
+    steerArr[v] = candSteer
+    leanArr[v] = candLean
+    cursorArr[v] = candCursor
+    snapArr[v] = 0
+    placedArr[v] = 1
+  }
+
+  function placePose(v: number, dt: number) {
+    evalPose(v, sArr[v], uArr[v], qArr[v], speedArr[v], dt)
+    commitPose(v)
+  }
+
+  function lockTrack(v: number, alpha: number, wants: boolean, dt: number) {
+    if (!wants || alpha > 0.5 || lastHitPi < 0 || speedArr[lastHitPi] > 0.3) {
+      lockTArr[v] = 0
+      return
+    }
+    if (lockByArr[v] !== lastHitPi) {
+      lockByArr[v] = lastHitPi
+      lockTArr[v] = 0
+    }
+    lockTArr[v] += dt
+  }
+
+  let placedU = 0
+  /**
+   * Validates the proposed pose against the 2D OBB grid (only when needed!).
+   * No polygon isOnDrivable checks — road bounds are enforced in O(1) via pre-baked curvature + yaw bounds!
+   */
+  function validateAndPlace(
+    v: number,
+    s0: number,
+    u0: number,
+    q0: number,
+    s1: number,
+    u1: number,
+    q1: number,
+    speed1: number,
+    dt: number,
+    skip2D: boolean,
+  ): number {
+    if (snapArr[v]) {
+      evalPose(v, s1, u1, q1, speed1, dt)
+      placedU = u1
+      commitPose(v)
+      return 1
+    }
+    evalPose(v, s1, u1, q1, speed1, dt)
+    if (skip2D) {
+      placedU = u1
+      commitPose(v)
+      return 1
+    }
+    const hl = hlArr[v],
+      hw = hwArr[v],
+      br = brArr[v]
+    if (!gHitsAny(v, candX, candZ, candSin, candCos, hl, hw, br, 0.03, true)) {
+      placedU = u1
+      commitPose(v)
+      return 1
+    }
+    // Tail-swing escape in CROSS: if turning into a curve swings our rear corner into a vehicle BEHIND us,
+    // pull straight forward along our current heading (zero tail-swing!) until our rear bumper clears it!
+    if (mode[v] === CROSS && lastHitPi >= 0 && speed1 > 0) {
+      const o = lastHitPi
+      const fwdO = (xArr[o] - xArr[v]) * sinArr[v] + (zArr[o] - zArr[v]) * cosArr[v]
+      if (fwdO < 0) {
+        const fwdStep = Math.min(Math.max(speed1 * dt, 0.03), 0.12)
+        const sx = xArr[v] + sinArr[v] * fwdStep
+        const sz = zArr[v] + cosArr[v] * fwdStep
+        if (!gHitsAny(v, sx, sz, sinArr[v], cosArr[v], hl, hw, br, 0.03, true)) {
+          const { L: lenD, wb, F } = DIM[tiArr[v]]
+          const trail = wb + F - lenD * 0.5
+          candX = sx
+          candZ = sz
+          candH = headArr[v]
+          candSin = sinArr[v]
+          candCos = cosArr[v]
+          candRx = sx - candSin * trail
+          candRz = sz - candCos * trail
+          candTravel = travelArr[v] + fwdStep
+          candSteer = 0
+          candLean = 0
+          placedU = u1
+          commitPose(v)
+          return 1
         }
-        writeBooking(v, li, trial, t)
-        if (inBox)
-          for (const o of js.books.slice())
-            if (bumpMark[o.pi] !== bumpStamp) continue
-            else if (o.mode === DRIVE && canStopAtLine(o)) {
-              uncommit(o)
-              refuse(o, 'stops for a vehicle already in the box', v.id)
-              o.bkRetry = t + BK_RETRY
-            } else {
-              // Past its line and unable to stop: plans again around v right away.
-              o.bk.h = 1e9
-              o.bkRetry = t
-            }
-        if (!js.books.includes(v)) js.books.push(v)
-        js.bkDirty = true
-        js.bkVer++
-        v.react = 0
-        v.yieldTo = -1
-        v.why = trial.h > 0 ? `booked a way across; goes in ${trial.h.toFixed(1)} s` : trial.vc < cruise - 0.1 ? 'booked a way across, a little slower' : 'booked a way across'
-        v.whyBy = -1
-        return true
       }
     }
-    // Before the box the last tried way is left set up; put back the preferred one.
-    if (!inBox) {
-      v.uIn = uIn
-      v.uOut = lU[0]
-      prepareTurn(v)
+    // Gentle side-pinch escape ONLY for vehicles truly stuck > 1.5 s (tiny 3 cm smooth ease, never an 18 cm shove!)
+    if ((mode[v] === CROSS || (mode[v] === DRIVE && exitJArr[v] >= 0)) && lastHitPi >= 0 && speed1 > 0 && stuckArr[v] > 1.5) {
+      const o = lastHitPi
+      const dx = xArr[o] - xArr[v],
+        dz = zArr[o] - zArr[v]
+      const lat = dx * cosArr[v] - dz * sinArr[v]
+      const away = lat >= 0 ? -1 : 1
+      if (mode[v] === CROSS) {
+        const savedDodge = uDodgeArr[v]
+        const js = junctions.get(juncArr[v])!
+        const maxDodge = Math.min(2.2, js.j.radius * 0.2)
+        const nudge = Math.min(0.04, 0.9 * dt)
+        const nx = candX + cosArr[v] * away * nudge
+        const nz = candZ - sinArr[v] * away * nudge
+        if (!gHitsAny(v, nx, nz, candSin, candCos, hl, hw, br, 0.03, true)) {
+          candX = nx
+          candZ = nz
+          uDodgeArr[v] = clamp(savedDodge + away * nudge, -maxDodge, maxDodge)
+          placedU = u1
+          commitPose(v)
+          return 1
+        }
+      } else {
+        const L = links[linkArr[v]]
+        limits(L, clamp(s1, 0, L.link.length), hw, false, hl)
+        const uTry = clamp(u1 + away * Math.min(0.06, 1.0 * dt), lo, hi)
+        evalPose(v, s1, uTry, 0, speed1, dt)
+        if (!gHitsAny(v, candX, candZ, candSin, candCos, hl, hw, br, 0.03, true)) {
+          placedU = uTry
+          commitPose(v)
+          return 1
+        }
+      }
     }
-    return false
-  }
-
-  function writeBooking(v: Vehicle, li: number, p: Booking, t: number) {
-    const b = v.bk
-    b.qs = p.qs
-    b.t0 = p.t0
-    b.h = p.h
-    b.v0 = p.v0
-    b.vc = p.vc
-    b.a = p.a
-    b.t1 = p.t1
-    b.d1 = p.d1
-    const base = li * BK_MAX
-    const half = BK_STEP / 2
-    b.n = ln[li]
-    for (let i = 0; i < b.n; i++) {
-      b.x[i] = lx[base + i]
-      b.z[i] = lz[base + i]
-      b.sn[i] = lsn[base + i]
-      b.cs[i] = lcs[base + i]
-      const P = lq[base + i] - b.qs
-      b.tIn[i] = P - half <= 0 ? t : planTime(b, P - half)
-      b.tOut[i] = planTime(b, P + half)
+    // 3-step binary search to creep cleanly right up to the blocker without touching
+    let loA = 0,
+      hiA = 1
+    for (let it = 0; it < 3; it++) {
+      const mid = (loA + hiA) * 0.5
+      evalPose(v, s0 + (s1 - s0) * mid, u0 + (u1 - u0) * mid, q0 + (q1 - q0) * mid, speed1 * mid, dt)
+      if (!gHitsAny(v, candX, candZ, candSin, candCos, hl, hw, br, 0.03, true)) loA = mid
+      else hiA = mid
     }
-    chunkBooking(v)
-  }
-
-  function chunkBooking(v: Vehicle) {
-    const b = v.bk
-    b.nc = chunkUp(b.x, b.z, 0, b.n, Math.hypot(v.hl, v.hw) + BK_PAD, b.cx, b.cz, b.cr, 0)
-    b.bx = chunkX
-    b.bz = chunkZ
-    b.br = chunkR
-  }
-
-  /** No way on for now: v holds its spot (booked as standing there) and tries again soon. */
-  function holdSpot(v: Vehicle, t: number) {
-    const b = v.bk
-    const qNow = v.mode === CROSS ? v.q : v.s - links[v.link].link.length
-    setPlan(b, t, qNow, 1e9, 0, 1, v.ti)
-    b.n = 1
-    b.x[0] = v.x
-    b.z[0] = v.z
-    b.sn[0] = v.wSin
-    b.cs[0] = v.wCos
-    b.tIn[0] = t
-    b.tOut[0] = t + BK_HOLD
-    chunkBooking(v)
-    v.junction!.bkDirty = true
-    v.junction!.bkVer++
-    v.yieldTo = bkBy
-  }
-
-  /** Fallen behind its plan (something got in the way): plan again from where it is. */
-  function rebook(v: Vehicle, t: number) {
-    v.bkRetry = t + BK_RETRY
-    const js = v.junction!
-    if (v.mode === CROSS) {
-      // Clear of the others in the box if it can go soon that way; else through them (see placeZone).
-      respectBox = true
-      const kept = book(v, js, t, 1)
-      respectBox = false
-      if (kept) return
-      // Never a plan to wait inside the box: that waits on someone who waits on it. It goes now; only bodies on
-      // the road (2D check) or the exit queue still hold it, and they get out of the way.
-      goNow = true
-      book(v, js, t, 1)
-      goNow = false
-      return
+    if (loA > 0) {
+      evalPose(v, s0 + (s1 - s0) * loA, u0 + (u1 - u0) * loA, q0 + (q1 - q0) * loA, speed1 * loA, dt)
+      placedU = u0 + (u1 - u0) * loA
+      commitPose(v)
+      return loA
     }
-    if (exitOffsets(v, exits) && book(v, js, t, exits.length)) return
-    const L = links[v.link]
-    const front = v.s + v.hl
-    // Still able to stop at the line: give the booking up and queue there; otherwise hold on.
-    if (L.link.length - stopBack(L) - front > (v.speed * v.speed) / (2 * RULE[v.ti].brake) + 0.3) {
-      uncommit(v)
-      refuse(v, 'lost its gap; waits at the line', bkBy)
-    } else holdSpot(v, t)
-  }
-
-  /** Whether the nearest vehicle ahead in v's strip (on the link or just into the box) is booked through. */
-  function aheadBooked(L: LState, i: number, v: Vehicle) {
-    for (let j = i + 1; j < L.list.length; j++) {
-      const o = L.list[j]
-      if (o.s - o.hl - (v.s + v.hl) > 40) break
-      if (Math.abs(o.u - v.u) < v.hw + o.hw + HARD) return o.committed && o.speed > 1
+    // If sideways shift hit something, try straight forward without shifting u
+    if (mode[v] === DRIVE && Math.abs(u1 - u0) > 1e-4) {
+      evalPose(v, s1, u0, 0, speed1, dt)
+      if (!gHitsAny(v, candX, candZ, candSin, candCos, hl, hw, br, 0.03, true)) {
+        placedU = u0
+        commitPose(v)
+        return 1
+      }
     }
-    return true
+    placedU = u0
+    placedArr[v] = 1
+    return 0
   }
 
-  /** World position of a crossing vehicle's centre at path distance q, as evalPose aims it. */
-  function crossPoint(v: Vehicle, q: number, out: Point) {
-    if (q < 0) {
-      // Still on the approach road.
-      const a = links[v.link].link
-      along(a.x, a.z, a.cum, Math.max(0, a.length + q), sp2, a.x.length - 1)
-      out.x = sp2.x + sp2.tz * v.uIn
-      out.z = sp2.z - sp2.tx * v.uIn
-      return
-    }
-    if (v.uLen > 0) {
-      along(v.ux, v.uz, v.ucum, clamp(q, 0, v.uLen), out, 1)
-      return
-    }
-    const p = pathOf(v.move!)
-    const len = p.cum[p.cum.length - 1]
-    const qc = clamp(q, 0, len)
-    along(p.x, p.z, p.cum, qc, pa, 1)
-    const a = links[v.link].link,
-      b = links[v.next].link
-    along(a.x, a.z, a.cum, a.length, pb, a.x.length - 1)
-    along(b.x, b.z, b.cum, 0, pc, 1)
-    const f = len > 0 ? qc / len : 1
-    const n = p.x.length - 1
-    const u = v.uIn + (v.uOut - v.uIn) * f * f * (3 - 2 * f)
-    const x = pa.x + (pb.x - p.x[0]) * (1 - f) + (pc.x - p.x[n]) * f
-    const z = pa.z + (pb.z - p.z[0]) * (1 - f) + (pc.z - p.z[n]) * f
-    out.x = x + pa.tz * u
-    out.z = z - pa.tx * u
+  // ---- Driving on Road Links ------------------------------------------------
+  const inSight = (v: number, focus: Focus) =>
+    (xArr[v] - focus.x) ** 2 + (zArr[v] - focus.z) ** 2 < NEAR * NEAR && (!focus.sees || focus.sees(links[linkArr[v]].link))
+
+  function speedFor(ti: number, d: number): number {
+    return d <= 0.05 ? 0 : Math.max(0.4, Math.sqrt(RULE[ti].brake * d))
   }
 
-  const sp: Point = { x: 0, z: 0, tx: 0, tz: 0 }
-  const sp2: Point = { x: 0, z: 0, tx: 0, tz: 0 }
-  // ---- driving ----------------------------------------------------------------
-
-  /** True while a vehicle is near the focus and on a road in sight; deadlocks only clear when false. */
-  const inSight = (v: Vehicle, focus: Focus) =>
-    (v.x - focus.x) ** 2 + (v.z - focus.z) ** 2 < NEAR * NEAR && (!focus.sees || focus.sees(links[v.link].link))
-
-  let wall = 1e9
-  /** Debug only: what set `wall`, and by whom. */
-  let wallKind = ''
-  let wallBy = -1
-  const setLimit = (v: Vehicle, limit: string, by: number) => {
-    v.limit = limit
-    v.limitBy = by
-  }
-  function speedFor(v: Vehicle, d: number) {
-    const r = RULE[v.ti]
-    return d <= 0.05 ? 0 : Math.max(0.4, Math.sqrt(r.brake * d))
-  }
-
-  function accelerate(v: Vehicle, target: number, dt: number) {
-    const r = RULE[v.ti]
-    if (v.speed < 0.05) {
-      if (target <= 0.05) v.react = B.reaction[0] + hash(v.seed, v.id, 4) * (B.reaction[1] - B.reaction[0])
-      else if (v.react > 0) {
-        v.react -= dt
+  function accelerate(v: number, target: number, dt: number) {
+    const r = RULE[tiArr[v]]
+    const sp = speedArr[v]
+    if (sp < 0.05) {
+      if (target <= 0.05) {
+        // Staggered Dhaka start wave (faster when impatient)
+        reactArr[v] = (B.reaction[0] + hash(seedArr[v], idArr[v], 4) * (B.reaction[1] - B.reaction[0])) * (1 - impatienceArr[v] * 0.4)
+      } else if (reactArr[v] > 0) {
+        reactArr[v] -= dt
         target = 0
       }
     }
-    v.braking = target < v.speed - 0.3 || (v.speed < 0.1 && target < 0.1)
-    v.speed = target > v.speed ? Math.min(target, v.speed + r.accel * dt) : Math.max(target, v.speed - r.brake * 1.6 * dt)
+    brakingArr[v] = target < sp - 0.3 || (sp < 0.1 && target < 0.1) ? 1 : 0
+    // Impatient drivers accelerate briskly off the line!
+    const accel = r.accel * (1 + impatienceArr[v] * 0.25)
+    speedArr[v] = target > sp ? Math.min(target, sp + accel * dt) : Math.max(target, sp - r.brake * 1.7 * dt)
   }
 
-  function drive(L: LState, i: number, v: Vehicle, dt: number, t: number, focus: Focus) {
-    const k = L.link,
-      r = RULE[v.ti]
-    gather(L, i, v)
-    wall = 1e9
-    wallKind = ''
-    wallBy = -1
+  function drive(L: LState, idxInList: number, v: number, dt: number, t: number, focus: Focus) {
+    const k = L.link
+    const ti = tiArr[v]
+    const r = RULE[ti]
+    gather(L, idxInList, v)
 
-    // Booked through the junction ahead: it drives to its plan.
-    let planned = false,
-      sPlan = 0
-    if (v.junction) {
-      const front = v.s + v.hl
+    // Update impatience: rises quickly when slowed down, decays slowly when cruising freely
+    if (speedArr[v] < desiredArr[v] * 0.55) {
+      impatienceArr[v] = Math.min(1, impatienceArr[v] + dt / Math.max(1.5, patienceArr[v]))
+    } else {
+      impatienceArr[v] = Math.max(0, impatienceArr[v] - dt * 0.25)
+    }
+
+    let wall = 1e9
+    let wallKind = ''
+    let wallBy = -1
+    let rushEnter = false
+
+    if (juncArr[v] >= 0) {
+      const front = sArr[v] + hlArr[v]
       const back = stopBack(L)
-      const sig = ignoresSignal(L) ? 'go' : control.signal(k.to, L.arm, wallT)
-      if (v.committed) {
-        // A light turning red stops it only while it can still stop at the line.
-        if (sig === 'stop' && k.length - back - front > (v.speed * v.speed) / (2 * r.brake) + 0.5) {
-          uncommit(v)
-          refuse(v, 'booking dropped: light turned red')
-        } else {
-          planAt(v.bk, t)
-          if ((k.length + v.bk.qs + planP - v.s > BK_LAG || v.bk.h > 1e8) && t >= v.bkRetry) rebook(v, t)
-          if (v.committed) {
-            planAt(v.bk, t)
-            planned = true
-            sPlan = k.length + v.bk.qs + planP
-          }
-        }
+      const distToMouth = k.length - front
+      const js = junctions.get(juncArr[v])!
+      const ovRed = js.overseerActive
+      const sig = ovRed ? 'stop' : ignoresSignal(L) ? 'go' : control.signal(k.to, L.arm, wallT)
+      if (sig === 'go' && distToMouth < back + 2.0 && speedArr[v] < 0.3) waitArr[v] += dt
+      // Once the vehicle's front bumper has already crossed past the stop line into the box,
+      // never freeze it halfway in DRIVE mode blocking cross-traffic — finish entering CROSS!
+      // While the Traffic Overseer holds all signals RED, NEVER let any approach vehicle enter CROSS!
+      const alreadyInBox = !ovRed && distToMouth < back - 0.35 && moveArr[v] >= 0 && nextArr[v] >= 0
+      // Check entry once approaching the mouth — NO waiting politely far back!
+      const askDist = Math.max(back + 3.0, (speedArr[v] * speedArr[v]) / (2 * r.brake) + back + 2.0)
+      if (alreadyInBox || (!ovRed && distToMouth < askDist && canRushEnter(v, L, t))) {
+        rushEnter = true
+        // Front row on a fresh green launches snappily (impatient Dhaka drivers watch the signal!)
+        if (distToMouth < back + 4.0 && reactArr[v] > 0.25) reactArr[v] = 0.25
       } else {
-        if (sig === 'go' && k.length - front < back + 1.5 && v.speed < 0.3) v.wait += dt
-        // Rolling, it asks early: with a gap in the box it never brakes for the line at all.
-        const ask = Math.max(back + 2.8, (v.speed * v.speed) / (2 * r.brake) + back + 3)
-        if (k.length - front >= ask) refuse(v, 'approaching the junction')
-        else if (!aheadBooked(L, i, v)) refuse(v, 'behind a vehicle that waits at the line')
-        // Found no gap last time: only worth another look once the bookings change, or after a second.
-        else if (t >= v.bkRetry && (v.bkSeen !== v.junction.bkVer || t >= v.bkRetry + 0.75) && !tryCommit(v, t))
-          v.bkRetry = t + BK_RETRY * (0.7 + 0.6 * rng())
+        if (ovRed) {
+          whyStr[v] = 'overseer: all red'
+          whyBy[v] = -1
+        } else if (distToMouth >= askDist) {
+          whyStr[v] = 'approaching junction'
+          whyBy[v] = -1
+        }
+        wall = Math.max(0, distToMouth - back)
+        wallKind = ovRed ? 'overseer: all red' : sig === 'stop' ? 'red light' : 'stop line'
       }
-      if (!v.committed) {
-        wall = Math.max(0, k.length - front - back)
-        wallKind = 'stop line'
-        wallBy = -1
-      }
-    } else if (v.next < 0 && v.s + v.hl >= k.length) {
-      v.gone = 1
+    } else if (nextArr[v] < 0 && sArr[v] + hlArr[v] >= k.length) {
+      goneArr[v] = 1
       return
     }
 
+    // Local bus stops (including right past major intersections!)
     let holding = false
-    if (v.ti === BUS) {
+    if (ti === BUS && L.stops.length) {
       for (let n = 0; n < L.stops.length; n++) {
-        if (n <= v.served) continue
-        const at = clamp(L.stops[n], v.hl, Math.max(v.hl, k.length - v.hl - 1))
-        const d = at - v.s
+        if (n <= servedArr[v]) continue
+        const at = clamp(L.stops[n], hlArr[v], Math.max(hlArr[v], k.length - hlArr[v] - 1))
+        const d = at - sArr[v]
         if (d < -3) {
-          v.served = n
+          servedArr[v] = n
           continue
         }
-        if (d > 25) break
+        if (d > 26) break
         holding = true
-        if (d < 1.2 && v.speed < 0.3) {
-          if (v.dwell <= 0) v.dwell = B.busDwell[0] + rng() * (B.busDwell[1] - B.busDwell[0])
-          v.dwell -= dt
+        if (d < 1.2 && speedArr[v] < 0.3) {
+          if (dwellArr[v] <= 0) dwellArr[v] = B.busDwell[0] + rng() * (B.busDwell[1] - B.busDwell[0])
+          dwellArr[v] -= dt
           wall = Math.min(wall, 0)
           wallKind = 'bus stop dwell'
-          if (v.dwell <= 0) {
-            v.served = n
-            v.dwell = 0
+          if (dwellArr[v] <= 0) {
+            servedArr[v] = n
+            dwellArr[v] = 0
           }
         } else if (d < wall) {
           wall = d
@@ -2242,274 +2811,1789 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
         break
       }
     }
-    if (v.slot >= 0) {
-      const slot = slots[v.slot]
-      const d = slot.s - v.s
+
+    // Pulling into rickshaw/CNG stand slot
+    if (slotArr[v] >= 0) {
+      const slot = slots[slotArr[v]]
+      const d = slot.s - sArr[v]
       holding = true
-      if (Math.max(0, d) < wall) wallKind = 'pulling into a stand'
+      if (Math.max(0, d) < wall) wallKind = 'pulling into stand'
       wall = Math.min(wall, Math.max(0, d))
-      if (d < 0.5 && v.speed < 0.3) {
-        const x = v.hl,
-          y = v.hw
-        v.wait += dt
-        parkedVehicle(v, STAND_ANGLE)
-        if (Math.abs(v.u - slot.u) < 0.6 && clear(L, v.s, v.u, v.hl, v.hw, v, 0.05)) {
-          v.stand = v.slot
+      if (d < 0.5 && speedArr[v] < 0.3) {
+        waitArr[v] += dt
+        if (Math.abs(uArr[v] - slot.u) < 0.6 && clearOnLink(L, sArr[v], uArr[v], hlArr[v], hwArr[v], v, 0.05)) {
+          setParked(v)
+          standArr[v] = slotArr[v]
           slot.used = v
-          slot.claim = null
-          if (slot.timer <= 0) slot.timer = 40 + rng() * 160
-          v.slot = -1
+          slot.claim = -1
+          if (slot.timer <= 0) slot.timer = 25 + rng() * 110
+          slotArr[v] = -1
           return
         }
-        v.mode = DRIVE
-        v.exitJ = -1
-        v.parked = false
-        v.hl = x
-        v.hw = y
-        if (v.wait > 8) {
-          slot.claim = null
-          v.slot = -1
-          v.wait = 0
+        if (waitArr[v] > 6) {
+          slot.claim = -1
+          slotArr[v] = -1
+          waitArr[v] = 0
         }
-      } else if (v.speed < 0.15 && (v.wait += dt) > 12) {
-        // Held up on the way in: the place is given up, so that the queue behind is not held too.
-        slot.claim = null
-        v.slot = -1
-        v.wait = 0
+      } else if (speedArr[v] < 0.15 && (waitArr[v] += dt) > 10) {
+        slot.claim = -1
+        slotArr[v] = -1
+        waitArr[v] = 0
       }
     }
 
-    limits(k, v.s, v.hw, v.slot >= 0 && slots[v.slot].s - v.s < 20, v.hl)
-    const narrowMouth = k.to >= 0 && k.length - v.s < 25 && (k.shared || (k.inner[k.inner.length - 1] < 0.3 && L.minWidth < 3.5))
+    const parkingIn = slotArr[v] >= 0 && slots[slotArr[v]].s - sArr[v] < 20
+    limits(L, sArr[v], hwArr[v], parkingIn, hlArr[v])
+    const narrowMouth = k.to >= 0 && k.length - sArr[v] < 25 && (k.shared || (k.inner[k.inner.length - 1] < 0.3 && L.minWidth < 3.5))
     if (k.shared || narrowMouth) {
       let keepLeft = narrowMouth || (k.shared && k.twin >= 0 && links[k.twin].coming > 0)
       if (!keepLeft && k.shared) {
-        for (let j = 0; j < nn; j++)
-          if (nK[j] === 1 && nS[j] > v.s - 4 && nS[j] - v.s < 35) {
+        for (let j = 0; j < nn; j++) {
+          if (nK[j] === 1 && nS[j] > sArr[v] - 4 && nS[j] - sArr[v] < 35) {
             keepLeft = true
             break
           }
+        }
       }
-      // A narrow lane only passes two if both are right in at their own kerb.
-      if (keepLeft) lo = hi - lo < 3 ? hi : Math.max(lo, Math.min(v.hw + HARD, hi))
+      if (keepLeft) lo = hi - lo < 3 ? hi : Math.max(lo, Math.min(hwArr[v] + HARD_SIDE, hi))
     }
 
-    if (v.pullingOut) {
-      limits(k, v.s, v.hw, false, v.hl)
-      v.ut = clamp(v.pullU, lo, hi)
-      const stillBlocked = L.list.some(
-        (o) => o !== v && o.mode === PARKED && o.s > v.s && o.s - o.hl - (v.s + v.hl) < STAND_BLOCK_AHEAD && Math.abs(o.u - v.u) < v.hw + o.hw + HARD + 0.15,
-      )
-      if (!stillBlocked && Math.abs(v.u - v.ut) < 0.2) v.pullingOut = false
+    if (pullOutArr[v]) {
+      limits(L, sArr[v], hwArr[v], false, hlArr[v])
+      utArr[v] = clamp(pullUArr[v], lo, hi)
+      let stillBlocked = false
+      for (let j = 0; j < nn; j++) {
+        if (nK[j] === 2 && nS[j] > sArr[v] && nS[j] - nHL[j] - (sArr[v] + hlArr[v]) < STAND_BLOCK_AHEAD && Math.abs(nU[j] - uArr[v]) < hwArr[v] + nHW[j] + HARD_SIDE + 0.15) {
+          stillBlocked = true
+          break
+        }
+      }
+      if (!stillBlocked && Math.abs(uArr[v] - utArr[v]) < 0.2) pullOutArr[v] = 0
     } else {
-      v.think -= dt
-      if (v.think <= 0) {
-        const near = (v.x - focus.x) ** 2 + (v.z - focus.z) ** 2 < 120 * 120
-        const step = near ? 0.3 : 0.9
-        v.think += step
-        if (v.think < 0) v.think = 0.3
-        seek(v, 1, step)
+      thinkArr[v] -= dt
+      if (thinkArr[v] <= 0) {
+        const near = (xArr[v] - focus.x) ** 2 + (zArr[v] - focus.z) ** 2 < 120 * 120
+        const step = near ? 0.25 : 0.75
+        thinkArr[v] += step
+        if (thinkArr[v] < 0) thinkArr[v] = 0.25
+        seekGap(v, step)
       }
-      v.ut = clamp(v.ut, lo, hi)
+      utArr[v] = clamp(utArr[v], lo, hi)
     }
-    if (planned) v.ut = v.uIn
 
-    const squeezing = v.stuck > v.patience
-    const soft = room(v.s, v.hl, v.hw, v.u, squeezing ? HARD : r.side)
-    let target = Math.min(v.desired, Math.max(0, soft - (squeezing ? STOP_GAP : r.gap)) / r.headway)
-    if (squeezing && soft > STOP_GAP + 0.05) target = Math.max(target, 0.4)
-    if (wall < 1e8) target = Math.min(target, speedFor(v, wall))
-    // Booked, it keeps to its plan rather than a driving gap: the booking already spaced it, and the
-    // hard room below still stops it short of anything actually in the way.
-    if (planned) {
-      target = clamp(planV + 1.5 * (sPlan - v.s), 0, planV + 2)
-      v.react = 0
+    const imp = impatienceArr[v]
+    const squeezing = stuckArr[v] > patienceArr[v] * 1.1
+    roomBoth(sArr[v], hlArr[v], hwArr[v], uArr[v], squeezing ? HARD_SIDE + 0.04 : r.side * (1 - imp * 0.35))
+    const soft = softRoomOut
+    const hard = hardRoomOut
+    const gapWant = squeezing ? STOP_GAP : r.gap * (1 - imp * 0.3)
+    const headway = r.headway * (1 - imp * 0.2)
+    let target = Math.min(desiredArr[v] * (rushEnter ? 1.12 : 1), Math.max(0, soft - gapWant) / headway)
+    // Stop-hysteresis in queues: if stopped directly behind a stopped vehicle with no open side-lane target,
+    // sit calmly until a real gap opens. If an open adjacent lane exists (`wantsLaneShift`), smoothly pull out around it!
+    const wantsLaneShift = Math.abs(utArr[v] - uArr[v]) > 0.4
+    let pullingAround = false
+    if (
+      wantsLaneShift &&
+      hard > 0.25 &&
+      hard < 2.2 &&
+      leadV < 0.4 &&
+      !pullOutArr[v] &&
+      dwellArr[v] <= 0 &&
+      wall > 1.5 &&
+      !blockedSide(sArr[v], hlArr[v], hwArr[v], uArr[v], uArr[v] + Math.sign(utArr[v] - uArr[v]) * 0.5)
+    ) {
+      const sideRoom = roomAhead(sArr[v], hlArr[v], hwArr[v], utArr[v], HARD_SIDE + 0.12)
+      if (sideRoom > hard + 2.5) {
+        pullingAround = true
+        target = Math.max(target, Math.min(desiredArr[v] * 0.45, 2.2))
+      }
     }
-    const prevSpeed = v.speed
+    const stoppedBehindStopped = speedArr[v] < 0.08 && hard < 1e8 && leadV < 0.45 && !pullOutArr[v] && !pullingAround && !wantsLaneShift
+    if (stoppedBehindStopped && soft < gapWant + 0.38) {
+      target = 0
+    } else if (squeezing && soft > STOP_GAP + 0.75 && (!stoppedBehindStopped || leadKind === 2) && target < 0.35) {
+      target = 0.35
+    }
+    if (wall < 1e8) target = Math.min(target, speedFor(ti, wall))
+
+    const prevSpeed = speedArr[v]
     accelerate(v, target, dt)
 
-    const hard = room(v.s, v.hl, v.hw, v.u, HARD)
-    let ds = v.speed * dt
-    // Behind something standing, room is left to pull out, and used up in doing so.
-    const turningOut = v.pullingOut || Math.abs(v.ut - v.u) > 0.2
-    const keep = leadKind === 1 ? STOP_GAP / 2 : turningOut || v.slot >= 0 ? 0.15 : leadKind === 2 ? PULL_OUT : STOP_GAP
+    let ds = speedArr[v] * dt
+    const turningOut = pullOutArr[v] !== 0 || pullingAround || Math.abs(utArr[v] - uArr[v]) > 0.2
+    const keep = leadKind === 1 ? STOP_GAP * 0.5 : turningOut || slotArr[v] >= 0 ? 0.15 : leadKind === 2 ? PULL_OUT : STOP_GAP
     const lim = Math.max(0, Math.min(hard - keep, wall))
     if (ds > lim) ds = lim
-    // Never ahead of its plan: the booking only holds where the plan has it.
-    if (planned) ds = Math.min(ds, Math.max(0, sPlan + 0.3 - v.s))
 
-    // Account for the vehicle's rotated corners near the kerb so a skewed nose eases straight
-    // instead of clipping the kerb edge and freezing at speed = 0.
-    let targetU = v.ut
-    if (!v.snap && !v.pullingOut) {
-      along(k.x, k.z, k.cum, v.s, pa, v.cursor)
-      const [rawIn, rawOut] = rawBoundsAt(k, clamp(v.s + ds + v.hl, 0, k.length))
-      const [rawIn0, rawOut0] = rawBoundsAt(k, clamp(v.s - v.hl, 0, k.length))
-      const edgeIn = Math.max(rawIn, rawIn0)
-      const edgeOut = Math.min(rawOut, rawOut0)
-      const uDot = v.wSin * pa.tz - v.wCos * pa.tx
-      const fDot = Math.abs(v.wSin * pa.tx + v.wCos * pa.tz)
-      const rotHw = v.hw * fDot + v.hl * Math.abs(uDot)
-      const safeLo = edgeIn + rotHw + 0.12
-      const safeHi = edgeOut - rotHw - 0.12
-      if (safeLo <= safeHi) {
-        if (targetU < safeLo && uDot < -0.02) targetU = safeLo
-        else if (targetU > safeHi && uDot > 0.02) targetU = safeHi
-      } else {
-        targetU = (edgeIn + edgeOut) * 0.5
+    // Corner-safe lateral target using already-computed limEdgeIn/limEdgeOut (skip when stationary!)
+    let targetU = utArr[v]
+    if (!snapArr[v] && !pullOutArr[v] && (ds > 1e-5 || pullingAround)) {
+      sampleLink(L, sArr[v], cursorArr[v])
+      const uDot = sinArr[v] * ptTz - cosArr[v] * ptTx
+      if (Math.abs(uDot) > 0.02) {
+        const fDot = Math.abs(sinArr[v] * ptTx + cosArr[v] * ptTz)
+        const rotHw = hwArr[v] * fDot + hlArr[v] * Math.abs(uDot)
+        const safeLo = limEdgeIn + rotHw + 0.12
+        const safeHi = limEdgeOut - rotHw - 0.12
+        if (safeLo <= safeHi) {
+          if (targetU < safeLo && uDot < -0.02) targetU = safeLo
+          else if (targetU > safeHi && uDot > 0.02) targetU = safeHi
+        } else {
+          targetU = (limEdgeIn + limEdgeOut) * 0.5
+        }
       }
     }
 
-    // Sideways only while rolling, with critically-damped lateral acceleration (never overshoots targetU).
-    const errU = targetU - v.u
-    const wantUv = clamp(errU * 2.0, -r.lateral, r.lateral)
-    const maxLatAccel = v.pullingOut ? 6.0 : 4.5
-    let du = (v.uv + clamp(wantUv - v.uv, -maxLatAccel * dt, maxLatAccel * dt)) * dt
+    // Critically-damped lateral swerve (rolls out smoothly when pulling around a stopped blocker)
+    const errU = targetU - uArr[v]
+    const wantUv = clamp(errU * 2.2, -r.lateral * (1 + imp * 0.2), r.lateral * (1 + imp * 0.2))
+    const maxLatAccel = pullOutArr[v] || pullingAround ? 6.0 : 4.8
+    let du = (uvArr[v] + clamp(wantUv - uvArr[v], -maxLatAccel * dt, maxLatAccel * dt)) * dt
     if (errU * du >= 0 && Math.abs(du) > Math.abs(errU)) du = errU
-    if (!v.pullingOut) du = clamp(du, -SWERVE[v.ti] * ds, SWERVE[v.ti] * ds)
-    if (Math.abs(du) < 1e-5 || v.dwell > 0 || blockedSide(v.s, v.hl, v.hw, v.u, v.u + du)) du = 0
-    const s0 = v.s,
-      u0 = v.u
-    const speed0 = v.pullingOut ? Math.hypot(ds, du) / dt : ds / dt
-    lastHit = -1
-    pullAway = v.lockT > 0.5
-    placeZone = zoneOf(v)
-    const alpha = validateAndPlace(v, s0, u0, 0, s0 + ds, u0 + du, 0, speed0, dt)
-    placeZone = -1
-    pullAway = false
-    lockTrack(v, alpha, ds > 1e-3, dt)
-    // Debug only: what held it this step.
-    if (alpha < 0.99) setLimit(v, 'touching another vehicle (2D check)', lastHit)
-    else if (v.speed > 0.3 && target >= v.desired - 0.05) setLimit(v, 'free', -1)
-    else if (wall < 1e8 && wall <= hard - keep + 0.01) setLimit(v, `${wallKind} (${wall.toFixed(1)} m)`, wallBy)
-    else if (planned && v.bk.h > 1e8) setLimit(v, 'holds its spot: no way on yet', v.yieldTo)
-    else if (planned && v.speed <= planV + 0.05 && sPlan - v.s < 0.5) setLimit(v, 'on its booking', -1)
-    else if (v.react > 0 && v.speed < 0.05) setLimit(v, 'reaction delay', -1)
-    else setLimit(v, `vehicle ahead (${Math.max(0, hard).toFixed(1)} m)`, -1)
+    if (!pullOutArr[v]) {
+      // Strictly proportional to forward motion `ds` (real front-wheel steering, zero stationary crab-sliding!)
+      const swerveMax = pullingAround ? SWERVE[ti] * ds * 2.1 : SWERVE[ti] * ds
+      du = clamp(du, -swerveMax, swerveMax)
+    }
+    if (Math.abs(du) < 1e-5 || dwellArr[v] > 0 || blockedSide(sArr[v], hlArr[v], hwArr[v], uArr[v], uArr[v] + du)) du = 0
+
+    const s0 = sArr[v],
+      u0 = uArr[v]
+    // If the Overseer is holding all signals RED and our nose poked near/past the stop line into the box mouth,
+    // step smoothly back behind the stop line so exiting/turning cars inside the box have full clearance!
+    if (
+      juncArr[v] >= 0 &&
+      junctions.get(juncArr[v])!.overseerActive &&
+      s0 + hlArr[v] > k.length - 1.0 &&
+      s0 > hlArr[v] + 0.8 &&
+      speedArr[v] < 0.2 &&
+      clearOnLink(L, s0 - 0.6, u0, hlArr[v], hwArr[v], v, 0.15)
+    ) {
+      const backDs = -Math.min(1.5 * dt, s0 + hlArr[v] - (k.length - 1.2))
+      if (backDs < -1e-4) {
+        const ba = validateAndPlace(v, s0, u0, 0, s0 + backDs, u0, 0, backDs / dt, dt, false)
+        sArr[v] = s0 + backDs * ba
+        uArr[v] = placedU
+        speedArr[v] = 0
+        uvArr[v] = 0
+        brakingArr[v] = 1
+        return
+      }
+    }
+    let alpha = 1
+    if (!snapArr[v] && ds < 1e-5 && Math.abs(du) < 1e-5) {
+      // Stationary vehicle in a queue: skip evalPose + 2D OBB grid completely!
+      placedU = u0
+      leanArr[v] *= Math.max(0, 1 - 6 * dt)
+      placedArr[v] = 1
+      lockTArr[v] = 0
+    } else {
+      const speed0 = pullOutArr[v] ? Math.hypot(ds, du) / dt : ds / dt
+      lastHit = -1
+      lastHitPi = -1
+      pullAway = lockTArr[v] > 0.45
+      // Always enforce exact 2D OBB guard on moving vehicles (fast G_CELL=8 grid + gSeen + inline circle reject -> zero overlaps!)
+      alpha = validateAndPlace(v, s0, u0, 0, s0 + ds, u0 + du, 0, speed0, dt, false)
+      pullAway = false
+      lockTrack(v, alpha, ds > 1e-3, dt)
+    }
+
+    if (recording) {
+      if (alpha < 0.99) {
+        limStr[v] = '2D clearance guard'
+        limBy[v] = lastHit
+      } else if (speedArr[v] > 0.3 && target >= desiredArr[v] - 0.05) {
+        limStr[v] = 'free'
+        limBy[v] = -1
+      } else if (wall < 1e8 && wall <= hard - keep + 0.01) {
+        limStr[v] = `${wallKind} (${wall.toFixed(1)} m)`
+        limBy[v] = wallBy
+      } else if (reactArr[v] > 0 && speedArr[v] < 0.05) {
+        limStr[v] = 'reaction delay'
+        limBy[v] = -1
+      } else {
+        limStr[v] = `vehicle ahead (${Math.max(0, hard).toFixed(1)} m)`
+        limBy[v] = leadPi >= 0 ? idArr[leadPi] : -1
+      }
+    }
+
     ds *= alpha
     du = placedU - u0
-    v.s = s0 + ds
-    v.u = placedU
-    v.uv = alpha < 0.1 && Math.abs(du) < 1e-4 ? 0 : du / dt
-    v.speed = v.pullingOut ? Math.hypot(ds, du) / dt : ds / dt
-    if (alpha < 0.99 || prevSpeed - v.speed > 0.8 * dt) v.braking = true
-    if (v.pullingOut && v.speed < 0.05 && Math.abs(v.u - v.ut) < 0.2) v.pullingOut = false
+    sArr[v] = s0 + ds
+    uArr[v] = placedU
+    uvArr[v] = alpha < 0.1 && Math.abs(du) < 1e-4 ? 0 : du / dt
+    speedArr[v] = pullOutArr[v] ? Math.hypot(ds, du) / dt : ds / dt
+    if (sArr[v] > ZONE_OUT) exitJArr[v] = -1
+    if (alpha < 0.99 || prevSpeed - speedArr[v] > 0.8 * dt) brakingArr[v] = 1
+    if (pullOutArr[v] && speedArr[v] < 0.05 && Math.abs(uArr[v] - utArr[v]) < 0.2) pullOutArr[v] = 0
 
-    // Held up by something other than a police officer or a chosen stop.
-    // A red light far ahead is no excuse for a parked vehicle right in front: that one is asked to move on too.
-    if (v.speed < 0.15 && !holding && (!v.junction || v.committed || ignoresSignal(L) || control.signal(k.to, L.arm, wallT) === 'go' || parkedAhead(L, v))) v.stuck += dt
-    else if (v.speed > 1) v.stuck = 0
-    // Pulling out too: it stays pulling out while something parked is in its way, so it must be able to ask.
-    if (v.speed < 0.15 && v.stuck > ASK_AFTER) moveOn(L, v)
-    // Waiting behind other traffic is only a queue; deadlocks only clear out of sight.
-    const heads = hard > 1e8 || leadKind !== 0 || (v.junction !== null && (v.committed || k.length - v.s - v.hl < 2))
-    if (v.stuck > STUCK_LIMIT && v.speed < 0.15 && heads && !inSight(v, focus)) {
-      v.gone = 1
+    // Stuck tracking + impatient parked-blocker relief
+    const ovHoldingApproach = juncArr[v] >= 0 && junctions.get(juncArr[v])!.overseerActive
+    if (
+      speedArr[v] < 0.15 &&
+      !holding &&
+      !ovHoldingApproach &&
+      (juncArr[v] < 0 || rushEnter || ignoresSignal(L) || control.signal(k.to, L.arm, wallT) === 'go' || parkedAhead(L, v))
+    ) {
+      stuckArr[v] += dt
+    } else if (speedArr[v] > 1) {
+      stuckArr[v] = 0
+    }
+    if (speedArr[v] < 0.15 && stuckArr[v] > ASK_AFTER) moveOn(L, v)
+
+    const heads = hard > 1e8 || leadKind !== 0 || (juncArr[v] >= 0 && (rushEnter || k.length - sArr[v] - hlArr[v] < 2.5))
+    if (stuckArr[v] > STUCK_LIMIT && speedArr[v] < 0.15 && heads && !inSight(v, focus)) {
+      goneArr[v] = 1
       dropped++
       return
     }
 
-    if (v.s > k.length) {
-      if (v.junction) {
-        if (v.committed) v.gone = 2
-        else v.s = k.length
-      } else if (v.next >= 0) v.gone = 3
+    if (sArr[v] > k.length) {
+      if (juncArr[v] >= 0) {
+        if (rushEnter) goneArr[v] = 2
+        else sArr[v] = k.length
+      } else if (nextArr[v] >= 0) {
+        goneArr[v] = 3
+      }
     }
   }
 
-  function cross(v: Vehicle, dt: number, t: number, focus: Focus) {
-    const r = RULE[v.ti]
-    const len = moveLen(v)
-    const Lo = links[v.next]
-    nn = 0
-    const reach = len - v.q
-    for (let j = 0; j < Lo.list.length; j++) {
-      const o = Lo.list[j]
-      if (o.s + reach > AHEAD) break
-      add(len + o.s, o.u, o.hl, o.hw, o.speed)
+  // ---- Busy Intersection Crossing (Real-Time Zippering + Deadlock Breaker) --
+  function cruiseBox(v: number): number {
+    const js = junctions.get(juncArr[v])!
+    const turn = js.j.moves[moveArr[v]].turn
+    const c = desiredArr[v] * (turn === 'straight' ? 0.92 : turn === 'uturn' ? 0.42 : 0.65)
+    return Math.max(1.8, turn === 'uturn' ? Math.min(c, 4.2) : c)
+  }
+
+  /** Fair, strictly antisymmetric priority order inside a box (impossible to cycle or starve). */
+  function hasPriority(js: JState, a: number, remA: number, b: number, remB: number): boolean {
+    // 1. Draining vehicle near its exit ALWAYS goes first so the box clears
+    if (remA < 6 && remB > 10) return true
+    if (remB < 6 && remA > 10) return false
+    // 2. Straight traffic gets a slight head-start over crossing right/u-turns until the turner waits ~1.5 s,
+    //    so opposing green arms zipper in clean alternating waves instead of colliding head-on.
+    const tA = js.j.moves[moveArr[a]].turn
+    const tB = js.j.moves[moveArr[b]].turn
+    const penA = tA === 'right' || tA === 'uturn' ? 6 : 0
+    const penB = tB === 'right' || tB === 'uturn' ? 6 : 0
+    // 3. Wait-fairness: every second stuck inside the box boosts priority over newly-entering cars
+    const effA = orderArr[a] + penA - stuckArr[a] * 5.0
+    const effB = orderArr[b] + penB - stuckArr[b] * 5.0
+    if (Math.abs(effA - effB) > 0.5) return effA < effB
+    // 4. Strict tie-breaker
+    return orderArr[a] < orderArr[b]
+  }
+
+  /**
+   * Strictly antisymmetric standoff hierarchy:
+   * - Heavier vehicle class passes; lighter vehicle backs down.
+   * - Same weight class: deterministic per-pair coin flip (never flips mid-standoff!).
+   */
+  function standoffBeats(a: number, b: number): boolean {
+    const wa = WEIGHT[tiArr[a]]
+    const wb = WEIGHT[tiArr[b]]
+    if (wa !== wb) return wa > wb
+    const idA = idArr[a],
+      idB = idArr[b]
+    const loId = idA < idB ? idA : idB
+    const hiId = idA < idB ? idB : idA
+    const loWins = hash(seed, loId, hiId, 77) < 0.5
+    return idA === loId ? loWins : !loWins
+  }
+
+  /**
+   * Calm, exact deadlock breaker:
+   * - Never touches same-direction queues or vehicles actively overtaking left/right.
+   * - Uses vehicle weight hierarchy (lighter backs down for heavier; same weight uses stable coin flip).
+   * - Only ONE vehicle backs down, clears the winner's runway, and holds until the winner passes.
+   */
+  const yieldBackArr = new Uint8Array(P)
+  const cycleBuf = new Int32Array(12)
+  function vBlocksOther(v: number, other: number): boolean {
+    const ox = xArr[other],
+      oz = zArr[other],
+      os = sinArr[other],
+      oc = cosArr[other]
+    const ohl = hlArr[other],
+      ohw = hwArr[other],
+      obr = brArr[other]
+    const vx = xArr[v],
+      vz = zArr[v],
+      vs = sinArr[v],
+      vc = cosArr[v]
+    const vhl = hlArr[v],
+      vhw = hwArr[v],
+      vbr = brArr[v]
+    if (
+      obbOverlap(ox + os * 0.35, oz + oc * 0.35, os, oc, ohl, ohw, obr, vx, vz, vs, vc, vhl, vhw, vbr, 0.22) ||
+      obbOverlap(ox + os * 1.15, oz + oc * 1.15, os, oc, ohl, ohw, obr, vx, vz, vs, vc, vhl, vhw, vbr, 0.24) ||
+      obbOverlap(ox + os * 2.25, oz + oc * 2.25, os, oc, ohl, ohw, obr, vx, vz, vs, vc, vhl, vhw, vbr, 0.24) ||
+      obbOverlap(ox + os * 3.6, oz + oc * 3.6, os, oc, ohl, ohw, obr, vx, vz, vs, vc, vhl, vhw, vbr, 0.24)
+    ) {
+      return true
     }
-    const ahead = room(v.q, v.hl, v.hw, v.uOut, HARD)
-    planAt(v.bk, t)
-    if ((v.bk.qs + planP - v.q > BK_LAG || v.bk.h > 1e8) && t >= v.bkRetry) {
-      rebook(v, t)
-      planAt(v.bk, t)
+    // Also check `other`'s baked curved path 1..4.2 m ahead so backing down clears turning arcs in ONE clean move!
+    if (mode[other] === CROSS) {
+      const oOff = other * BOX_PTS
+      const qMin = qArr[other] + 0.6
+      const qMax = qArr[other] + 4.2
+      for (let i = 0; i < BOX_PTS - 1; i++) {
+        const bq = boxQ[oOff + i]
+        if (bq < qMin) continue
+        if (bq > qMax) break
+        const bx = boxX[oOff + i],
+          bz = boxZ[oOff + i]
+        const dx = boxX[oOff + i + 1] - bx,
+          dz = boxZ[oOff + i + 1] - bz
+        const dLen = Math.hypot(dx, dz) || 1
+        if (obbOverlap(bx, bz, dx / dLen, dz / dLen, ohl, ohw, obr, vx, vz, vs, vc, vhl, vhw, vbr, 0.24)) return true
+      }
     }
-    const qPlan = v.bk.qs + planP
-    const lag = qPlan - v.q
-    // Booked through: it keeps to its plan, and only the exit queue or a body in the way holds it.
-    // The exit queue is only a hard stop: the booking already spaced it from whoever went that way first.
-    let target = clamp(planV + 1.5 * lag, 0, planV + 2)
-    target = Math.min(target, speedFor(v, ahead - STOP_GAP))
-    const prevSpeed = v.speed
-    v.react = 0
+    return false
+  }
+
+  /** True only when vehicle `v` genuinely has clear room >= 0.60 m behind it (never starts a 5 cm poke into a rear car!). */
+  function hasBackRoom(v: number): boolean {
+    if (qArr[v] <= 0.55 || cantBackArr[v] > 0) return false
+    const vs = sinArr[v],
+      vc = cosArr[v]
+    return !gHitsAny(v, xArr[v] - vs * 0.6, zArr[v] - vc * 0.6, vs, vc, hlArr[v], hwArr[v], brArr[v], 0.06, true)
+  }
+
+  /** Backing down is a one-off: never twice for the same vehicle, and at most twice per junction. After that the Overseer sorts it out. */
+  function mayBackFor(v: number, b: number): boolean {
+    return backsArr[v] < 2 && backedForArr[v] !== idArr[b] && hasBackRoom(v)
+  }
+
+  function startBacking(v: number, b: number) {
+    yieldBackArr[v] = 1
+    backingForArr[v] = b
+    backsArr[v]++
+    backedForArr[v] = idArr[b]
+  }
+
+  function isExitMouthBlocked(v: number): boolean {
+    const nxt = nextArr[v]
+    if (nxt < 0) return false
+    const Lo = links[nxt]
+    if (!Lo.active) return false
+    const list = Lo.list
+    const vhw = hwArr[v]
+    const vhl = hlArr[v]
+    const remV = moveLenOf(v) - qArr[v]
+    for (let j = 0; j < list.length; j++) {
+      const o = list[j]
+      const front = sArr[o] - hlArr[o]
+      if (front > 4.0) break
+      if (mode[o] === PARKED) continue
+      if (Math.abs(uArr[o] - (uOutArr[v] + uDodgeArr[v])) < vhw + hwArr[o] + HARD_SIDE + 0.12 && speedArr[o] < 0.35) {
+        if (remV + front - vhl < 1.5) return true
+      }
+    }
+    return false
+  }
+
+  // ---- Intersection Traffic Overseer (all-red takeover, planned way out for every vehicle) --
+  const OVERSEER_STUCK_ONE = 9.0
+  const OVERSEER_IDLE_EXIT_S = 6.0
+  const OVERSEER_TRIGGER_S = 2.5
+  const OVERSEER_COOL_S = 6.0
+  /** Nothing moved and no way out was found for this long: hand back rather than freeze the crossing forever. */
+  const OVERSEER_GIVE_UP_S = 40.0
+  const NODES_PER_S = 4400
+  const MOUTH_ZONE = 4.0
+  const MASK_CELL = 0.4
+
+  const search = createClearSearch(obbOverlap)
+  let searchV = -1
+  let searchId = -1
+  let searchJ: JState | null = null
+  let launchNo = 0
+  /** Route a launched vehicle follows instead of its crossing curve (null = not launched). */
+  const wayArr: (ClearPath | null)[] = new Array(P).fill(null)
+  const wayPos = new Float32Array(P)
+  const wayNo = new Int32Array(P)
+  const wayU = new Float32Array(P)
+  const wayStill = new Float32Array(P)
+  /** Set while a launched vehicle stands waiting for an earlier launch to pass. */
+  const wayHeld = new Uint8Array(P)
+  /** Back-downs inside the current junction, and the id of the last vehicle backed down for. */
+  const backsArr = new Uint8Array(P)
+  const backedForArr = new Int32Array(P).fill(-1)
+  /** When a waiting launched vehicle may next check whether it can go first. */
+  const wayAskT = new Float64Array(P)
+  const wayTries = new Uint8Array(P)
+  const wayRetryT = new Float64Array(P)
+  /** Per launched vehicle: distance along `e`'s route that `e` must have passed before we may stand on our point i. */
+  const wayWaits: { e: number; no: number; pass: Float32Array }[][] = Array.from({ length: P }, () => [])
+
+  /** Point test on the crossing's asphalt, cached in a grid that fills in as routes are searched. */
+  function roadMask(js: JState): (x: number, z: number) => boolean {
+    if (js.onRoad) return js.onRoad
+    const reach = js.j.radius + 24
+    const n = Math.ceil((reach * 2) / MASK_CELL)
+    const cells = new Uint8Array(n * n)
+    const x0 = js.j.x - reach,
+      z0 = js.j.z - reach
+    const arms = js.j.arms
+    const plain = (x: number, z: number) => {
+      if ((x - js.j.x) ** 2 + (z - js.j.z) ** 2 < js.j.radius ** 2) return true
+      for (let a = 0; a < arms.length; a++) {
+        for (const id of [arms[a].in, arms[a].out]) {
+          if (id < 0) continue
+          const L = links[id]
+          const s = id === arms[a].in ? L.link.length : 0
+          sampleLink(L, s, 1)
+          const u = (x - ptX) * ptTz - (z - ptZ) * ptTx
+          rawBoundsAt(L, s)
+          if (u > rawIn && u < rawOut && ((x - ptX) * ptTx + (z - ptZ) * ptTz) * (s ? -1 : 1) > -2) return true
+        }
+      }
+      return false
+    }
+    return (js.onRoad = (x, z) => {
+      const cx = Math.floor((x - x0) / MASK_CELL),
+        cz = Math.floor((z - z0) / MASK_CELL)
+      if (cx < 0 || cz < 0 || cx >= n || cz >= n) return false
+      const i = cz * n + cx
+      if (!cells[i]) {
+        const mx = x0 + (cx + 0.5) * MASK_CELL,
+          mz = z0 + (cz + 0.5) * MASK_CELL
+        cells[i] = (graph.isOnDrivable ? graph.isOnDrivable(mx, mz) : plain(mx, mz)) ? 2 : 1
+      }
+      return cells[i] === 2
+    })
+  }
+
+  /** Free metres on exit lane `u` of `Lo`, after everyone already launched towards it has taken their place. */
+  function laneRoom(js: JState, Lo: LState, u: number, hw: number): number {
+    let room = 40
+    for (let i = 0; i < Lo.list.length; i++) {
+      const o = Lo.list[i]
+      const rear = sArr[o] - hlArr[o]
+      if (rear > room) break
+      if (speedArr[o] < 1.2 && Math.abs(uArr[o] - u) < hw + hwArr[o] + HARD_SIDE) room = Math.min(room, rear)
+    }
+    for (let i = 0; i < js.inside.length; i++) {
+      const o = js.inside[i]
+      const w = wayArr[o]
+      if (w && w.link === Lo.id && Math.abs(wayU[o] - u) < hw + hwArr[o] + HARD_SIDE) room -= hlArr[o] * 2 + 0.7
+    }
+    return room
+  }
+
+  /** Lanes of `Lo` that can still take `v` (roomiest first). */
+  function openLanes(js: JState, v: number, Lo: LState): number[] {
+    const hw = hwArr[v]
+    if (!Lo.active || !canEnter(Lo, hw)) return []
+    limits(Lo, 0, hw, false, hlArr[v])
+    const a = Lo.link.shared ? Math.max(lo, Math.min(hw + HARD_SIDE, hi)) : lo
+    const b = Math.max(a, hi)
+    const n = Math.max(1, Math.min(5, Math.floor((b - a) / 1.3) + 1))
+    const need = hlArr[v] * 2 + 0.5
+    const found: { u: number; score: number }[] = []
+    for (let i = 0; i < n; i++) {
+      const u = n === 1 ? (a + b) / 2 : a + ((b - a) * i) / (n - 1)
+      const room = laneRoom(js, Lo, u, hw)
+      if (room >= need) found.push({ u, score: Math.min(room, 16) - Math.abs(u - uOutArr[v]) * 0.8 })
+    }
+    return found.sort((p, q) => q.score - p.score).map((f) => f.u)
+  }
+
+  function exitsFor(js: JState, v: number, detour: boolean): ClearExit[] {
+    const out: ClearExit[] = []
+    const add = (id: number, penalty: number) => {
+      const Lo = links[id]
+      const lanes = openLanes(js, v, Lo)
+      if (!lanes.length) return
+      sampleLink(Lo, 0, 1)
+      out.push({ link: id, x: ptX, z: ptZ, tx: ptTx, tz: ptTz, lanes, penalty })
+    }
+    add(nextArr[v], 0)
+    if (!detour && out.length) return out
+    const from = links[linkArr[v]].arm
+    for (let a = 0; a < js.j.arms.length; a++) {
+      const id = js.j.arms[a].out
+      if (id < 0 || id === nextArr[v] || links[id].internal) continue
+      if (js.j.arms[a].index === from) {
+        if (!IS_BIG[tiArr[v]]) add(id, 45)
+      } else add(id, 18)
+    }
+    return out
+  }
+
+  /** Room to back out behind the stop line of the road `v` came from (last resort for nose-to-nose knots in narrow lanes). */
+  function retreatFor(v: number): ClearRetreat | null {
+    const L = links[linkArr[v]]
+    if (!L.active) return null
+    const back = hlArr[v] + 1.3
+    const s = L.link.length - back
+    if (s < hlArr[v] + 0.5) return null
+    limits(L, s, hwArr[v], false, hlArr[v])
+    const a = lo - 0.05,
+      b = hi + 0.05
+    sampleLink(L, s, L.link.x.length - 1)
+    return { x: ptX, z: ptZ, tx: ptTx, tz: ptTz, lo: a, hi: b }
+  }
+
+  function obstaclesFor(js: JState, v: number): ClearObstacle[] {
+    const out: ClearObstacle[] = []
+    const add = (o: number, x: number, z: number, sin: number, cos: number) => {
+      const gap = -obbDepth(xArr[v], zArr[v], sinArr[v], cosArr[v], hlArr[v], hwArr[v], x, z, sin, cos, hlArr[o], hwArr[o])
+      out.push({ x, z, sin, cos, hl: hlArr[o], hw: hwArr[o], br: brArr[o], slack: gap / 2.5 - 0.004 })
+    }
+    for (let i = 0; i < js.inside.length; i++) {
+      const o = js.inside[i]
+      if (o === v) continue
+      const w = wayArr[o]
+      if (!w) add(o, xArr[o], zArr[o], sinArr[o], cosArr[o])
+      else if (wayStill[o] > 0.3 || wayHeld[o]) {
+        // Launched but standing still: only send vehicles that get past it as it is, so knots peel from the outside in
+        add(o, xArr[o], zArr[o], sinArr[o], cosArr[o])
+        if (w.cum[w.n - 1] - wayPos[o] < MOUTH_ZONE) for (let k = Math.ceil(wayPos[o] / 0.6) + 1; k < w.n && w.cum[k] < wayPos[o] + MOUTH_ZONE; k += 2) add(o, w.x[k], w.z[k], Math.sin(w.heading[k]), Math.cos(w.heading[k]))
+      }
+    }
+    const reach = js.j.radius + 14
+    for (let a = 0; a < js.j.arms.length; a++) {
+      for (const id of [js.j.arms[a].in, js.j.arms[a].out]) {
+        if (id < 0) continue
+        const list = links[id].list
+        for (let i = 0; i < list.length; i++) {
+          const o = list[i]
+          if (speedArr[o] > 0.6 || (xArr[o] - js.j.x) ** 2 + (zArr[o] - js.j.z) ** 2 > reach * reach) continue
+          add(o, xArr[o], zArr[o], sinArr[o], cosArr[o])
+        }
+      }
+    }
+    return out
+  }
+
+  /** For each point of `v`'s route from `from` on: how far `e` must have got along its own before `v` may stand there. Null when they never meet. */
+  function routeWaits(v: number, w: ClearPath, from: number, e: number, we: ClearPath): Float32Array | null {
+    let pass: Float32Array | null = null
+    const j0 = Math.max(0, Math.floor(wayPos[e] / 0.6) - 1)
+    const r = brArr[v] + brArr[e] + 0.3
+    for (let k = from; k < w.n; k++) {
+      const s = Math.sin(w.heading[k]),
+        c = Math.cos(w.heading[k])
+      for (let j = we.n - 1; j >= j0; j--) {
+        const d = Math.hypot(we.x[j] - w.x[k], we.z[j] - w.z[k])
+        if (d >= r) {
+          // Route points are 0.6 m apart, so the next ones cannot be in reach either
+          j -= Math.floor((d - r) / 0.6)
+          continue
+        }
+        if (obbOverlap(w.x[k], w.z[k], s, c, hlArr[v], hwArr[v], brArr[v], we.x[j], we.z[j], Math.sin(we.heading[j]), Math.cos(we.heading[j]), hlArr[e], hwArr[e], brArr[e], 0.12)) {
+          pass ??= new Float32Array(w.n)
+          pass[k] = j + 2 >= we.n ? 1e9 : we.cum[j + 1] + 0.1
+          break
+        }
+      }
+    }
+    return pass
+  }
+
+  /**
+   * `v` waits for vehicles that are standing still themselves. If its whole way out is free right now it goes first and
+   * they wait for it instead: it needs nobody any more, so the swap can never close a ring of waiting vehicles.
+   * Once per route only, so two vehicles that touch cannot keep handing the turn back and forth.
+   */
+  function goFirst(v: number, w: ClearPath, ahead: number) {
+    const waits = wayWaits[v]
+    for (let k = 0; k < waits.length; k++) {
+      const g = waits[k]
+      if (!wayArr[g.e] || wayNo[g.e] !== g.no) continue
+      let live = false
+      for (let i = ahead; i < w.n && !live; i++) live = wayPos[g.e] < g.pass[i]
+      // Moving, or free to go and about to pull away: leave it its turn, or two drivers would keep taking it from each other
+      if (live && (speedArr[g.e] > 0.05 || (!wayHeld[g.e] && blockerArr[g.e] < 0))) return
+    }
+    for (let i = ahead; i < w.n; i++) if (gHitsAny(v, w.x[i], w.z[i], Math.sin(w.heading[i]), Math.cos(w.heading[i]), hlArr[v], hwArr[v], brArr[v], 0.02, false)) return
+    for (let k = 0; k < waits.length; k++) {
+      const g = waits[k]
+      const we = wayArr[g.e]
+      if (!we || wayNo[g.e] !== g.no) continue
+      const pass = routeWaits(g.e, we, Math.min(we.n - 1, Math.floor(wayPos[g.e] / 0.6 + 1e-3)), v, w)
+      if (pass) wayWaits[g.e].push({ e: v, no: wayNo[v], pass })
+    }
+    waits.length = 0
+    wayAskT[v] = Infinity
+  }
+
+  /** Sends `v` off on `w`. It gives way to everyone launched earlier wherever the two routes touch, never the reverse. */
+  function launch(js: JState, v: number, w: ClearPath) {
+    if (w.link >= 0 && w.link !== nextArr[v]) {
+      const old = links[nextArr[v]]
+      old.coming = Math.max(0, old.coming - 1)
+      const to = links[w.link]
+      to.comingHw = to.coming++ ? Math.max(to.comingHw, hwArr[v]) : hwArr[v]
+      nextArr[v] = w.link
+      const arm = js.j.arms.findIndex((a) => a.out === w.link)
+      const from = links[linkArr[v]].arm
+      for (let m = 0; m < js.nMoves; m++) if (js.j.moves[m].from === from && js.j.moves[m].to === arm) moveArr[v] = m
+    }
+    const last = w.n - 1
+    sampleLink(links[w.link < 0 ? nextArr[v] : w.link], 0, 1)
+    wayU[v] = (w.x[last] - ptX) * ptTz - (w.z[last] - ptZ) * ptTx
+    const waits = wayWaits[v]
+    waits.length = 0
+    for (let i = 0; i < js.inside.length; i++) {
+      const e = js.inside[i]
+      const we = wayArr[e]
+      if (e === v || !we) continue
+      const pass = routeWaits(v, w, 0, e, we)
+      if (pass) waits.push({ e, no: wayNo[e], pass })
+    }
+    wayArr[v] = w
+    wayPos[v] = 0
+    wayNo[v] = ++launchNo
+    wayStill[v] = 0
+    wayHeld[v] = 0
+    wayAskT[v] = 0
+    overseerRoleArr[v] = 1
+    stuckArr[v] = 0
+    // Someone left a gap: everyone still boxed in may look again soon
+    for (let i = 0; i < js.inside.length; i++) wayRetryT[js.inside[i]] = Math.min(wayRetryT[js.inside[i]], lastT + (wayTries[js.inside[i]] < 3 ? 0 : 1))
+  }
+
+  let planTurn = 0
+  /** Shares one bounded search budget per step between all junctions under takeover, one search each in turn. */
+  function planOverseers(dt: number) {
+    let budget = Math.max(40, NODES_PER_S * dt)
+    const n = activeJunctions.length
+    let idle = 0
+    if (search.busy && !(searchJ && searchJ.overseerActive)) search.stop()
+    for (let tries = 0; tries < 10 && budget > 0 && idle < n; ) {
+      const js = search.busy ? searchJ! : activeJunctions[planTurn++ % n]
+      if (!js.overseerActive) {
+        idle++
+        continue
+      }
+      const left = planOne(js, budget)
+      if (left < 0) idle++
+      else {
+        idle = 0
+        budget = left
+        tries++
+      }
+    }
+  }
+
+  /** Starts or continues a route search for `js`. Returns the budget left, or -1 when nobody there needs one now. */
+  function planOne(js: JState, budget: number): number {
+    if (search.busy) {
+      if (!alive[searchV] || idArr[searchV] !== searchId || mode[searchV] !== CROSS || wayArr[searchV]) search.stop()
+    }
+    if (!search.busy) {
+      let best = -1
+      let bestScore = 1e9
+      for (let i = 0; i < js.inside.length; i++) {
+        const v = js.inside[i]
+        if (wayArr[v] || speedArr[v] > 0.05 || snapArr[v] || wayRetryT[v] > lastT) continue
+        const Lo = links[nextArr[v]]
+        sampleLink(Lo, 0, 1)
+        const score = Math.hypot(ptX - xArr[v], ptZ - zArr[v]) + wayTries[v] * 12
+        if (score < bestScore) {
+          bestScore = score
+          best = v
+        }
+      }
+      if (best < 0) return -1
+      const d = DIM[tiArr[best]]
+      const outs = exitsFor(js, best, wayTries[best] >= 2)
+      wayRetryT[best] = lastT + 1.2 + wayTries[best] * 0.8
+      const back = wayTries[best] >= 3 ? retreatFor(best) : null
+      if (!outs.length && !back) {
+        wayTries[best] = Math.min(6, wayTries[best] + 1)
+        return budget - 5
+      }
+      searchV = best
+      searchId = idArr[best]
+      searchJ = js
+      const trail = d.wb + d.F - d.L * 0.5
+      search.begin(
+        { x: xArr[best], z: zArr[best], heading: headArr[best], hl: hlArr[best], hw: hwArr[best], br: brArr[best], trail, radius: Math.max(1.4, d.wb / 0.68) },
+        outs,
+        obstaclesFor(js, best),
+        roadMask(js),
+        wayTries[best] < 2 ? 900 : 5000,
+        back,
+      )
+    }
+    const got = search.run(budget)
+    if (got === 'busy') return 0
+    if (got) launch(js, searchV, got)
+    else wayTries[searchV] = Math.min(6, wayTries[searchV] + 1)
+    searchV = -1
+    return Math.max(0, budget - 10 - search.used - (got ? 60 : 0))
+  }
+
+  /** Drives a launched vehicle along its route: brakes for the turn-around points, earlier launches and anything physical. */
+  function followWay(js: JState, v: number, dt: number) {
+    const w = wayArr[v]!
+    const last = w.n - 1
+    const r = RULE[tiArr[v]]
+    // Close enough to a turn-around point (or any point) counts as standing on it
+    const near = Math.min(last, Math.round(wayPos[v] / 0.6))
+    if (near < last && w.dir[near + 1] !== w.dir[near] && wayPos[v] < w.cum[near] && w.cum[near] - wayPos[v] < 0.07) wayPos[v] = w.cum[near]
+    const pos = wayPos[v]
+    const idx = Math.min(last, Math.floor(pos / 0.6 + 1e-3))
+    const ahead = Math.min(last, idx + 1)
+    const dir = w.dir[ahead]
+    const waits = wayWaits[v]
+    // Knotted vehicles start out touching: tolerate a 2 cm graze until clear of them, like the route search does
+    const graze = pos < 2.4 ? 0.02 : 0
+    const reach = pos + (speedArr[v] * speedArr[v]) / (2 * r.brake) + 2.6
+    let stop = w.cum[last] + 6
+    let blocker = -1
+    let queued = false
+    for (let i = ahead; i <= last && w.cum[i] < reach; i++) {
+      let hold = false
+      for (let k = 0; k < waits.length; k++) {
+        const g = waits[k]
+        if (g.pass[i] > 0 && wayArr[g.e] && wayNo[g.e] === g.no && wayPos[g.e] < g.pass[i]) {
+          hold = true
+          queued = true
+          blocker = g.e
+          break
+        }
+      }
+      if (hold) {
+        stop = Math.max(pos, w.cum[i] - 0.65)
+        break
+      }
+      lastHitPi = -1
+      if (gHitsAny(v, w.x[i], w.z[i], Math.sin(w.heading[i]), Math.cos(w.heading[i]), hlArr[v] - graze, hwArr[v] - graze, brArr[v], 0, w.cum[i] < 3)) {
+        blocker = lastHitPi
+        stop = Math.max(pos, w.cum[i] - 0.95)
+        break
+      }
+      if (i < last && w.dir[i + 1] !== w.dir[i] && w.cum[i] > pos + 0.02) {
+        stop = w.cum[i]
+        break
+      }
+    }
+    const bend = Math.abs(wrap(w.heading[ahead] - w.heading[Math.max(0, ahead - 1)])) / 0.6
+    let target = dir < 0 ? 1.7 : Math.min(cruiseBox(v) * 1.1, bend > 0.01 ? Math.sqrt(2.6 / bend) : 99)
+    if (stop - pos < 14) target = Math.min(target, stop - pos < 0.02 ? 0 : speedFor(tiArr[v], stop - pos))
+    const prevSpeed = speedArr[v]
     accelerate(v, target, dt)
-    const q0 = v.q,
-      u0 = v.u
-    let dq = Math.min(v.speed * dt, Math.max(0, ahead - STOP_GAP), Math.max(0, qPlan + 0.3 - q0))
+    let ds = Math.min(speedArr[v] * dt, Math.max(0, stop - pos), w.cum[last] - pos)
+    if (ds > 1e-5) {
+      const to = pos + ds
+      const i1 = Math.min(last, Math.floor(to / 0.6 + 1e-4) + 1)
+      const i0 = i1 - 1
+      const f = clamp((to - w.cum[i0]) / (w.cum[i1] - w.cum[i0]), 0, 1)
+      const turn = wrap(w.heading[i1] - w.heading[i0])
+      const d = DIM[tiArr[v]]
+      const trail = d.wb + d.F - d.L * 0.5
+      candX = w.x[i0] + (w.x[i1] - w.x[i0]) * f
+      candZ = w.z[i0] + (w.z[i1] - w.z[i0]) * f
+      candH = wrap(w.heading[i0] + turn * f)
+      candSin = Math.sin(candH)
+      candCos = Math.cos(candH)
+      if (gHitsAny(v, candX, candZ, candSin, candCos, hlArr[v] - graze, hwArr[v] - graze, brArr[v], 0.004, true)) {
+        ds = 0
+        blocker = lastHitPi
+      } else {
+        candRx = candX - candSin * trail
+        candRz = candZ - candCos * trail
+        candTravel = travelArr[v] + ds * dir
+        const want = clamp(Math.atan(((turn * dir) / 0.6) * d.wb), -0.5, 0.5)
+        candSteer = steerArr[v] + (want - steerArr[v]) * Math.min(1, 8 * dt)
+        const lean = tiArr[v] === MOTO && dir > 0 ? clamp(Math.atan((speedArr[v] ** 2 * (turn / 0.6)) / 9.81), -0.35, 0.35) : 0
+        candLean = leanArr[v] + (lean - leanArr[v]) * Math.min(1, 8 * dt)
+        candCursor = cursorArr[v]
+        commitPose(v)
+        wayPos[v] = to
+      }
+    }
+    if (ds <= 1e-5) {
+      ds = 0
+      placedArr[v] = 1
+    }
+    speedArr[v] = ds / dt
+    uvArr[v] = 0
+    stuckArr[v] = 0
+    blockerArr[v] = blocker
+    yieldToArr[v] = -1
+    wayHeld[v] = ds <= 1e-5 && queued ? 1 : 0
+    if (wayHeld[v] && speedArr[blocker] < 0.05 && lastT > wayAskT[v]) {
+      wayAskT[v] = lastT + 0.4
+      goFirst(v, w, ahead)
+    }
+    // Waiting for an earlier launch is planned, not a stall, as long as that vehicle itself still gets on
+    wayStill[v] = ds > 1e-5 || (queued && wayStill[blocker] < 1) ? 0 : wayStill[v] + dt
+    overseerRoleArr[v] = dir < 0 ? 3 : 1
+    if (!js.overseerActive && wayStill[v] > 4) {
+      // Blocked after the junction was handed back: nobody replans it any more, so it drives on by the normal rules
+      wayArr[v] = null
+      overseerRoleArr[v] = 0
+      curveFromHere(v)
+      return
+    }
+    if (prevSpeed - speedArr[v] > 0.8 * dt) brakingArr[v] = 1
+    const len = moveLenOf(v)
+    qArr[v] = len * clamp(1 - (w.cum[last] - wayPos[v]) / Math.max(len, w.cum[last]), 0, 1)
+    if (recording) {
+      limStr[v] = ds > 0 ? (dir < 0 ? 'overseer: backing round' : 'overseer: GO') : 'overseer: letting others out first'
+      limBy[v] = blocker >= 0 ? idArr[blocker] : -1
+    }
+    if (wayPos[v] >= w.cum[last] - 2e-3 && w.link < 0) {
+      wayArr[v] = null
+      goneArr[v] = 5
+    } else if (wayPos[v] >= w.cum[last] - 2e-3) {
+      const Lo = links[w.link]
+      sampleLink(Lo, 0, 1)
+      qArr[v] = len + Math.max(0, (xArr[v] - ptX) * ptTx + (zArr[v] - ptZ) * ptTz)
+      wayArr[v] = null
+      goneArr[v] = 4
+    }
+  }
+
+  function takeOver(js: JState) {
+    js.overseerActive = true
+    js.overseerElapsed = 0
+    js.overseerIdle = 0
+    overseerActivations++
+    for (let k = 0; k < js.inside.length; k++) hold(js.inside[k])
+  }
+
+  /** Gives a vehicle left inside the box a fresh crossing curve from exactly where it stands to its exit. */
+  function curveFromHere(v: number) {
+    const Lo = links[nextArr[v]]
+    limits(Lo, 0, hwArr[v], false, hlArr[v])
+    sampleLink(Lo, 0, 1)
+    const u = clamp(uOutArr[v] + uDodgeArr[v], lo, hi)
+    const ex = ptX + ptTz * u,
+      ez = ptZ - ptTx * u
+    const h = Math.min(14, Math.hypot(ex - xArr[v], ez - zArr[v]) * 0.4)
+    const off = v * TURN_PTS
+    turnCum[off] = 0
+    for (let k = 0; k < TURN_PTS; k++) {
+      const f = k / (TURN_PTS - 1),
+        g = 1 - f
+      const x = g * g * g * xArr[v] + 3 * g * g * f * (xArr[v] + sinArr[v] * h) + 3 * g * f * f * (ex - ptTx * h) + f * f * f * ex
+      const z = g * g * g * zArr[v] + 3 * g * g * f * (zArr[v] + cosArr[v] * h) + 3 * g * f * f * (ez - ptTz * h) + f * f * f * ez
+      turnX[off + k] = x
+      turnZ[off + k] = z
+      if (k) turnCum[off + k] = turnCum[off + k - 1] + Math.hypot(x - turnX[off + k - 1], z - turnZ[off + k - 1])
+    }
+    turnLen[v] = Math.max(0.2, turnCum[off + TURN_PTS - 1])
+    qArr[v] = 0
+    uOutArr[v] = u
+    uDodgeArr[v] = uDodgeTargetArr[v] = 0
+    cursorArr[v] = 1
+    lastBackQArr[v] = -99
+    bakeBoxPath(v)
+  }
+
+  /** Freezes a vehicle inside the box until the Overseer finds its way out. */
+  function hold(v: number) {
+    overseerRoleArr[v] = 2
+    wayTries[v] = 0
+    wayRetryT[v] = 0
+    backingForArr[v] = -1
+    holdForArr[v] = -1
+    yieldBackArr[v] = 0
+    yieldHoldArr[v] = 0
+    cantBackArr[v] = 0
+    uDodgeTargetArr[v] = uDodgeArr[v]
+    boxOvertakingArr[v] = 0
+  }
+
+  function releaseOverseer(js: JState, cleared: boolean) {
+    js.overseerActive = false
+    js.overseerTimer = 0
+    js.overseerElapsed = 0
+    js.overseerIdle = 0
+    js.overseerCool = cleared ? OVERSEER_COOL_S : 3
+    if (cleared) overseerCleared++
+    for (let k = 0; k < js.inside.length; k++) {
+      const v = js.inside[k]
+      hold(v)
+      overseerRoleArr[v] = 0
+      stuckArr[v] = 0
+      if (!wayArr[v]) curveFromHere(v)
+    }
+  }
+
+  /** Watches a junction; takes over when it cannot resolve itself, empties it, and only then hands it back. */
+  function updateOverseer(js: JState, dt: number) {
+    const inside = js.inside
+    const n = inside.length
+    if (!js.overseerActive) {
+      if (js.overseerCool > 0) {
+        js.overseerCool = Math.max(0, js.overseerCool - dt)
+        return
+      }
+      if (n === 0) {
+        js.overseerTimer = 0
+        return
+      }
+      let stuckN = 0
+      let maxStuck = 0
+      let crossTangled = 0
+      for (let k = 0; k < n; k++) {
+        const v = inside[k]
+        if (stuckArr[v] >= 4.0 && speedArr[v] < 0.35 && !isExitMouthBlocked(v)) {
+          const b = blockerArr[v]
+          const crossBlocker =
+            yieldToArr[v] >= 0 ||
+            (b >= 0 && alive[b] && (mode[b] !== CROSS || blockerArr[b] === v || linkArr[b] !== linkArr[v] || sinArr[v] * sinArr[b] + cosArr[v] * cosArr[b] < 0.65))
+          if (crossBlocker) {
+            crossTangled++
+            stuckN++
+            if (stuckArr[v] > maxStuck) maxStuck = stuckArr[v]
+          } else if (b < 0 && stuckArr[v] >= 12.0) {
+            stuckN++
+            if (stuckArr[v] > maxStuck) maxStuck = stuckArr[v]
+          }
+        }
+      }
+      if (
+        lastT - js.lastExitT >= OVERSEER_IDLE_EXIT_S &&
+        ((crossTangled >= 2 && maxStuck >= OVERSEER_STUCK_ONE) || (stuckN >= 1 && maxStuck >= 14.0))
+      ) {
+        js.overseerTimer += dt
+      } else {
+        js.overseerTimer = Math.max(0, js.overseerTimer - dt * 2.0)
+      }
+      if (js.overseerTimer >= OVERSEER_TRIGGER_S) takeOver(js)
+      return
+    }
+
+    js.overseerElapsed += dt
+    js.overseerIdle += dt
+    // Hand back only when the box is empty, or everyone left is already in an exit mouth past all crossing paths
+    let done = true
+    let stalled = -1
+    for (let k = 0; k < n; k++) {
+      const v = inside[k]
+      const w = wayArr[v]
+      if (!w) {
+        done = false
+        continue
+      }
+      if (speedArr[v] > 0.2) js.overseerIdle = 0
+      const left = w.cum[w.n - 1] - wayPos[v]
+      // Queueing in its exit mouth behind traffic on that road is fine for a while; any other long stop is a failed route
+      const b = blockerArr[v]
+      const inMouth = left <= MOUTH_ZONE && (wayStill[v] < 1 || (b >= 0 && alive[b] && mode[b] !== CROSS && linkArr[b] === w.link))
+      if (!inMouth) done = false
+      if (wayStill[v] > (inMouth ? 15 : 5)) {
+        if ((stalled < 0 || wayNo[v] < wayNo[stalled])) stalled = v
+      }
+    }
+    if (done) {
+      releaseOverseer(js, true)
+      return
+    }
+    // A launched vehicle that got blocked after all (e.g. its exit filled up) is stopped and planned again
+    if (stalled >= 0) {
+      wayArr[stalled] = null
+      hold(stalled)
+      wayTries[stalled] = 2
+    }
+    // Wave parked vehicles away from the exits so there is somewhere to go
+    for (let a = 0; a < js.j.arms.length; a++) {
+      const id = js.j.arms[a].out
+      if (id < 0 || !links[id].active) continue
+      const list = links[id].list
+      for (let j = 0; j < list.length; j++) {
+        const o = list[j]
+        if (sArr[o] - hlArr[o] > 14) break
+        if (mode[o] === PARKED) leave(o)
+      }
+    }
+    // One or two vehicles that merely wait for a full exit road are not a jam any more
+    if (js.overseerIdle > 6 && n <= 2) {
+      releaseOverseer(js, true)
+      return
+    }
+    if (js.overseerIdle > OVERSEER_GIVE_UP_S) {
+      releaseOverseer(js, false)
+      return
+    }
+  }
+
+  function breakBoxCycles(js: JState, dt: number) {
+    const inside = js.inside
+    const n = inside.length
+    for (let k = 0; k < n; k++) {
+      const idx = inside[k]
+      yieldBackArr[idx] = 0
+      if (yieldHoldArr[idx] > 0) {
+        yieldHoldArr[idx] = Math.max(0, yieldHoldArr[idx] - dt)
+        const hf = holdForArr[idx]
+        if (hf >= 0) {
+          if (!alive[hf] || mode[hf] === PARKED || (mode[hf] === CROSS && juncArr[hf] !== js.j.id)) {
+            yieldHoldArr[idx] = 0
+            holdForArr[idx] = -1
+          } else {
+            // Release immediately once the heavier/winning vehicle drives past us!
+            const relFwd = (xArr[idx] - xArr[hf]) * sinArr[hf] + (zArr[idx] - zArr[hf]) * cosArr[hf]
+            const hfInFront = (xArr[hf] - xArr[idx]) * sinArr[idx] + (zArr[hf] - zArr[idx]) * cosArr[idx] > 0
+            if (relFwd < -(hlArr[hf] + hlArr[idx] + 0.5) || !hfInFront) {
+              yieldHoldArr[idx] = 0
+              holdForArr[idx] = -1
+            }
+          }
+        }
+        if (yieldHoldArr[idx] <= 0) holdForArr[idx] = -1
+      }
+      if (cantBackArr[idx] > 0) {
+        if (qArr[idx] > lastBackQArr[idx] + 3.0) cantBackArr[idx] = 0
+        else cantBackArr[idx] = Math.max(0, cantBackArr[idx] - dt)
+      }
+      // Persist an active backing maneuver until `idx` actually clears its target's forward runway!
+      const bf = backingForArr[idx]
+      if (bf >= 0) {
+        if (!alive[bf] || mode[bf] === PARKED || (mode[bf] === CROSS && juncArr[bf] !== js.j.id) || cantBackArr[idx] > 0) {
+          backingForArr[idx] = -1
+        } else if (qArr[idx] <= 0.15) {
+          // Reached start of box: stop backing, hold calmly so it never bounces at q = 0.15!
+          backingForArr[idx] = -1
+          cantBackArr[idx] = 8.0
+          yieldHoldArr[idx] = 4.0
+          holdForArr[idx] = bf
+        } else {
+          yieldBackArr[idx] = 1
+        }
+      }
+    }
+    if (n < 2) return
+
+    // Pass 1: Detect exact directed blocker cycles (2-car, 3-car, ..., 8-car) and pick ONE lightest member WITH BACK ROOM
+    for (let k = 0; k < n; k++) {
+      const start = inside[k]
+      if (speedArr[start] > 0.6 || stuckArr[start] < 2.2) continue
+      let cur = start
+      let len = 0
+      let closed = false
+      while (cur >= 0 && len < 10) {
+        cycleBuf[len++] = cur
+        const nxt = mode[cur] === CROSS && juncArr[cur] === js.j.id ? blockerArr[cur] : -1
+        if (nxt < 0 || !alive[nxt] || speedArr[nxt] > 0.65) break
+        if (nxt === start) {
+          closed = true
+          break
+        }
+        let seen = false
+        for (let m = 1; m < len; m++) {
+          if (cycleBuf[m] === nxt) {
+            seen = true
+            break
+          }
+        }
+        if (seen) break
+        cur = nxt
+      }
+      if (!closed || len < 2) continue
+      let minIdx = start
+      for (let m = 1; m < len; m++) if (cycleBuf[m] < minIdx) minIdx = cycleBuf[m]
+      if (minIdx !== start) continue
+
+      // If any member is already backing, holding calm, or actively steering around left/right, don't back anyone up!
+      let anyHandling = false
+      for (let m = 0; m < len; m++) {
+        const cm = cycleBuf[m]
+        if (yieldHoldArr[cm] > 0 || backingForArr[cm] >= 0 || (boxOvertakingArr[cm] && stuckArr[cm] < 4.0)) {
+          anyHandling = true
+        }
+      }
+      if (anyHandling) continue
+
+      // Pick the SINGLE lightest member (or stable coin-flip loser if same weight) that genuinely has room behind it!
+      let bestCand = -1
+      let bestPrev = -1
+      for (let m = 0; m < len; m++) {
+        const cand = cycleBuf[m]
+        const prev = cycleBuf[(m + len - 1) % len] // prev is blocked by cand!
+        if (!mayBackFor(cand, prev)) continue
+        if (!vBlocksOther(cand, prev)) continue
+        if (bestCand < 0 || standoffBeats(bestCand, cand)) {
+          bestCand = cand
+          bestPrev = prev
+        }
+      }
+      if (bestCand >= 0) {
+        startBacking(bestCand, bestPrev)
+        uDodgeTargetArr[bestCand] = uDodgeArr[bestCand]
+        boxOvertakingArr[bestCand] = 0
+      } else {
+        // Every member in the cycle is trapped behind -> try a verified left/right overtake for the highest-stuck member
+        let leader = cycleBuf[0]
+        for (let m = 1; m < len; m++) if (stuckArr[cycleBuf[m]] > stuckArr[leader]) leader = cycleBuf[m]
+        const b = blockerArr[leader]
+        if (b >= 0 && stuckArr[leader] > 3.0) {
+          tryBoxOvertake(js, leader, b, moveLenOf(leader))
+        }
+      }
+    }
+
+    // Pass 2: Handle non-cyclic crossing standoffs (only if NO overtake way forward AND genuinely has back room; lighter backs down!)
+    for (let k = 0; k < n; k++) {
+      const v = inside[k]
+      if (
+        yieldBackArr[v] ||
+        yieldHoldArr[v] > 0 ||
+        backingForArr[v] >= 0 ||
+        (boxOvertakingArr[v] && stuckArr[v] < 4.0) ||
+        speedArr[v] > 0.6 ||
+        stuckArr[v] < 2.4
+      )
+        continue
+      const b = blockerArr[v]
+      if (b < 0 || !alive[b] || yieldBackArr[b] || backingForArr[b] >= 0 || yieldHoldArr[b] > 0 || speedArr[b] > 0.6) continue
+      const headingDot = sinArr[v] * sinArr[b] + cosArr[v] * cosArr[b]
+      // NEVER back up a same-direction follower!
+      if (headingDot >= 0.65) continue
+      if (mode[b] === DRIVE && stuckArr[v] > 3.5 && mayBackFor(v, b) && vBlocksOther(v, b)) {
+        startBacking(v, b)
+      } else if (
+        mode[b] === CROSS &&
+        juncArr[b] === js.j.id &&
+        stuckArr[b] > 2.2 &&
+        mayBackFor(v, b) &&
+        vBlocksOther(v, b) &&
+        (!standoffBeats(v, b) || (!hasBackRoom(b) && stuckArr[v] > 3.2))
+      ) {
+        startBacking(v, b)
+        uDodgeTargetArr[v] = uDodgeArr[v]
+        boxOvertakingArr[v] = 0
+      }
+    }
+  }
+
+  // Exact 2D segment-to-segment closest-point squared distance + parameter outputs (zero allocation)
+  let segT = 0
+  let segS = 0
+  function segSegDist2(
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    cx: number,
+    cz: number,
+    dx: number,
+    dz: number,
+  ): number {
+    const ux = bx - ax,
+      uz = bz - az
+    const vx = dx - cx,
+      vz = dz - cz
+    const wx = ax - cx,
+      wz = az - cz
+    const a = ux * ux + uz * uz
+    const b = ux * vx + uz * vz
+    const c = vx * vx + vz * vz
+    const d = ux * wx + uz * wz
+    const e = vx * wx + vz * wz
+    const D = a * c - b * b
+    let sN = 0,
+      sD = D
+    let tN = 0,
+      tD = D
+    if (D < 1e-8) {
+      sN = 0
+      sD = 1
+      tN = e
+      tD = c
+    } else {
+      sN = b * e - c * d
+      tN = a * e - b * d
+      if (sN < 0) {
+        sN = 0
+        tN = e
+        tD = c
+      } else if (sN > sD) {
+        sN = sD
+        tN = e + b
+        tD = c
+      }
+    }
+    if (tN < 0) {
+      tN = 0
+      if (-d < 0) sN = 0
+      else if (-d > a) sN = sD
+      else {
+        sN = -d
+        sD = a
+      }
+    } else if (tN > tD) {
+      tN = tD
+      if (-d + b < 0) sN = 0
+      else if (-d + b > a) sN = sD
+      else {
+        sN = -d + b
+        sD = a
+      }
+    }
+    segT = Math.abs(sN) < 1e-8 ? 0 : sN / sD
+    segS = Math.abs(tN) < 1e-8 ? 0 : tN / tD
+    const px = wx + segT * ux - segS * vx
+    const pz = wz + segT * uz - segS * vz
+    return px * px + pz * pz
+  }
+
+  let confVFirst = 1e9
+  let confVLast = -1
+  let confOFirst = 1e9
+  let confOLast = -1
+  /**
+   * Cached exact full-curve conflict zone [vFirst, vLast] & [oFirst, oLast].
+   * Cache hit is O(1) (~3 ns) across the entire crossing; invalidated automatically if either vehicle overtakes.
+   */
+  function findCurveConflict(v: number, o: number, R: number): boolean {
+    const h = (Math.imul(v + 1, 2654435761) ^ Math.imul(o + 1, 2246822519)) & CONF_MASK
+    const vv = pathVerArr[v],
+      vo = pathVerArr[o]
+    if (cKeyA[h] === v && cKeyB[h] === o && cVerA[h] === vv && cVerB[h] === vo) {
+      if (!cHit[h]) return false
+      confVFirst = cVF[h]
+      confVLast = cVL[h]
+      confOFirst = cOF[h]
+      confOLast = cOL[h]
+      return true
+    }
+    let hit = false
+    confVFirst = 1e9
+    confVLast = -1
+    confOFirst = 1e9
+    confOLast = -1
+    // Instant 4-float whole-curve AABB early rejection
+    if (
+      boxMaxX[v] + R >= boxMinX[o] &&
+      boxMinX[v] - R <= boxMaxX[o] &&
+      boxMaxZ[v] + R >= boxMinZ[o] &&
+      boxMinZ[v] - R <= boxMaxZ[o]
+    ) {
+      const vOff = v * BOX_PTS
+      const oOff = o * BOX_PTS
+      const R2 = R * R
+      for (let i = 0; i < BOX_PTS - 1; i++) {
+        const ax = boxX[vOff + i],
+          az = boxZ[vOff + i],
+          bx = boxX[vOff + i + 1],
+          bz = boxZ[vOff + i + 1]
+        const vMinX = (ax < bx ? ax : bx) - R,
+          vMaxX = (ax > bx ? ax : bx) + R
+        const vMinZ = (az < bz ? az : bz) - R,
+          vMaxZ = (az > bz ? az : bz) + R
+        const vq0 = boxQ[vOff + i],
+          vq1 = boxQ[vOff + i + 1]
+        for (let j = 0; j < BOX_PTS - 1; j++) {
+          const cx = boxX[oOff + j],
+            cz = boxZ[oOff + j],
+            dx = boxX[oOff + j + 1],
+            dz = boxZ[oOff + j + 1]
+          if ((cx > dx ? cx : dx) < vMinX || (cx < dx ? cx : dx) > vMaxX) continue
+          if ((cz > dz ? cz : dz) < vMinZ || (cz < dz ? cz : dz) > vMaxZ) continue
+          if (segSegDist2(ax, az, bx, bz, cx, cz, dx, dz) <= R2) {
+            hit = true
+            const oq0 = boxQ[oOff + j],
+              oq1 = boxQ[oOff + j + 1]
+            const vq = vq0 + (vq1 - vq0) * segT
+            const oq = oq0 + (oq1 - oq0) * segS
+            if (vq < confVFirst) confVFirst = vq
+            if (vq > confVLast) confVLast = vq
+            if (oq < confOFirst) confOFirst = oq
+            if (oq > confOLast) confOLast = oq
+          }
+        }
+      }
+    }
+    cKeyA[h] = v
+    cKeyB[h] = o
+    cVerA[h] = vv
+    cVerB[h] = vo
+    cHit[h] = hit ? 1 : 0
+    if (hit) {
+      cVF[h] = confVFirst
+      cVL[h] = confVLast
+      cOF[h] = confOFirst
+      cOL[h] = confOLast
+    }
+    return hit
+  }
+
+  /** Evaluates a point along v's base crossing curve shifted laterally by `tryDodge`, checking asphalt & exit-return bounds. */
+  function isBoxPointSafe(js: JState, v: number, q: number, len: number, tryDodge: number, px: number, pz: number): boolean {
+    const f = clamp(q / len, 0, 1)
+    const maxBelly = Math.min(3.8, js.j.radius * 0.35)
+    if (Math.abs(tryDodge) > maxBelly) return false
+    // Keep overtaken exit lane smoothly reachable back into exit link [lo, hi] using remaining distance (not a hardcoded f<0.5 cutoff!)
+    const Lo = links[nextArr[v]]
+    limits(Lo, 0, hwArr[v], false, hlArr[v])
+    const rem = Math.max(0, len - q)
+    const maxReturn = rem > 6 ? Math.min(2.2, (rem - 5) * SWERVE[tiArr[v]] * 0.45) : 0
+    const uExit = uOutArr[v] + tryDodge
+    if (uExit < lo - maxReturn || uExit > hi + maxReturn) return false
+    if (f < 0.14) {
+      const La = links[linkArr[v]]
+      limits(La, La.link.length, hwArr[v], false, hlArr[v])
+      const uEntry = uInArr[v] + tryDodge
+      if (uEntry < lo || uEntry > hi) return false
+    }
+    if (graph.isOnDrivable) {
+      return graph.isOnDrivable(px, pz, hwArr[v] + 0.3)
+    }
+    const maxR = js.j.radius - hwArr[v] - 0.35
+    const dx = px - js.j.x,
+      dz = pz - js.j.z
+    return dx * dx + dz * dz <= maxR * maxR
+  }
+
+  /**
+   * Scans left and right inside an intersection box when blocked by a slower/stopped vehicle `b`.
+   * Picks a clear, on-asphalt lateral offset (`uDodgeTargetArr[v]`) so vehicles overtake instead of backing up!
+   */
+  const boxCands = new Float32Array(4)
+  function tryBoxOvertake(js: JState, v: number, b: number, len: number): boolean {
+    const vx = xArr[v],
+      vz = zArr[v],
+      vs = sinArr[v],
+      vc = cosArr[v]
+    const vhl = hlArr[v],
+      vhw = hwArr[v],
+      vbr = brArr[v]
+    const curD = uDodgeArr[v]
+    const align = vs * sinArr[b] + vc * cosArr[b]
+    const latB = (xArr[b] - vx) * vc - (zArr[b] - vz) * vs
+    if (Math.abs(align) > 0.55) {
+      // Aligned vehicle ahead: try passing immediately right (-u) or left (+u) of it, then wider
+      const step = vhw + hwArr[b] + 0.55
+      const rCand = curD + latB - step
+      const lCand = curD + latB + step
+      // Prefer the closer clear side first
+      if (Math.abs(rCand - curD) <= Math.abs(lCand - curD)) {
+        boxCands[0] = rCand
+        boxCands[1] = lCand
+        boxCands[2] = rCand - 1.5
+        boxCands[3] = lCand + 1.5
+      } else {
+        boxCands[0] = lCand
+        boxCands[1] = rCand
+        boxCands[2] = lCand + 1.5
+        boxCands[3] = rCand - 1.5
+      }
+    } else {
+      // Crossing/angled vehicle: prefer steering smoothly behind its tail, else around its nose
+      const tailU = -sinArr[b] * vc + cosArr[b] * vs >= 0 ? 1 : -1
+      const step = vhw + brArr[b] + 0.45
+      boxCands[0] = curD + tailU * step
+      boxCands[1] = curD + tailU * (step + 1.6)
+      boxCands[2] = curD - tailU * step
+      boxCands[3] = curD - tailU * (step + 1.6)
+    }
+
+    const qA = Math.min(len - 0.5, qArr[v] + Math.max(1.8, vhl * 0.85))
+    const qB = Math.min(len - 0.2, qArr[v] + Math.max(4.0, vhl * 1.4 + hlArr[b]))
+    const d1 = qA - qArr[v]
+    const d2 = qB - qArr[v]
+    for (let c = 0; c < 4; c++) {
+      const tryD = boxCands[c]
+      const shift = tryD - curD
+      if (Math.abs(shift) < 0.45 || Math.abs(shift) > 5.0) continue
+      const shiftA = shift * 0.55
+      const pxA = vx + vs * d1 + vc * shiftA
+      const pzA = vz + vc * d1 - vs * shiftA
+      const pxB = vx + vs * d2 + vc * shift
+      const pzB = vz + vc * d2 - vs * shift
+      if (!isBoxPointSafe(js, v, qA, len, curD + shiftA, pxA, pzA)) continue
+      if (!isBoxPointSafe(js, v, qB, len, tryD, pxB, pzB)) continue
+      // Check slightly steered heading along the pull-out arc via fast 2D spatial grid
+      const ang = clamp(Math.atan2(shift, Math.max(2.0, d2)) * 0.6, -0.4, 0.4)
+      const sSin = Math.sin(headArr[v] + ang)
+      const sCos = Math.cos(headArr[v] + ang)
+      if (gHitsAny(v, pxA, pzA, sSin, sCos, vhl, vhw, vbr, 0.14)) continue
+      if (gHitsAny(v, pxB, pzB, vs, vc, vhl, vhw, vbr, 0.14)) continue
+      uDodgeTargetArr[v] = tryD
+      boxOvertakingArr[v] = 1
+      return true
+    }
+    return false
+  }
+
+  function cross(js: JState, v: number, dt: number, focus: Focus) {
+    if (wayArr[v]) return followWay(js, v, dt)
+    const frozen = js.overseerActive
+    if (frozen && speedArr[v] < 0.02 && !snapArr[v]) {
+      // Told to wait by the Overseer: stand still until a way out is found
+      speedArr[v] = 0
+      uvArr[v] = 0
+      brakingArr[v] = 1
+      leanArr[v] *= Math.max(0, 1 - 6 * dt)
+      placedArr[v] = 1
+      if (recording) {
+        limStr[v] = 'overseer: HOLD'
+        limBy[v] = -1
+      }
+      return
+    }
+    const len = moveLenOf(v)
+    const remV = len - qArr[v]
+    const Lo = links[nextArr[v]]
+    const vx = xArr[v],
+      vz = zArr[v],
+      vs = sinArr[v],
+      vc = cosArr[v]
+    const vhl = hlArr[v],
+      vhw = hwArr[v],
+      vbr = brArr[v]
+
+    // 1. Check exit link queue ahead
+    let exitAhead = 1e9
+    let exitBlocker = -1
+    if (Lo.active) {
+      const list = Lo.list
+      for (let j = 0; j < list.length; j++) {
+        const o = list[j]
+        if (sArr[o] + remV > LOOKAHEAD) break
+        if (Math.abs(uArr[o] - (uOutArr[v] + uDodgeArr[v])) < vhw + hwArr[o] + HARD_SIDE + 0.08) {
+          const d = remV + sArr[o] - hlArr[o] - vhl
+          if (d < -0.15) continue
+          if (d < exitAhead) {
+            exitAhead = d
+            exitBlocker = o
+          }
+        }
+      }
+      if (exitBlocker >= 0 && mode[exitBlocker] === PARKED && exitAhead < 10 && speedArr[v] < 0.3 && stuckArr[v] > 1.0) {
+        leave(exitBlocker)
+      }
+    }
+
+    // 2. Real-time nose clearance & cached curve conflict-zone yielding
+    // When actively overtaking left/right (`uDodgeTargetArr`), sweep along the steered pull-out arc!
+    const dodgeErr = uDodgeTargetArr[v] - uDodgeArr[v]
+    const steeringOut = boxOvertakingArr[v] === 1 && Math.abs(dodgeErr) > 0.2
+    let sweepSin = vs,
+      sweepCos = vc
+    if (steeringOut) {
+      const steerAng = clamp(Math.atan2(dodgeErr, 4.0), -0.32, 0.32)
+      const hS = headArr[v] + steerAng
+      sweepSin = Math.sin(hS)
+      sweepCos = Math.cos(hS)
+    }
+
+    let boxAhead = 1e9
+    let boxBlocker = -1
+    let yieldTo = -1
+    const inside = js.inside
+    const cruise = cruiseBox(v)
+
+    for (let j = 0; j < inside.length; j++) {
+      const o = inside[j]
+      if (o === v || !alive[o]) continue
+      const dx = xArr[o] - vx
+      const dz = zArr[o] - vz
+      const dist2 = dx * dx + dz * dz
+      const fwd = dx * sweepSin + dz * sweepCos
+      const lat = dx * sweepCos - dz * sweepSin
+      const ox = xArr[o],
+        oz = zArr[o],
+        os = sinArr[o],
+        oc = cosArr[o],
+        ohl = hlArr[o],
+        ohw = hwArr[o],
+        obr = brArr[o]
+      const maxR = vbr + obr + 13
+
+      // Binary-refined OBB forward sweep with range-skip optimization (skips unreachable near probes!)
+      const estGap = fwd - vhl - obr
+      if (dist2 <= maxR * maxR && fwd > 0.1 && estGap < 8.6 && Math.abs(lat) < vhw + obr + 0.35) {
+        let hiD = -1
+        let loD = 0
+        if (estGap < 0.7 && obbOverlap(vx + sweepSin * 0.6, vz + sweepCos * 0.6, sweepSin, sweepCos, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) {
+          hiD = 0.6
+        } else if (estGap < 2.3 && obbOverlap(vx + sweepSin * 2.2, vz + sweepCos * 2.2, sweepSin, sweepCos, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) {
+          loD = estGap < 0.7 ? 0.6 : 0
+          hiD = 2.2
+        } else if (estGap < 5.1 && obbOverlap(vx + sweepSin * 5.0, vz + sweepCos * 5.0, sweepSin, sweepCos, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) {
+          loD = estGap < 2.3 ? 2.2 : 0
+          hiD = 5.0
+        } else if (obbOverlap(vx + sweepSin * 8.5, vz + sweepCos * 8.5, sweepSin, sweepCos, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) {
+          loD = estGap < 5.1 ? 5.0 : 0
+          hiD = 8.5
+        }
+        if (hiD >= 0) {
+          for (let it = 0; it < 3; it++) {
+            const mid = (loD + hiD) * 0.5
+            if (obbOverlap(vx + sweepSin * mid, vz + sweepCos * mid, sweepSin, sweepCos, vhl, vhw, vbr, ox, oz, os, oc, ohl, ohw, obr, 0.14)) hiD = mid
+            else loD = mid
+          }
+          if (loD < boxAhead) {
+            boxAhead = loD
+            boxBlocker = o
+          }
+          continue
+        }
+      }
+
+      // Exact curve conflict-zone yielding: completely independent of `speedArr[v]` (ZERO flicker, ZERO poking!).
+      // Strictly disjoint zones: a waiting vehicle stops at `front <= confFirst - otherHW - 1.0`,
+      // while "inside the zone" requires `front > confFirst - otherHW - 0.15` -> mutual stare-down is impossible!
+      if (
+        boxAhead > 0.25 &&
+        linkArr[o] !== linkArr[v] &&
+        moveArr[v] >= 0 &&
+        moveArr[o] >= 0 &&
+        js.conflicts[moveArr[v] * js.nMoves + moveArr[o]]
+      ) {
+        const R = vhw + ohw + 0.5
+        if (findCurveConflict(v, o, R)) {
+          const vFront = qArr[v] + vhl
+          const oFront = qArr[o] + ohl
+          const oRear = qArr[o] - ohl
+          const vEnterQ = confVFirst - ohw - 0.15
+          const oEnterQ = confOFirst - vhw - 0.15
+          const vBefore = vFront <= vEnterQ
+          const oInside = oFront > oEnterQ && oRear <= confOLast + vhw + 0.35
+          if (vBefore) {
+            // Never curve-yield to a vehicle that is physically blocked by us: it cannot move until we do
+            if (blockerArr[o] === v) continue
+            const remO = moveLenOf(o) - qArr[o]
+            const oHasPrio = hasPriority(js, o, remO, v, remV)
+            // Break N-car open-space triangle deadlocks: if `o` is stationary (`stuck >= 2.5 s`) and has LOWER
+            // priority than `v`, `v` stops waiting 6 m short and drives through (physical OBB sweep still protects contact!).
+            const oYieldInside = oInside && (speedArr[o] > 0.25 || stuckArr[o] < 2.5 || oHasPrio)
+            const oApproaching =
+              !oInside &&
+              oEnterQ - oFront < 24 &&
+              (speedArr[o] > 0.2 || stuckArr[o] < 1.5) &&
+              oHasPrio
+            if (oYieldInside || oApproaching) {
+              const stopQ = confVFirst - vhl - ohw - 0.5
+              const cd = Math.max(0, stopQ - qArr[v])
+              if (cd < boxAhead) {
+                boxAhead = cd
+                boxBlocker = o
+                yieldTo = idArr[o]
+              }
+            }
+          }
+        }
+      }
+    }
+
+    blockerArr[v] = boxBlocker >= 0 && boxAhead < 2.2 ? boxBlocker : -1
+    yieldToArr[v] = yieldTo
+
+    // If an active overtake path just got blocked close ahead while nearly stopped, cancel the stale
+    // target immediately so we don't stare into a steered phantom blocker and can re-scan or yield cleanly!
+    if (steeringOut && boxAhead < 1.2 && speedArr[v] < 0.35) {
+      uDodgeTargetArr[v] = uDodgeArr[v]
+      boxOvertakingArr[v] = 0
+    }
+
+    // 3. Real left/right overtaking inside intersections: try steering around slow/stopped blockers BEFORE ever backing up!
+    // Never overtake around a car that is peacefully yielding to an active crossing stream (`yieldToArr[b] >= 0`) or into a jammed exit.
+    boxThinkArr[v] -= dt
+    if (
+      !frozen &&
+      boxThinkArr[v] <= 0 &&
+      boxBlocker >= 0 &&
+      boxAhead < 7.5 &&
+      exitAhead > 6.0 &&
+      yieldTo < 0 &&
+      yieldToArr[boxBlocker] < 0 &&
+      !yieldBackArr[v] &&
+      yieldHoldArr[v] <= 0 &&
+      remV > 5.0 &&
+      (speedArr[boxBlocker] < cruise * 0.72 || speedArr[v] < 0.6)
+    ) {
+      boxThinkArr[v] = 0.24
+      if (!tryBoxOvertake(js, v, boxBlocker, len)) {
+        if (Math.abs(uDodgeTargetArr[v] - uDodgeArr[v]) < 0.25 || (boxAhead < 1.5 && speedArr[v] < 0.35)) {
+          uDodgeTargetArr[v] = uDodgeArr[v]
+          boxOvertakingArr[v] = 0
+        }
+      }
+    }
+
+    // Smoothly ensure overtake offset returns inside exit link [lo, hi] in the final 10 m before exiting (ZERO jump on exit!)
+    if (remV < 12 && (Math.abs(uDodgeTargetArr[v]) > 0.05 || Math.abs(uDodgeArr[v]) > 0.05)) {
+      limits(Lo, 0, vhw, false, vhl)
+      const minD = lo - uOutArr[v]
+      const maxD = hi - uOutArr[v]
+      uDodgeTargetArr[v] = clamp(uDodgeTargetArr[v], minD, maxD)
+    }
+    if (boxAhead > 10 && Math.abs(uDodgeTargetArr[v] - uDodgeArr[v]) < 0.15) {
+      boxOvertakingArr[v] = 0
+    }
+
+    if (stuckArr[v] > 3.0 && exitBlocker >= 0 && Lo.active) {
+      const altU = pickExitOffset(v)
+      if (!Number.isNaN(altU)) uOutArr[v] += clamp(altU - uOutArr[v], -1.0 * dt, 1.0 * dt)
+    }
+
+    const minAhead = Math.min(exitAhead, boxAhead)
+    let target = cruise
+    // Clean stop-hysteresis in the box: if stopped for a crossing/stopped blocker, sit completely still
+    // until a clear ~0.95 m pocket opens. Also NEVER chase a blocker that is actively backing out of our way!
+    const blockerBackingForMe =
+      boxBlocker >= 0 && backingForArr[boxBlocker] === v
+    const blockerMovingSameWay =
+      boxBlocker >= 0 &&
+      speedArr[boxBlocker] > 0.6 &&
+      sinArr[v] * sinArr[boxBlocker] + cosArr[v] * cosArr[boxBlocker] > 0.55
+    if (frozen || yieldHoldArr[v] > 0 || blockerBackingForMe) {
+      target = 0
+    } else if (speedArr[v] < 0.08 && !blockerMovingSameWay && !steeringOut && minAhead < 0.95) {
+      target = 0
+    } else if (minAhead < 14) {
+      const stopGap = 0.52
+      target = minAhead <= stopGap ? 0 : Math.min(target, speedFor(tiArr[v], minAhead - stopGap))
+    }
+
+    const prevSpeed = speedArr[v]
+    reactArr[v] = 0
+    accelerate(v, target, dt)
+
+    const q0 = qArr[v],
+      u0 = uArr[v]
+    let dq = Math.min(speedArr[v] * dt, Math.max(0, minAhead - 0.4))
+    if (yieldBackArr[v]) {
+      const yt = backingForArr[v]
+      const targetClear = yt >= 0 && alive[yt] && !vBlocksOther(v, yt)
+      const rearOpened = yt < 0 && minAhead > 1.35
+      if (targetClear || rearOpened) {
+        dq = 0
+        backingForArr[v] = -1
+        lastBackQArr[v] = q0
+        cantBackArr[v] = 22.0
+        yieldHoldArr[v] = 7.0
+        if (yt >= 0) holdForArr[v] = yt
+      } else if (q0 > 0.2) {
+        dq = -Math.min(1.4 * dt, q0 - 0.1)
+      } else {
+        dq = 0
+        backingForArr[v] = -1
+        lastBackQArr[v] = q0
+        cantBackArr[v] = 18.0
+        yieldHoldArr[v] = 6.0
+        if (yt >= 0) holdForArr[v] = yt
+      }
+    }
+
+    // Smoothly steer uDodgeArr toward uDodgeTargetArr ONLY while rolling forward (zero stationary crab-sliding!)
+    const prevDodge = uDodgeArr[v]
+    if (dq > 1e-4 && Math.abs(uDodgeTargetArr[v] - prevDodge) > 1e-4) {
+      const dErr = uDodgeTargetArr[v] - prevDodge
+      const maxShift = Math.max(0.05 * dt, SWERVE[tiArr[v]] * 1.15 * dq)
+      uDodgeArr[v] = prevDodge + clamp(dErr, -maxShift, maxShift)
+    }
+    if (dq > 1e-4 && q0 + dq > len * 0.72 && Math.abs(uDodgeArr[v]) > 0.02) {
+      limits(Lo, 0, vhw, false, vhl)
+      const remAfter = Math.max(0, len - (q0 + dq))
+      const minD = lo - uOutArr[v] - remAfter * 0.35
+      const maxD = hi - uOutArr[v] + remAfter * 0.35
+      const clamped = clamp(uDodgeArr[v], minD, maxD)
+      uDodgeArr[v] = prevDodge + clamp(clamped - prevDodge, -0.35, 0.35)
+    }
+
     const f1 = clamp((q0 + dq) / len, 0, 1)
-    const u1 = v.uIn + (v.uOut - v.uIn) * f1 * f1 * (3 - 2 * f1)
-    lastHit = -1
-    pullAway = v.lockT > 0.5
-    placeZone = zoneOf(v)
-    placeCross = true
-    const alpha = validateAndPlace(v, v.s, u0, q0, v.s, u1, q0 + dq, dq / dt, dt)
-    placeZone = -1
-    placeCross = false
-    pullAway = false
-    lockTrack(v, alpha, dq > 1e-3, dt)
-    // Debug only: what held it this step.
-    if (alpha < 0.99) setLimit(v, 'touching another vehicle (2D check)', lastHit)
-    else if (v.bk.h > 1e8) setLimit(v, 'holds its spot: no way on yet', v.yieldTo)
-    else if (ahead < 1e8 && ahead - STOP_GAP < v.speed * dt + 0.5) setLimit(v, `vehicle ahead on the exit (${ahead.toFixed(1)} m)`, -1)
-    else if (lag > 0.5) setLimit(v, `behind its booking (${lag.toFixed(1)} m)`, -1)
-    else setLimit(v, 'on its booking', -1)
+    const u1 = uInArr[v] + (uOutArr[v] - uInArr[v]) * f1 * f1 * (3 - 2 * f1)
+
+    let alpha = 1
+    if (!snapArr[v] && Math.abs(dq) < 1e-5) {
+      // Stopped calmly waiting for a clear way: zero crab-sliding, zero poking!
+      placedU = u0
+      leanArr[v] *= Math.max(0, 1 - 6 * dt)
+      placedArr[v] = 1
+      lockTArr[v] = 0
+    } else {
+      const moveSpeed = dq / dt
+      lastHit = -1
+      lastHitPi = -1
+      pullAway = lockTArr[v] > 0.4 || dq < 0
+      alpha = validateAndPlace(v, sArr[v], u0, q0, sArr[v], u1, q0 + dq, moveSpeed, dt, false)
+      pullAway = false
+      lockTrack(v, alpha, dq > 1e-3, dt)
+      if (alpha < 0.5) {
+        // Undo unapplied dodge if 2D OBB guard clipped the overtake step
+        uDodgeArr[v] = prevDodge + (uDodgeArr[v] - prevDodge) * alpha
+        if (dq > 0 && lastHitPi >= 0) blockerArr[v] = lastHitPi
+      }
+      if (yieldBackArr[v] && dq < 0 && alpha < 0.5) {
+        // Hit something behind while backing -> stop cleanly & hold calmly so the other vehicle gets a turn (zero stutter!)
+        const yt = backingForArr[v]
+        backingForArr[v] = -1
+        lastBackQArr[v] = q0
+        cantBackArr[v] = 18.0
+        yieldHoldArr[v] = 3.5
+        if (yt >= 0) holdForArr[v] = yt
+      }
+    }
+    // Re-bake crossing curve (and invalidate conflict cache for v) whenever overtake shifted our path > 0.35 m
+    if (Math.abs(uDodgeArr[v] - bakedDodgeArr[v]) > 0.35) bakeBoxPath(v)
+
+    if (recording) {
+      if (alpha < 0.99) {
+        limStr[v] = '2D clearance in box'
+        limBy[v] = lastHit
+      } else if (exitAhead < boxAhead && exitAhead < 12) {
+        limStr[v] = `exit queue (${exitAhead.toFixed(1)} m)`
+        limBy[v] = exitBlocker >= 0 ? idArr[exitBlocker] : -1
+      } else if (boxAhead < 12) {
+        limStr[v] = `box traffic (${boxAhead.toFixed(1)} m)`
+        limBy[v] = boxBlocker >= 0 ? idArr[boxBlocker] : -1
+      } else if (yieldTo >= 0) {
+        limStr[v] = 'zipper yielding in box'
+        limBy[v] = yieldTo
+      } else {
+        limStr[v] = 'rushing through box'
+        limBy[v] = -1
+      }
+    }
+
     dq *= alpha
-    v.q = q0 + dq
-    const f = clamp(v.q / len, 0, 1)
-    const u = v.uIn + (v.uOut - v.uIn) * f * f * (3 - 2 * f)
-    v.uv = dq > 0 ? (u - u0) / dt : 0
-    v.u = u
-    v.speed = dq / dt
-    if (alpha < 0.99 || prevSpeed - v.speed > 0.8 * dt) v.braking = true
-    if (v.speed < 0.15) v.stuck += dt
-    else if (v.speed > 1) v.stuck = 0
-    // Deadlocks only clear out of sight.
-    if (v.stuck > CROSS_LIMIT && v.speed < 0.15 && !inSight(v, focus)) {
-      v.gone = 1
+    qArr[v] = q0 + dq
+    const f = clamp(qArr[v] / len, 0, 1)
+    const u = uInArr[v] + (uOutArr[v] - uInArr[v]) * f * f * (3 - 2 * f)
+    uvArr[v] = Math.abs(dq) > 0 ? (u - u0) / dt : 0
+    uArr[v] = u
+    speedArr[v] = Math.max(0, dq / dt)
+    if (alpha < 0.99 || prevSpeed - speedArr[v] > 0.8 * dt) brakingArr[v] = 1
+
+    if (speedArr[v] < 0.25 || yieldBackArr[v]) stuckArr[v] += dt
+    else if (speedArr[v] > 1.5 && alpha > 0.8 && dq > 0) stuckArr[v] = Math.max(0, stuckArr[v] - dt * 4.0)
+
+    if (stuckArr[v] > CROSS_LIMIT && speedArr[v] < 0.15 && !inSight(v, focus)) {
+      goneArr[v] = 1
       dropped++
       return
     }
-    if (v.q >= len) v.gone = 4
+    if (qArr[v] >= len) goneArr[v] = 4
   }
 
+  // ---- Transfers, Stands & Parked Relief ------------------------------------
   function transfers() {
-    for (const L of all) {
-      if (!L.active) continue
+    for (let li = 0; li < activeLinks.length; li++) {
+      const L = activeLinks[li]
       const list = L.list
       let w = 0
       for (let i = 0; i < list.length; i++) {
         const v = list[i]
-        const gone = v.gone
-        v.gone = 0
-        if (!gone) list[w++] = v
-        else if (gone === 1) release(v)
-        else if (gone === 2) {
-          if (!links[v.next].active) release(v)
-          else {
-            v.mode = CROSS
-            v.q = v.s - L.link.length
-            // The way through was laid when it was booked.
-            v.cursor = 1
-            v.junction!.inside.push(v)
-          }
+        const g = goneArr[v]
+        goneArr[v] = 0
+        if (!g) list[w++] = v
+        else if (g === 1) release(v)
+        else if (g === 2) {
+          if (!links[nextArr[v]].active) release(v)
+          else enterBox(v)
         } else {
-          const to = links[v.next]
+          const to = links[nextArr[v]]
           if (!to.active) release(v)
           else {
-            v.s -= L.link.length
-            v.link = v.next
-            v.served = -1
-            v.cursor = 1
+            sArr[v] -= L.link.length
+            linkArr[v] = nextArr[v]
+            servedArr[v] = -1
+            cursorArr[v] = 1
             to.list.push(v)
             plan(v)
           }
@@ -2517,27 +4601,43 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       }
       list.length = w
     }
-    for (const js of junctions.values()) {
+    for (let ji = 0; ji < activeJunctions.length; ji++) {
+      const js = activeJunctions[ji]
       const list = js.inside
       let w = 0
       for (let i = 0; i < list.length; i++) {
         const v = list[i]
-        const gone = v.gone
-        v.gone = 0
-        const to = links[v.next]
-        if (!gone && (to.active || links[v.link].active)) list[w++] = v
-        else if (gone === 4 && to.active) {
-          const s = v.q - moveLen(v)
-          v.exitJ = v.junction!.j.id
-          uncommit(v)
-          v.mode = DRIVE
-          v.uLen = 0
-          v.link = v.next
-          v.s = s
-          v.u = v.ut = v.uOut
-          v.served = -1
-          v.cursor = 1
-          v.stuck = 0
+        const g = goneArr[v]
+        goneArr[v] = 0
+        const to = links[nextArr[v]]
+        if (g === 5) {
+          backOut(js, v)
+          continue
+        }
+        if (!g && (to.active || links[linkArr[v]].active)) list[w++] = v
+        else if (g === 4 && to.active) {
+          const s = Math.max(0, qArr[v] - moveLenOf(v))
+          exitJArr[v] = js.j.id
+          js.lastExitT = lastT
+          js.total = Math.max(0, js.total - 1)
+          to.coming = Math.max(0, to.coming - 1)
+          mode[v] = DRIVE
+          turnLen[v] = 0
+          linkArr[v] = nextArr[v]
+          sArr[v] = s
+          limits(to, s, hwArr[v], false, hlArr[v])
+          sampleLink(to, s, 1)
+          // Continue onto the exit link from the vehicle's ACTUAL physical lateral position -> zero exit jump!
+          const uPhys = (xArr[v] - ptX) * ptTz - (zArr[v] - ptZ) * ptTx
+          uArr[v] = utArr[v] = clamp(uPhys, lo, hi)
+          uDodgeArr[v] = 0
+          uDodgeTargetArr[v] = 0
+          boxOvertakingArr[v] = 0
+          servedArr[v] = -1
+          cursorArr[v] = 1
+          stuckArr[v] = 0
+          blockerArr[v] = -1
+          overseerRoleArr[v] = 0
           to.list.push(v)
           plan(v)
           claimSlot(v, to)
@@ -2547,123 +4647,149 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     }
   }
 
-  /** A rickshaw or CNG coming out of a junction may take the front-most empty back slot at the stand. */
-  function claimSlot(v: Vehicle, L: LState) {
+  /** Returns a vehicle that backed out of the box to its approach road, where it queues at the stop line again. */
+  function backOut(js: JState, v: number) {
+    const L = links[linkArr[v]]
+    const to = links[nextArr[v]]
+    to.coming = Math.max(0, to.coming - 1)
+    js.total = Math.max(0, js.total - 1)
+    const end = L.link.length
+    sampleLink(L, end, L.link.x.length - 1)
+    sArr[v] = clamp(end + (xArr[v] - ptX) * ptTx + (zArr[v] - ptZ) * ptTz, 0, end)
+    sampleLink(L, sArr[v], L.link.x.length - 1)
+    uArr[v] = utArr[v] = (xArr[v] - ptX) * ptTz - (zArr[v] - ptZ) * ptTx
+    mode[v] = DRIVE
+    qArr[v] = 0
+    turnLen[v] = 0
+    speedArr[v] = 0
+    uDodgeArr[v] = uDodgeTargetArr[v] = 0
+    boxOvertakingArr[v] = 0
+    cursorArr[v] = L.link.x.length - 1
+    stuckArr[v] = waitArr[v] = 0
+    blockerArr[v] = -1
+    exitJArr[v] = -1
+    overseerRoleArr[v] = 0
+    L.list.push(v)
+    plan(v)
+  }
+
+  function claimSlot(v: number, L: LState) {
     if (!L.slots.length || rng() > STAND_FILL_CHANCE) return
+    const type = TYPES[tiArr[v]]
     let best = -1
-    // Walk back-to-front so arrivals never cut in front of waiting vehicles, and fill the front-most open back slot.
     for (let k = 0; k < L.slots.length; k++) {
-      const i = L.slots[k]
-      const slot = slots[i]
-      if (slot.type !== v.type) continue
-      if (slot.used || slot.claim) break
-      if (slot.s >= v.s + 3) best = i
+      const idx = L.slots[k]
+      const slot = slots[idx]
+      if (slot.type !== type) continue
+      if (slot.used >= 0 || slot.claim >= 0) break
+      if (slot.s >= sArr[v] + 3) best = idx
     }
     if (best < 0) return
     slots[best].claim = v
     slots[best].timer = 0
-    v.slot = best
-    v.wait = 0
+    slotArr[v] = best
+    waitArr[v] = 0
   }
 
-  /** Finds a parked vehicle directly ahead of a standing vehicle and the clear sideways offset to pull out around it. */
-  function pullOutInfo(L: LState, v: Vehicle) {
-    const d = DIM[v.ti]
+  function pullOutInfo(L: LState, v: number) {
+    const d = DIM[tiArr[v]]
     const hl = d.L / 2,
       hw = d.W / 2
-    let blocker: Vehicle | null = null
-    for (const o of L.list) {
-      if (o === v || o.mode !== PARKED || o.s <= v.s) continue
-      if (o.s - o.hl - (v.s + hl) >= STAND_BLOCK_AHEAD) continue
-      if (Math.abs(o.u - v.u) >= hw + o.hw + HARD + 0.15) continue
-      if (!blocker || o.s < blocker.s) blocker = o
+    let blocker = -1
+    for (let i = 0; i < L.list.length; i++) {
+      const o = L.list[i]
+      if (o === v || mode[o] !== PARKED || sArr[o] <= sArr[v]) continue
+      if (sArr[o] - hlArr[o] - (sArr[v] + hl) >= STAND_BLOCK_AHEAD) continue
+      if (Math.abs(uArr[o] - uArr[v]) >= hw + hwArr[o] + HARD_SIDE + 0.15) continue
+      if (blocker < 0 || sArr[o] < sArr[blocker]) blocker = o
     }
-    if (!blocker) return null
-    limits(L.link, v.s, hw, false)
-    const pullU = clamp(Math.min(hi, v.u - (hw * 2 + 0.35), blocker.u - (hw + blocker.hw + HARD + 0.2)), lo, hi)
+    if (blocker < 0) return null
+    limits(L, sArr[v], hw, false)
+    const pullU = clamp(Math.min(hi, uArr[v] - (hw * 2 + 0.35), uArr[blocker] - (hw + hwArr[blocker] + HARD_SIDE + 0.2)), lo, hi)
     return { blocker, pullU }
   }
 
-  function canPullOut(L: LState, v: Vehicle) {
-    const d = DIM[v.ti]
+  function canPullOut(L: LState, v: number): boolean {
+    const d = DIM[tiArr[v]]
     const hl = d.L / 2,
       hw = d.W / 2
     const info = pullOutInfo(L, v)
-    if (!info) return clear(L, v.s, v.u, hl, hw, v, 0.6)
-    // Make sure there is room outside the parked vehicle ahead before pulling out sideways.
-    if (Math.abs(info.pullU - info.blocker.u) < hw + info.blocker.hw + HARD) return false
-    return stripClear(L, v.s, v.u, info.pullU, hl, hw, v, 0.05)
+    if (!info) return clearOnLink(L, sArr[v], uArr[v], hl, hw, v, 0.5)
+    if (Math.abs(info.pullU - uArr[info.blocker]) < hw + hwArr[info.blocker] + HARD_SIDE) return false
+    return stripClear(L, sArr[v], uArr[v], info.pullU, hl, hw, v, 0.05)
   }
 
-  /** Moves a waiting vehicle forward inside the stand into a vacated slot ahead. */
-  function advanceToSlot(v: Vehicle, fromIdx: number, toIdx: number) {
-    const from = slots[fromIdx]
-    const to = slots[toIdx]
-    const d = DIM[v.ti]
-    from.used = null
-    to.timer = Math.max(15, from.timer)
-    v.stand = -1
-    v.mode = DRIVE
-    v.exitJ = -1
-    v.parked = false
-    v.braking = false
-    v.pullingOut = false
-    v.hl = d.L / 2
-    v.hw = d.W / 2
-    v.slot = toIdx
+  function advanceToSlot(v: number, fromIdx: number, toIdx: number) {
+    const from = slots[fromIdx],
+      to = slots[toIdx]
+    const d = DIM[tiArr[v]]
+    from.used = -1
+    to.timer = Math.max(12, from.timer)
+    standArr[v] = -1
+    mode[v] = DRIVE
+    exitJArr[v] = -1
+    parkedArr[v] = 0
+    brakingArr[v] = 0
+    pullOutArr[v] = 0
+    hlArr[v] = d.L / 2
+    hwArr[v] = d.W / 2
+    brArr[v] = Math.hypot(hlArr[v], hwArr[v])
+    slotArr[v] = toIdx
     to.claim = v
-    v.ut = to.u
-    v.wait = v.stuck = 0
+    utArr[v] = to.u
+    waitArr[v] = stuckArr[v] = 0
   }
 
-  /** A parked vehicle drives off, from any stand slot or from the kerb. */
-  function leave(v: Vehicle) {
-    const L = links[v.link]
+  function leave(v: number) {
+    const L = links[linkArr[v]]
     const info = pullOutInfo(L, v)
-    if (v.stand >= 0) slots[v.stand].used = null
-    const d = DIM[v.ti]
-    v.stand = -1
-    v.mode = DRIVE
-    v.exitJ = -1
-    v.parked = false
-    v.braking = false
-    v.hl = d.L / 2
-    v.hw = d.W / 2
+    if (standArr[v] >= 0) slots[standArr[v]].used = -1
+    const d = DIM[tiArr[v]]
+    standArr[v] = -1
+    mode[v] = DRIVE
+    exitJArr[v] = -1
+    parkedArr[v] = 0
+    brakingArr[v] = 0
+    hlArr[v] = d.L / 2
+    hwArr[v] = d.W / 2
+    brArr[v] = Math.hypot(hlArr[v], hwArr[v])
     if (info) {
-      v.pullingOut = true
-      v.pullU = info.pullU
-      v.ut = info.pullU
+      pullOutArr[v] = 1
+      pullUArr[v] = info.pullU
+      utArr[v] = info.pullU
     } else {
-      v.pullingOut = false
-      v.ut = v.u - 1.5
+      pullOutArr[v] = 0
+      utArr[v] = uArr[v] - 1.5
     }
-    v.wait = v.stuck = 0
+    waitArr[v] = stuckArr[v] = 0
     plan(v)
   }
 
-  /** Whether o is parked right in v's way (the ones moveOn sends off). */
-  const inWay = (v: Vehicle, o: Vehicle) =>
-    o.mode === PARKED && o.s > v.s && o.s - o.hl - v.s - v.hl < PULL_OUT + 1.5 && Math.abs(o.u - v.u) < v.hw + o.hw + 0.3
-  function parkedAhead(L: LState, v: Vehicle) {
-    for (const o of L.list) if (inWay(v, o)) return true
+  const inWay = (v: number, o: number) =>
+    mode[o] === PARKED &&
+    sArr[o] > sArr[v] &&
+    sArr[o] - hlArr[o] - sArr[v] - hlArr[v] < PULL_OUT + 1.5 &&
+    Math.abs(uArr[o] - uArr[v]) < hwArr[v] + hwArr[o] + 0.3
+
+  function parkedAhead(L: LState, v: number): boolean {
+    for (let i = 0; i < L.list.length; i++) if (inWay(v, L.list[i])) return true
     return false
   }
 
-  /** Whoever is parked in the way of one that cannot get past is sent off. */
-  function moveOn(L: LState, v: Vehicle) {
-    for (const o of L.list) if (inWay(v, o)) leave(o)
+  function moveOn(L: LState, v: number) {
+    for (let i = 0; i < L.list.length; i++) if (inWay(v, L.list[i])) leave(L.list[i])
   }
 
-  function stands(dt: number) {
-    for (const L of all) {
-      if (!L.active || !L.slots.length) continue
+  function updateStands(dt: number) {
+    for (let li = 0; li < activeLinks.length; li++) {
+      const L = activeLinks[li]
+      if (!L.slots.length) continue
       const list = L.slots
-      // Front-to-back so the whole queue behind a vacated slot starts advancing on the same tick.
       for (let k = list.length - 1; k >= 0; k--) {
         const idx = list[k]
         const slot = slots[idx]
         const v = slot.used
-        if (!v) continue
+        if (v < 0) continue
         let aheadIdx = -1
         for (let j = k + 1; j < list.length; j++) {
           if (slots[list[j]].type === slot.type) {
@@ -2671,15 +4797,14 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
             break
           }
         }
-        if (aheadIdx >= 0 && !slots[aheadIdx].used && !slots[aheadIdx].claim) {
+        if (aheadIdx >= 0 && slots[aheadIdx].used < 0 && slots[aheadIdx].claim < 0) {
           advanceToSlot(v, idx, aheadIdx)
           continue
         }
         slot.timer -= dt
         if (slot.timer > 0) continue
-        // Any occupied slot may depart once the road side beside it is clear.
         if (!canPullOut(L, v)) {
-          slot.timer = 3
+          slot.timer = 2.5
           continue
         }
         leave(v)
@@ -2687,272 +4812,16 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     }
   }
 
-  type PoseOut = { x: number; z: number; heading: number; sin: number; cos: number; rx: number; rz: number; travel: number; cursor: number; steer: number; lean: number }
-  const poseCand: PoseOut = { x: 0, z: 0, heading: 0, sin: 0, cos: 1, rx: 0, rz: 0, travel: 0, cursor: 1, steer: 0, lean: 0 }
-  const poseMid: PoseOut = { x: 0, z: 0, heading: 0, sin: 0, cos: 1, rx: 0, rz: 0, travel: 0, cursor: 1, steer: 0, lean: 0 }
-  let placedU = 0
-
-  /** Pure pose evaluation for candidate (s, u, q, speed) without mutating v. */
-  function evalPose(v: Vehicle, s: number, u: number, q: number, speed: number, dt: number, out: PoseOut) {
-    let x: number, z: number, tx: number, tz: number
-    const directPath = v.mode === CROSS && v.uLen > 0
-    if (directPath) {
-      out.cursor = along(v.ux, v.uz, v.ucum, q, pa, v.cursor)
-      x = pa.x
-      z = pa.z
-      tx = pa.tx
-      tz = pa.tz
-    } else if (v.mode === CROSS) {
-      const m = v.move!
-      const p = pathOf(m)
-      const len = p.cum[p.cum.length - 1]
-      out.cursor = along(p.x, p.z, p.cum, q, pa, v.cursor)
-      const a = links[v.link].link,
-        b = links[v.next].link
-      along(a.x, a.z, a.cum, a.length, pb, a.x.length - 1)
-      along(b.x, b.z, b.cum, 0, pc, 1)
-      const blend = Math.min(5, len / 2)
-      const wa = clamp(1 - q / blend, 0, 1),
-        wb = clamp(1 - (len - q) / blend, 0, 1)
-      const f = clamp(q / len, 0, 1)
-      const n = p.x.length - 1
-      x = pa.x + (pb.x - p.x[0]) * (1 - f) + (pc.x - p.x[n]) * f
-      z = pa.z + (pb.z - p.z[0]) * (1 - f) + (pc.z - p.z[n]) * f
-      tx = pa.tx * (1 - wa - wb) + pb.tx * wa + pc.tx * wb
-      tz = pa.tz * (1 - wa - wb) + pb.tz * wa + pc.tz * wb
-      const l = Math.hypot(tx, tz) || 1
-      tx /= l
-      tz /= l
-    } else {
-      const k = links[v.link].link
-      out.cursor = along(k.x, k.z, k.cum, s, pa, v.cursor)
-      x = pa.x
-      z = pa.z
-      tx = pa.tx
-      tz = pa.tz
-    }
-    const gx = directPath ? x - v.x : x + tz * u - v.x,
-      gz = directPath ? z - v.z : z - tx * u - v.z
-    const gap = v.snap ? 0 : Math.hypot(gx, gz)
-    // Nothing shifts while standing; cap perpendicular slew lag on curves so vehicles stay glued to the asphalt,
-    // and prevent sudden sideways teleports while crossing a junction.
-    const rawStep = speed <= 0 ? 0 : Math.max(speed * 1.5 * dt, gap - 0.12)
-    const step = v.mode === CROSS && speed > 0 ? Math.min(rawStep, speed * 2.5 * dt + 0.05) : rawStep
-    const part = gap > step ? step / gap : 1
-    out.x = v.x + gx * part
-    out.z = v.z + gz * part
-    const { L, wb, F } = DIM[v.ti]
-    const trail = wb + F - L / 2
-    out.heading = v.heading
-    out.travel = v.travel
-    out.steer = v.steer
-    out.lean = v.lean
-    if (v.snap) {
-      const want = v.mode !== PARKED ? (hash(v.seed, v.id) - 0.5) * 0.14 : (hash(v.seed, 2) - 0.5) * 0.08
-      out.heading = Math.atan2(tx, tz) + want
-      out.steer = 0
-      out.lean = 0
-    } else if (v.mode !== PARKED && speed > 0) {
-      const most = (speed * dt) / wb
-      const turn = wrap(Math.atan2(out.x - v.rx, out.z - v.rz) - v.heading)
-      const dHeading = clamp(turn, -most, most)
-      out.heading = wrap(v.heading + dHeading)
-      out.travel = v.travel + speed * dt
-      // Bicycle-model steering angle (+ = left) and centripetal lean for two-wheelers (+ = lean left).
-      const yawRate = dt > 1e-4 ? dHeading / dt : 0
-      const maxSteer = v.ti === MOTO ? 0.3 : 0.45
-      const rawSteer = clamp(Math.atan((wb * yawRate) / Math.max(speed, 1.5)), -maxSteer, maxSteer)
-      out.steer = v.steer + (rawSteer - v.steer) * Math.min(1, 10 * dt)
-      const rawLean = v.ti === MOTO ? clamp(Math.atan((speed * yawRate) / 9.81), -0.45, 0.45) : 0
-      out.lean = v.lean + (rawLean - v.lean) * Math.min(1, 8 * dt)
-    } else if (v.mode === PARKED) {
-      out.steer = 0
-      out.lean = 0
-    } else {
-      // Gently straighten two-wheeler lean when stopped in traffic.
-      out.lean = v.lean * Math.max(0, 1 - 6 * dt)
-    }
-    out.sin = Math.sin(out.heading)
-    out.cos = Math.cos(out.heading)
-    out.rx = out.x - out.sin * trail
-    out.rz = out.z - out.cos * trail
-  }
-
-  function commitPose(v: Vehicle, p: PoseOut) {
-    v.x = p.x
-    v.z = p.z
-    v.heading = p.heading
-    v.wSin = p.sin
-    v.wCos = p.cos
-    v.rx = p.rx
-    v.rz = p.rz
-    v.travel = p.travel
-    v.steer = p.steer
-    v.lean = p.lean
-    v.cursor = p.cursor
-    v.snap = false
-    v.placed = true
-  }
-
-  /**
-   * Validates the proposed 2D world pose against the spatial OBB grid and drivable road bounds.
-   * When blocked, binary-searches alpha in [0, 1] (4 steps) to stop just before contact.
-   */
-  /** Tracks how long v has wanted to move but been held by the same stopped vehicle (see pullAway). */
-  function lockTrack(v: Vehicle, alpha: number, wants: boolean, dt: number) {
-    if (!wants || alpha > 0.5 || lastHitPi < 0 || pool[lastHitPi].speed > 0.3) {
-      v.lockT = 0
-      return
-    }
-    if (v.lockBy !== lastHitPi) {
-      v.lockBy = lastHitPi
-      v.lockT = 0
-    }
-    v.lockT += dt
-  }
-
-  function validateAndPlace(v: Vehicle, s0: number, u0: number, q0: number, s1: number, u1: number, q1: number, speed1: number, dt: number): number {
-    if (v.snap) {
-      evalPose(v, s1, u1, q1, speed1, dt, poseCand)
-      placedU = u1
-      commitPose(v, poseCand)
-      return 1
-    }
-    const L = links[v.link]
-    const k = L.link
-    const nearJoint =
-      v.mode === DRIVE &&
-      ((s1 < v.hl + 0.6 && (k.from >= 0 || L.hasPrev)) ||
-        (s1 > k.length - v.hl - 0.6 && (k.to >= 0 || k.next.length > 0)))
-    // Enforce road corners while driving links away from joints; inside junctions (CROSS), Move.path guides the turn
-    // so a tight junction-corner polygon never freezes a vehicle dead inside the box holding js.held.
-    const checkRoad = v.mode === DRIVE && !nearJoint && cornersOnRoad(v.x, v.z, v.wSin, v.wCos, v.hl, v.hw)
-    // Always enforce 2D OBB clearance (never bypass collision checks when a neighbour crowds our pad).
-    const hits = (p: PoseOut) => gHitsAny(v.pi, p.x, p.z, p.sin, p.cos, v.hl, v.hw, 0.03, true, v.x, v.z, v.wSin, v.wCos)
-    const onRoad = (p: PoseOut) => !checkRoad || cornersOnRoad(p.x, p.z, p.sin, p.cos, v.hl, v.hw)
-    const ok = (p: PoseOut) => !hits(p) && onRoad(p)
-    evalPose(v, s1, u1, q1, speed1, dt, poseCand)
-    if (ok(poseCand)) {
-      placedU = u1
-      commitPose(v, poseCand)
-      return 1
-    }
-    let tryU = u1
-    if (v.mode === DRIVE && !hits(poseCand) && !onRoad(poseCand)) {
-      limits(k, clamp(s1, 0, k.length), v.hw, v.slot >= 0 && slots[v.slot].s - s1 < 20, v.hl)
-      const midU = (lo + hi) * 0.5
-      const stepU = Math.max(0.18, Math.abs(s1 - s0) * SWERVE[v.ti] * 1.5)
-      const uFix = u0 + clamp(midU - u0, -stepU, stepU)
-      if (Math.abs(uFix - u0) > 1e-4 && !blockedSide(s1, v.hl, v.hw, u0, uFix)) {
-        evalPose(v, s1, uFix, 0, speed1, dt, poseCand)
-        if (ok(poseCand)) {
-          placedU = uFix
-          if ((v.ut - midU) * (uFix - midU) > 0 && Math.abs(v.ut - midU) > Math.abs(uFix - midU)) v.ut = uFix
-          commitPose(v, poseCand)
-          return 1
-        }
-        if (!hits(poseCand)) {
-          evalPose(v, s1, midU, 0, speed1, dt, poseMid)
-          if (!cornersOnRoad(poseMid.x, poseMid.z, poseMid.sin, poseMid.cos, v.hl, v.hw) && graph.isOnDrivable!(poseCand.x, poseCand.z)) {
-            placedU = uFix
-            if ((v.ut - midU) * (uFix - midU) > 0 && Math.abs(v.ut - midU) > Math.abs(uFix - midU)) v.ut = uFix
-            commitPose(v, poseCand)
-            return 1
-          }
-        }
-        tryU = uFix
-      } else if (Math.abs(midU - u0) <= 1e-4 && graph.isOnDrivable!(poseCand.x, poseCand.z)) {
-        placedU = u1
-        commitPose(v, poseCand)
-        return 1
-      }
-    }
-    let loA = 0,
-      hiA = 1
-    for (let it = 0; it < 4; it++) {
-      const mid = (loA + hiA) / 2
-      evalPose(v, s0 + (s1 - s0) * mid, u0 + (tryU - u0) * mid, q0 + (q1 - q0) * mid, speed1 * mid, dt, poseCand)
-      if (ok(poseCand)) loA = mid
-      else hiA = mid
-    }
-    if (loA > 0) {
-      evalPose(v, s0 + (s1 - s0) * loA, u0 + (tryU - u0) * loA, q0 + (q1 - q0) * loA, speed1 * loA, dt, poseCand)
-      placedU = u0 + (tryU - u0) * loA
-      commitPose(v, poseCand)
-      return loA
-    }
-    if (v.mode === DRIVE && Math.abs(tryU - u0) > 1e-4) {
-      evalPose(v, s1, u0, 0, speed1, dt, poseCand)
-      if (ok(poseCand)) {
-        placedU = u0
-        commitPose(v, poseCand)
-        return 1
-      }
-      let loS = 0,
-        hiS = 1
-      for (let it = 0; it < 4; it++) {
-        const mid = (loS + hiS) / 2
-        evalPose(v, s0 + (s1 - s0) * mid, u0, 0, speed1 * mid, dt, poseCand)
-        if (ok(poseCand)) loS = mid
-        else hiS = mid
-      }
-      if (loS > 0) {
-        evalPose(v, s0 + (s1 - s0) * loS, u0, 0, speed1 * loS, dt, poseCand)
-        placedU = u0
-        commitPose(v, poseCand)
-        return loS
-      }
-    }
-    placedU = u0
-    v.placed = true
-    return 0
-  }
-
-  function place(v: Vehicle, dt: number) {
-    evalPose(v, v.s, v.u, v.q, v.speed, dt, poseCand)
-    commitPose(v, poseCand)
-  }
-
-  function reset() {
-    rng = mulberry32(seed)
-    nextId = 1
-    used = 0
-    dropped = 0
-    refreshIn = 0
-    lastFx = lastFz = Infinity
-    free.length = 0
-    for (let i = pool.length - 1; i >= 0; i--) {
-      pool[i].alive = false
-      free.push(pool[i])
-    }
-    for (const L of all) {
-      L.list.length = 0
-      L.active = false
-      L.inflow = 0
-      L.coming = 0
-    }
-    for (const js of junctions.values()) {
-      js.inside.length = 0
-      js.held.fill(0)
-      js.total = 0
-      js.books.length = 0
-      js.bkDirty = true
-    }
-    for (const slot of slots) {
-      slot.used = slot.claim = null
-      slot.timer = 0
-    }
-  }
-  /** Debug only: notes what changed in each vehicle this step (route, mode, clearance, reasons). Never read by the logic. */
-  function note(v: Vehicle, ch: number, key: string, kind: string, text: string, by: number, t: number) {
-    const last = v.hist[v.hist.length - 1]
-    if (v.hKey[ch] === key) {
+  // ---- Debug Inspector & History --------------------------------------------
+  function note(v: number, ch: number, key: string, kind: string, text: string, by: number, t: number) {
+    const hist = histArr[v]
+    const last = hist[hist.length - 1]
+    if (hKeyArr[v][ch] === key) {
       if (last && last.kind === kind && histKey(last.text) === histKey(text)) last.t1 = t
       return
     }
-    v.hKey[ch] = key
-    // A line that comes straight back (A, B, A) is merged into its earlier copy rather than filling the list.
-    const prev = v.hist[v.hist.length - 2]
+    hKeyArr[v][ch] = key
+    const prev = hist[hist.length - 2]
     if (last && last.kind === kind && histKey(last.text) === histKey(text)) {
       last.t1 = t
       last.n++
@@ -2963,112 +4832,174 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       prev.n++
       return
     }
-    if (v.hist.length >= HIST_MAX) v.hist.shift()
-    v.hist.push({ t0: t, t1: t, kind, text, by, n: 1 })
+    if (hist.length >= HIST_MAX) hist.shift()
+    hist.push({ t0: t, t1: t, kind, text, by, n: 1 })
   }
+
   function record(t: number) {
-    for (const v of pool) {
-      if (!v.alive) continue
-      const m = v.move
-      const plan = m ? `${m.turn} to arm ${m.to}` : 'no turn picked'
-      const moveKey = `${v.link}|${m ? m.id : -1}`
-      if (v.hKey[0] !== moveKey) {
-        const sameLink = v.hKey[0].split('|')[0] === String(v.link)
-        const text = !v.hKey[0]
-          ? `appeared on link ${v.link}, plans ${plan}`
-          : sameLink && v.mode === DRIVE
-            ? `changed its mind: now ${plan}`
-            : `on link ${v.link}, plans ${plan}`
-        note(v, 0, moveKey, sameLink && v.hKey[0] ? 'replan' : 'route', text, -1, t)
+    for (let v = 0; v < P; v++) {
+      if (!alive[v]) continue
+      const js = juncArr[v] >= 0 ? junctions.get(juncArr[v])! : null
+      const m = js && moveArr[v] >= 0 ? js.j.moves[moveArr[v]] : null
+      const planText = m ? `${m.turn} to arm ${m.to}` : 'no turn picked'
+      const moveKey = `${linkArr[v]}|${m ? m.id : -1}`
+      if (hKeyArr[v][0] !== moveKey) {
+        const sameLink = hKeyArr[v][0].split('|')[0] === String(linkArr[v])
+        const text = !hKeyArr[v][0]
+          ? `appeared on link ${linkArr[v]}, plans ${planText}`
+          : sameLink && mode[v] === DRIVE
+            ? `changed its mind: now ${planText}`
+            : `on link ${linkArr[v]}, plans ${planText}`
+        note(v, 0, moveKey, sameLink && hKeyArr[v][0] ? 'replan' : 'route', text, -1, t)
       }
-      const mode = v.mode === DRIVE ? 'driving' : v.mode === CROSS ? 'in the junction box' : 'parked'
-      note(v, 1, mode, 'mode', mode, -1, t)
-      note(v, 2, v.committed ? `c${v.order}` : 'n', 'clear', v.committed ? `cleared to enter (order ${v.order})` : 'not cleared', -1, t)
-      if (v.mode === DRIVE && v.why && !v.committed) note(v, 3, histKey(v.why) + v.whyBy, 'entry', v.why, v.whyBy, t)
-      if (v.limit) note(v, 4, histKey(v.limit) + v.limitBy, 'held', v.limit, v.limitBy, t)
+      const modeStr = mode[v] === DRIVE ? 'driving' : mode[v] === CROSS ? 'in the junction box' : 'parked'
+      note(v, 1, modeStr, 'mode', modeStr, -1, t)
+      note(v, 2, mode[v] === CROSS ? `c${orderArr[v]}` : 'n', 'clear', mode[v] === CROSS ? `in box (order ${orderArr[v]})` : 'approaching', -1, t)
+      if (mode[v] === DRIVE && whyStr[v]) note(v, 3, histKey(whyStr[v]) + whyBy[v], 'entry', whyStr[v], whyBy[v], t)
+      if (limStr[v]) note(v, 4, histKey(limStr[v]) + limBy[v], 'held', limStr[v], limBy[v], t)
     }
   }
 
-  /** Debug only (Studio inspector): reads state, never changes what a vehicle does. */
   function inspect(id: number): VehicleInspect | null {
-    let v: Vehicle | null = null
-    for (const o of pool) if (o.alive && o.id === id) v = o
-    if (!v) return null
-    const L = links[v.link]
-    const k = L.link
-    const path: number[] = [v.x, v.z],
-      box: number[] = []
-    const p: Point = { x: 0, z: 0, tx: 0, tz: 0 }
-    const onLink = (link: Link, from: number, to: number, u: number) => {
-      for (let s = from; s <= to + 1e-3; s += 2) {
-        along(link.x, link.z, link.cum, Math.min(s, to), p, 1)
-        path.push(p.x + p.tz * u, p.z - p.tx * u)
+    let v = -1
+    for (let i = 0; i < P; i++) {
+      if (alive[i] && idArr[i] === id) {
+        v = i
+        break
       }
     }
-    if (v.mode !== CROSS) onLink(k, Math.min(v.s, k.length), k.length, v.u)
-    if (v.mode !== PARKED && v.move && v.junction && v.next >= 0 && links[v.next].active) {
-      // Not yet cleared: the exit offset is only chosen on clearance, so show where it would aim now.
-      const keep = { uIn: v.uIn, uOut: v.uOut, uLen: v.uLen }
-      if (v.mode === DRIVE) {
-        v.uIn = v.u
-        if (!v.committed) {
-          const u = exitOffset(v)
-          if (!Number.isNaN(u)) v.uOut = u
-          v.uLen = 0
+    if (v < 0) return null
+    const L = links[linkArr[v]]
+    const k = L.link
+    const path: number[] = [xArr[v], zArr[v]]
+    const box: number[] = []
+    const onLink = (Ls: LState, from: number, to: number, u: number) => {
+      for (let s = from; s <= to + 1e-3; s += 2) {
+        sampleLink(Ls, Math.min(s, to), 1)
+        path.push(ptX + ptTz * u, ptZ - ptTx * u)
+      }
+    }
+    if (mode[v] !== CROSS) onLink(L, Math.min(sArr[v], k.length), k.length, uArr[v])
+    const js = juncArr[v] >= 0 ? junctions.get(juncArr[v])! : null
+    const m = js && moveArr[v] >= 0 ? js.j.moves[moveArr[v]] : null
+    if (mode[v] !== PARKED && m && js && nextArr[v] >= 0 && links[nextArr[v]].active) {
+      const len = moveLenOf(v)
+      const uIn = mode[v] === CROSS ? uInArr[v] : uArr[v]
+      const uOut = mode[v] === CROSS ? uOutArr[v] : (pickExitOffset(v) || uArr[v])
+      const cm = getMovePath(js, moveArr[v])
+      for (let q = mode[v] === CROSS ? qArr[v] : 0; q <= len + 1e-3; q += 1.5) {
+        if (mode[v] === CROSS && turnLen[v] > 0) {
+          const off = v * TURN_PTS
+          samplePolyline(turnX.subarray(off, off + TURN_PTS), turnZ.subarray(off, off + TURN_PTS), turnCum.subarray(off, off + TURN_PTS), Math.min(q, len), 1)
+          path.push(ptX, ptZ)
+          box.push(ptX, ptZ)
+        } else {
+          samplePolyline(cm.x, cm.z, cm.cum, Math.min(q, cm.len), 1)
+          const f = clamp(q / cm.len, 0, 1)
+          const u = uIn + (uOut - uIn) * f * f * (3 - 2 * f)
+          path.push(ptX + ptTz * u, ptZ - ptTx * u)
+          box.push(ptX + ptTz * u, ptZ - ptTx * u)
         }
       }
-      const len = moveLen(v)
-      for (let q = v.mode === CROSS ? v.q : 0; q <= len + 1e-3; q += 1) {
-        crossPoint(v, Math.min(q, len), p)
-        path.push(p.x, p.z)
-        box.push(p.x, p.z)
-      }
-      const out = links[v.next].link
-      onLink(out, 0, Math.min(25, out.length), v.uOut)
-      v.uIn = keep.uIn
-      v.uOut = keep.uOut
-      v.uLen = keep.uLen
+      const Lo = links[nextArr[v]]
+      onLink(Lo, 0, Math.min(25, Lo.link.length), uOut)
     }
-    const js = v.junction
-    const signal = v.mode === DRIVE && js && k.to >= 0 ? (ignoresSignal(L) ? 'go' : control.signal(k.to, L.arm, wallT)) : null
+    const signal =
+      mode[v] === DRIVE && js && k.to >= 0
+        ? js.overseerActive
+          ? 'stop'
+          : ignoresSignal(L)
+            ? 'go'
+            : control.signal(k.to, L.arm, wallT)
+        : null
     const others: VehicleInspect['others'] = []
-    for (const o of pool)
-      if (o.alive && (o.id === v.whyBy || o.id === v.limitBy || o.id === v.yieldTo) && !others.some((x) => x.id === o.id))
-        others.push({ id: o.id, x: o.x, z: o.z })
+    for (let o = 0; o < P; o++) {
+      if (alive[o] && (idArr[o] === whyBy[v] || idArr[o] === limBy[v] || idArr[o] === yieldToArr[v])) {
+        if (!others.some((x) => x.id === idArr[o])) others.push({ id: idArr[o], x: xArr[o], z: zArr[o] })
+      }
+    }
     return {
-      id: v.id,
-      type: TYPES[v.ti],
-      mode: v.mode === DRIVE ? 'driving' : v.mode === CROSS ? 'crossing' : 'parked',
-      speed: v.speed,
-      desired: v.desired,
+      id: idArr[v],
+      type: TYPES[tiArr[v]],
+      mode: mode[v] === DRIVE ? 'driving' : mode[v] === CROSS ? 'crossing' : 'parked',
+      speed: speedArr[v],
+      desired: desiredArr[v],
       link: k.id,
-      s: v.s,
-      u: v.u,
+      s: sArr[v],
+      u: uArr[v],
       junction: js ? js.j.id : -1,
       signal,
-      move: v.move ? { from: v.move.from, to: v.move.to, turn: v.move.turn, q: v.mode === CROSS ? v.q : v.s - k.length, length: moveLen(v) } : null,
-      committed: v.committed,
-      order: v.order,
-      wait: v.wait,
-      stuck: v.stuck,
-      patience: v.patience,
-      why: v.why,
-      whyBy: v.whyBy,
-      limit: v.limit,
-      limitBy: v.limitBy,
-      yieldTo: v.yieldTo,
+      move: m ? { from: m.from, to: m.to, turn: m.turn, q: mode[v] === CROSS ? qArr[v] : sArr[v] - k.length, length: moveLenOf(v) } : null,
+      committed: mode[v] === CROSS,
+      order: orderArr[v],
+      wait: waitArr[v],
+      stuck: stuckArr[v],
+      patience: patienceArr[v],
+      why: whyStr[v],
+      whyBy: whyBy[v],
+      limit: limStr[v],
+      limitBy: limBy[v],
+      yieldTo: yieldToArr[v],
       now: lastT,
-      history: v.hist.map((h) => ({ ...h })),
+      history: histArr[v].map((h) => ({ ...h })),
       path,
       box,
       others,
     }
   }
 
+  function reset() {
+    rng = mulberry32(seed)
+    nextId = 1
+    used = 0
+    dropped = 0
+    boxOrder = 0
+    overseerActivations = 0
+    overseerCleared = 0
+    refreshIn = 0
+    cKeyA.fill(-1)
+    pathVerArr.fill(0)
+    overseerRoleArr.fill(0)
+    wayArr.fill(null)
+    search.stop()
+    lastFx = lastFz = Infinity
+    freeTop = 0
+    for (let i = P - 1; i >= 0; i--) {
+      alive[i] = 0
+      freeStack[freeTop++] = i
+    }
+    for (let i = 0; i < all.length; i++) {
+      const L = all[i]
+      L.list.length = 0
+      L.active = false
+      L.inflow = 0
+      L.coming = 0
+    }
+    activeLinks.length = 0
+    for (let i = 0; i < junctionList.length; i++) {
+      const js = junctionList[i]
+      js.inside.length = 0
+      js.active = false
+      js.total = 0
+      js.overseerActive = false
+      js.overseerTimer = 0
+      js.overseerElapsed = 0
+      js.overseerIdle = 0
+      js.overseerCool = 0
+      js.lastExitT = 0
+    }
+    activeJunctions.length = 0
+    for (let i = 0; i < slots.length; i++) {
+      slots[i].used = -1
+      slots[i].claim = -1
+      slots[i].timer = 0
+    }
+  }
+
   layBays()
   reset()
 
-  const sim: Sim & { readonly dropped: number } = {
+  const sim: SimA = {
     step(dt, t, focus) {
       wallT = t
       dt = Math.min(0.1, dt)
@@ -3077,29 +5008,56 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
       t = lastT
       refreshIn -= dt
       if (refreshIn <= 0 || Math.hypot(focus.x - lastFx, focus.z - lastFz) > 8) {
-        refreshIn = 0.5
-        refresh(t, focus)
+        refreshIn = 1.0
+        refresh(focus)
       }
       gBuild()
-      for (let i = 0; i < pool.length; i++) pool[i].placed = false
-      stands(dt)
-      for (const L of all) {
-        if (!L.active) continue
+      placedArr.fill(0)
+      updateStands(dt)
+      // Update Intersection Traffic Overseers BEFORE drive() so newly-triggered all-red gates block approach cars immediately!
+      for (let ji = 0; ji < activeJunctions.length; ji++) {
+        const js = activeJunctions[ji]
+        if (js.inside.length || js.overseerActive || js.overseerCool > 0) updateOverseer(js, dt)
+      }
+      planOverseers(dt)
+      for (let li = 0; li < activeLinks.length; li++) {
+        const L = activeLinks[li]
         const list = L.list
-        sort(list)
+        sortList(list)
         for (let i = list.length - 1; i >= 0; i--) {
           const v = list[i]
-          if (v.mode === DRIVE) drive(L, i, v, dt, t, focus)
+          if (mode[v] === DRIVE) drive(L, i, v, dt, t, focus)
         }
       }
-      for (const js of junctions.values()) for (const v of js.inside) cross(v, dt, t, focus)
+      for (let ji = 0; ji < activeJunctions.length; ji++) {
+        const js = activeJunctions[ji]
+        if (!js.inside.length) continue
+        if (!js.overseerActive) breakBoxCycles(js, dt)
+        for (let i = 0; i < js.inside.length; i++) cross(js, js.inside[i], dt, focus)
+      }
       transfers()
-      inflow(dt, t)
-      for (const v of pool) if (v.alive && !v.placed) place(v, dt)
+      inflow(dt)
+      for (let i = 0; i < P; i++) if (alive[i] && !placedArr[i]) placePose(i, dt)
       if (recording) record(t)
     },
     forEach(visit) {
-      for (const v of pool) if (v.alive) visit(v)
+      for (let i = 0; i < P; i++) {
+        if (!alive[i]) continue
+        const view = views[i]
+        view.id = idArr[i]
+        view.type = TYPES[tiArr[i]]
+        view.seed = seedArr[i]
+        view.x = xArr[i]
+        view.z = zArr[i]
+        view.heading = headArr[i]
+        view.speed = speedArr[i]
+        view.travel = travelArr[i]
+        view.braking = brakingArr[i] !== 0
+        view.parked = parkedArr[i] !== 0
+        view.steer = steerArr[i]
+        view.lean = leanArr[i]
+        visit(view)
+      }
     },
     get count() {
       return used
@@ -3107,11 +5065,25 @@ export const createSim: CreateSim = (graph, routes, control, params, seed, lineD
     get dropped() {
       return dropped
     },
-    bays: () => all.flatMap((L) => L.bays.map((b) => ({ ...b, link: L.link.id }))),
+    bays: () => all.flatMap((L) => L.bays.map((b) => ({ ...b, link: L.id }))),
     reset,
     inspect,
     recordHistory(on) {
       recording = on
+    },
+    overseerActive(junction: number) {
+      return junctions.get(junction)?.overseerActive ?? false
+    },
+    overseerRole(id: number) {
+      for (let i = 0; i < P; i++) if (alive[i] && idArr[i] === id) return overseerRoleArr[i]
+      return 0
+    },
+    overseerStats() {
+      const activeJunctionsList: number[] = []
+      for (let i = 0; i < activeJunctions.length; i++) {
+        if (activeJunctions[i].overseerActive) activeJunctionsList.push(activeJunctions[i].j.id)
+      }
+      return { activeJunctions: activeJunctionsList, activations: overseerActivations, cleared: overseerCleared }
     },
   }
   return sim
