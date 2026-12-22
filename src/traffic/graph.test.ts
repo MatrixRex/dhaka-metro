@@ -248,3 +248,24 @@ test('real roads', () => {
     }
   }
 })
+
+test('road checks stay right and fast with every pier of the line in the way', () => {
+  // The game passes thousands of pier circles; a scan of them all froze it for up to 0.8 s.
+  const piers = Array.from({ length: 8000 }, (_, i) => ({ x: ((i * 37) % 160) - 80 + (i % 7) * 0.31, z: i < 60 ? ((i * 53) % 160) - 80 : 500 + i * 3, radius: 0.6 + (i % 5) * 0.4 }))
+  const net = star([0, 90, 180, 270], 12)
+  const bare = buildTrafficGraph(net, empty, params).isOnDrivable!
+  const built = buildTrafficGraph(net, empty, params, piers).isOnDrivable!
+  let blocked = 0
+  for (let x = -90; x <= 90; x += 1.7)
+    for (let z = -90; z <= 90; z += 1.7) {
+      const pier = piers.some((o) => (x - o.x) ** 2 + (z - o.z) ** 2 < o.radius ** 2)
+      if (pier && bare(x, z)) blocked++
+      if (pier) assert.equal(built(x, z), false)
+      else if (bare(x, z, 0)) assert.equal(built(x, z), true)
+    }
+  assert.ok(blocked > 5, 'some piers must stand on the road')
+  const t0 = performance.now()
+  for (let i = 0; i < 100000; i++) built((i % 180) - 90, ((i * 7) % 180) - 90)
+  const ms = performance.now() - t0
+  assert.ok(ms < 400, `100000 road checks took ${ms.toFixed(0)} ms`)
+})

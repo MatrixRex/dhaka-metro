@@ -25,7 +25,11 @@ New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behav
 - A junction circulates only when marked as a roundabout. Stands and kerb parking are along the kerb, mostly rickshaws; the front of a stand leaves first.
 - New traffic: only roads the train can see carry vehicles (`src/traffic/sight.ts`: rays from the line over a height grid of the mapped buildings, and under the deck). Junction short links are exempt. New kinds of occluder belong there.
 - New traffic: stands and kerb parking have fixed bays that moving traffic keeps out of, parked or not (`layBays` in `sim.ts`); whoever is stuck behind a parked vehicle sends it off (`moveOn`). `closed` in `map.json` drops roads from the graph. The Studio shows the bays, closed roads and roads the train never sees.
-- New traffic: the rear axle does not slip. It trails the centre of the vehicle, which follows the path (`place` in `src/traffic/sim.ts`), and a vehicle turns and shifts across the road only while rolling (`SWERVE`). Junction paths are bent off medians, footpaths and islands (`keepOnRoad` in `src/traffic/graph.ts`).
+- New traffic: the rear axle does not slip. It trails the centre of the vehicle, which follows the path (`placePose` in `src/traffic/sim.ts`), and a vehicle turns and shifts across the road only while rolling (`SWERVE`). Junction paths are bent off medians, footpaths and islands (`keepOnRoad` in `src/traffic/graph.ts`).
+- New traffic: rows of metro piers split a carriageway into strips. A vehicle picks a strip it fits and lines up before the first pier; vehicles merge one at a time (`strip`, `wayPast`, `zipRoom` in `sim.ts`). Inside a crossing, `threadPiers` searches for the best line between the piers, a few searches per step at most, and no vehicle may reach more than 0.3 m into an island (`KERB_CLIMB`; the concrete starts at 0.5 m). Measure with the whole body, not the centre. Always judge traffic with piers: the game and the Studio pass them to `buildTrafficGraph`, tests only where they say so (`mirpur10-piers.test.json` holds the real ones round Mirpur 10; make it again if the piers move).
+- New traffic: there are about 7,800 pier islands. Look them up by cell (`islandGrid` in `graph.ts`); a scan of the whole list froze the game for up to a second.
+- New traffic: when a junction stays stuck, the overseer turns every arm red, clears the vehicles inside, then hands it back. If it has already failed once there, it removes one vehicle at a time, only where the camera cannot see it (`Focus.hidden`).
+- New traffic: results must not depend on frame rate. Compare speeds and distances per second, not per step, and test at 60 steps a second as well as 30.
 - Wheels spin in the vehicle shader: vertex attribute `axle` (set in `Parts.wheels`) and instance attribute `travel`, in metres. Front wheels do not steer.
 - Old modes: vehicles appear, vanish or change type only out of sight (over 150 m or outside the frustum). A jump of more than 100 m refills at once.
 - Off-screen vehicles closer than 45 m are still drawn, for shadows.
@@ -39,4 +43,6 @@ New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behav
 `node tools/vehicle-preview/build.mjs` then `check.mjs`. In game, watch a junction and a long road.
 
 ## Limits
+New traffic: long queues at police junctions are normal. Vehicles crossing under the line (J199, J287, J456) sometimes stop with a wheel on a pier's kerb until they find a line or the overseer frees them. A vehicle may rarely hop 1-2 m, and two trucks can stay nose to nose at J199's narrow side road while the camera watches.
+
 Old modes have no junction logic, so their vehicles pass through each other. No one-way data, so every carriageway runs both ways. Riders are static, and so are wheels in old modes. See [vehicles notes](../Features/vehicles/NOTES.md) and [integration notes](../Features/integration/NOTES.md).

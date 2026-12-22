@@ -8,8 +8,8 @@
  */
 
 export type ClearBody = { x: number; z: number; heading: number; hl: number; hw: number; br: number; trail: number; radius: number }
-/** Exit mouth: centre-line point, unit tangent leading away, lane offsets (+u = right of travel as in `x + tz*u`). */
-export type ClearExit = { link: number; x: number; z: number; tx: number; tz: number; lanes: number[]; penalty: number }
+/** Exit mouth: centre-line point, unit tangent leading away, lane offsets (+u = right of travel as in `x + tz*u`). A route may end at most `length` past the mouth. */
+export type ClearExit = { link: number; x: number; z: number; tx: number; tz: number; lanes: number[]; penalty: number; length: number }
 /** Spot on the vehicle's own approach road, behind its stop line, that it may back into. (tx, tz) points into the crossing. */
 export type ClearRetreat = { x: number; z: number; tx: number; tz: number; lo: number; hi: number }
 export type ClearObstacle = { x: number; z: number; sin: number; cos: number; hl: number; hw: number; br: number; slack: number }
@@ -211,7 +211,7 @@ export function createClearSearch(overlap: Overlap) {
       const s = (px - ox) * e.tx + (pz - oz) * e.tz
       if (s >= 0) {
         const off = Math.abs((px - ox) * e.tz - (pz - oz) * e.tx)
-        return Math.abs(wrap(he - ph)) < 0.22 && off < 0.7 ? k + 1 : 0
+        return s <= e.length && Math.abs(wrap(he - ph)) < 0.22 && off < 0.7 ? k + 1 : 0
       }
     }
     return 0

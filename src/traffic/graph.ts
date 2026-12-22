@@ -785,8 +785,22 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
     for (const list of areas) indexPatches(grid, list)
     return grid
   }
+  // The line has thousands of pier circles, so they are looked up by cell too.
+  const islandGrid = new Map<number, Island[]>()
+  for (const o of obstacles as Island[])
+    for (let x = Math.floor((o.x - o.radius) / STRIP_CELL); x <= Math.floor((o.x + o.radius) / STRIP_CELL); x++)
+      for (let z = Math.floor((o.z - o.radius) / STRIP_CELL); z <= Math.floor((o.z + o.radius) / STRIP_CELL); z++) {
+        const key = x * 100003 + z
+        if (!islandGrid.has(key)) islandGrid.set(key, [])
+        islandGrid.get(key)!.push(o)
+      }
+  const onIsland = (x: number, z: number) => {
+    const near = islandGrid.get(Math.floor(x / STRIP_CELL) * 100003 + Math.floor(z / STRIP_CELL))
+    if (near) for (const o of near) if ((x - o.x) ** 2 + (z - o.z) ** 2 < o.radius ** 2) return true
+    return false
+  }
   const pointDrivable = (x: number, z: number) => {
-    for (const o of obstacles as Island[]) if ((x - o.x) ** 2 + (z - o.z) ** 2 < o.radius ** 2) return false
+    if (onIsland(x, z)) return false
     const key = Math.floor(x / STRIP_CELL) * 100003 + Math.floor(z / STRIP_CELL)
     for (const p of areasOf().get(key) ?? []) if (within(p, x, z)) return true
     for (const p of stripsOf().get(key) ?? []) if (within(p, x, z)) return true
@@ -797,7 +811,7 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
   /** True if (x, z) is on asphalt or sitting on a numerical seam between two abutting drivable polygons. */
   const drivableOrSeam = (x: number, z: number) => {
     if (pointDrivable(x, z)) return true
-    for (const o of obstacles as Island[]) if ((x - o.x) ** 2 + (z - o.z) ** 2 < o.radius ** 2) return false
+    if (onIsland(x, z)) return false
     return (
       (pointDrivable(x + SEAM, z) && pointDrivable(x - SEAM, z)) ||
       (pointDrivable(x, z + SEAM) && pointDrivable(x, z - SEAM)) ||
@@ -816,7 +830,7 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
     )
   }
   const groundOf = (own: Patch[]): Ground => (x, z) => {
-    for (const o of obstacles as Island[]) if ((x - o.x) ** 2 + (z - o.z) ** 2 < o.radius ** 2) return false
+    if (onIsland(x, z)) return false
     for (const p of own) if (within(p, x, z)) return true
     for (const p of stripsOf().get(Math.floor(x / STRIP_CELL) * 100003 + Math.floor(z / STRIP_CELL)) ?? []) if (within(p, x, z)) return true
     return false
@@ -831,5 +845,5 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
     const j = nearestJunction(junctions, mark.x, mark.z)
     if (j) j.control = mark.signal ? 'police' : 'free'
   }
-  return { links, junctions, obstacles: obstaclesOf(links, obstacles), isOnDrivable }
+  return { links, junctions, obstacles: obstaclesOf(links, obstacles), isOnDrivable, islands: obstacles }
 }

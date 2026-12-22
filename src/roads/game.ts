@@ -162,7 +162,7 @@ function filterNetworkRange(network: RoadNetwork, chainageAt: (x: number, z: num
 }
 
 /** Covers each island's kerb ring with a row of circles, as wide as the island, down its length. */
-function islandCircles(islands: Island[]): IslandObstacle[] {
+export function islandCircles(islands: Island[]): IslandObstacle[] {
   return islands.flatMap(({ x, z, dx, dz, ring }) => {
     let a0 = Infinity,
       a1 = -Infinity,

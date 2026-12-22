@@ -5,11 +5,11 @@ import * as T from 'three'
 import { placeDecals, type Decal } from '../../src/roads/decals'
 import { createRoadMaterial } from '../../src/roads/material'
 import { buildRoadGeometry, splitRoads, toBufferGeometry, type RoadPart } from '../../src/roads/mesh'
+import type { Island } from '../../src/roads/islands'
 import type { RoadNetwork } from '../../src/roads/types'
 import { createControl } from '../../src/traffic/control.ts'
 import { resolveRoutes } from '../../src/traffic/route.ts'
 import { createSim } from '../../src/traffic/sim.ts'
-import { createSimA } from '../../src/traffic/sim-a.ts'
 import type { Control, Link, Sim, SimVehicle, TrafficGraph, TrafficMap, TrafficParams, VehicleInspect } from '../../src/traffic/types.ts'
 import { Fleet, loadVehicleMaterials, type FleetItem } from '../../src/vehiclegen/index.ts'
 import { SPECS, samplePalette } from '../../src/vehiclegen/specs.ts'
@@ -26,7 +26,7 @@ export const INSPECT_COLOURS = { path: '#2ee6ff', box: '#ffd21f', limit: '#ff3b3
 const PATH_MAX = 600
 const SIGNAL_COLOURS = { go: new T.Color('#22e05a'), creep: new T.Color('#ffb400'), stop: new T.Color('#ff2a1f') }
 
-export async function createPreview(stage: StudioStage, network: RoadNetwork, unseen: Set<number> = new Set()) {
+export async function createPreview(stage: StudioStage, network: RoadNetwork, unseen: Set<number> = new Set(), piers: Island[] = []) {
   const sun = stage.getDayState().light.clone().normalize()
   const materials = await loadVehicleMaterials(sun, { family: 'Noto Sans Bengali' }, (name) => `/vehicles/${name}.webp`)
   for (const m of Object.values(materials)) m.userData.shared = true
@@ -96,7 +96,6 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
   let sim: Sim | null = null
   let range = 300
   let pool = 300
-  let engineLabel = 'Prototype A'
   let simMsAvg = 0
   let overlayWait = 0
   const colours = new Map<number, Pick<FleetItem, 'body' | 'stripe' | 'trim'>>()
@@ -108,7 +107,7 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
     for (const child of roads.children) (child as T.Mesh).geometry.dispose()
     roads.clear()
     const cell = (v: number) => Math.floor(v / ROAD_CHUNK)
-    parts ??= [...splitRoads(network, (x, z) => cell(x) * 100003 + cell(z)).values()]
+    parts ??= [...splitRoads(network, (x, z) => cell(x) * 100003 + cell(z), piers).values()]
     road.setOrigin(origin)
     const picked: Decal[] = []
     for (const part of parts) {
@@ -119,7 +118,7 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
         z = Math.round(points[at + 1])
       const d = Math.hypot(x - origin.x, z - origin.z)
       if (d > ROAD_REACH) continue
-      const data = buildRoadGeometry(network, d < ROAD_NEAR ? 'near' : 'mid', { origin: [x, z], y: 0.02, part })
+      const data = buildRoadGeometry(network, d < ROAD_NEAR ? 'near' : 'mid', { origin: [x, z], y: 0.02, part, islands: piers })
       if (!data.index.length) continue
       const m = new T.Mesh(toBufferGeometry(data), road.material)
       m.position.set(x - origin.x, 0, z - origin.z)
@@ -545,15 +544,13 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
       params: TrafficParams,
       x: number,
       z: number,
-      engine: 'proto-a' | 'current' = 'proto-a',
     ) {
       origin.x = x
       origin.z = z
       graph = nextGraph
       const routes = resolveRoutes(graph, map, params, params.seed)
       control = createControl(graph, routes, params)
-      sim = engine === 'proto-a' ? createSimA(graph, routes, control, params, params.seed) : createSim(graph, routes, control, params, params.seed)
-      engineLabel = engine === 'proto-a' ? 'Prototype A' : 'Current'
+      sim = createSim(graph, routes, control, params, params.seed)
       simMsAvg = 0
       sim.recordHistory?.(true)
       range = params.range
@@ -599,7 +596,7 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
     },
     overseerSummary(): string {
       const st = (sim as { overseerStats?: () => { activeJunctions: number[]; activations: number; cleared: number } } | null)?.overseerStats?.()
-      if (!st) return 'N/A (Current)'
+      if (!st) return 'Idle'
       if (st.activeJunctions.length) {
         const list = st.activeJunctions.map((id) => `J${id}`).join(', ')
         return `ACTIVE: ${list} · ALL RED (${st.cleared} cleared)`
@@ -613,7 +610,7 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
         : st && st.cleared > 0
           ? ` · Overseer: ${st.cleared} cleared`
           : ''
-      return `${lookingAt()} · ${engineLabel} · ${simMsAvg.toFixed(2)} ms/step · ${sim?.count ?? 0} vehicles (pool ${pool})${ov}`
+      return `${lookingAt()} · ${simMsAvg.toFixed(2)} ms/step · ${sim?.count ?? 0} vehicles (pool ${pool})${ov}`
     },
     dispose() {
       sim = null

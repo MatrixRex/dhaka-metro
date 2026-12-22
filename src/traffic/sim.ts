@@ -1,4 +1,4 @@
-// Prototype A: Fast SoA Strip-Packing + Busy-Intersection Dhaka Traffic Engine.
+// The traffic simulation: a fast struct-of-arrays engine for lane-free Dhaka streets and busy junctions.
 //
 // Design goals:
 // - Sub-millisecond CPU budget for 300-1000 vehicles via flat TypedArrays, active-only lists,
@@ -37,6 +37,13 @@ const STOP_LINE = 1.0 // setback behind junction stop mouth
 const PASSING = 3.0 // minimum remaining road width beside permanent bays
 const ASK_AFTER = 1.6 // impatient Dhaka drivers honk/push parked blockers quickly
 const PULL_OUT = 2.6
+/** Piers of a row closer than this along the road leave no way through between them. */
+const WALL_GAP = 9
+/** Clearance a driver keeps to piers, and how far ahead they are in line with a way past them. */
+const WALL_SIDE = HARD_SIDE + 0.05
+const WALL_AHEAD = 16
+/** Metres before the first pier of a row at which drivers start to line up. */
+const LINE_AHEAD = 26
 const STAND_FILL_CHANCE = 0.65
 const STAND_BLOCK_AHEAD = PULL_OUT + 1.4
 const LOOKAHEAD = 38
@@ -58,7 +65,7 @@ const G_MASK = G_BUCKETS - 1
 const G_PAD = 1.6
 
 // Pre-sampled Bezier points per vehicle for non-roundabout direct turns (left / uturn)
-const TURN_PTS = 17
+const TURN_PTS = 33
 
 type HistEntry = { t0: number; t1: number; kind: string; text: string; by: number; n: number }
 const HIST_MAX = 40
@@ -105,6 +112,9 @@ type LState = {
   line: number
 }
 
+/** A kerbed pier island: every point within `r` of the segment of half length `h` along (sin, cos). */
+type PierIsland = { x: number; z: number; sin: number; cos: number; h: number; r: number }
+
 type JState = {
   j: Junction
   /** Pool indices currently inside the junction box. */
@@ -126,7 +136,11 @@ type JState = {
   /** Seconds since anything inside last moved or was sent off. */
   overseerIdle: number
   onRoad: ((x: number, z: number) => boolean) | null
+  /** Pier islands in and around the crossing (null = not looked up yet). */
+  piers: PierIsland[] | null
   overseerCool: number
+  /** Times in a row the overseer had to give up here. */
+  overseerFailed: number
   lastExitT: number
 }
 
@@ -277,7 +291,7 @@ export type SimA = Sim & {
   overseerStats(): { activeJunctions: number[]; activations: number; cleared: number }
 }
 
-export function createSimA(
+export function createSim(
   graph: Parameters<CreateSim>[0],
   routes: Parameters<CreateSim>[1],
   control: Parameters<CreateSim>[2],
@@ -461,7 +475,9 @@ export function createSimA(
       overseerElapsed: 0,
       overseerIdle: 0,
       onRoad: null,
+      piers: null,
       overseerCool: 0,
+      overseerFailed: 0,
       lastExitT: 0,
     }
     junctions.set(j.id, js)
@@ -495,15 +511,33 @@ export function createSimA(
     }
   }
 
-  for (const o of graph.obstacles) {
-    links[o.link].obstacles.push({
-      s: o.s,
-      u: (o.uMin + o.uMax) / 2,
-      hl: o.length / 2,
-      hw: (o.uMax - o.uMin) / 2,
-    })
+  // Piers stand in rows a car length apart: nobody fits between two of a row, so each row becomes one long wall.
+  for (const o of [...graph.obstacles].sort((a, b) => a.s - a.length / 2 - (b.s - b.length / 2))) {
+    const walls = links[o.link].obstacles
+    let from = o.s - o.length / 2
+    const to = o.s + o.length / 2
+    let row = -1
+    for (let i = walls.length - 1; i >= 0 && row < 0; i--) {
+      const w = walls[i]
+      if (from - (w.s + w.hl) < WALL_GAP && o.uMin < w.u + w.hw && o.uMax > w.u - w.hw) row = i
+    }
+    if (row >= 0) {
+      const w = walls[row]
+      const uMin = Math.min(o.uMin, w.u - w.hw),
+        uMax = Math.max(o.uMax, w.u + w.hw)
+      const start = w.s - w.hl,
+        end = Math.max(to, w.s + w.hl)
+      if (uMax - uMin < Math.max(o.uMax - o.uMin, w.hw * 2) + 0.12) {
+        w.s = (start + end) / 2
+        w.hl = (end - start) / 2
+        w.u = (uMin + uMax) / 2
+        w.hw = (uMax - uMin) / 2
+        continue
+      }
+      from = Math.min(from, w.s + w.hl)
+    }
+    walls.push({ s: (from + to) / 2, u: (o.uMin + o.uMax) / 2, hl: (to - from) / 2, hw: (o.uMax - o.uMin) / 2 })
   }
-
   // Bus stops: marked stops + automatic local bus stops just past major police intersection mouths!
   for (const b of routes.busStops) links[b.link].stops.push(b.s)
   for (const j of graph.junctions) {
@@ -1052,6 +1086,59 @@ export function createSimA(
     if (lo > hi) lo = hi = (lo + hi) * 0.5
   }
 
+  const blockA = new Float32Array(16),
+    blockB = new Float32Array(16)
+  /** Narrows [lo, hi] to the open strip between the walls of this stretch that is nearest to `u`. */
+  function strip(L: LState, s0: number, s1: number, hw: number, u: number) {
+    const walls = L.obstacles
+    if (!walls.length) return
+    let n = 0
+    for (let i = 0; i < walls.length && n < 16; i++) {
+      const w = walls[i]
+      if (w.s - w.hl > s1 || w.s + w.hl < s0) continue
+      const a = w.u - w.hw - hw - WALL_SIDE
+      let k = n++
+      while (k > 0 && blockA[k - 1] > a) {
+        blockA[k] = blockA[k - 1]
+        blockB[k] = blockB[k - 1]
+        k--
+      }
+      blockA[k] = a
+      blockB[k] = w.u + w.hw + hw + WALL_SIDE
+    }
+    if (!n) return
+    let from = lo,
+      best = Infinity,
+      a = lo,
+      b = hi
+    for (let i = 0; i <= n; i++) {
+      const to = i < n ? Math.min(hi, blockA[i]) : hi
+      if (to >= from) {
+        const d = u < from ? from - u : u > to ? u - to : 0
+        if (d < best) {
+          best = d
+          a = from
+          b = to
+        }
+      }
+      if (i < n) from = Math.max(from, blockB[i])
+    }
+    lo = a
+    hi = b
+  }
+  /** The place nearest to `u` within [lo, hi] with a way past the walls of this stretch. Leaves [lo, hi] alone. */
+  function wayPast(L: LState, s0: number, s1: number, hw: number, u: number): number {
+    if (!L.obstacles.length) return u
+    const lo0 = lo,
+      hi0 = hi
+    strip(L, s0, s1, hw, u)
+    const pad = lo > lo0 || hi < hi0 ? Math.min(0.12, (hi - lo) / 2) : 0
+    const at = clamp(u, lo + (lo > lo0 ? pad : 0), hi - (hi < hi0 ? pad : 0))
+    lo = lo0
+    hi = hi0
+    return at
+  }
+
   const fits = (L: LState, hw: number) => L.minWidth >= hw * 2 + FIT_CLEAR
   const ignoresSignal = (L: LState) => L.internal && L.link.length < 10
   const stopBack = (L: LState) =>
@@ -1117,6 +1204,8 @@ export function createSimA(
     exitJArr[i] = -1
     pullOutArr[i] = 0
     pullUArr[i] = 0
+    wallBack[i] = 0
+    wallLink[i] = -1
     steerDirArr[i] = 0
     steerHoldArr[i] = 0
     orderArr[i] = 0
@@ -1359,6 +1448,7 @@ export function createSimA(
         if (!fits(L, d.W / 2)) continue
         const s = 10 + hash(seed, k.id, i, 3) * (k.length - 20)
         limits(L, s, 0, true, d.L / 2)
+        strip(L, s - d.L / 2 - 6, s + d.L / 2 + 6, 0, hi)
         if (hi - lo < d.W + (k.shared ? 4.4 : PASSING)) continue
         const from = s - d.L / 2,
           to = s + d.L / 2
@@ -1504,8 +1594,8 @@ export function createSimA(
     if (s < hl || s > k.length - hl || !canEnter(L, hw)) return NaN
     limits(L, s, hw, false, hl)
     const from = k.shared ? Math.max(lo, Math.min(hw + HARD_SIDE, hi)) : lo
-    const u = from + (hi - from) * rng()
-    return clearOnLink(L, s, u, hl, hw, -1, pad) ? u : NaN
+    const u = wayPast(L, s - hl, s + hl + WALL_AHEAD, hw, from + (hi - from) * rng())
+    return u >= from - 1e-3 && clearOnLink(L, s, u, hl, hw, -1, pad) ? u : NaN
   }
 
   function spawn(L: LState, ti: number, s: number, u: number, speedFrac: number): boolean {
@@ -1570,6 +1660,13 @@ export function createSimA(
         if (Math.abs(o.u - bestU) < hw + o.hw + 0.2) front = Math.min(front, o.s - o.hl - QGAP)
       }
       const s = front - hl
+      if (L.obstacles.length) {
+        limits(L, s, hw, false, hl)
+        if (Math.abs(wayPast(L, s - hl, s + hl + WALL_AHEAD, hw, bestU) - bestU) > 0.13) {
+          misses++
+          continue
+        }
+      }
       if (s - hl < k.length - queue || s < hl || !canEnter(L, hw) || !clearOnLink(L, s, bestU, hl, hw, -1, 0.28)) {
         misses++
         continue
@@ -1760,7 +1857,7 @@ export function createSimA(
       if (k.length < hl * 2) continue
       limits(L, hl, hw, false, hl)
       const from = k.shared ? Math.max(lo, Math.min(hw + HARD_SIDE, hi)) : lo
-      const u = from + (hi - from) * rng()
+      const u = wayPast(L, 0, hl * 2 + WALL_AHEAD, hw, from + (hi - from) * rng())
       if (!canEnter(L, hw) || !clearOnLink(L, hl, u, hl, hw, -1, 1.2)) continue
       const v = acquire(ti, L.id, hl, u)
       if (v < 0) return
@@ -1821,7 +1918,7 @@ export function createSimA(
     }
     for (let j = 0; j < L.obstacles.length; j++) {
       const o = L.obstacles[j]
-      if (o.s - vs < LOOKAHEAD && vs - o.s < LOOKBEHIND) addN(o.s, o.u, o.hl, o.hw, 0, 2, -1)
+      if (o.s - o.hl - vs < LOOKAHEAD && vs - o.s - o.hl < LOOKBEHIND) addN(o.s, o.u, o.hl, o.hw, 0, 2, -1)
     }
     if (k.shared && k.twin >= 0) {
       const tList = links[k.twin].list
@@ -1842,6 +1939,11 @@ export function createSimA(
         if (linkArr[o] === k.id) addN(k.length + qArr[o], uArr[o], hlArr[o], hwArr[o], speedArr[o], 0, o)
       }
     } else if (nextArr[v] >= 0) {
+      const walls = links[nextArr[v]].obstacles
+      for (let j = 0; j < walls.length; j++) {
+        const o = walls[j]
+        if (o.s - o.hl + reach < LOOKAHEAD) addN(k.length + o.s, o.u, o.hl, o.hw, 0, 2, -1)
+      }
       const list2 = links[nextArr[v]].list
       for (let j = 0; j < list2.length; j++) {
         const o = list2[j]
@@ -1864,7 +1966,7 @@ export function createSimA(
     leadPi = -1
     const front = s + hl
     for (let i = 0; i < nn; i++) {
-      if (Math.abs(u - nU[i]) >= hw + nHW[i] + margin) continue
+      if (Math.abs(u - nU[i]) >= hw + nHW[i] + (nPi[i] < 0 ? Math.min(margin, HARD_SIDE) : margin)) continue
       let d = nS[i] - nHL[i] - front
       if (d < -0.05) continue
       if (nK[i] === 1) d *= 0.5
@@ -1889,7 +1991,7 @@ export function createSimA(
     for (let i = 0; i < nn; i++) {
       const du = Math.abs(u - nU[i])
       const wBase = hw + nHW[i]
-      if (du >= wBase + softMargin) continue
+      if (du >= wBase + (nPi[i] < 0 ? Math.min(softMargin, HARD_SIDE) : softMargin)) continue
       let d = nS[i] - nHL[i] - front
       if (d < -0.05) continue
       if (nK[i] === 1) d *= 0.5
@@ -2024,6 +2126,7 @@ export function createSimA(
     const a = out.shared ? Math.max(lo, Math.min(hwArr[v] + HARD_SIDE, hi)) : lo
     const bayPad = hlArr[v] > 2.5 && Lo.bays.some((bay) => bay.from < 20) ? 0.8 : 0
     const b = Math.max(a, hi - bayPad)
+    const mouth = hlArr[v] * 2 + WALL_AHEAD
     let want = a + (b - a) * frac
     const js = junctions.get(juncArr[v])!
     const m = js.j.moves[moveArr[v]]
@@ -2034,7 +2137,7 @@ export function createSimA(
     } else if (m.turn !== 'straight' && hlArr[v] > 2.5 && b - a > 1.2) {
       want = Math.max(want, a + 0.6)
     }
-    if (!Lo.active) return want
+    if (!Lo.active) return wayPast(Lo, 0, mouth, hwArr[v], want)
     // Pick the exit offset (starting from natural `want`) with the most free space at the exit mouth
     // AND separated from vehicles already inside the junction box heading to the same exit (prevents V-pinches!).
     const shifts = [0, -1.4, 1.4, -2.8, 2.8, -4.2, 4.2]
@@ -2042,7 +2145,7 @@ export function createSimA(
     let bestScore = -Infinity
     const vhw = hwArr[v]
     for (let c = 0; c < shifts.length; c++) {
-      const u = clamp(want + shifts[c], a, b)
+      const u = wayPast(Lo, 0, mouth, vhw, clamp(want + shifts[c], a, b))
       let space = 30
       for (let i = 0; i < Lo.list.length; i++) {
         const o = Lo.list[i]
@@ -2142,7 +2245,8 @@ export function createSimA(
       let anyMouthRoom = false
       limits(Lo, 0, hwArr[v], false, hlArr[v])
       const uMid = (lo + hi) * 0.5
-      for (const testU of [lo, uMid, hi]) {
+      for (const at of [lo, uMid, hi]) {
+        const testU = wayPast(Lo, 0, hlArr[v] * 2 + WALL_AHEAD, hwArr[v], at)
         let front = 12
         for (let i = 0; i < Lo.list.length; i++) {
           const o = Lo.list[i]
@@ -2323,6 +2427,249 @@ export function createSimA(
   const keepX = new Float32Array(TURN_PTS)
   const keepZ = new Float32Array(TURN_PTS)
   const keepPull = new Float32Array(TURN_PTS)
+
+  function piersOf(js: JState): PierIsland[] {
+    if (js.piers) return js.piers
+    const out: PierIsland[] = (js.piers = [])
+    const all = graph.islands ?? []
+    const reach = js.j.radius + 24
+    for (let i = 0; i < all.length; ) {
+      // An island arrives as a row of equal circles
+      let e = i
+      while (e + 1 < all.length && Math.abs(all[e + 1].radius - all[i].radius) < 0.02 && Math.hypot(all[e + 1].x - all[e].x, all[e + 1].z - all[e].z) < all[i].radius * 1.5) e++
+      const a = all[i],
+        b = all[e]
+      const x = (a.x + b.x) / 2,
+        z = (a.z + b.z) / 2
+      const l = Math.hypot(b.x - a.x, b.z - a.z)
+      if (Math.hypot(x - js.j.x, z - js.j.z) < reach + l / 2) out.push({ x, z, sin: l > 0.01 ? (b.x - a.x) / l : 0, cos: l > 0.01 ? (b.z - a.z) / l : 1, h: l / 2, r: a.radius })
+      i = e + 1
+    }
+    return out
+  }
+
+  /** How far a vehicle standing at this pose reaches into the pier islands (0 = clear of all of them). */
+  function pierDepth(piers: PierIsland[], x: number, z: number, sin: number, cos: number, hl: number, hw: number): number {
+    let worst = 0
+    for (let i = 0; i < piers.length; i++) {
+      const p = piers[i]
+      const dx = p.x - x,
+        dz = p.z - z
+      const far = hl + hw + p.h + p.r
+      if (dx * dx + dz * dz > far * far) continue
+      const along = p.sin * sin + p.cos * cos,
+        across = p.sin * cos - p.cos * sin
+      const n = p.h > 0.05 ? Math.ceil(p.h / 0.6) : 0
+      for (let k = -n; k <= n; k++) {
+        const t = n ? (p.h * k) / n : 0
+        const f = Math.abs(dx * sin + dz * cos + along * t) - hl
+        const u = Math.abs(dx * cos - dz * sin + across * t) - hw
+        const gap = f > 0 && u > 0 ? Math.hypot(f, u) : Math.max(f, u)
+        if (p.r - gap > worst) worst = p.r - gap
+      }
+    }
+    return worst
+  }
+
+  const PIER_MARGIN = 0.22
+  /** How far a vehicle may reach into a pier's island in a crossing. */
+  const KERB_CLIMB = 0.3
+  /** Set when a pier stopped the vehicle, until it has looked for a new line. */
+  const pierStopArr = new Uint8Array(P)
+  const LANE_STEP = 0.3
+  const LANE_HALF = 20
+  const LANES = LANE_HALF * 2 + 1
+  const laneCost = new Float64Array(TURN_PTS * LANES)
+  const laneFrom = new Int8Array(TURN_PTS * LANES)
+  const laneOff = new Float32Array(TURN_PTS)
+  const laneTmp = new Float32Array(TURN_PTS)
+  const laneX = new Float32Array(TURN_PTS)
+  const laneZ = new Float32Array(TURN_PTS)
+  /** Next refining search of the crossing curve between piers (0 = done). */
+  const threadArr = new Uint8Array(P)
+  const pierLookArr = new Float32Array(P)
+  /** Pose (ptX, ptZ, ptTx, ptTz) at point k of the kept curve, moved `d` to its left while drifting sideways at `slope`. */
+  function keptPose(k: number, d: number, slope: number) {
+    const a = Math.max(0, k - 1),
+      b = Math.min(TURN_PTS - 1, k + 1)
+    let tx = keepX[b] - keepX[a],
+      tz = keepZ[b] - keepZ[a]
+    const l = Math.hypot(tx, tz) || 1
+    tx /= l
+    tz /= l
+    ptX = keepX[k] + tz * d
+    ptZ = keepZ[k] - tx * d
+    const g = Math.hypot(1, slope)
+    ptTx = (tx + tz * slope) / g
+    ptTz = (tz - tx * slope) / g
+  }
+  /** Sum of how deep a vehicle on the kept curve stands in piers, point by point. */
+  function keptDepth(piers: PierIsland[], hl: number, hw: number): number {
+    let sum = 0
+    for (let k = 1; k < TURN_PTS - 1; k++) {
+      keptPose(k, 0, 0)
+      sum += pierDepth(piers, ptX, ptZ, ptTx, ptTz, hl, hw)
+    }
+    return sum
+  }
+
+  const closePiers: PierIsland[] = []
+  /** One search over sideways shifts of up to `half` steps of the kept curve (cheapest path through points x offsets); applies the best to it. */
+  function shiftKept(piers: PierIsland[], road: (x: number, z: number) => boolean, hl: number, hw: number, half: number) {
+    const last = TURN_PTS - 1
+    laneCost.fill(1e12)
+    laneCost[LANE_HALF] = 0
+    for (let k = 1; k <= last; k++) {
+      const ds = Math.max(0.05, Math.hypot(keepX[k] - keepX[k - 1], keepZ[k] - keepZ[k - 1]))
+      const reach = Math.max(1, Math.min(6, Math.floor((ds * 0.85) / LANE_STEP)))
+      closePiers.length = 0
+      const near = half * LANE_STEP + hl + hw + PIER_MARGIN
+      for (let i = 0; i < piers.length; i++) {
+        const p = piers[i]
+        if (Math.hypot(p.x - keepX[k], p.z - keepZ[k]) < near + p.h + p.r) closePiers.push(p)
+      }
+      for (let m = LANE_HALF - half; m <= LANE_HALF + half; m++) {
+        const d = (m - LANE_HALF) * LANE_STEP
+        let base = -1
+        // Straightest first, so most of the sharper ways in are ruled out by cost alone
+        for (let t = 0; t <= reach * 2; t++) {
+          const c = t & 1 ? (t + 1) >> 1 : -(t >> 1)
+          const from = m - c
+          if (from < 0 || from >= LANES) continue
+          const before = laneCost[(k - 1) * LANES + from]
+          if (before >= 1e12) continue
+          const slope = (c * LANE_STEP) / ds
+          if (base < 0) {
+            keptPose(k, d, 0)
+            const sx = ptTz * (hw + 0.1),
+              sz = -ptTx * (hw + 0.1)
+            base = d * d * 0.03 * ds + (k === last ? Math.abs(d) * 60 : 0)
+            if (k < last) base += ((road(ptX, ptZ) ? 0 : 12) + (road(ptX + sx, ptZ + sz) ? 0 : 6) + (road(ptX - sx, ptZ - sz) ? 0 : 6)) * ds
+          }
+          const slot = k * LANES + m
+          const sofar = before + base + slope * slope * 2 * ds
+          if (sofar >= laneCost[slot]) continue
+          keptPose(k, d, slope)
+          const deep = pierDepth(closePiers, ptX, ptZ, ptTx, ptTz, hl, hw + PIER_MARGIN)
+          const cost = sofar + (deep > 0 ? (4 + deep * 60) * ds : 0)
+          if (cost < laneCost[slot]) {
+            laneCost[slot] = cost
+            laneFrom[slot] = c
+          }
+        }
+      }
+    }
+    let m = LANE_HALF
+    for (let i = 0; i < LANES; i++) if (laneCost[last * LANES + i] < laneCost[last * LANES + m]) m = i
+    for (let k = last; k > 0; k--) {
+      laneOff[k] = (m - LANE_HALF) * LANE_STEP
+      m -= laneFrom[k * LANES + m]
+    }
+    laneOff[0] = 0
+    laneTmp.set(laneOff)
+    for (let k = 1; k < last; k++) laneOff[k] = (laneTmp[k - 1] + 2 * laneTmp[k] + laneTmp[k + 1]) / 4
+    for (let k = 0; k <= last; k++) {
+      keptPose(k, laneOff[k], 0)
+      laneX[k] = ptX
+      laneZ[k] = ptZ
+    }
+    keepX.set(laneX)
+    keepZ.set(laneZ)
+  }
+
+  /** Makes the kept curve `v`'s crossing curve. */
+  function takeKept(v: number) {
+    const off = v * TURN_PTS
+    turnCum[off] = 0
+    for (let k = 0; k < TURN_PTS; k++) {
+      turnX[off + k] = keepX[k]
+      turnZ[off + k] = keepZ[k]
+      if (k) turnCum[off + k] = turnCum[off + k - 1] + Math.hypot(keepX[k] - keepX[k - 1], keepZ[k] - keepZ[k - 1])
+    }
+    turnLen[v] = Math.max(0.2, turnCum[off + TURN_PTS - 1])
+  }
+
+  /**
+   * Best line between the piers of a crossing: moves the curve in keepX/keepZ sideways, point by point, so that the whole
+   * body stays off pier islands and kerbs with the fewest and gentlest shifts, and gives it to `v`. `refineLine` improves
+   * it over the next steps. Returns false, changing nothing, if the curve was clear as it stood.
+   */
+  function threadPiers(js: JState, v: number): boolean {
+    threadArr[v] = 0
+    const piers = piersOf(js)
+    if (!piers.length || keptDepth(piers, hlArr[v], hwArr[v] + 0.1) <= 0) return false
+    shiftKept(piers, roadMask(js), hlArr[v], hwArr[v], 9)
+    takeKept(v)
+    threadArr[v] = 1
+    return true
+  }
+
+  /** Searches left per step, shared by all vehicles, so no step takes long. */
+  let threadBudget = 0
+  /**
+   * Shifting a curve bends it, which can swing a corner into the next pier. While `v` has hardly moved, looks again from
+   * the line it has, then further out, then from the junction's own path for this movement, and keeps what is better.
+   */
+  function refineLine(js: JState, v: number) {
+    const last = TURN_PTS - 1
+    const piers = piersOf(js)
+    const off = v * TURN_PTS
+    const hl = hlArr[v],
+      hw = hwArr[v]
+    for (let k = 0; k <= last; k++) {
+      keepX[k] = turnX[off + k]
+      keepZ[k] = turnZ[off + k]
+    }
+    const before = keptDepth(piers, hl, hw + 0.05)
+    if (before <= 0.3 || qArr[v] > 2.5) {
+      threadArr[v] = 0
+      return
+    }
+    if (threadBudget <= 0) return
+    threadBudget--
+    const pass = threadArr[v]++
+    if (pass === 3) {
+      const cm = getMovePath(js, moveArr[v])
+      for (let k = 0; k <= last; k++) {
+        const w = Math.min(1, (6 * Math.min(k, last - k)) / last)
+        samplePolyline(cm.x, cm.z, cm.cum, (cm.len * k) / last, 1)
+        keepX[k] += (ptX - keepX[k]) * w
+        keepZ[k] += (ptZ - keepZ[k]) * w
+      }
+      shiftKept(piers, roadMask(js), hl, hw, 9)
+    }
+    shiftKept(piers, roadMask(js), hl, hw, pass === 1 ? 9 : LANE_HALF)
+    if (keptDepth(piers, hl, hw + 0.05) < before) {
+      takeKept(v)
+      bakeBoxPath(v)
+    }
+    if (pass >= 4) threadArr[v] = 0
+  }
+
+  /** Whether `v`, driving on along its shifted crossing curve, would run into a pier within the next few metres. */
+  function pierAhead(js: JState, v: number): boolean {
+    const piers = piersOf(js)
+    if (!piers.length || Math.abs(uDodgeArr[v]) < 0.1) return false
+    const len = moveLenOf(v)
+    const off = v * TURN_PTS,
+      b = v * BOX_PTS
+    const direct = turnLen[v] > 0
+    for (let d = 1.5; d <= 9; d += 1.5) {
+      const q = qArr[v] + d
+      if (q > len) return false
+      let shift = 0
+      if (direct) {
+        samplePolyline(turnX.subarray(off, off + TURN_PTS), turnZ.subarray(off, off + TURN_PTS), turnCum.subarray(off, off + TURN_PTS), q, 1)
+        shift = uDodgeTargetArr[v]
+      } else {
+        samplePolyline(boxX.subarray(b, b + BOX_PTS), boxZ.subarray(b, b + BOX_PTS), boxQ.subarray(b, b + BOX_PTS), q, 1)
+        shift = uDodgeTargetArr[v] - bakedDodgeArr[v]
+      }
+      if (pierDepth(piers, ptX + ptTz * shift, ptZ - ptTx * shift, ptTx, ptTz, hlArr[v], hwArr[v] + 0.05) > 0) return true
+    }
+    return false
+  }
+
   /**
    * Long multi-mouth junctions bend, so a curve shifted sideways or drawn straight to the exit can leave the asphalt.
    * Pulls only the offending stretch back towards the junction's own centre path, eased in and out.
@@ -2348,6 +2695,7 @@ export function createSimA(
         keepZ[k] = boxZ[b + i] + (boxZ[b + i + 1] - boxZ[b + i]) * (g - i)
       }
     }
+    if (threadPiers(js, v)) return
     const side = hwArr[v] + 0.15
     let any = false
     for (let k = 0; k <= last; k++) {
@@ -2360,8 +2708,8 @@ export function createSimA(
       keepPull[k] = Math.min(1, t)
     }
     if (!any) return
-    for (let k = 1; k < last; k++) keepPull[k] = Math.max(keepPull[k], keepPull[k - 1] - 0.22)
-    for (let k = last - 1; k > 0; k--) keepPull[k] = Math.max(keepPull[k], keepPull[k + 1] - 0.22)
+    for (let k = 1; k < last; k++) keepPull[k] = Math.max(keepPull[k], keepPull[k - 1] - 0.11)
+    for (let k = last - 1; k > 0; k--) keepPull[k] = Math.max(keepPull[k], keepPull[k + 1] - 0.11)
     turnCum[off] = 0
     for (let k = 0; k <= last; k++) {
       samplePolyline(cm.x, cm.z, cm.cum, (cm.len * k) / last, 1)
@@ -2608,6 +2956,18 @@ export function createSimA(
     const hl = hlArr[v],
       hw = hwArr[v],
       br = brArr[v]
+    if (mode[v] === CROSS) {
+      // A tyre may climb a pier's kerb, but nobody drives on into the pier
+      const piers = piersOf(junctions.get(juncArr[v])!)
+      if (piers.length) {
+        const deep = pierDepth(piers, candX, candZ, candSin, candCos, hl, hw)
+        if (deep > KERB_CLIMB && deep > pierDepth(piers, xArr[v], zArr[v], sinArr[v], cosArr[v], hl, hw) + 1e-4) {
+          pierStopArr[v] = 1
+          placedU = u0
+          return 0
+        }
+      }
+    }
     if (!gHitsAny(v, candX, candZ, candSin, candCos, hl, hw, br, 0.03, true)) {
       placedU = u1
       commitPose(v)
@@ -2642,7 +3002,7 @@ export function createSimA(
       }
     }
     // Gentle side-pinch escape ONLY for vehicles truly stuck > 1.5 s (tiny 3 cm smooth ease, never an 18 cm shove!)
-    if ((mode[v] === CROSS || (mode[v] === DRIVE && exitJArr[v] >= 0)) && lastHitPi >= 0 && speed1 > 0 && stuckArr[v] > 1.5) {
+    if ((mode[v] === CROSS || (mode[v] === DRIVE && (exitJArr[v] >= 0 || stuckArr[v] > 4))) && lastHitPi >= 0 && speed1 > 0 && stuckArr[v] > 1.5) {
       const o = lastHitPi
       const dx = xArr[o] - xArr[v],
         dz = zArr[o] - zArr[v]
@@ -2666,7 +3026,8 @@ export function createSimA(
       } else {
         const L = links[linkArr[v]]
         limits(L, clamp(s1, 0, L.link.length), hw, false, hl)
-        const uTry = clamp(u1 + away * Math.min(0.06, 1.0 * dt), lo, hi)
+        inLine(L, v)
+        const uTry = clamp(u1 + away * Math.min(0.06, (exitJArr[v] >= 0 ? 1.0 : 0.35) * dt), lo, hi)
         evalPose(v, s1, uTry, 0, speed1, dt)
         if (!gHitsAny(v, candX, candZ, candSin, candCos, hl, hw, br, 0.03, true)) {
           placedU = uTry
@@ -2706,6 +3067,7 @@ export function createSimA(
 
   // ---- Driving on Road Links ------------------------------------------------
   const inSight = (v: number, focus: Focus) =>
+    focus.hidden ? !focus.hidden(xArr[v], zArr[v]) :
     (xArr[v] - focus.x) ** 2 + (zArr[v] - focus.z) ** 2 < NEAR * NEAR && (!focus.sees || focus.sees(links[linkArr[v]].link))
 
   function speedFor(ti: number, d: number): number {
@@ -2728,6 +3090,64 @@ export function createSimA(
     // Impatient drivers accelerate briskly off the line!
     const accel = r.accel * (1 + impatienceArr[v] * 0.25)
     speedArr[v] = target > sp ? Math.min(target, sp + accel * dt) : Math.max(target, sp - r.brake * 1.7 * dt)
+  }
+
+  /** Narrows [lo, hi] to the way past the walls beside and ahead of `v`, into the next road where they join end to end. */
+  function inLine(L: LState, v: number) {
+    const s = sArr[v],
+      to = s + hlArr[v] + LINE_AHEAD
+    strip(L, s - hlArr[v], to, hwArr[v], uArr[v])
+    if (to > L.link.length && juncArr[v] < 0 && nextArr[v] >= 0) strip(links[nextArr[v]], 0, to - L.link.length, hwArr[v], uArr[v])
+  }
+
+  /** Metres still to reverse from a pier, and how often that was done on which road. */
+  const wallBack = new Float32Array(P)
+  const wallTries = new Uint8Array(P)
+  const wallLink = new Int32Array(P).fill(-1)
+  let zipBy = -1
+  /**
+   * Metres `v` may roll before it must let someone else into the strip between the piers ahead first.
+   * Of two side by side, the one with the shorter way to go goes first, counting metres out of line three times: they never
+   * wedge at the first pier, and nobody waits for a car that they are in the way of. Uses [lo, hi] as set by inLine.
+   */
+  function zipRoom(L: LState, v: number): number {
+    zipBy = -1
+    const walls = L.obstacles
+    const nose = sArr[v] + hlArr[v]
+    let start = Infinity
+    for (let i = 0; i < walls.length; i++) {
+      const at = walls[i].s - walls[i].hl
+      if (at > nose - 0.5 && at < start) start = at
+    }
+    if (start > nose + LINE_AHEAD) return 1e9
+    const lo0 = lo,
+      hi0 = hi
+    const a = lo - hwArr[v],
+      b = hi + hwArr[v]
+    const back = sArr[v] - hlArr[v]
+    const toGo = start - nose + 3 * Math.max(0, lo - uArr[v], uArr[v] - hi)
+    let room = 1e9
+    for (let i = 0; i < nn; i++) {
+      const o = nPi[i]
+      if (o < 0 || nK[i] !== 0 || linkArr[o] !== L.id || mode[o] !== DRIVE) continue
+      const noseO = sArr[o] + hlArr[o]
+      if (noseO < back + 0.2) continue
+      const rear = sArr[o] - hlArr[o]
+      if (rear > start || rear - nose > room) continue
+      if (hwArr[v] * 2 + hwArr[o] * 2 + WALL_SIDE < b - a) continue
+      limits(L, sArr[o], hwArr[o], false, hlArr[o])
+      strip(L, start - 0.1, start + 1, hwArr[o], uArr[o])
+      if (Math.min(b, hi + hwArr[o]) - Math.max(a, lo - hwArr[o]) < hwArr[v]) continue
+      if (rear < nose - 0.2) {
+        const theirs = start - noseO + 3 * Math.max(0, lo - uArr[o], uArr[o] - hi)
+        if (theirs > toGo || (theirs === toGo && o > v)) continue
+      }
+      room = Math.max(0, rear - nose - 0.3)
+      zipBy = idArr[o]
+    }
+    lo = lo0
+    hi = hi0
+    return room
   }
 
   function drive(L: LState, idxInList: number, v: number, dt: number, t: number, focus: Focus) {
@@ -2858,8 +3278,21 @@ export function createSimA(
       if (keepLeft) lo = hi - lo < 3 ? hi : Math.max(lo, Math.min(hwArr[v] + HARD_SIDE, hi))
     }
 
+    if (slotArr[v] < 0 && !pullOutArr[v]) {
+      inLine(L, v)
+      if (L.obstacles.length) {
+        const zip = zipRoom(L, v)
+        if (zip < wall) {
+          wall = zip
+          wallKind = 'letting others in between the piers'
+          wallBy = zipBy
+        }
+      }
+    }
+
     if (pullOutArr[v]) {
       limits(L, sArr[v], hwArr[v], false, hlArr[v])
+      inLine(L, v)
       utArr[v] = clamp(pullUArr[v], lo, hi)
       let stillBlocked = false
       for (let j = 0; j < nn; j++) {
@@ -2886,9 +3319,38 @@ export function createSimA(
     roomBoth(sArr[v], hlArr[v], hwArr[v], uArr[v], squeezing ? HARD_SIDE + 0.04 : r.side * (1 - imp * 0.35))
     const soft = softRoomOut
     const hard = hardRoomOut
+    // A pier never drives off: roll up to it while steering clear, and reverse once, straight, when nose to nose with it.
+    const wallAhead = leadKind === 2 && leadPi < 0
+    let edging = false
+    if (wallAhead && hard < 1.2 && speedArr[v] < 0.15 && stuckArr[v] > 2.5 && wallBack[v] <= 0) {
+      if (wallLink[v] !== L.id) {
+        wallLink[v] = L.id
+        wallTries[v] = 0
+      }
+      if (wallTries[v] >= 2 || !clearOnLink(L, sArr[v] - 0.8, uArr[v], hlArr[v], hwArr[v], v, 0.15)) edging = true
+      else {
+        wallTries[v]++
+        wallBack[v] = 2.4
+      }
+    }
+    if (wallBack[v] > 0) {
+      const back = Math.min(1.4 * dt, wallBack[v])
+      if (sArr[v] - back > hlArr[v] && clearOnLink(L, sArr[v] - back, uArr[v], hlArr[v], hwArr[v], v, 0.15)) {
+        const ba = validateAndPlace(v, sArr[v], uArr[v], 0, sArr[v] - back, uArr[v], 0, -back / dt, dt, false)
+        sArr[v] -= back * ba
+        uArr[v] = placedU
+        speedArr[v] = uvArr[v] = 0
+        brakingArr[v] = 1
+        wallBack[v] = ba > 0.5 ? wallBack[v] - back : 0
+        if (wallBack[v] <= 0) stuckArr[v] = 0
+        return
+      }
+      wallBack[v] = 0
+      stuckArr[v] = 0
+    }
     const gapWant = squeezing ? STOP_GAP : r.gap * (1 - imp * 0.3)
     const headway = r.headway * (1 - imp * 0.2)
-    let target = Math.min(desiredArr[v] * (rushEnter ? 1.12 : 1), Math.max(0, soft - gapWant) / headway)
+    let target = Math.min(desiredArr[v] * (rushEnter ? 1.12 : 1), Math.max(0, soft - (wallAhead ? 0.3 : gapWant)) / headway)
     // Stop-hysteresis in queues: if stopped directly behind a stopped vehicle with no open side-lane target,
     // sit calmly until a real gap opens. If an open adjacent lane exists (`wantsLaneShift`), smoothly pull out around it!
     const wantsLaneShift = Math.abs(utArr[v] - uArr[v]) > 0.4
@@ -2909,20 +3371,25 @@ export function createSimA(
         target = Math.max(target, Math.min(desiredArr[v] * 0.45, 2.2))
       }
     }
-    const stoppedBehindStopped = speedArr[v] < 0.08 && hard < 1e8 && leadV < 0.45 && !pullOutArr[v] && !pullingAround && !wantsLaneShift
+    const stoppedBehindStopped = speedArr[v] < 0.08 && hard < 1e8 && leadV < 0.45 && !wallAhead && !pullOutArr[v] && !pullingAround && !wantsLaneShift
     if (stoppedBehindStopped && soft < gapWant + 0.38) {
       target = 0
     } else if (squeezing && soft > STOP_GAP + 0.75 && (!stoppedBehindStopped || leadKind === 2) && target < 0.35) {
       target = 0.35
     }
     if (wall < 1e8) target = Math.min(target, speedFor(ti, wall))
+    if (wallAhead) {
+      // Slow enough to be in line by the first pier
+      const off = Math.abs(utArr[v] - uArr[v])
+      if (off > 0.05) target = Math.min(target, Math.max(0.6, (hard - 0.5) / (off / (r.lateral * 0.6) + 0.4)))
+    }
 
     const prevSpeed = speedArr[v]
     accelerate(v, target, dt)
 
     let ds = speedArr[v] * dt
     const turningOut = pullOutArr[v] !== 0 || pullingAround || Math.abs(utArr[v] - uArr[v]) > 0.2
-    const keep = leadKind === 1 ? STOP_GAP * 0.5 : turningOut || slotArr[v] >= 0 ? 0.15 : leadKind === 2 ? PULL_OUT : STOP_GAP
+    const keep = leadKind === 1 ? STOP_GAP * 0.5 : wallAhead ? 0.3 : turningOut || slotArr[v] >= 0 ? 0.15 : leadKind === 2 ? PULL_OUT : STOP_GAP
     const lim = Math.max(0, Math.min(hard - keep, wall))
     if (ds > lim) ds = lim
 
@@ -2947,7 +3414,7 @@ export function createSimA(
 
     // Critically-damped lateral swerve (rolls out smoothly when pulling around a stopped blocker)
     const errU = targetU - uArr[v]
-    const wantUv = clamp(errU * 2.2, -r.lateral * (1 + imp * 0.2), r.lateral * (1 + imp * 0.2))
+    const wantUv = clamp(errU * (wallAhead ? 7 : 2.2), -r.lateral * (1 + imp * 0.2), r.lateral * (1 + imp * 0.2))
     const maxLatAccel = pullOutArr[v] || pullingAround ? 6.0 : 4.8
     let du = (uvArr[v] + clamp(wantUv - uvArr[v], -maxLatAccel * dt, maxLatAccel * dt)) * dt
     if (errU * du >= 0 && Math.abs(du) > Math.abs(errU)) du = errU
@@ -2955,6 +3422,7 @@ export function createSimA(
       // Strictly proportional to forward motion `ds` (real front-wheel steering, zero stationary crab-sliding!)
       const swerveMax = pullingAround ? SWERVE[ti] * ds * 2.1 : SWERVE[ti] * ds
       du = clamp(du, -swerveMax, swerveMax)
+      if (edging) du = clamp(errU, -0.25 * dt, 0.25 * dt)
     }
     if (Math.abs(du) < 1e-5 || dwellArr[v] > 0 || blockedSide(sArr[v], hlArr[v], hwArr[v], uArr[v], uArr[v] + du)) du = 0
 
@@ -2996,7 +3464,7 @@ export function createSimA(
       // Always enforce exact 2D OBB guard on moving vehicles (fast G_CELL=8 grid + gSeen + inline circle reject -> zero overlaps!)
       alpha = validateAndPlace(v, s0, u0, 0, s0 + ds, u0 + du, 0, speed0, dt, false)
       pullAway = false
-      lockTrack(v, alpha, ds > 1e-3, dt)
+      lockTrack(v, alpha, ds > 1e-5, dt)
     }
 
     if (recording) {
@@ -3295,7 +3763,8 @@ export function createSimA(
     const need = hlArr[v] * 2 + 0.5
     const found: { u: number; score: number }[] = []
     for (let i = 0; i < n; i++) {
-      const u = n === 1 ? (a + b) / 2 : a + ((b - a) * i) / (n - 1)
+      const u = wayPast(Lo, 0, hlArr[v] * 2 + WALL_AHEAD, hw, n === 1 ? (a + b) / 2 : a + ((b - a) * i) / (n - 1))
+      if (found.some((f) => Math.abs(f.u - u) < 0.3)) continue
       const room = laneRoom(js, Lo, u, hw)
       if (room >= need) found.push({ u, score: Math.min(room, 16) - Math.abs(u - uOutArr[v]) * 0.8 })
     }
@@ -3309,7 +3778,7 @@ export function createSimA(
       const lanes = openLanes(js, v, Lo)
       if (!lanes.length) return
       sampleLink(Lo, 0, 1)
-      out.push({ link: id, x: ptX, z: ptZ, tx: ptTx, tz: ptTz, lanes, penalty })
+      out.push({ link: id, x: ptX, z: ptZ, tx: ptTx, tz: ptTz, lanes, penalty, length: Lo.link.length })
     }
     add(nextArr[v], 0)
     if (!detour && out.length) return out
@@ -3344,6 +3813,14 @@ export function createSimA(
       const gap = -obbDepth(xArr[v], zArr[v], sinArr[v], cosArr[v], hlArr[v], hwArr[v], x, z, sin, cos, hlArr[o], hwArr[o])
       out.push({ x, z, sin, cos, hl: hlArr[o], hw: hwArr[o], br: brArr[o], slack: gap / 2.5 - 0.004 })
     }
+    for (const p of piersOf(js))
+      // Two crossed boxes follow the island's round ends; one box would block free road at its corners
+      for (const wide of [0.5, 0.93]) {
+        const hl = p.h + p.r * (1.43 - wide),
+          hw = p.r * wide
+        const gap = -obbDepth(xArr[v], zArr[v], sinArr[v], cosArr[v], hlArr[v], hwArr[v], p.x, p.z, p.sin, p.cos, hl, hw)
+        out.push({ x: p.x, z: p.z, sin: p.sin, cos: p.cos, hl, hw, br: Math.hypot(hl, hw), slack: gap / 2.5 - 0.004 })
+      }
     for (let i = 0; i < js.inside.length; i++) {
       const o = js.inside[i]
       if (o === v) continue
@@ -3666,6 +4143,7 @@ export function createSimA(
     const Lo = links[nextArr[v]]
     limits(Lo, 0, hwArr[v], false, hlArr[v])
     sampleLink(Lo, 0, 1)
+    strip(Lo, 0, hlArr[v] * 2 + WALL_AHEAD, hwArr[v], uOutArr[v] + uDodgeArr[v])
     const u = clamp(uOutArr[v] + uDodgeArr[v], lo, hi)
     const ex = ptX + ptTz * u,
       ez = ptZ - ptTx * u
@@ -3682,6 +4160,12 @@ export function createSimA(
       if (k) turnCum[off + k] = turnCum[off + k - 1] + Math.hypot(x - turnX[off + k - 1], z - turnZ[off + k - 1])
     }
     turnLen[v] = Math.max(0.2, turnCum[off + TURN_PTS - 1])
+    for (let k = 0; k < TURN_PTS; k++) {
+      keepX[k] = turnX[off + k]
+      keepZ[k] = turnZ[off + k]
+    }
+    // It starts inside the junction, where the junction's own path is no help
+    if (threadPiers(junctions.get(juncArr[v])!, v)) threadArr[v] = 4
     qArr[v] = 0
     uOutArr[v] = u
     uDodgeArr[v] = uDodgeTargetArr[v] = 0
@@ -3711,6 +4195,7 @@ export function createSimA(
     js.overseerIdle = 0
     js.overseerCool = cleared ? OVERSEER_COOL_S : 3
     if (cleared) overseerCleared++
+    js.overseerFailed = cleared ? 0 : js.overseerFailed + 1
     for (let k = 0; k < js.inside.length; k++) {
       const v = js.inside[k]
       hold(v)
@@ -3721,7 +4206,7 @@ export function createSimA(
   }
 
   /** Watches a junction; takes over when it cannot resolve itself, empties it, and only then hands it back. */
-  function updateOverseer(js: JState, dt: number) {
+  function updateOverseer(js: JState, dt: number, focus: Focus) {
     const inside = js.inside
     const n = inside.length
     if (!js.overseerActive) {
@@ -3812,6 +4297,20 @@ export function createSimA(
     if (js.overseerIdle > 6 && n <= 2) {
       releaseOverseer(js, true)
       return
+    }
+    // Knotted beyond untangling (gave up here before): while nobody looks, take away one that has no way out
+    if (js.overseerFailed > 0 && js.overseerIdle > 5) {
+      let pick = -1
+      for (let k = 0; k < n; k++) {
+        const v = inside[k]
+        if (wayArr[v] || inSight(v, focus)) continue
+        if (pick < 0 || WEIGHT[tiArr[v]] > WEIGHT[tiArr[pick]]) pick = v
+      }
+      if (pick >= 0) {
+        goneArr[pick] = 1
+        dropped++
+        js.overseerIdle = 0
+      }
     }
     if (js.overseerIdle > OVERSEER_GIVE_UP_S) {
       releaseOverseer(js, false)
@@ -4128,6 +4627,7 @@ export function createSimA(
     // Keep overtaken exit lane smoothly reachable back into exit link [lo, hi] using remaining distance (not a hardcoded f<0.5 cutoff!)
     const Lo = links[nextArr[v]]
     limits(Lo, 0, hwArr[v], false, hlArr[v])
+    strip(Lo, 0, hlArr[v] * 2 + WALL_AHEAD, hwArr[v], uOutArr[v])
     const rem = Math.max(0, len - q)
     const maxReturn = rem > 6 ? Math.min(2.2, (rem - 5) * SWERVE[tiArr[v]] * 0.45) : 0
     const uExit = uOutArr[v] + tryDodge
@@ -4211,6 +4711,7 @@ export function createSimA(
       const sCos = Math.cos(headArr[v] + ang)
       if (gHitsAny(v, pxA, pzA, sSin, sCos, vhl, vhw, vbr, 0.14)) continue
       if (gHitsAny(v, pxB, pzB, vs, vc, vhl, vhw, vbr, 0.14)) continue
+      if (pierDepth(piersOf(js), pxA, pzA, sSin, sCos, vhl, vhw) > 0 || pierDepth(piersOf(js), pxB, pzB, vs, vc, vhl, vhw) > 0) continue
       uDodgeTargetArr[v] = tryD
       boxOvertakingArr[v] = 1
       return true
@@ -4233,6 +4734,15 @@ export function createSimA(
         limBy[v] = -1
       }
       return
+    }
+    if (threadArr[v]) refineLine(js, v)
+    pierLookArr[v] -= dt
+    if (pierLookArr[v] <= 0 && !frozen && (speedArr[v] > 0.1 || pierStopArr[v]) && !yieldBackArr[v]) {
+      // Stopped by a pier, or pulled out round something and now heading for one: find a new line from here
+      const replan = pierStopArr[v] === 1 || pierAhead(js, v)
+      pierStopArr[v] = 0
+      pierLookArr[v] = replan ? 1.2 : 0.3
+      if (replan) curveFromHere(v)
     }
     const len = moveLenOf(v)
     const remV = len - qArr[v]
@@ -4418,6 +4928,7 @@ export function createSimA(
     // Smoothly ensure overtake offset returns inside exit link [lo, hi] in the final 10 m before exiting (ZERO jump on exit!)
     if (remV < 12 && (Math.abs(uDodgeTargetArr[v]) > 0.05 || Math.abs(uDodgeArr[v]) > 0.05)) {
       limits(Lo, 0, vhw, false, vhl)
+      strip(Lo, 0, vhl * 2 + WALL_AHEAD, vhw, uOutArr[v])
       const minD = lo - uOutArr[v]
       const maxD = hi - uOutArr[v]
       uDodgeTargetArr[v] = clamp(uDodgeTargetArr[v], minD, maxD)
@@ -4489,6 +5000,7 @@ export function createSimA(
     }
     if (dq > 1e-4 && q0 + dq > len * 0.72 && Math.abs(uDodgeArr[v]) > 0.02) {
       limits(Lo, 0, vhw, false, vhl)
+      strip(Lo, 0, vhl * 2 + WALL_AHEAD, vhw, uOutArr[v])
       const remAfter = Math.max(0, len - (q0 + dq))
       const minD = lo - uOutArr[v] - remAfter * 0.35
       const maxD = hi - uOutArr[v] + remAfter * 0.35
@@ -4513,7 +5025,7 @@ export function createSimA(
       pullAway = lockTArr[v] > 0.4 || dq < 0
       alpha = validateAndPlace(v, sArr[v], u0, q0, sArr[v], u1, q0 + dq, moveSpeed, dt, false)
       pullAway = false
-      lockTrack(v, alpha, dq > 1e-3, dt)
+      lockTrack(v, alpha, dq > 1e-5, dt)
       if (alpha < 0.5) {
         // Undo unapplied dodge if 2D OBB guard clipped the overtake step
         uDodgeArr[v] = prevDodge + (uDodgeArr[v] - prevDodge) * alpha
@@ -4705,6 +5217,7 @@ export function createSimA(
     }
     if (blocker < 0) return null
     limits(L, sArr[v], hw, false)
+    strip(L, sArr[v] - hl, sArr[v] + hl + 6, hw, uArr[v])
     const pullU = clamp(Math.min(hi, uArr[v] - (hw * 2 + 0.35), uArr[blocker] - (hw + hwArr[blocker] + HARD_SIDE + 0.2)), lo, hi)
     return { blocker, pullU }
   }
@@ -4986,6 +5499,7 @@ export function createSimA(
       js.overseerElapsed = 0
       js.overseerIdle = 0
       js.overseerCool = 0
+      js.overseerFailed = 0
       js.lastExitT = 0
     }
     activeJunctions.length = 0
@@ -4996,6 +5510,19 @@ export function createSimA(
     }
   }
 
+  // What fits a road is what fits the widest way past its walls.
+  for (const L of links)
+    for (const w of L.obstacles) {
+      rawBoundsAt(L, w.s)
+      const beside = L.obstacles.filter((o) => Math.abs(o.s - w.s) < o.hl + 0.1).sort((a, b) => a.u - b.u)
+      let widest = 0,
+        edge = rawIn
+      for (const o of beside) {
+        widest = Math.max(widest, o.u - o.hw - edge)
+        edge = Math.max(edge, o.u + o.hw)
+      }
+      L.minWidth = Math.min(L.minWidth, Math.max(widest, rawOut - edge))
+    }
   layBays()
   reset()
 
@@ -5017,8 +5544,9 @@ export function createSimA(
       // Update Intersection Traffic Overseers BEFORE drive() so newly-triggered all-red gates block approach cars immediately!
       for (let ji = 0; ji < activeJunctions.length; ji++) {
         const js = activeJunctions[ji]
-        if (js.inside.length || js.overseerActive || js.overseerCool > 0) updateOverseer(js, dt)
+        if (js.inside.length || js.overseerActive || js.overseerCool > 0) updateOverseer(js, dt, focus)
       }
+      threadBudget = 1
       planOverseers(dt)
       for (let li = 0; li < activeLinks.length; li++) {
         const L = activeLinks[li]

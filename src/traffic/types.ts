@@ -88,6 +88,8 @@ export type TrafficGraph = {
   obstacles: Obstacle[]
   /** Whether a point (and optional clearance radius) lies on drivable asphalt outside fixed islands. */
   isOnDrivable?: (x: number, z: number, radius?: number) => boolean
+  /** Every pier island as rows of circles, one row after another. */
+  islands?: { x: number; z: number; radius: number }[]
 }
 
 export type StandKind = 'rickshaw' | 'cng'
@@ -187,6 +189,8 @@ export type Focus = {
   radius: number
   /** Whether a link is in sight; roads out of sight carry no traffic. All are when left out. */
   sees?: (link: Link) => boolean
+  /** Whether nobody is looking at this spot, so that a hopelessly stuck vehicle may be taken away there. Judged by distance when left out. */
+  hidden?: (x: number, z: number) => boolean
 }
 export type Sim = {
   /** Vehicles exist only near the focus; links coming into range are filled to control.queue. */

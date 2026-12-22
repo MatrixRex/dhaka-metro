@@ -25,7 +25,7 @@ import { resolveRoutes } from './route.ts'
 import { createControl } from './control.ts'
 import { createSight } from './sight.ts'
 import type { Corridor } from '../corridor.ts'
-import { createSimA as createSim } from './sim-a.ts'
+import { createSim } from './sim.ts'
 import { createSignalLights } from './lights.ts'
 import type { IslandObstacle, SimVehicle, TrafficMap } from './types.ts'
 
@@ -34,6 +34,8 @@ const SURFACE = GROUND + 0.01
 const DAY = 86400
 /** A step of the clock larger than this, in hours, is somebody setting the time. */
 const CLOCK_JUMP = 0.5
+/** Metres from the camera beyond which a stuck vehicle may vanish unnoticed. */
+const HIDDEN_BEYOND = 150
 
 /** The shorter way round a clock face of the given period. */
 const around = (d: number, period: number) => d - Math.round(d / period) * period
@@ -84,6 +86,17 @@ export function createTraffic(
   const sight = corridor && createSight(corridor, VEHICLE_LOD.range)
   /** Metres of the camera over the rails, as last drawn. */
   let camera = 0
+  /** What the camera showed last, to know what nobody sees. Close ones count as seen, for their shadows. */
+  const eye = new T.Vector3(),
+    frustum = new T.Frustum(),
+    spot = new T.Sphere(new T.Vector3(), 8)
+  let looked = false
+  const hidden = (x: number, z: number) => {
+    if (!looked) return false
+    const d = Math.hypot(x - eye.x, SURFACE - eye.y, z - eye.z)
+    spot.center.set(x, SURFACE + 1.5, z)
+    return d > HIDDEN_BEYOND || (d > 45 && !frustum.intersectsSphere(spot))
+  }
 
   /** One item per living vehicle, so that its paint and level of detail stay with it. */
   const items = new Map<number, { item: FleetItem; seed: number; frame: number }>()
@@ -119,7 +132,7 @@ export function createTraffic(
     const f = line6.frame(at)
     // Low keeps the full radius, so that nothing appears closer in; it has fewer vehicles.
     const radius = VEHICLE_LOD.range * Math.max(1, profile.cullScale)
-    sim.step(dt, t, { x: f.x, z: f.z, radius, sees: sight && ((link) => sight(link, at, camera)) })
+    sim.step(dt, t, { x: f.x, z: f.z, radius, sees: sight && ((link) => sight(link, at, camera)), hidden })
     signals.update(t, f.x, f.z, radius)
   }
 
@@ -152,6 +165,9 @@ export function createTraffic(
   /** Hands the vehicles the camera can see to the fleet. Call once the camera is set. */
   function present(view: View) {
     camera = view.eye.y
+    eye.copy(view.eye)
+    frustum.copy(view.frustum)
+    looked = true
     shown.length = 0
     frame++
     const minLod = shouldSkipLod0('medium', profile) ? 1 : 0

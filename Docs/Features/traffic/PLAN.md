@@ -1,6 +1,6 @@
 # Dhaka traffic: plan
 
-Status (2026-12-20): stages 0-5 built and committed. Baseline in BASELINE.md. Open: triangle count up (about +0.8M at Farmgate), one carriageway can sit empty after a police hold, traffic marks not yet authored, police models, polish. Figures under "What we have" are from earlier notes.
+Status (2026-12-22): stages 0-5 built and committed. `sim.ts` is now the rewritten engine (free steering, weight-based giving way, junction overseer, pier strips); the first engine is deleted. Extra junction flow rules (taking turns, not entering a full exit) were proposed and left out for now by the user. Baseline in BASELINE.md. Open: triangle count up (about +0.8M at Farmgate), one carriageway can sit empty after a police hold, traffic marks not yet authored, police models, polish. Figures under "What we have" are from earlier notes.
 
 ## Goal
 Traffic that reads as Dhaka from the cab: no lane discipline, weaving, police at junctions, long jams trailing back. Convincing at a glance, cheap.
@@ -36,7 +36,7 @@ Random kerbside parking is automatic (seeded, rank 1-3), not marked.
 Pure modules in `src/traffic/` (no three.js):
 - `graph.ts`: two directed links per edge (rank 0-3); distance `s` plus free sideways `u`; narrow undivided roads shared by both directions.
 - `control.ts`: police phases (irregular, sloppy after stop, priority-weighted), demand by rank and hour, queue length, all as functions of time. No saved jam state; spillback up to 3 links.
-- `sim.ts`: follow the vehicle ahead, pick sideways gaps, motorbikes filter forward, staggered start, nosing in at minor junctions, bus stop dwell, parked and waiting vehicles as obstacles, pull in/out of stands and lanes.
+- `sim.ts`: follow the vehicle ahead, pick sideways gaps, motorbikes filter forward, staggered start, nosing in at minor junctions, bus stop dwell, parked and waiting vehicles as obstacles, pull in/out of stands and lanes. An overseer clears junctions that stay stuck.
 
 ## Far traffic
 No separate crowd tier for now. Use `Fleet` LODs, raise the vehicle pool and range, and measure. Instance count adds no draws but does add triangles and CPU. Add a very simple far mesh only if long jams do not fit the budget.

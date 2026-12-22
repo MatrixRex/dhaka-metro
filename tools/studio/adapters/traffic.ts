@@ -2,10 +2,15 @@
 // into src/traffic/map.json, and previews the simulated traffic (Docs/Features/traffic/PLAN.md).
 import { buildConfigFolder } from '../../../src/editor/panel'
 import { getConfig, subscribe } from '../../../src/editor/store'
+import { collectPillarFootprints, islandCircles } from '../../../src/roads/game'
+import { type Island, pillarIslands } from '../../../src/roads/islands'
 import { loadRoads } from '../../../src/roads/network'
+import { createRoadSections } from '../../../src/roads/section'
 import type { RoadEdge, RoadNetwork } from '../../../src/roads/types'
 import { widthsAlong } from '../../../src/roads/types'
 import { line6 } from '../../../src/route'
+import { planLine6 } from '../../../src/viaductgen/plan'
+import { viaductSections } from '../../../src/viaduct.sections.data'
 import { buildTrafficGraph } from '../../../src/traffic/graph.ts'
 import { findPath, resolveRoutes } from '../../../src/traffic/route.ts'
 import type { Junction, StandKind, TrafficGraph } from '../../../src/traffic/types.ts'
@@ -28,6 +33,8 @@ const HINTS: Record<Tool, string> = {
 }
 
 let cachedRoads: RoadNetwork | null = null
+/** The kerbed islands round the metro's piers, as in the game. */
+let cachedPiers: Island[] | null = null
 /** Ids of road edges that no viewpoint on the line can see. */
 let cachedUnseen: Set<number> | null = null
 
@@ -85,7 +92,6 @@ export const adapter: StudioAdapter = {
     const mirpur10At = (line6.stations.find((s) => s.en === 'Mirpur 10') ?? line6.stations[0]).at
     const state = {
       mode: 'preview' as 'map' | 'preview',
-      engine: 'proto-a' as 'proto-a' | 'current',
       station: mirpur10At,
       chainage: Math.round(mirpur10At),
       hour: Math.round(stage.getHour() * 10) / 10,
@@ -581,10 +587,14 @@ export const adapter: StudioAdapter = {
       const key = JSON.stringify(config)
       if (!restart && !moved && built === store.revision && key === builtConfig) return
       await stage.runBusy('Starting traffic…', async () => {
-        preview ??= await createPreview(stage, network, unseen)
+        if (!cachedPiers) {
+          const sections = createRoadSections(network)
+          cachedPiers = pillarIslands(network, sections, collectPillarFootprints(planLine6(sections, viaductSections).footprints))
+        }
+        preview ??= await createPreview(stage, network, unseen, cachedPiers)
         if (disposed) return
-        const graph = buildTrafficGraph(network, store.map, config)
-        preview.build(graph, store.map, config, centre.x, centre.z, state.engine)
+        const graph = buildTrafficGraph(network, store.map, config, islandCircles(cachedPiers))
+        preview.build(graph, store.map, config, centre.x, centre.z)
         preview.showQueues(state.queues)
         preview.showUnseen(!state.onlySeen)
         built = store.revision
@@ -736,14 +746,6 @@ export const adapter: StudioAdapter = {
       view!.centreOn(line6.frame(line6.length / 2).x, line6.frame(line6.length / 2).z, 0.045)
     })
     const live = panel.addFolder({ title: 'Live traffic', expanded: true })
-    live
-      .addBinding(state, 'engine', {
-        label: 'Sim engine',
-        options: { 'Prototype A (Fast Dhaka)': 'proto-a', 'Current (Booking)': 'current' },
-      })
-      .on('change', () => {
-        if (state.mode === 'preview') void startPreview(true)
-      })
     live.addBinding(state, 'hour', { label: 'Time of day', min: 0, max: 23.9, step: 0.1 }).on('change', (ev) => {
       t = ev.value * 3600
       lastHour = ev.value

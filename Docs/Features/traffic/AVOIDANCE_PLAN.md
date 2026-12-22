@@ -1,5 +1,7 @@
 # Traffic Avoidance Plan (No Vehicle Collisions, Stay On Road)
 
+> History: this describes the first engine, deleted on 2026-12-22. For the current one see [vehicles and traffic](../../Systems/vehicles-and-traffic.md).
+
 ## Why vehicles currently overlap or leave the road
 
 ### Vehicle-into-vehicle overlaps
