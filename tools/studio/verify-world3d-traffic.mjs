@@ -135,14 +135,18 @@ try {
   check(JSON.stringify(p1) !== JSON.stringify(p2) && Math.abs(t1 - t0 - 0.1) < 1e-6, `step: vehicles moved, sim time +${(t1 - t0).toFixed(3)} s`)
   await setDrive({ paused: false, scale: 1 })
   await sleep(1000)
-  // The same 20 simulated seconds or so at both scales, so that the signals even out.
+  // Both from a fresh fill and over the same 20 simulated seconds, as queues build up with time.
+  const restart = () => page.evaluate(() => window.__studioTraffic.debug.reset())
+  await restart()
+  await sleep(300)
   const one = await pace(20)
   await setDrive({ scale: 4 })
-  await sleep(1000)
+  await restart()
+  await sleep(100)
   const four = await pace(5)
   await setDrive({ scale: 1 })
   check(
-    four.sim / one.sim > 3.5 && four.sim / one.sim < 4.5,
+    four.sim / one.sim > 3.5 && four.sim / one.sim < 4.5 && four.metres / one.metres > 3 && four.metres / one.metres < 5,
     `scale 4: sim seconds per second ${one.sim.toFixed(2)} -> ${four.sim.toFixed(2)}; metres per vehicle per second ${one.metres.toFixed(2)} -> ${four.metres.toFixed(2)} (x${(four.metres / one.metres).toFixed(1)})`,
   )
 
@@ -180,4 +184,147 @@ try {
   await browser.close()
 }
 
-async function inspectorAndOverlays() {}
+/** Hides what stands over the streets, so that the overlays can be seen (all layers when empty). */
+async function openStreets(on) {
+  await page.evaluate(async (hide) => {
+    const { setShownLayers } = await import('/tools/studio/world3d/layers.ts')
+    const off = hide ? ['stations', 'deck', 'track', 'ohe', 'piers', 'buildings', 'trees', 'footbridges'] : []
+    setShownLayers((id) => !off.includes(id))
+  }, on)
+  await sleep(1000)
+}
+
+/** Looks down on the line at a chainage. */
+async function lookDown(chainage, height = 110) {
+  await page.evaluate(
+    async ([s, h]) => {
+      const { line6 } = await import('/src/route.ts')
+      const f = line6.frame(s)
+      window.__studio.stage.setPose([f.x - f.dirX * 60, h, f.z - f.dirZ * 60], [f.x, -14, f.z], 50)
+    },
+    [chainage, height],
+  )
+  await sleep(1500)
+  await page.waitForFunction(() => document.getElementById('busy-pill')?.hidden !== false, null, { timeout: 120000 })
+  await sleep(6000)
+}
+
+/** Where a vehicle is on the page. */
+function onScreen(id) {
+  return page.evaluate((vehicle) => {
+    const { stage } = window.__studio
+    const v = window.__studioTraffic.vehicles().find((x) => x.id === vehicle)
+    const eye = stage.getPose().eye,
+      camera = stage.camera
+    const p = camera.position.clone().set(v.x - (eye[0] - camera.position.x), -13, v.z - (eye[2] - camera.position.z)).project(camera)
+    const r = stage.renderer.domElement.getBoundingClientRect()
+    return { x: r.left + ((p.x + 1) / 2) * r.width, y: r.top + ((1 - p.y) / 2) * r.height }
+  }, id)
+}
+
+async function inspectorAndOverlays() {
+  await setDrive({ paused: false, scale: 1 })
+  const toggle = () => page.getByText('Overlay & labels', { exact: true }).locator('..').locator('label').click()
+  for (const [name, chainage] of [
+    ['mirpur10', 6900],
+    ['s12930', 12930],
+  ]) {
+    await openStreets(true)
+    await lookDown(chainage)
+    await shot(`t-overlay-${name}-on`)
+    await toggle()
+    await shot(`t-overlay-${name}-off`)
+    await toggle()
+    // Paused, so that the sim's own time does not drown the difference.
+    for (const open of [true, false]) {
+      await openStreets(open)
+      await setDrive({ paused: true })
+      const sum = { on: 0, off: 0 }
+      for (let i = 0; i < 4; i++) {
+        sum.on += (await frames(3000)).mean / 4
+        await toggle()
+        await sleep(300)
+        sum.off += (await frames(3000)).mean / 4
+        await toggle()
+        await sleep(300)
+      }
+      await setDrive({ paused: false })
+      const added = sum.on - sum.off
+      check(added < 1, `overlays at ${name}, ${open ? 'streets only' : 'whole world'}: ${sum.on.toFixed(2)} ms on, ${sum.off.toFixed(2)} ms off, +${added.toFixed(2)} ms mean`)
+    }
+  }
+
+  await openStreets(true)
+  await lookDown(6900, 70)
+  const id = await page.evaluate(() => window.__studioTraffic.selectNearest())
+  await sleep(2500)
+  const info = await page.evaluate(() => window.__studioTraffic.inspect())
+  check(id >= 0 && info?.id === id && info.path.length > 2 && info.history.length > 0, `selectNearest: #${id} ${info?.type}, ${info?.history.length} history lines`)
+  check(await page.locator('.traffic-inspect').isVisible(), 'the inspect card is shown')
+  await shot('t-inspector')
+  await page.keyboard.press('Escape')
+  check(await page.evaluate(() => window.__studioTraffic.inspect() === null), 'Esc clears the selection')
+  check(!(await page.locator('.traffic-inspect').isVisible()), 'and hides the card')
+
+  // A click on a vehicle selects it.
+  await setDrive({ paused: true })
+  await page.evaluate(() => window.__studioTraffic.selectNearest())
+  const wanted = await page.evaluate(() => window.__studioTraffic.inspect().id)
+  await page.keyboard.press('Escape')
+  const at = await onScreen(wanted)
+  await page.mouse.click(at.x, at.y)
+  await sleep(500)
+  const picked = await page.evaluate(() => window.__studioTraffic.inspect()?.id)
+  check(picked === wanted, `a click on #${wanted} selects #${picked}`)
+  await setDrive({ paused: false })
+
+  // Five reloads with a vehicle selected.
+  await openStreets(false)
+  const seen = []
+  for (let i = 0; i <= 5; i++) {
+    if (i) {
+      await page.evaluate(() => {
+        delete window.__world3dTimings
+        return window.__studio.switchAdapter('world3d')
+      })
+      await ready()
+    }
+    await preset('Mirpur 10')
+    await sleep(3000)
+    await page.evaluate(() => window.__studioTraffic.selectNearest())
+    await sleep(1000)
+    seen.push(await memory())
+    console.log(`memory ${i ? 'after reload ' + i : 'before reloads'}`, JSON.stringify(seen.at(-1)))
+  }
+  check(seen[5].geometries <= seen[1].geometries + 4 && seen[5].textures <= seen[1].textures + 4, 'memory stays flat over five reloads with a vehicle selected')
+  check((await page.locator('.traffic-inspect').count()) === 1, 'one inspect card after the reloads')
+
+  // More than a kilometre of flight rebases the drawing origin; the overlays must not move with it.
+  await openStreets(true)
+  await lookDown(6900)
+  const where = () =>
+    page.evaluate(() => {
+      const { stage } = window.__studio
+      const overlay = stage.adapterRoot.getObjectByName('traffic-overlay')
+      const world = overlay.getWorldPosition(stage.camera.position.clone())
+      const eye = stage.getPose().eye
+      return { overlay: [world.x, world.z], origin: [eye[0] - stage.camera.position.x, eye[2] - stage.camera.position.z] }
+    })
+  const before = await where()
+  for (let s = 7050; s <= 8700; s += 150) await lookDown(s)
+  const after = await where()
+  const moved = Math.hypot(after.origin[0] - before.origin[0], after.origin[1] - before.origin[1])
+  check(
+    moved > 500 && Math.abs(after.overlay[0] + after.origin[0]) < 0.01 && Math.abs(after.overlay[1] + after.origin[1]) < 0.01,
+    `rebase: origin moved ${moved.toFixed(0)} m, overlays stay in surveyed metres`,
+  )
+  await page.evaluate(() => window.__studioTraffic.selectNearest())
+  await shot('t-after-rebase')
+
+  // Hiding the Traffic layer hides the overlays and the card with it.
+  await page.evaluate(async () => (await import('/tools/studio/world3d/layers.ts')).setShownLayers((id) => id !== 'traffic'))
+  await sleep(1000)
+  const shown = await page.evaluate(() => window.__studio.stage.adapterRoot.getObjectByName('traffic-overlay').parent.visible)
+  check(!shown && !(await page.locator('.traffic-inspect').isVisible()), 'Traffic layer off: overlays and card hidden')
+  await openStreets(false)
+}
