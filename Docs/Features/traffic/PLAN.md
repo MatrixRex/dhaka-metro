@@ -44,9 +44,9 @@ No separate crowd tier for now. Use `Fleet` LODs, raise the vehicle pool and ran
 ## Stages
 0. Baseline `window.metroPerf()` at s 6900, 12930, 15380, day and night.
 1. `graph.ts` + tests.
-2. Studio traffic map editor (`tools/studio/adapters/traffic.ts`): top-down roads, click a junction or road to mark, save `map.json`. The user can start marking here.
+2. Studio traffic map editor (now the 2D marks editor of World 3D, `tools/studio/world3d/traffic-editor.ts`): top-down roads, click a junction or road to mark, save `map.json`. The user can start marking here.
 3. `control.ts` + tests.
-4. `sim.ts` + tests; live preview in the same Studio adapter with debug lights and queue overlay.
+4. `sim.ts` + tests; live preview in the Studio with queue overlay (now World 3D's Traffic folder, on the game's own traffic).
 5. Game integration (`src/traffic/index.ts`, pier islands from `src/roads/game.ts`); keep `src/traffic.ts` for `?roads=old`.
 6. Performance pass: pool size, range, far mesh if needed.
 7. Traffic police models replace debug lights (3D generation questions first).

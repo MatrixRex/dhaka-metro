@@ -16,6 +16,7 @@ import type {
   StudioAdapter,
 } from './adapters/types'
 import { createStudioStage } from './stage'
+import { requestHomeView } from './world3d/home'
 
 interface AdapterEntry {
   id: string
@@ -94,14 +95,6 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/road.ts'),
   },
   {
-    id: 'traffic',
-    group: 'World & Infra',
-    label: 'Traffic',
-    summary: 'Junction marks, bus stops & routes, stands, live traffic',
-    cameraMode: 'orbit',
-    loader: () => import('./adapters/traffic.ts'),
-  },
-  {
     id: 'worldmap',
     group: 'World & Infra',
     label: 'World Map',
@@ -113,7 +106,7 @@ const ADAPTERS: AdapterEntry[] = [
     id: 'world3d',
     group: 'World & Infra',
     label: 'World 3D',
-    summary: 'The baked Line 6 world with the game\'s own scenery under a free-fly camera',
+    summary: 'The baked Line 6 world with the game\'s own scenery, its traffic and marks editor',
     cameraMode: 'fly',
     loader: () => import('./adapters/world3d.ts'),
   },
@@ -168,6 +161,9 @@ const ADAPTERS: AdapterEntry[] = [
 ]
 
 const ADAPTER_BY_ID = new Map(ADAPTERS.map((a) => [a.id, a]))
+/** Old ids still in addresses and saved state: the Traffic adapter is now part of World 3D. */
+const ALIASES: Record<string, string> = { traffic: 'world3d' }
+const isAdapterId = (id: string) => ADAPTER_BY_ID.has(ALIASES[id] ?? id)
 
 const STORAGE_KEY = 'dhaka-studio.state.v1'
 const DEFAULT_EYE: [number, number, number] = [24, 14, 36]
@@ -211,7 +207,7 @@ function loadPersistedState(): PersistedState {
     if (!raw) return fallback
     const parsed = JSON.parse(raw) as Partial<PersistedState>
     const adapterId =
-      typeof parsed.adapterId === 'string' && ADAPTER_BY_ID.has(parsed.adapterId)
+      typeof parsed.adapterId === 'string' && isAdapterId(parsed.adapterId)
         ? parsed.adapterId
         : fallback.adapterId
     const hour =
@@ -291,7 +287,7 @@ const urlHourRaw = params.get('hour')
 const urlHour = urlHourRaw !== null ? Number(urlHourRaw) : NaN
 
 const initialAdapterId =
-  urlAdapter && ADAPTER_BY_ID.has(urlAdapter) ? urlAdapter : persisted.adapterId
+  urlAdapter && isAdapterId(urlAdapter) ? urlAdapter : persisted.adapterId
 const initialHour = Number.isFinite(urlHour) ? clampHour(urlHour) : persisted.hour
 
 persisted.adapterId = initialAdapterId
@@ -612,7 +608,8 @@ canvas.addEventListener(
 )
 
 async function switchAdapter(id: string): Promise<void> {
-  const entry = ADAPTER_BY_ID.get(id)
+  const entry = ADAPTER_BY_ID.get(ALIASES[id] ?? id)
+  if (ALIASES[id]) requestHomeView()
   if (!entry) {
     showToast(`Unknown adapter "${id}"`, 'error')
     return
@@ -831,10 +828,10 @@ const PUBLIC_ASSET_ADAPTERS: [string, string[]][] = [
   ['public/materials/architecture/', ['architecture']],
   ['public/materials/viaduct/', ['viaduct']],
   ['public/materials/road/', ['road']],
-  ['public/vehicles/', ['vehicle', 'traffic']],
+  ['public/vehicles/', ['vehicle']],
   ['public/buildings/', ['building', 'fob']],
-  ['public/route/roads.bin.gz', ['road', 'traffic', 'world3d']],
-  ['public/route/corridor.bin.gz', ['road', 'traffic', 'world3d']],
+  ['public/route/roads.bin.gz', ['road', 'world3d']],
+  ['public/route/corridor.bin.gz', ['road', 'world3d']],
   ['src/landmarks.data.ts', ['world3d']],
   ['src/footbridges.data.ts', ['world3d']],
   ['src/viaduct.sections.data.ts', ['world3d']],

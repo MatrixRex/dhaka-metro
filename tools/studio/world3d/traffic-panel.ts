@@ -4,6 +4,7 @@ import type { FolderApi } from 'tweakpane'
 import { buildConfigFolder } from '../../../src/editor/panel'
 import { getConfig, subscribe } from '../../../src/editor/store'
 import { POOL } from '../../../src/kits'
+import { GROUND } from '../../../src/placement'
 import { line6 } from '../../../src/route'
 import { nearestChainage } from '../../../src/worldmap/goto.ts'
 import type { TrafficDrive } from '../../../src/traffic/drive.ts'
@@ -287,27 +288,26 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
       home = { x: j.x, z: j.z }
     }
   }
-  const presets: CameraPreset[] = [
-    { label: 'Mirpur 10', eye: [home.x + 6, 102, home.z + 34], target: [home.x + 6, 0, home.z - 2], fov: 46 },
-    { label: 'Train eye', eye: [0, 16, 60], target: [0, 0, 0], fov: 55 },
-    { label: 'Street', eye: [18, 6, 28], target: [0, 1, 0], fov: 50 },
-    { label: 'Above', eye: [0, 140, 60], target: [0, 0, 0], fov: 46 },
-  ]
-  /** The presets other than Mirpur 10 look at the view centre; the train one along the track. */
+  /**
+   * A preset that looks at a street point from `along` metres down the line and `side` metres to one
+   * side of it, `height` above the street: low and from the side, so that the viaduct and the station
+   * roof do not hide the road.
+   */
+  function aim(preset: CameraPreset, at: { x: number; z: number }, along: number, side: number, height: number) {
+    const f = line6.frame(nearestChainage(at.x, at.z))
+    preset.eye = [at.x + f.dirX * along - f.dirZ * side, GROUND + height, at.z + f.dirZ * along + f.dirX * side]
+    preset.target = [at.x, GROUND, at.z]
+  }
+  const preset = (label: string, fov: number): CameraPreset => ({ label, eye: [0, 0, 0], target: [0, 0, 0], fov })
+  const presets = [preset('Mirpur 10', 50), preset('Train eye', 55), preset('Street', 55), preset('Above', 46)]
+  aim(presets[0], home, -55, 30, 22)
+  /** The presets other than Mirpur 10 look at the view centre. */
   function aimPresets() {
-    const { x, z } = viewCentre()
-    const s = nearestChainage(x, z)
-    const here = line6.frame(s),
-      from = line6.frame(s - 55),
-      to = line6.frame(s + 15)
-    const near = Math.hypot(here.x - x, here.z - z) < 200
+    const at = viewCentre()
     const [, train, street, above] = presets
-    train.eye = near ? [from.x, 16, from.z] : [x, 16, z + 60]
-    train.target = near ? [to.x, 0, to.z] : [x, 0, z]
-    street.eye = [x + 18, 6, z + 28]
-    street.target = [x, 1, z]
-    above.eye = [x, 140, z + 60]
-    above.target = [x, 0, z]
+    aim(train, at, -75, 30, 22)
+    aim(street, at, -48, 9, 3.2)
+    aim(above, at, -25, 45, 75)
   }
   aimPresets()
 

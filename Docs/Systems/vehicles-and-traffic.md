@@ -17,6 +17,8 @@ In `?roads=old` and `?roads=mirpur`, `src/traffic.ts` links the corridor roads (
 
 Debug signal lights (`lights.ts`, one draw call) stand at police-junction arms near the train until police models exist.
 
+Debugging: the Studio's [World 3D](studio-editor.md#world-3d) runs this same instance (`trafficDebug` from `scenery()`), with sim controls, overlays, a vehicle inspector and the 2D marks editor.
+
 ## Numbers
 New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behaviour). Range `vehicles.range` 300 m in `src/lod/classes.json` (old modes use it too). LOD by on-screen pixels (`detailPx` 300 and 90). Old modes: one vehicle per 15 m of road, lane 3.2 m, type mix in the `TRAITS` table.
 
@@ -24,7 +26,7 @@ New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behav
 - Left-hand traffic.
 - A junction circulates only when marked as a roundabout. Stands and kerb parking are along the kerb, mostly rickshaws; the front of a stand leaves first.
 - New traffic: only roads the train can see carry vehicles (`src/traffic/sight.ts`: rays from the line over a height grid of the mapped buildings, and under the deck). Junction short links are exempt. New kinds of occluder belong there.
-- New traffic: stands and kerb parking have fixed bays that moving traffic keeps out of, parked or not (`layBays` in `sim.ts`); whoever is stuck behind a parked vehicle sends it off (`moveOn`). `closed` in `map.json` drops roads from the graph. The Studio shows the bays, closed roads and roads the train never sees.
+- New traffic: stands and kerb parking have fixed bays that moving traffic keeps out of, parked or not (`layBays` in `sim.ts`); whoever is stuck behind a parked vehicle sends it off (`moveOn`). `closed` in `map.json` drops roads from the graph. The Studio's World 3D shows the bays, and its 2D marks editor the closed roads and roads the train never sees.
 - New traffic: the rear axle does not slip. It trails the centre of the vehicle, which follows the path (`placePose` in `src/traffic/sim.ts`), and a vehicle turns and shifts across the road only while rolling (`SWERVE`). Junction paths are bent off medians, footpaths and islands (`keepOnRoad` in `src/traffic/graph.ts`).
 - New traffic: rows of metro piers split a carriageway into strips. A vehicle picks a strip it fits and lines up before the first pier; vehicles merge one at a time (`strip`, `wayPast`, `zipRoom` in `sim.ts`). Inside a crossing, `threadPiers` searches for the best line between the piers, a few searches per step at most, and no vehicle may reach more than 0.3 m into an island (`KERB_CLIMB`; the concrete starts at 0.5 m). Measure with the whole body, not the centre. Always judge traffic with piers: the game and the Studio pass them to `buildTrafficGraph`, tests only where they say so (`mirpur10-piers.test.json` holds the real ones round Mirpur 10; make it again if the piers move).
 - New traffic: vehicles on a road can wait for each other in a ring. `heldPi` stores who holds whom, and `ringT` adds up the time in a ring until the vehicle moves (don't reset it when the turn changes hands, or nobody ever gives way). Then the lightest with room behind it backs off, at most twice per road (`backsOutOfRing`). At the first pier it also steers out of the other's line and gives it the turn (`zipGo`). Check a reverse with the 2D guard, not `clearOnLink`, which counts a vehicle right beside it as in the way.

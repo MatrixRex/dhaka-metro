@@ -4,6 +4,7 @@
 import { line6 } from '../../../src/route'
 import { nearestChainage, viewPose } from '../../../src/worldmap/goto.ts'
 import { placeOf } from '../traffic-model'
+import { takeHomeView } from '../world3d/home'
 import { isLayerShown } from '../world3d/layers'
 import { addLayerFolder } from '../world3d/layers-panel'
 import { createTrafficPanel, type TrafficPanel } from '../world3d/traffic-panel'
@@ -59,12 +60,14 @@ export const adapter: StudioAdapter = {
       await wait.catch(() => undefined)
       if (!current()) throw new MountAborted()
 
+      const asked = takeHomeView()
       const view = takeView()
+      const home = asked && !view
       const fallback = line6.stations.find((s) => s.en === 'Mirpur 10') ?? line6.stations[0]
       const f0 = line6.frame(fallback.at)
       const pose: CameraPose = view
         ? { ...viewPose(view), mode: 'fly' }
-        : isPose(savedPose)
+        : isPose(savedPose) && !home
           ? { ...savedPose, mode: 'fly' }
           : { ...viewPose({ x: f0.x, z: f0.z, chainage: fallback.at }), mode: 'fly' }
       const start = view ? view.chainage : nearestChainage(pose.eye[0], pose.eye[2])
@@ -126,7 +129,7 @@ export const adapter: StudioAdapter = {
         .on('change', (ev: { value: Resolution }) => live.setResolution(ev.value))
 
       return {
-        pose,
+        pose: home && traffic.presets.length ? { ...traffic.presets[0], fov: traffic.presets[0].fov!, mode: 'fly' } : pose,
         presets: traffic.presets,
         save: () => traffic.save(),
         update(dt) {

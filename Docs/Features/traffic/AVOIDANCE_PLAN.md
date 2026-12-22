@@ -43,7 +43,7 @@
 - **Deadlock recovery without ghosting:** If two vehicles mutually wait past a long timeout (e.g. `patience * 6`), yield priority via a single deterministic tie-break (the vehicle with clear reverse/escape margin pauses; otherwise despawn only if far from camera and occluded).
 - **Verification & Studio debug overlay:**
   - Promote `overlaps()` and add an `offRoad()` corner check into a shared test invariant helper in `src/traffic/sim.test.ts` covering curves, crossroads, roundabouts, narrow shared lanes, stands, and peak jams.
-  - Add an optional Studio overlay toggle in `tools/studio/traffic-preview.ts` drawing vehicle OBBs and road-edge contacts in red.
+  - Add an optional Studio overlay toggle in `tools/studio/world3d/traffic-overlay.ts` drawing vehicle OBBs and road-edge contacts in red.
 
 ---
 
