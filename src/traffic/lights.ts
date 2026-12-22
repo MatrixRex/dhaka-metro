@@ -69,5 +69,11 @@ export function createSignalLights(parent: T.Object3D, graph: TrafficGraph, cont
       placed.forEach((p, i) => mesh.setColorAt(i, COLOURS[control.signal(p.junction, p.arm, t)]))
       mesh.instanceColor!.needsUpdate = true
     },
+    dispose() {
+      mesh.removeFromParent()
+      mesh.geometry.dispose()
+      mesh.material.dispose()
+      mesh.dispose()
+    },
   }
 }

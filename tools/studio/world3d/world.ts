@@ -160,6 +160,7 @@ export async function createWorld3d(
       setStationDebug,
       stationLodCounts,
       linePending,
+      trafficDebug,
     } = await scenery(
       holder as unknown as T.Scene,
       worldRoot,
@@ -182,6 +183,10 @@ export async function createWorld3d(
       freeUniformTextures(holder)
       stage.clearAdapter(holder)
     })
+
+    // Debug drawing over the world, in surveyed metres; never picked (worldRoot.raycast).
+    const overlays = new T.Group()
+    worldRoot.add(overlays)
 
     const shadowMap = renderer.shadowMap
     const drawShadows = shadowMap.render
@@ -424,6 +429,15 @@ export async function createWorld3d(
 
     return {
       update,
+      /** The game's traffic, on the new road network only. */
+      traffic: trafficDebug,
+      overlays,
+      /** Surveyed position of the render origin. */
+      get origin() {
+        return origin.clone()
+      },
+      /** Turns a render-space point into surveyed metres, in place. */
+      toSurveyed: (v: T.Vector3) => v.add(origin),
       /** Pieces still to be streamed around the first view. */
       get left() {
         return left

@@ -27,6 +27,7 @@ import { createSight } from './sight.ts'
 import type { Corridor } from '../corridor.ts'
 import { createSim } from './sim.ts'
 import { createSignalLights } from './lights.ts'
+import { gameDrive, plan, stepSim } from './drive.ts'
 import type { IslandObstacle, SimVehicle, TrafficMap } from './types.ts'
 
 const VEHICLE_LOD = LOD_CONFIG.overrides.vehicles // live reference into src/lod/classes.json
@@ -70,18 +71,26 @@ export function createTraffic(
 ) {
   scene.add(fleet)
   fleet.userData.noSpot = true
+  /** What the running sim was built from; only the Studio replaces them (debug.rebuild). */
+  let base = params,
+    builtMap = map as unknown as TrafficMap
   // The simulation sizes itself from the pool in this copy, which the quality setting changes.
-  const tune = { ...params, pool: Math.min(POOL, params.pool) }
-  const graph = buildTrafficGraph(network, map as unknown as TrafficMap, tune, islands)
-  const routes = resolveRoutes(graph, map as unknown as TrafficMap, tune, tune.seed)
-  const control = createControl(graph, routes, tune, () => clock.hour)
+  let tune = { ...base, pool: Math.min(POOL, base.pool) }
+  let graph = buildTrafficGraph(network, builtMap, tune, islands)
+  let routes = resolveRoutes(graph, builtMap, tune, tune.seed)
+  let control = createControl(graph, routes, tune, () => clock.hour)
   const lineDistance = lineDistances()
+  const drive = gameDrive()
+  let recording = false,
+    stepMs = 0,
+    /** Set by a reset: the sim must step once to fill the streets, even while paused. */
+    empty = false
   let sim = createSim(graph, routes, control, tune, tune.seed, lineDistance)
-  const signalControl = {
+  const signalled = () => ({
     ...control,
     signal: (j: number, arm: number, now: number) => (sim.overseerActive?.(j) ? 'stop' : control.signal(j, arm, now)),
-  }
-  const signals = createSignalLights(scene, graph, signalControl)
+  })
+  let signals = createSignalLights(scene, graph, signalled())
   const beams = createBeams(scene, POOL)
   const sight = corridor && createSight(corridor, VEHICLE_LOD.range)
   /** Metres of the camera over the rails, as last drawn. */
@@ -115,6 +124,7 @@ export function createTraffic(
   function reset() {
     sim.reset()
     items.clear()
+    empty = true
   }
 
   /** Advances the simulation around the train at this chainage. */
@@ -125,15 +135,22 @@ export function createTraffic(
     const game = clock.hour * 3600
     const jumped = !(Math.abs(around(clock.hour - lastHour, 24)) <= CLOCK_JUMP)
     lastHour = clock.hour
+    const planned = plan(dt, drive)
     if (jumped) t = game
-    else t = (t + dt) % DAY
+    else t = (t + planned.dt) % DAY
     if (jumped || Math.abs(at - lastAt) > 100) reset()
     lastAt = at
-    const f = line6.frame(at)
+    if (empty && !planned.steps) planned.steps = 1
+    empty = false
     // Low keeps the full radius, so that nothing appears closer in; it has fewer vehicles.
     const radius = VEHICLE_LOD.range * Math.max(1, profile.cullScale)
-    sim.step(dt, t, { x: f.x, z: f.z, radius, sees: sight && ((link) => sight(link, at, camera)), hidden })
-    signals.update(t, f.x, f.z, radius)
+    const before = performance.now()
+    const focus = stepSim(sim, drive, planned, { t, train: line6.frame(at), at, camera, radius, hidden, sight })
+    if (planned.steps) {
+      const ms = (performance.now() - before) / planned.steps
+      stepMs = stepMs ? stepMs * 0.92 + ms * 0.08 : ms
+    }
+    signals.update(t, focus.x, focus.z, radius)
   }
 
   function dress(v: SimVehicle): FleetItem {
@@ -206,16 +223,76 @@ export function createTraffic(
     beams.update(shown)
   }
 
+  function poolSize() {
+    const dense = Math.round(base.pool * profile.density)
+    return Math.max(1, Math.min(POOL, dense, low ? base.poolLow : base.pool))
+  }
+
+  function newSim() {
+    sim = createSim(graph, routes, control, tune, tune.seed, lineDistance)
+    sim.recordHistory?.(recording)
+    items.clear()
+    empty = true
+  }
+
   /** A new pool size needs a new simulation, which fills the streets again on the next step. */
   function resize() {
-    const dense = Math.round(params.pool * profile.density)
-    const pool = Math.max(1, Math.min(POOL, dense, low ? params.poolLow : params.pool))
+    const pool = poolSize()
     if (pool === tune.pool) return
     tune.pool = pool
-    sim = createSim(graph, routes, control, tune, tune.seed, lineDistance)
-    items.clear()
+    newSim()
   }
   resize()
+
+  /** Builds the traffic again from other marks and params (the Studio's editor). */
+  function rebuild(nextMap: TrafficMap, nextParams: typeof params) {
+    base = nextParams
+    builtMap = nextMap
+    tune = { ...base, pool: poolSize() }
+    graph = buildTrafficGraph(network, builtMap, tune, islands)
+    routes = resolveRoutes(graph, builtMap, tune, tune.seed)
+    control = createControl(graph, routes, tune, () => clock.hour)
+    newSim()
+    signals.dispose()
+    signals = createSignalLights(scene, graph, signalled())
+  }
+
+  /** For the Studio's World 3D: the game never touches it. */
+  const debug = {
+    drive,
+    network,
+    sight,
+    get graph() {
+      return graph
+    },
+    get routes() {
+      return routes
+    },
+    get control() {
+      return control
+    },
+    get sim() {
+      return sim
+    },
+    get params() {
+      return base
+    },
+    get map() {
+      return builtMap
+    },
+    get t() {
+      return t
+    },
+    get stepMs() {
+      return stepMs
+    },
+    record(on: boolean) {
+      recording = on
+      sim.recordHistory?.(on)
+    },
+    reset,
+    rebuild,
+  }
 
   /** Applies the active LOD quality profile (scales pool density, range, and screen-px thresholds). */
   function setQuality(next: LodQualityProfile) {
@@ -230,6 +307,7 @@ export function createTraffic(
   }
 
   return {
+    debug,
     update,
     present,
     setQuality,
@@ -242,3 +320,11 @@ export function createTraffic(
     },
   }
 }
+
+export type TrafficDebug = ReturnType<typeof createTraffic>['debug']
+
+// The Studio rebuilds from the saved files itself; the game reloads as it did before.
+if (import.meta.hot)
+  import.meta.hot.accept(['./params.json', './map.json'], () => {
+    if (!('__studio' in window)) import.meta.hot!.invalidate()
+  })

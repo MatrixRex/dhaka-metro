@@ -418,6 +418,7 @@ export async function scenery(
     viaduct,
     vehicles,
     traffic: city.traffic,
+    trafficDebug: city.trafficDebug,
     trees: city.trees,
     buildings: city.buildings,
     steel: surfaces.steel,
