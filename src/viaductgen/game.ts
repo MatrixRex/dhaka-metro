@@ -56,6 +56,8 @@ export type GameViaduct = {
   /** Number of segments still needing to be built around `at`. */
   pending: (at: number) => number
   stats: () => { segments: number; chunks: number; warnings: number }
+  setDebug: (on: boolean) => void
+  lodCounts: () => { near: number; mid: number; far: number }
   dispose: () => void
 }
 
@@ -84,6 +86,7 @@ export async function createGameViaduct(
   const _offset = new T.Vector3()
   let job: { seg: ViaductSegmentPlan; work: Generator<void, BuiltSegment> } | undefined
 
+  let debugOn = false
   const near = (seg: ViaductSegmentPlan, at: number, slack = 0) => {
     const [behind, ahead] = streamWin()
     return seg.end >= at - behind - slack && seg.start <= at + ahead + slack
@@ -148,6 +151,7 @@ export async function createGameViaduct(
     for (const c of chunks) group.add(c.group)
 
     const lod = new LineLod(chunks, levels.length)
+    if (debugOn) lod.setDebug(true)
     const triangles = chunks.reduce((sum, c) => sum + c.triangles[0], 0)
     return { plan: seg, group, origin, lod, triangles }
   }
@@ -225,6 +229,25 @@ export async function createGameViaduct(
       let chunks = 0
       for (const seg of built.values()) chunks += seg.lod.chunks.length
       return { segments: built.size, chunks, warnings: plan.warnings.length }
+    },
+    setDebug(on: boolean) {
+      if (on === debugOn) return
+      debugOn = on
+      for (const seg of built.values()) seg.lod.setDebug(on)
+    },
+    lodCounts() {
+      let n = 0,
+        m = 0,
+        f = 0
+      for (const seg of built.values()) {
+        if (!seg.group.visible) continue
+        for (const c of seg.lod.chunks) {
+          if (c.level === 0) n++
+          else if (c.level === 1) m++
+          else if (c.level === 2) f++
+        }
+      }
+      return { near: n, mid: m, far: f }
     },
     dispose() {
       for (const seg of [...built.values()]) disposeSegment(seg)

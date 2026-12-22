@@ -224,6 +224,51 @@ function injectOverlayStyles(): void {
   border-color: rgba(66, 224, 168, 0.4);
   background: rgba(0, 170, 117, 0.18);
 }
+[data-dhaka-lod-hud] {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  z-index: 9998;
+  min-width: 245px;
+  padding: 9px 11px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(16, 19, 24, 0.88);
+  backdrop-filter: blur(10px);
+  color: #e6eef2;
+  font: 500 11px/1.45 ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Menlo, monospace;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+[data-dhaka-lod-hud][hidden] { display: none; }
+[data-dhaka-lod-legend] {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-weight: 700;
+  font-size: 10.5px;
+}
+[data-dhaka-lod-dot] {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+[data-dhaka-lod-rows] {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 1px 10px;
+  font-size: 10.5px;
+  color: rgba(230, 238, 242, 0.86);
+}
+[data-dhaka-lod-rows] b {
+  color: rgba(180, 198, 210, 0.72);
+  font-weight: 600;
+}
 [data-dhaka-dev-toast] {
   flex: 1 1 auto;
   min-width: 0;
@@ -401,6 +446,57 @@ export function mountDevOverlay(ctx: { world: DevWorld; sim: any }): () => void 
     location.href = url.toString()
   })
 
+  const lodHud = document.createElement('div')
+  lodHud.setAttribute('data-dhaka-lod-hud', '')
+  lodHud.hidden = true
+  const lodLegend = document.createElement('div')
+  lodLegend.setAttribute('data-dhaka-lod-legend', '')
+  lodLegend.innerHTML =
+    '<span><i data-dhaka-lod-dot style="background:#33c25b"></i>LOD0</span>' +
+    '<span><i data-dhaka-lod-dot style="background:#f2c230"></i>LOD1</span>' +
+    '<span><i data-dhaka-lod-dot style="background:#e5483d"></i>LOD2</span>'
+  const lodRows = document.createElement('div')
+  lodRows.setAttribute('data-dhaka-lod-rows', '')
+  lodHud.append(lodLegend, lodRows)
+  document.body.appendChild(lodHud)
+
+  const lodVizState = {
+    enabled:
+      Boolean(ctx.world.lodDebug) ||
+      ['1', 'true', 'debug'].includes(new URLSearchParams(location.search).get('lod')?.toLowerCase() ?? ''),
+  }
+  const lodVizFolder = lodsPage.addFolder({ title: 'Visualization', expanded: true })
+  let lodHudTimer: ReturnType<typeof setInterval> | null = null
+  const renderLodHud = () => {
+    const s = ctx.world.lodDebugStats?.()
+    if (!s) return
+    const fmt = (c: { near: number; mid: number; far: number }) => `${c.near} / ${c.mid} / ${c.far}`
+    lodRows.innerHTML =
+      `<b>Quality</b><span>${s.quality}</span>` +
+      `<b>Buildings</b><span>${fmt(s.buildings)}</span>` +
+      `<b>Viaduct</b><span>${fmt(s.viaduct)}</span>` +
+      `<b>Roads</b><span>${fmt(s.roads)}</span>` +
+      `<b>Trees</b><span>${fmt(s.trees)}</span>` +
+      `<b>Vehicles</b><span>${fmt(s.vehicles)}</span>` +
+      `<b>Stations</b><span>${s.stations.near} / ${s.stations.mid} / -</span>`
+  }
+  const applyLodViz = (on: boolean) => {
+    ctx.world.setLodDebug?.(on)
+    lodHud.hidden = !on
+    if (on) {
+      renderLodHud()
+      if (lodHudTimer === null) lodHudTimer = setInterval(renderLodHud, 250)
+    } else if (lodHudTimer !== null) {
+      clearInterval(lodHudTimer)
+      lodHudTimer = null
+    }
+  }
+  const lodVizBinding = lodVizFolder.addBinding(lodVizState, 'enabled', {
+    label: 'Color Overlay',
+  })
+  lodVizBinding.on('change', (ev: { value: boolean }) => applyLodViz(ev.value))
+  if (lodVizState.enabled) applyLodViz(true)
+
   const configHandles: ConfigFolderHandle[] = [
     buildConfigFolder(shadersPage, 'glass', { expanded: true, onStatus }),
     buildConfigFolder(shadersPage, 'water', { expanded: false, onStatus }),
@@ -461,6 +557,14 @@ export function mountDevOverlay(ctx: { world: DevWorld; sim: any }): () => void 
 
   return () => {
     stopPolling()
+    if (lodHudTimer !== null) {
+      clearInterval(lodHudTimer)
+      lodHudTimer = null
+    }
+    ctx.world.setLodDebug?.(false)
+    lodHud.remove()
+    lodVizBinding.dispose()
+    lodVizFolder.dispose()
     if (toastTimer) clearTimeout(toastTimer)
     pill.removeEventListener('click', onPillClick)
     closeBtn.removeEventListener('click', onCloseClick)

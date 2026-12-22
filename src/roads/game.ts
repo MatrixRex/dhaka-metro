@@ -234,6 +234,7 @@ export type GameRoads = {
   decalCount: () => number
   /** Current loaded chunk count and stats. */
   stats: () => { chunks: number; near: number; mid: number; far: number; decals: number; islands: number }
+  setDebug: (on: boolean) => void
   dispose: () => void
 }
 
@@ -288,6 +289,23 @@ export async function createGameRoads(
     .sort((a, b) => a.id - b.id)
 
   let decalsDirty = true
+  let debugOn = false
+  let debugMats: T.MeshLambertMaterial[] | undefined
+  const debugColor = (lod: Lod) => {
+    if (!debugMats) {
+      debugMats = ['#33c25b', '#f2c230', '#e5483d'].map((c) => new T.MeshLambertMaterial({ color: c }))
+    }
+    return debugMats[lod === 'near' ? 0 : lod === 'mid' ? 1 : 2]
+  }
+  const applyDebugEntry = (entry: LodEntry | undefined, lod: Lod) => {
+    if (!entry) return
+    for (const child of entry.group.children) {
+      const m = child as T.Mesh
+      if (!m.isMesh) continue
+      if (!m.userData.origMat) m.userData.origMat = m.material
+      m.material = debugOn ? debugColor(lod) : (m.userData.origMat as T.Material)
+    }
+  }
   let lastDecalAt = -Infinity
   let uploadedDecals = 0
   const originVec = new T.Vector2()
@@ -450,6 +468,7 @@ export async function createGameRoads(
       const job = nextMissing(at)
       if (!job) break
       job.chunk[job.lod] = buildLod(job.chunk, job.lod)
+      if (debugOn) applyDebugEntry(job.chunk[job.lod], job.lod)
       built++
       if (job.lod === 'near') decalsDirty = true
       if (budgetMs <= 0) break
@@ -517,7 +536,17 @@ export async function createGameRoads(
       }
       return { chunks: chunks.length, near, mid, far, decals: uploadedDecals, islands: islands.length }
     },
+    setDebug(on: boolean) {
+      if (on === debugOn) return
+      debugOn = on
+      for (const c of chunks) {
+        applyDebugEntry(c.near, 'near')
+        applyDebugEntry(c.mid, 'mid')
+        applyDebugEntry(c.far, 'far')
+      }
+    },
     dispose() {
+      for (const m of debugMats ?? []) m.dispose()
       for (const c of chunks) {
         for (const lod of ['near', 'mid', 'far'] as Lod[]) {
           if (c[lod]) {

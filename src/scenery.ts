@@ -357,6 +357,28 @@ export async function scenery(
     }
     roads.update(start, 1000, 0)
   }
+  let stationDebugOn = false
+  let stationDebugMats: T.MeshLambertMaterial[] | undefined
+  const applyStationDebug = (group: T.Object3D, rail: boolean) => {
+    if (rail) return
+    if (!stationDebugMats) {
+      stationDebugMats = [
+        new T.MeshLambertMaterial({ color: '#33c25b' }),
+        new T.MeshLambertMaterial({ color: '#f2c230' }),
+      ]
+    }
+    for (const o of group.children) {
+      o.traverse((child) => {
+        const m = child as T.Mesh
+        if (!m.isMesh) return
+        if (!m.userData.origMat) m.userData.origMat = m.material
+        const isDetail = !!o.userData.detail
+        m.material = stationDebugOn
+          ? stationDebugMats![isDetail ? 0 : 1]
+          : (m.userData.origMat as T.Material)
+      })
+    }
+  }
   return {
     corridor,
     roads,
@@ -366,6 +388,26 @@ export async function scenery(
     trees: city.trees,
     buildings: city.buildings,
     steel: surfaces.steel,
+    setStationDebug(on: boolean) {
+      if (on === stationDebugOn) return
+      stationDebugOn = on
+      for (const { rail, groups } of line.built) {
+        for (const group of groups) applyStationDebug(group, rail)
+      }
+    },
+    stationLodCounts() {
+      let near = 0,
+        mid = 0
+      for (const { rail, groups } of line.built) {
+        if (rail) continue
+        for (const group of groups) {
+          if (!group.visible) continue
+          if (group.userData.detailShown === false) mid++
+          else near++
+        }
+      }
+      return { near, mid }
+    },
     updateScene: (p: number, far: number, budget = 3) => {
       // The ground stays under the train, in render space.
       const here = bend(0, -p)
@@ -391,6 +433,7 @@ export async function scenery(
             const showDetail = next === 0
             group.userData.detailShown = showDetail
             for (const o of group.children) if (o.userData.detail) o.visible = showDetail
+            if (stationDebugOn) applyStationDebug(group, rail)
           }
         }
       }

@@ -19,6 +19,17 @@ export type DevWorld = {
   }
   setTime: (hour?: number, speed?: number) => void
   clock: { hour: number; speed: number; frozen: boolean }
+  setLodDebug?: (on: boolean) => void
+  lodDebug?: boolean
+  lodDebugStats?: () => {
+    quality: string
+    buildings: { near: number; mid: number; far: number }
+    trees: { near: number; mid: number; far: number }
+    vehicles: { near: number; mid: number; far: number }
+    roads: { near: number; mid: number; far: number }
+    viaduct: { near: number; mid: number; far: number }
+    stations: { near: number; mid: number }
+  }
 }
 
 export interface DevPose {

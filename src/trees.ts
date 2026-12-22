@@ -181,7 +181,25 @@ export function createTrees(
   let profile: LodQualityProfile = getActiveProfile(),
     snapNext = true,
     warming = false,
-    animating = false
+    animating = false,
+    debugOn = false,
+    debugMats: T.MeshLambertMaterial[] | undefined
+  function getDebugMat(lvl: number) {
+    if (!debugMats) {
+      debugMats = ['#33c25b', '#f2c230', '#e5483d'].map((c) => new T.MeshLambertMaterial({ color: c }))
+    }
+    return debugMats[lvl]
+  }
+  function applyDebug(on: boolean) {
+    for (const set of levels) {
+      set.forEach((slot, L) => {
+        for (const m of slot.meshes) {
+          if (!m.userData.origMat) m.userData.origMat = m.material
+          m.material = on ? getDebugMat(L) : (m.userData.origMat as T.Material)
+        }
+      })
+    }
+  }
   const sphere = new T.Sphere()
   function show() {
     for (const set of levels) for (const l of set) flushInstancedLevel(l, warming)
@@ -235,6 +253,22 @@ export function createTrees(
     setLow(on: boolean) {
       profile = { ...profile, skipLod0: { ...profile.skipLod0, trees: on } }
       snapNext = true
+    },
+    setDebug(on: boolean) {
+      if (on === debugOn) return
+      debugOn = on
+      applyDebug(on)
+    },
+    lodCounts() {
+      let n = 0,
+        m = 0,
+        f = 0
+      for (const set of levels) {
+        n += set[0].count
+        m += set[1].count
+        f += set[2].count
+      }
+      return { near: n, mid: m, far: f }
     },
     get animating() {
       return animating

@@ -140,12 +140,33 @@ export function createBuildings(
     profile: LodQualityProfile = getActiveProfile(),
     // While loading, only what is in view is built: nothing ahead of it.
     loading = true,
+    debugOn = false,
     waiting: (() => void) | undefined,
     changed = () => {}
   const skipNear = () => shouldSkipLod0('buildings', profile)
   const farWin = () => scaleStreamWindow(BASE_BUILDINGS.far, profile, 80)
   const midWin = () => scaleStreamWindow(BASE_BUILDINGS.mid, profile, 60)
   const nearWin = () => scaleStreamWindow(BASE_BUILDINGS.near, profile, 40)
+  let debugMats: { near: T.MeshLambertMaterial[]; mid: T.MeshLambertMaterial[]; far: T.MeshLambertMaterial[] } | undefined
+  function ensureDebugMats() {
+    if (!debugMats) {
+      debugMats = {
+        near: [new T.MeshLambertMaterial({ color: '#33c25b' }), new T.MeshLambertMaterial({ color: '#229944' })],
+        mid: [new T.MeshLambertMaterial({ color: '#f2c230' }), new T.MeshLambertMaterial({ color: '#c39a19' })],
+        far: [new T.MeshLambertMaterial({ color: '#e5483d' }), new T.MeshLambertMaterial({ color: '#b03128' })],
+      }
+    }
+    return debugMats
+  }
+  function applyDebugMat(meshObj: T.Mesh, tier: 'near' | 'mid' | 'far', alt: number) {
+    if (!meshObj.userData.origMat) meshObj.userData.origMat = meshObj.material
+    meshObj.material = debugOn ? ensureDebugMats()[tier][alt & 1] : (meshObj.userData.origMat as T.Material)
+  }
+  function syncDebugMaterials() {
+    for (const [j, p] of far) p.group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'far', j))
+    for (const [j, p] of mid) p.group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'mid', j))
+    for (const p of near.values()) p.group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'near', p.cell))
+  }
   // Built and not yet in the scene. The worker carries on meanwhile, up to a point.
   const arrived: { job: Job; reply: BuildingReply }[] = []
   const free = [...workers],
@@ -228,19 +249,42 @@ export function createBuildings(
     if (!first) return
     const { job, reply } = first
     const { j, cell } = job
+    const FAR = farWin(),
+      MID = midWin(),
+      NEAR = nearWin()
+    // Drop stale arrivals (e.g. quality switched or train moved while worker was busy)
+    // and never leak an existing group when replacing the same chunk/cell key.
+    if (job.kind === 'far') {
+      if (!within(middle(j), at, FAR, FAR[2])) return
+      const prev = far.get(j)
+      if (prev) remove(prev)
+    } else if (job.kind === 'mid') {
+      if (!within(middle(j), at, MID, MID[2])) return
+      const prev = mid.get(j)
+      if (prev) remove(prev)
+    } else {
+      if (skipNear() || !cellWithin(cell, at, NEAR[0] + CELL, NEAR[2] + CELL)) return
+      const prev = near.get(j + ':' + cell)
+      if (prev) remove(prev)
+    }
     const group = groupAt(j)
     if (job.kind === 'far') {
       const piece: Far = { group }
       const inner = geometryOf(reply.inner),
         outer = geometryOf(reply.outer)
       // Layer 7 is what the reflection probes see: they make do with boxes.
-      if (inner) group.add((piece.inner = mesh(inner, materials.far, 'far-inner')))
+      if (inner) {
+        piece.inner = mesh(inner, materials.far, 'far-inner')
+        if (mid.has(j)) piece.inner.layers.set(7)
+        group.add(piece.inner)
+      }
       if (outer) {
         const m = mesh(outer, materials.far, 'far-outer')
         m.layers.enable(7)
         group.add(m)
       }
       far.set(j, piece)
+      if (debugOn) group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'far', j))
     } else if (job.kind === 'mid') {
       const wall = geometryOf(reply.wall),
         cutout = geometryOf(reply.cutout)
@@ -250,12 +294,14 @@ export function createBuildings(
         wall: wall && pieces(wall, materials.wall, group),
         cutout: cutout && pieces(cutout, materials.cutout, group),
       })
+      if (debugOn) group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'mid', j))
     } else {
       const wall = geometryOf(reply.wall),
         cutout = geometryOf(reply.cutout)
       if (wall) group.add(mesh(wall, materials.wall, 'near-wall'))
       if (cutout) group.add(mesh(cutout, materials.cutout, 'near-cutout'))
       near.set(j + ':' + cell, { group, j, cell })
+      if (debugOn) group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'near', cell))
     }
     root.add(group)
     group.updateMatrixWorld(true)
@@ -300,6 +346,7 @@ export function createBuildings(
       const cells = hidden.get(j) ?? []
       p.wall?.show(cells.map((c) => [...p.cells[c][0]] as Span))
       p.cutout?.show(cells.map((c) => [...p.cells[c][1]] as Span))
+      if (debugOn) p.group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'mid', j))
     }
     for (const [j, p] of far) {
       p.group.visible = visible(j)
@@ -363,6 +410,20 @@ export function createBuildings(
     },
     setLow(on: boolean) {
       profile = { ...profile, skipLod0: { ...profile.skipLod0, buildings: on } }
+    },
+    setDebug(on: boolean) {
+      if (on === debugOn) return
+      debugOn = on
+      syncDebugMaterials()
+    },
+    lodCounts() {
+      let n = 0,
+        m = 0,
+        f = 0
+      for (const p of near.values()) if (p.group.visible) n++
+      for (const p of mid.values()) if (p.group.visible) m++
+      for (const p of far.values()) if (p.group.visible) f++
+      return { near: n, mid: m, far: f }
     },
     /** Called when a piece is ready, so that a parked game draws it. */
     onReady(f: () => void) {

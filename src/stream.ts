@@ -167,6 +167,20 @@ export function cityStream(
       trees.setLow(low)
       buildings.setLow(low)
     },
+    setDebug(on: boolean) {
+      traffic.setDebug(on)
+      trees.setDebug(on)
+      footbridges.setDebug(on)
+      buildings.setDebug(on)
+    },
+    lodCounts() {
+      return {
+        buildings: buildings.lodCounts(),
+        trees: trees.lodCounts(),
+        footbridges: footbridges.lodCounts(),
+        vehicles: traffic.lodCounts(),
+      }
+    },
   }
 
   return { update, pending, buildings, trees, traffic: moving }

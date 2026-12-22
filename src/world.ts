@@ -79,7 +79,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   }
   const day = createDayNight(time.hour, time.speed)
   // The vehicle shaders keep this vector, which the clock moves in place.
-  const { updateScene, steel, corridor, roads, viaduct, vehicles, traffic, trees, buildings } = await scenery(
+  const { updateScene, steel, corridor, roads, viaduct, vehicles, traffic, trees, buildings, setStationDebug, stationLodCounts } = await scenery(
     scene,
     worldRoot,
     stations[from].at,
@@ -535,6 +535,30 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     }
     dirty = true
   }
+  let lodDebugOn = false
+  function setLodDebug(on: boolean) {
+    lodDebugOn = on
+    traffic.setDebug(on)
+    roads?.setDebug(on)
+    viaduct?.setDebug(on)
+    setStationDebug(on)
+    dirty = true
+  }
+  function lodDebugStats() {
+    const cityCounts = traffic.lodCounts()
+    const roadStats = roads?.stats()
+    const viaductCounts = viaduct?.lodCounts() ?? { near: 0, mid: 0, far: 0 }
+    const stationCounts = stationLodCounts()
+    return {
+      quality,
+      buildings: cityCounts.buildings,
+      trees: cityCounts.trees,
+      vehicles: cityCounts.vehicles,
+      roads: roadStats ? { near: roadStats.near, mid: roadStats.mid, far: roadStats.far } : { near: 0, mid: 0, far: 0 },
+      viaduct: viaductCounts,
+      stations: stationCounts,
+    }
+  }
   return {
     prepare,
     setTime,
@@ -546,6 +570,11 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     focus,
     fly,
     setOncoming,
+    setLodDebug,
+    get lodDebug() {
+      return lodDebugOn
+    },
+    lodDebugStats,
     get flying() {
       return fly.active
     },
