@@ -255,5 +255,20 @@ export function createShadowScene(renderer: T.WebGLRenderer, scene: T.Scene, wor
     return changed
   }
 
-  return { update }
+  /** For a world that is thrown away: the warm-up meshes are never in its tree, so nothing else frees them. */
+  function dispose() {
+    const maps = new Set<T.Texture>()
+    warm.traverse((o) => {
+      const mesh = o as T.Mesh
+      if (!mesh.isMesh) return
+      mesh.geometry.dispose()
+      const material = mesh.material as T.MeshBasicMaterial
+      if (material.map) maps.add(material.map)
+      material.dispose()
+      if ((mesh as T.InstancedMesh).isInstancedMesh) (mesh as T.InstancedMesh).dispose()
+    })
+    for (const map of maps) map.dispose()
+  }
+
+  return { update, dispose }
 }

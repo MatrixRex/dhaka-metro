@@ -33,6 +33,8 @@ export interface MountedAdapter {
   onHourChange?: (hour: number) => void
   /** Saves a file of the adapter's own on Ctrl+S; true when something was written. */
   save?: () => Promise<boolean>
+  /** Where the camera starts, when the adapter knows better than the saved pose (a jump from another adapter). */
+  pose?: CameraPose
   dispose: () => void
 }
 
@@ -45,5 +47,10 @@ export interface StudioAdapter {
   summary: string
   cameraMode?: CameraMode
   hideGround?: boolean
-  mount: (stage: StudioStage, panel: FolderApi, pane: Pane) => Promise<MountedAdapter> | MountedAdapter
+  mount: (
+    stage: StudioStage,
+    panel: FolderApi,
+    pane: Pane,
+    savedPose?: CameraPose,
+  ) => Promise<MountedAdapter> | MountedAdapter
 }

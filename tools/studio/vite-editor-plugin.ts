@@ -30,6 +30,9 @@ const RESOLVED_VIRTUAL_TREE_ID = '\0virtual:tree-assets'
 const MAX_CONFIG_BYTES = 256 * 1024
 const MAX_TEXTURE_BYTES = 60e6
 
+/** Baked map data in src/: the Studio's World 3D viewer re-reads them without a page reload. */
+const BAKED_MODULES = ['src/landmarks.data.ts', 'src/footbridges.data.ts', 'src/viaduct.sections.data.ts']
+
 const CONFIG_FILES: Record<string, string> = {
   glass: 'src/glass/params.json',
   water: 'src/water/params.json',
@@ -466,6 +469,11 @@ export function editorPlugin(): Plugin {
         server.ws.send('editor:asset-changed', { rel, ts: Date.now() })
         return []
       }
+      // A bake rewrites these; the game modules that import them are updated by World 3D itself.
+      if (BAKED_MODULES.includes(rel)) {
+        server.ws.send('editor:asset-changed', { rel, ts: Date.now() })
+        return []
+      }
       if (modules.length === 0 && !rel.endsWith('.html')) {
         return []
       }
@@ -558,8 +566,12 @@ export function editorPlugin(): Plugin {
               mapBusy = true
               try {
                 let reply: MapReply
-                if (sub === '/bake') reply = await bakeMapData(root)
-                else {
+                if (sub === '/bake') {
+                  reply = await bakeMapData(root)
+                  for (const rel of BAKED_MODULES)
+                    for (const mod of server.moduleGraph.getModulesByFile(resolve(root, rel)) ?? [])
+                      server.moduleGraph.invalidateModule(mod)
+                } else {
                   const raw = await readBodyLimited(req, MAX_MAP_BYTES)
                   if (raw === null) {
                     sendJson(res, 413, { ok: false, error: 'payload too large' })

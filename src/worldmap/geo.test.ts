@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ORIGIN_LAT, ORIGIN_LON, fromLatLon, perLat, perLon, tileCorner, tileRectENU, tileXY, toLatLon } from './geo.ts'
+import { nearestChainage, viewPose } from './goto.ts'
+import { line6 } from '../route.ts'
 
 test('the origin is the local zero', () => {
   const p = fromLatLon(ORIGIN_LAT, ORIGIN_LON)
@@ -60,4 +62,26 @@ test('a tile is a rectangle in local metres whose corners project exactly', () =
   assert.ok(Math.abs(e.z0 - r.z0) < 1e-6)
   const s = tileRectENU(z, tx, ty + 1)
   assert.ok(Math.abs(s.z0 - r.z1) < 1e-6)
+})
+
+test('nearestChainage finds the chainage of a point on or near the track, and of one far away', () => {
+  for (const s of [500, 6900, 12000]) {
+    const f = line6.frame(s)
+    assert.ok(Math.abs(nearestChainage(f.x, f.z) - s) < 6, `on the track at ${s}`)
+    assert.ok(Math.abs(nearestChainage(f.x - f.dirZ * 60, f.z + f.dirX * 60) - s) < 8, `60 m beside it at ${s}`)
+  }
+  const f = line6.frame(6900)
+  const far = nearestChainage(f.x + 1500, f.z)
+  assert.ok(Number.isFinite(far) && far >= 0 && far <= line6.length)
+})
+
+test('viewPose looks at the point from 45 m behind and 30 m up, and backs off for a big span', () => {
+  const f = line6.frame(6900)
+  const near = viewPose({ x: f.x, z: f.z, chainage: 6900 })
+  assert.deepEqual(near.target, [f.x, 2, f.z])
+  assert.ok(Math.abs(near.eye[0] - (f.x - f.dirX * 45)) < 1e-9)
+  assert.ok(Math.abs(near.eye[2] - (f.z - f.dirZ * 45)) < 1e-9)
+  assert.equal(near.eye[1], 30)
+  const wide = viewPose({ x: f.x, z: f.z, chainage: 6900, span: 90 })
+  assert.ok(wide.eye[1] > 30 && Math.hypot(wide.eye[0] - f.x, wide.eye[2] - f.z) > 45)
 })

@@ -133,7 +133,8 @@ The palette is a vertical toolbar on the left edge of the map, under the title: 
 | `T` | Tree: one click |
 | `L` | Line: a row of trees at the spacing in the "New" settings (default 8 m); Enter or double-click finishes |
 | `B` | Footbridge, in two modes (buttons under the palette, or press `B` again): **Line**, hover a road and a bridge square to it is fitted from the baked road widths, click adds it; **Roundabout**, hover near a junction of the baked roads (40 px) and it snaps to its centre, click adds a junction bridge with arms along the diagonals between the roads that meet there (a default X of four 20 m arms on free ground) |
-| `G` | View in game (see below) |
+| `G` | View in 3D: opens World 3D (below) at the cursor |
+| `Shift+G` | View in game (see below) |
 | `?` | Show or hide the controls of the active tool |
 | `N` | Snapping on or off (corners, edges, right angles); hold Alt to skip it for one click |
 | `Ctrl+C` / `Ctrl+V` / `Ctrl+D` | Copy, paste at the pointer, duplicate 4 m away (one step, fresh ids; zones and footbridges too) |
@@ -152,9 +153,13 @@ Each layer toggle has a tooltip that says what it shows. Some names are not obvi
 
 The **Legend** folder in the inspector (open the first time, then as you left it) explains every line and fill: buildings, each land cover kind, trees, zones and their lot preview, scattered trees, roads, the track, stations, corridor band, chunk boundaries, footbridges, landmarks, error and warning markers, the selection, corner and edge handles, snap markers and the imagery. Its swatches are drawn from `tools/studio/worldmap/palette.ts`, the same colours the layers, previews and tools draw with: change a colour there and the map and legend change together. Add a line to `legend.ts` when a new layer is drawn.
 
+### View in 3D
+
+**View in 3D (G)** in the Map data folder switches to the **World 3D** adapter (below) at the selection, or at the middle of the view when nothing is selected (the button), or at the point under the cursor (hotkey `G`). The camera stands 45 m behind the spot and 30 m above it, looking at it, and backs off when the selection is large. World 3D shows the **last baked** map, so the same prompt as for the game appears when you have unsaved changes or saved changes that are not baked yet: **Save + bake, then view** (refuses while the checks find errors; it waits a moment after the bake so that the file watcher does not call it an outside change) or **View the last bake anyway**. The page is not reloaded.
+
 ### View in game
 
-**View in game (G)** in the Map data folder opens the real game in a new tab at the chainage nearest to the cursor (hotkey `G`) or to the middle of the view (the button), with a free camera 45 m behind and 30 m above the spot, looking at it, at 15:30. The game shows the **last baked** map. With unsaved changes, or changes saved but not baked in this session, nothing opens: the note says so and offers **Save + bake, then view** (it refuses while the checks find errors) or **View the last bake anyway**. Dev only: the game reads `?chainage=<m>`, optionally `&x=<m>&z=<m>` (look at that map point) or `&side=<m>&height=<m>` (a spot beside the track), in `src/editor/url-view.ts`, loaded behind `import.meta.env.DEV`, so production builds have no trace of it. The camera is the game's free camera (`WASD`, `Q`/`E`, `V` to exit), so you can fly anywhere afterwards.
+**View in game (Shift+G)** in the Map data folder opens the real game in a new tab at the chainage nearest to the cursor (hotkey `G`) or to the middle of the view (the button), with a free camera 45 m behind and 30 m above the spot, looking at it, at 15:30. (Shift+G was plain G before World 3D took that key.) The game shows the **last baked** map. With unsaved changes, or changes saved but not baked in this session, nothing opens: the note says so and offers **Save + bake, then view** (it refuses while the checks find errors) or **View the last bake anyway**. Dev only: the game reads `?chainage=<m>`, optionally `&x=<m>&z=<m>` (look at that map point) or `&side=<m>&height=<m>` (a spot beside the track), in `src/editor/url-view.ts`, loaded behind `import.meta.env.DEV`, so production builds have no trace of it. The camera is the game's free camera (`WASD`, `Q`/`E`, `V` to exit), so you can fly anywhere afterwards.
 
 ### Convert to
 
@@ -170,7 +175,18 @@ The Properties folder follows the selection; an edit is one undo step on every s
 
 ### Save and bake
 
-`Ctrl+S` or Save writes the changed layers to `mapdata/` (the dev server refuses if the files changed on disk or the checks find errors). Unsaved edits are kept in `localStorage` as a draft. **Bake** (or `npm run map:bake`) packs the data into `public/route/corridor.bin.gz`, `public/route/roads.bin.gz`, `src/landmarks.data.ts`, `src/footbridges.data.ts` and `src/viaduct.sections.data.ts`; the report names which changed. Commit the data and the baked files together.
+`Ctrl+S` or Save writes the changed layers to `mapdata/` (the dev server refuses if the files changed on disk or the checks find errors). Unsaved edits are kept in `localStorage` as a draft. **Bake** (or `npm run map:bake`) packs the data into `public/route/corridor.bin.gz`, `public/route/roads.bin.gz`, `src/landmarks.data.ts`, `src/footbridges.data.ts` and `src/viaduct.sections.data.ts`; the report names which changed. Commit the data and the baked files together. A bake that rewrites `src/landmarks.data.ts`, `src/footbridges.data.ts` or `src/viaduct.sections.data.ts` does not reload the Studio (the dev plugin tells the page with `editor:asset-changed` instead); World 3D marks itself as updated on disk and **Reload baked world** (or the Reload button of the notice) re-reads them.
+
+## World 3D
+
+The **World 3D** adapter (`tools/studio/adapters/world3d.ts`, glue in `tools/studio/world3d/`) shows the **baked** Line 6 world drawn by the game's own `scenery()` on the shared Studio stage: the same buildings, roads, viaduct, stations, footbridges, landmarks, trees, water, traffic and street lamps, with the Studio's sky, fog, shadows and post chain, under the free-fly camera (RMB + WASD / Q / E, wheel for speed; LMB orbits around the point under the middle of the view). It is the place to look at what you edited and baked in the World Map: switch with **View in 3D (G)** from the map, the sidebar, or the address `?adapter=world3d&chainage=<m>` or `&x=<m>&z=<m>`.
+
+- **Reload baked world** in the View folder (or the "updated on disk" notice) re-reads the baked corridor, roads and the three `src/*.data.ts` files without restarting the Studio, and keeps the camera. The baked arrays are re-imported with a cache-busting query and copied in place into the arrays the game modules hold (`landmarkSites`, `footbridgeSites`, `viaductSections`).
+- **Jump to** has a station list, a chainage and a map x, z. Jumps over about 400 m show the spinner while the area is built. The camera pose is kept in surveyed metres; the drawing origin follows the camera (rebased every kilometre, `stage.setOrigin`).
+- **Resolution** defaults to the game's own cap (pixel ratio 1.65 and 3.1 million pixels); the Studio default and a lower setting are in the list. The Stage quality list drives the LOD profile and the traffic quality as in the game (the game's Auto is not offered here, so far buildings and trees can differ from the game's default).
+- The status line shows the kilometre and nearest station, the LOD counts of buildings, trees and vehicles, and the frame time.
+- **Differences from the game:** no train, cab, station spot lights, lamp glare sprites or reflection probes; streaming follows the camera instead of the train; the traffic runs. Clicking and orbiting only pick the ground and the buildings' shadow blocks, since the buildings' own geometry is freed once uploaded.
+- Memory: the vehicle, tree and building models are built once and shared by every mount (`world3d/kit.ts`); everything else of a world is disposed when you leave or reload, and `tools/studio/verify-world3d.mjs` (dev server on port 5311) checks that the GPU memory stays flat over five reloads.
 
 ### Files and encodings
 

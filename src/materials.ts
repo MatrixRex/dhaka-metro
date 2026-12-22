@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { assetUrl } from './assets.ts'
 
 const maps = new T.TextureLoader()
 async function surface(
@@ -10,7 +11,7 @@ async function surface(
   metalness = 0,
 ) {
   const [map, normalMap, roughnessMap] = await Promise.all(
-    [0, 1, 2].map((i) => maps.loadAsync('./materials/' + name + '-' + i + '.webp')),
+    [0, 1, 2].map((i) => maps.loadAsync(assetUrl('./materials/' + name + '-' + i + '.webp'))),
   )
   for (const t of [map, normalMap, roughnessMap]) {
     t.wrapS = t.wrapT = T.RepeatWrapping

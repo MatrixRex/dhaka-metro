@@ -105,9 +105,17 @@ const ADAPTERS: AdapterEntry[] = [
     id: 'worldmap',
     group: 'World & Infra',
     label: 'World Map',
-    summary: 'Satellite tracing backdrop with the map data outlined (read-only)',
+    summary: 'Satellite tracing backdrop; edit buildings, areas, trees and footbridges of the map data, save and bake',
     cameraMode: 'orbit',
     loader: () => import('./adapters/worldmap.ts'),
+  },
+  {
+    id: 'world3d',
+    group: 'World & Infra',
+    label: 'World 3D',
+    summary: 'The baked Line 6 world with the game\'s own scenery under a free-fly camera',
+    cameraMode: 'fly',
+    loader: () => import('./adapters/world3d.ts'),
   },
   {
     id: 'fob',
@@ -656,7 +664,7 @@ async function switchAdapter(id: string): Promise<void> {
     stage.setCameraMode(nextMode)
     updateModeButtons(nextMode)
 
-    const mounted = await adapter.mount(stage, folder, pane)
+    const mounted = await adapter.mount(stage, folder, pane, savedPose)
     if (seq !== switchSeq) {
       try {
         mounted?.dispose?.()
@@ -669,8 +677,9 @@ async function switchAdapter(id: string): Promise<void> {
     activeAdapter = mounted
     activePresets = mounted.presets ?? []
 
-    if (savedPose) {
-      stage.setPose(savedPose.eye, savedPose.target, savedPose.fov)
+    const startPose = mounted.pose ?? savedPose
+    if (startPose) {
+      stage.setPose(startPose.eye, startPose.target, startPose.fov)
       activePresetIndex = -1
     } else if (activePresets.length > 0) {
       stage.applyPreset(activePresets[0])
@@ -806,8 +815,11 @@ const PUBLIC_ASSET_ADAPTERS: [string, string[]][] = [
   ['public/materials/road/', ['road']],
   ['public/vehicles/', ['vehicle', 'traffic']],
   ['public/buildings/', ['building', 'fob']],
-  ['public/route/roads.bin.gz', ['road', 'traffic']],
-  ['public/route/corridor.bin.gz', ['road', 'traffic']],
+  ['public/route/roads.bin.gz', ['road', 'traffic', 'world3d']],
+  ['public/route/corridor.bin.gz', ['road', 'traffic', 'world3d']],
+  ['src/landmarks.data.ts', ['world3d']],
+  ['src/footbridges.data.ts', ['world3d']],
+  ['src/viaduct.sections.data.ts', ['world3d']],
 ]
 
 window.addEventListener('studio:adapter-updated', (ev) => {

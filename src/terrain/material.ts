@@ -18,6 +18,7 @@
 //       0 far (> 70 m), 3 typical / 6 border / 9 max close (< 70 m)
 //   Total: ~6-9 far, ~9-15 close (only 3 extra texture samplers).
 import * as T from 'three'
+import { assetUrl } from '../assets.ts'
 import { atmosphere } from '../env/atmosphere'
 import { envNoise } from '../env/noise'
 import { patch } from '../nightlight'
@@ -506,7 +507,7 @@ function applyTerrainParams(mat: T.MeshStandardMaterial, p: TerrainParams) {
 export function createTerrainMaterial(options: TerrainMaterialOptions = {}) {
   const {
     variant = 'ground',
-    url = (file: string) => './materials/terrain/' + file,
+    url = (file: string) => assetUrl('./materials/terrain/' + file),
     size = 0,
     depthWrite = variant === 'ground',
     polygonOffset = variant === 'ground',

@@ -5,6 +5,8 @@
 import { loadRoads } from '../../../src/roads/network.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { line6 } from '../../../src/route'
+import { nearestChainage } from '../../../src/worldmap/goto.ts'
+import { boxOf } from '../../../src/worldmap/spatial.ts'
 import { MAX_ZOOM } from '../../../src/worldmap/tiles.ts'
 import { SaveError, createMapStore } from '../worldmap/store'
 import { createClipboard } from '../worldmap/clipboard'
@@ -20,6 +22,7 @@ import { createLegend } from '../worldmap/legend'
 import { createImagery, type ImagerySettings } from '../worldmap/tiles'
 import { DEFAULT_OUTLINES, OUTLINE_HINTS, OUTLINE_IDS, OUTLINE_LABELS, createOutlines, type OutlineId, type OutlineSettings } from '../worldmap/layers'
 import { createWorldMapView, type Camera } from '../worldmap/view'
+import { openWorld3d } from '../world3d/target'
 import type { LayerName } from '../../../src/worldmap/types.ts'
 import type { StudioAdapter } from './types'
 
@@ -27,6 +30,8 @@ const VIEW_KEY = 'dhaka-studio.worldmap-view.v1'
 const SETTINGS_KEY = 'dhaka-studio.worldmap-settings.v1'
 
 let cachedRoads: RoadNetwork | null = null
+/** Saved to mapdata/ but not baked since, in this Studio session: it survives switching adapters. */
+let unbaked = false
 
 /** Layers that can be locked so that clicks and boxes pass over them. */
 const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges'] as const
@@ -181,14 +186,14 @@ export const adapter: StudioAdapter = {
     const bakeBtn = data.addButton({ title: 'Bake' })
     const showBtn = data.addButton({ title: 'Show where' })
     showBtn.hidden = true
-    const gameBtn = data.addButton({ title: 'View in game (G)' })
-    gameBtn.element.title = 'Opens the real game in a new tab at the cursor (hotkey G), or at the middle of the view from this button. The game shows the last baked map.'
+    const studioBtn = data.addButton({ title: 'View in 3D (G)' })
+    studioBtn.element.title = 'Opens World 3D, the baked world in this Studio, at the selection (or the middle of the view) from this button, or at the cursor with the hotkey G. It shows the last baked map.'
+    const gameBtn = data.addButton({ title: 'View in game (Shift+G)' })
+    gameBtn.element.title = 'Opens the real game in a new tab at the cursor (hotkey Shift+G), or at the middle of the view from this button. The game shows the last baked map.'
     const gameBakeBtn = data.addButton({ title: 'Save + bake, then view' })
     const gameStaleBtn = data.addButton({ title: 'View the last bake anyway' })
     gameBakeBtn.hidden = gameStaleBtn.hidden = true
-    let gameTarget: { s: number; x: number; z: number } | null = null
-    /** Saved to mapdata/ but not baked since, in this session. */
-    let unbaked = false
+    let gameTarget: { s: number; x: number; z: number; span?: number; to: 'studio' | 'game' } | null = null
     let showAt: { x: number; z: number } | null = null
     let baking = false
     let issueAt = -1
@@ -219,7 +224,7 @@ export const adapter: StudioAdapter = {
       discardBtn.disabled = !store.dirty
       nextBtn.disabled = !store.issues.some((i) => Number.isFinite(i.x))
       bakeBtn.disabled = baking || store.dirty || errors > 0
-      gameBtn.disabled = baking
+      gameBtn.disabled = studioBtn.disabled = baking
       bakeBtn.title = baking ? 'Baking…' : errors ? 'Bake (fix the errors first)' : store.dirty ? 'Bake (save first)' : 'Bake'
       panel.refresh()
     }
@@ -311,23 +316,6 @@ export const adapter: StudioAdapter = {
       if (showAt) view.centreOn(showAt.x, showAt.z, Math.max(view.cam.scale, 0.8))
     })
 
-    /** The chainage nearest to a map point, to the metre. */
-    function chainageOf(x: number, z: number) {
-      let at = 0,
-        best = Infinity
-      const near = (s: number) => {
-        const f = line6.frame(s)
-        const d = (f.x - x) ** 2 + (f.z - z) ** 2
-        if (d < best) {
-          best = d
-          at = s
-        }
-      }
-      for (let s = 0; s <= line6.length; s += 25) near(s)
-      const mid = at
-      for (let s = Math.max(0, mid - 25); s <= Math.min(line6.length, mid + 25); s += 1) near(s)
-      return at
-    }
     const gameUrl = (t: { s: number; x: number; z: number }) =>
       `/?chainage=${Math.round(t.s)}&x=${t.x.toFixed(1)}&z=${t.z.toFixed(1)}&hour=15.5&timespeed=0`
     function openGame(t: { s: number; x: number; z: number }, win: Window | null = null) {
@@ -337,10 +325,38 @@ export const adapter: StudioAdapter = {
       else window.open(url, '_blank')
       say(`Opened the game at ${Math.round(t.s)} m (the last baked map).`)
     }
-    /** Opens the game where the cursor is (hotkey) or at the middle of the view (button). */
-    function viewInGame(useCursor: boolean) {
-      const p = (useCursor && view.cursor) || { x: view.cam.x, z: view.cam.z }
-      const t = { x: p.x, z: p.z, s: chainageOf(p.x, p.z) }
+    /** Switches to World 3D at the point. After a bake the file watcher is given a moment, so that it does not raise its "updated on disk" notice. */
+    function open3d(t: { s: number; x: number; z: number; span?: number }, afterBake = false) {
+      gameBakeBtn.hidden = gameStaleBtn.hidden = true
+      say(`Opening World 3D at ${Math.round(t.s)} m (the last baked map).`)
+      const go = () => openWorld3d({ x: t.x, z: t.z, chainage: t.s, span: t.span })
+      if (afterBake) setTimeout(go, 600)
+      else go()
+    }
+    /** The middle (and size) of what is selected, or null when nothing selected has a place. */
+    function selectionCentre() {
+      let x0 = Infinity,
+        z0 = Infinity,
+        x1 = -Infinity,
+        z1 = -Infinity
+      for (const t of select.selection) {
+        const box = boxOf(t.layer, store.get(t.layer, t.id))
+        if (!box) continue
+        x0 = Math.min(x0, box.x0)
+        z0 = Math.min(z0, box.z0)
+        x1 = Math.max(x1, box.x1)
+        z1 = Math.max(z1, box.z1)
+      }
+      return Number.isFinite(x0) ? { x: (x0 + x1) / 2, z: (z0 + z1) / 2, span: Math.max(x1 - x0, z1 - z0) } : null
+    }
+    /**
+     * Opens World 3D or the real game where the cursor is (hotkey), or at the selection or the middle
+     * of the view (button). Both show the last bake, so unsaved or unbaked changes are offered a bake first.
+     */
+    function viewIn(to: 'studio' | 'game', useCursor: boolean) {
+      const chosen = !useCursor && to === 'studio' ? selectionCentre() : null
+      const p = chosen ?? (useCursor ? view.cursor : null) ?? { x: view.cam.x, z: view.cam.z }
+      const t = { x: p.x, z: p.z, s: nearestChainage(p.x, p.z), span: chosen?.span, to }
       const errors = store.errors.length
       if (store.dirty || unbaked) {
         gameTarget = t
@@ -349,22 +365,28 @@ export const adapter: StudioAdapter = {
         gameStaleBtn.hidden = false
         gameBakeBtn.disabled = errors > 0
         say(
-          `${why}: the game shows the last baked map, without them.` +
+          `${why}: ${to === 'studio' ? 'World 3D' : 'the game'} shows the last baked map, without them.` +
             (errors ? `\n${plural(errors, 'error')} stop the bake: fix them first.` : '\nSave + bake first, or view the old bake.'),
           errors > 0,
         )
         return
       }
-      openGame(t)
+      if (to === 'studio') open3d(t)
+      else openGame(t)
     }
-    gameBtn.on('click', () => viewInGame(false))
-    gameStaleBtn.on('click', () => gameTarget && openGame(gameTarget))
+    studioBtn.on('click', () => viewIn('studio', false))
+    gameBtn.on('click', () => viewIn('game', false))
+    gameStaleBtn.on('click', () => {
+      if (!gameTarget) return
+      if (gameTarget.to === 'studio') open3d(gameTarget)
+      else openGame(gameTarget)
+    })
     gameBakeBtn.on('click', async () => {
       const t = gameTarget
       if (!t) return
       if (store.errors.length) return say(`${plural(store.errors.length, 'error')} stop the bake: fix them first.`, true)
-      // Opened now, while the click still counts, and pointed at the game once the bake is done.
-      const win = window.open('about:blank', '_blank')
+      // The game opens in a window made now, while the click still counts, and pointed at the game once the bake is done.
+      const win = t.to === 'game' ? window.open('about:blank', '_blank') : null
       try {
         if (store.dirty) {
           await store.save()
@@ -375,8 +397,10 @@ export const adapter: StudioAdapter = {
         say(err instanceof Error ? err.message : String(err), true)
         return
       }
-      if (await bake()) openGame(t, win)
-      else win?.close()
+      if (await bake()) {
+        if (t.to === 'studio') open3d(t, true)
+        else openGame(t, win)
+      } else win?.close()
     })
 
     const onKey = (e: KeyboardEvent) => {
@@ -394,8 +418,8 @@ export const adapter: StudioAdapter = {
         else return
         e.preventDefault()
       } else if (e.altKey) return
-      else if (k === 'g' && !e.shiftKey) {
-        viewInGame(true)
+      else if (k === 'g') {
+        viewIn(e.shiftKey ? 'game' : 'studio', true)
         e.preventDefault()
       } else if (k === 'delete' || k === 'backspace') {
         if (select.deleteSelected()) {

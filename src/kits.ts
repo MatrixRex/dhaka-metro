@@ -146,7 +146,7 @@ export async function loadKits(sun: T.Vector3, renderer: T.WebGLRenderer) {
     loadVehicleMaterials(
       sun,
       { family: 'Noto Sans Bengali' },
-      (name) => './vehicles/' + name + '.webp',
+      (name) => assetUrl('./vehicles/' + name + '.webp'),
       light,
     ),
     build<Vehicle[]>({ kind: 'vehicles' }),
