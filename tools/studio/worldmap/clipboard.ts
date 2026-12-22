@@ -9,8 +9,8 @@ type Feature = { id: string } & Record<string, any>
 
 const r1 = (v: number) => Math.round(v * 10) / 10
 
-/** Layers whose features can be moved, copied and deleted. */
-export const EDITABLE: ReadonlySet<LayerName> = new Set<LayerName>(['buildings', 'areas', 'trees', 'zones', 'footbridges'])
+/** Layers whose features can be selected, edited and deleted. Viaduct sections are not moved or copied: they have a place of their own along the line. */
+export const EDITABLE: ReadonlySet<LayerName> = new Set<LayerName>(['buildings', 'areas', 'trees', 'zones', 'footbridges', 'viaductSections'])
 
 /** A copy of the feature moved by (dx, dz), rounded to 0.1 m. */
 export function translate(layer: LayerName, f: Feature, dx: number, dz: number): Feature {
@@ -32,7 +32,7 @@ export function createClipboard(store: MapStore, select: { selection: readonly T
       x1 = -Infinity,
       z1 = -Infinity
     for (const t of select.selection) {
-      if (!EDITABLE.has(t.layer)) continue
+      if (!EDITABLE.has(t.layer) || t.layer === 'viaductSections') continue
       const f = store.get(t.layer, t.id)
       const box = f ? store.boxFor(t.layer, f) : null
       if (!f || !box) continue

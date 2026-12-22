@@ -3,12 +3,13 @@
 // only fields they all have are shown. With nothing selected the folder edits the defaults of the
 // "New" feature type instead.
 import type { FolderApi } from 'tweakpane'
-import { AREA_KINDS, STAIRS } from '../../../src/worldmap/types.ts'
+import { AREA_KINDS, STAIRS, VIADUCT_TYPES } from '../../../src/worldmap/types.ts'
 import type { JunctionArm, LayerName } from '../../../src/worldmap/types.ts'
 import { clockwise, convexHull, rowFromPolygon } from '../../../src/worldmap/convert.ts'
 import type { RowMode } from '../../../src/worldmap/convert.ts'
 import { treeOnLine, makeSite } from '../../../src/worldmap/site.ts'
 import { ringsOf } from '../../../src/worldmap/spatial.ts'
+import { moveBoundary } from '../../../src/worldmap/viaduct.ts'
 import { FAMILY_OPTIONS, SPECIES_OPTIONS, TYPES, parseStyles } from './factory'
 import type { FeatureType } from './factory'
 import type { Factory } from './factory'
@@ -114,6 +115,7 @@ const FIELDS: Partial<Record<LayerName, Field[]>> = {
     plain('stairsRight', { options: options(STAIRS) }),
     plain('roof', {}),
   ],
+  viaductSections: [{ key: 'type', name: 'type', params: { label: 'type', options: options(VIADUCT_TYPES) }, read: (f) => f.type, write: (f, v) => ({ ...f, type: v }) }],
 }
 
 /** The fields of a junction footbridge; the arms have their own list. */
@@ -159,7 +161,7 @@ function convertOptions(sel: readonly Target[]): Record<string, string> | null {
   return null
 }
 
-const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge' }
+const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', viaductSections: 'viaduct section' }
 
 /** The fields of the defaults of a new feature of the type: group of Factory.defaults, key, binding params. */
 function defaultFields(type: string): { group: string; key: string; params: Record<string, unknown> }[] {
@@ -214,6 +216,8 @@ export type PropertiesContext = {
   junctions: JunctionIndex
   /** Shows the layer of a type that is hidden (what a conversion made would not be seen otherwise); a reason when it is locked. */
   reveal(type: FeatureType): string
+  /** The supports the planner put in a section and how many are the type it asks for; null while it has not run. */
+  supportsOf(id: string): { supports: number; asMarked: number } | null
   say(text: string, bad?: boolean): void
 }
 
@@ -238,6 +242,11 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       const on = !!f && (f.trees ?? 0) > 0
       const n = on ? ctx.previews.treeCount(t.id) : 0
       info.preview = !on ? '' : n === null ? 'working out the trees…' : `about ${n} scattered trees`
+    }
+    if (t.layer === 'viaductSections') {
+      const f = store.get('viaductSections', t.id) as Feature | undefined
+      const c = ctx.supportsOf(t.id)
+      info.preview = !f ? '' : `${(f.end - f.start).toFixed(1)} m` + (f.type === 'bridge' ? ' · not built yet: automatic supports' : c ? ` · ${c.supports} supports, ${c.asMarked} as marked` : ' · working out the supports…')
     }
     const issues = store.issuesFor(t.id)
     info.issues = issues.length ? issues.map((i) => `${i.level}: ${i.msg}`).join('\n') : 'no problems'
@@ -412,6 +421,10 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     const primary = select.selected
     const f = primary ? (store.get(primary.layer, primary.id) as Feature | undefined) : undefined
     if (f) for (const field of fields) model[field.key] = field.read(f)
+    if (f && primary?.layer === 'viaductSections') {
+      model.start = f.start
+      model.end = f.end
+    }
   }
 
   function refresh() {
@@ -493,6 +506,17 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
       folder.addButton({ title: 'Convert to buildings' }).on('click', () => convertZone(t))
     } else if (t.layer === 'areas' && info.preview) folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
+    if (t.layer === 'viaductSections') {
+      for (const edge of ['start', 'end'] as const)
+        folder.addBinding(model, edge, { label: `${edge} m`, step: 0.1 }).on('change', (ev: { last?: boolean; value: number }) => {
+          if (applying || ev.last === false) return
+          const edits = moveBoundary(store.state.viaductSections.features, t.id, edge, ev.value)
+          if (edits.length) store.commit(`Move ${edge} of ${t.id}${edits.length > 1 ? ' and its neighbour' : ''}`, edits)
+          else ctx.say(`${edge} ${ev.value} m is not allowed here: sections stay between stations and at least 10 m long.`, true)
+          refresh()
+        })
+      folder.addBinding(info, 'preview', { label: 'supports', readonly: true })
+    }
     if (t.layer === 'footbridges' && junctionOf(t)) addArms(t)
     else if (t.layer === 'footbridges') folder.addButton({ title: 'Re-fit to road' }).on('click', () => refit(t))
     addConvert(sel)
@@ -556,6 +580,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
 
   return {
     folder,
+    refreshInfo,
     dispose() {
       unsubSelect()
       unsubFactory()

@@ -133,6 +133,7 @@ The palette is a vertical toolbar on the left edge of the map, under the title: 
 | `T` | Tree: one click |
 | `L` | Line: a row of trees at the spacing in the "New" settings (default 8 m); Enter or double-click finishes |
 | `B` | Footbridge, in two modes (buttons under the palette, or press `B` again): **Line**, hover a road and a bridge square to it is fitted from the baked road widths, click adds it; **Roundabout**, hover near a junction of the baked roads (40 px) and it snaps to its centre, click adds a junction bridge with arms along the diagonals between the roads that meet there (a default X of four 20 m arms on free ground) |
+| `M` | Viaduct sections, in five modes (buttons under the palette, or press `M` again to cycle): **Pier**, **Portal**, **Heavy**, **Bridge** (two clicks on the track paint a section) and **Split** (one click cuts a section in two); see Viaduct sections below |
 | `G` | View in 3D: opens World 3D (below) at the cursor |
 | `Shift+G` | View in game (see below) |
 | `?` | Show or hide the controls of the active tool |
@@ -145,13 +146,13 @@ What the polygon, rectangle, tree and line tools make is chosen in the **New** l
 
 ### Layers
 
-"Map data layers" turns each layer on or off and has a **lock** checkbox per editable layer (buildings, land cover and water, trees, building zones, footbridges): locked layers cannot be picked, box-selected or drawn on. Land cover is coloured by kind. Building zones are dashed outlines; **Zone lots (preview)** draws the lots the bake will make, and **Scattered trees (preview)** the trees it will scatter (from 0.3 px/m). Footbridges show the deck with stair marks; landmarks are read-only boxes.
+"Map data layers" turns each layer on or off and has a **lock** checkbox per editable layer (buildings, land cover and water, trees, building zones, footbridges, viaduct sections): locked layers cannot be picked, box-selected or drawn on. Land cover is coloured by kind. Building zones are dashed outlines; **Zone lots (preview)** draws the lots the bake will make, and **Scattered trees (preview)** the trees it will scatter (from 0.3 px/m). Footbridges show the deck with stair marks; landmarks are read-only boxes. **Viaduct sections** are one filled band per section along the viaduct centre, coloured by type (pier, portal, heavy, bridge), with a tick at each boundary and the type and length when zoomed in; the layer id is `viaductSections`.
 
 Each layer toggle has a tooltip that says what it shows. Some names are not obvious: **Streets (frozen, old)** are the old street pieces, still used for facade direction and the map view; **Road centrelines (map data)** are the editable road graph the solver builds roads from; **Road surfaces (last bake)** is the road geometry the last bake produced.
 
 ### Legend
 
-The **Legend** folder in the inspector (open the first time, then as you left it) explains every line and fill: buildings, each land cover kind, trees, zones and their lot preview, scattered trees, roads, the track, stations, corridor band, chunk boundaries, footbridges, landmarks, error and warning markers, the selection, corner and edge handles, snap markers and the imagery. Its swatches are drawn from `tools/studio/worldmap/palette.ts`, the same colours the layers, previews and tools draw with: change a colour there and the map and legend change together. Add a line to `legend.ts` when a new layer is drawn.
+The **Legend** folder in the inspector (open the first time, then as you left it) explains every line and fill: buildings, each land cover kind, trees, zones and their lot preview, scattered trees, roads, the track, stations, the four viaduct section types, corridor band, chunk boundaries, footbridges, landmarks, error and warning markers, the selection, corner and edge handles, snap markers and the imagery. Its swatches are drawn from `tools/studio/worldmap/palette.ts`, the same colours the layers, previews and tools draw with: change a colour there and the map and legend change together. Add a line to `legend.ts` when a new layer is drawn.
 
 ### View in 3D
 
@@ -168,6 +169,18 @@ The Properties folder has a **convert to** list and a **Convert** button for a s
 ### Junction footbridges
 
 A junction footbridge is a footbridge over a roundabout or junction, built by the generator's junction type (an X for four roads, a Y or T for three; see `Docs/Features/overbridge/GUIDE.md`). On the map it is a deck per arm with a square landing at the end of each arm and an arrow run of stairs. Arms from the roads run along the diagonals between each two neighbouring roads; the length puts the landing in the middle of the footpath corner of the baked junction, or `(inner + max(foot / 2, 1.7)) / sin(gap / 2)` when no corner is found (`autoArms` in `src/worldmap/junction.ts`). Select it to edit: the Properties folder has the seed, deck width, footpath, island, roof and rotation, and for each arm the angle (degrees), length and stair headings (degrees, comma separated), with **Add arm**, **Remove arm** and **Rebuild arms from roads**. Drag a white landing square with Select to move an arm's angle and length (1 degree and 1 m steps, Alt for free). The checks want 2-8 arms, lengths 8-80 m, footpath 1-8 m, island 0-20 m, and an arm that passes under the viaduct is a warning, not an error (the Mirpur 10 X bridge does exactly that, standing on the roundabout); keep its landings clear of the pier columns.
+
+### Viaduct sections
+
+A viaduct section is a stretch of the viaduct (chainage `start` to `end`) with the kind of support the planner uses there: `pier`, `portal`, `heavy` or `bridge` (see `mapdata/README.md`; the bridge geometry is not built yet, so a bridge section is saved and the planner reports "bridge not built yet"). They were seeded from the planner (67 sections) and are adjusted by hand; the planner only takes the type from a section, pillar positions do not move, and a support never stands on a road.
+
+- **Mark (M):** pick Pier, Portal, Heavy or Bridge, click the start on the track, then the end; a live band shows between the first click and the pointer. The section is painted over whatever is there (covered sections are deleted, overlapped ones trimmed or split, a leftover under 10 m is absorbed). It cannot cross a station and stays between two stations, at least 10 m long (a bridge 40-120 m). Ends snap to station edges and to other boundaries within 8 px (**Snap**, `N`), otherwise to whole metres; Alt gives tenths of a metre with no snapping. Esc cancels the first click. **Split** cuts the section under the pointer in two of the same type (refused on a bridge and when a part would be under 10 m).
+- **Select:** a click picks the band (after footbridges, before land cover and roads: hide or lock the layer to reach what is under it). A selected section has a white square at each end: drag one to move that boundary; a neighbour that touches it moves with it, in one undo step. Dragging the body does nothing, sections are left out of box-select and copy / paste / duplicate, and Delete removes the section and leaves a gap (the planner puts supports there itself and a warning says so).
+- **Properties:** type, start and end (the same rules as dragging), a read-only line with the length, how many supports the planner put in the section and how many are the type asked for, and the checks and the planner's notes for it. There is no Convert.
+- **Warnings:** 250 ms after a section changes, and after a bake changes the roads, the Studio runs the planner (`planLine6`) on the sections as drawn and shows its `sectionIssues` as warning markers at the spot on the viaduct, in Next issue and in Properties (`tools/studio/worldmap/viaduct-check.ts`; it builds the road sections once, about a second after the map opens). A "heavy block replaced by a heavy portal frame" note is a heavy section where the median is too narrow, which is accepted. The messages are listed in `mapdata/README.md`.
+- **See it:** Save, Bake, then **View in 3D (G)** at the section: World 3D shows the baked supports.
+
+The code is `tools/studio/worldmap/viaduct-tool.ts` (the tool), `viaduct-draw.ts` (bands, snapping), `viaduct-check.ts` (planner warnings), the `viaductSections` layer in `layers.ts`, and the geometry in `src/worldmap/viaduct.ts` (`paintSection`, `splitSection`, `moveBoundary`, tested in `viaduct.test.ts`, `edits.test.ts` and `spatial.test.ts`).
 
 ### Properties
 

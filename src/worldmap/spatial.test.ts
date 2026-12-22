@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { SpatialHash, boxOf, buildHash, junctionLandings, key, pick, ringsOf, withRings } from './spatial.ts'
+import { line6 } from '../route.ts'
+import { SECTION_HALF, SpatialHash, boxOf, buildHash, junctionLandings, key, pick, ringsOf, withRings } from './spatial.ts'
 import { LAYER_NAMES } from './types.ts'
 import type { Layers } from './types.ts'
 
@@ -153,4 +154,45 @@ test('a junction footbridge has a box over its arms and is picked on an arm', ()
   const h = buildHash(s)
   assert.deepEqual(pick(s, h, 500.5, 510, 1), { layer: 'footbridges', id: 'f1' })
   assert.equal(pick(s, h, 540, 540, 1), null)
+})
+
+test('a viaduct section has a box over its band and is picked by distance to the band, after footbridges and before areas', () => {
+  const s = world()
+  const f0 = line6.frame(4020)
+  // Put the area and a footbridge over the band, so the order of the picks shows.
+  s.areas.features = [{ id: 'a9', kind: 'green', rings: [[f0.x - 200, f0.z - 200, f0.x - 200, f0.z + 200, f0.x + 200, f0.z + 200, f0.x + 200, f0.z - 200]] }]
+  s.viaductSections.features = [
+    { id: 'v1', type: 'pier', start: 4000, end: 4100 },
+    { id: 'v2', type: 'portal', start: 4100, end: 4160 },
+  ]
+  const box = boxOf('viaductSections', s.viaductSections.features[0])!
+  for (const sc of [4000, 4050, 4100]) {
+    const f = line6.frame(sc)
+    assert.ok(f.x >= box.x0 && f.x <= box.x1 && f.z >= box.z0 && f.z <= box.z1, `centre of s ${sc} is in the box`)
+  }
+  assert.equal(boxOf('viaductSections', { id: 'x', type: 'pier', start: 10, end: 10 }), null)
+  const h = buildHash(s)
+  assert.ok(h.has(key('viaductSections', 'v1')) && h.has(key('viaductSections', 'v2')))
+  // The viaduct centre is 2.15 m right of the track: (-dirZ, dirX) is right of travel.
+  const at = (sc: number, u: number) => {
+    const f = line6.frame(sc)
+    return [f.x - f.dirZ * u, f.z + f.dirX * u] as const
+  }
+  const [mx, mz] = at(4050, 2.15)
+  assert.deepEqual(pick(s, h, mx, mz, 1), { layer: 'viaductSections', id: 'v1' })
+  const [px, pz] = at(4130, 2.15)
+  assert.deepEqual(pick(s, h, px, pz, 1), { layer: 'viaductSections', id: 'v2' })
+  // Next to the band it still counts within the tolerance, further than that it falls through to the area.
+  const [nx, nz] = at(4050, 2.15 + SECTION_HALF + 0.5)
+  assert.deepEqual(pick(s, h, nx, nz, 1), { layer: 'viaductSections', id: 'v1' })
+  const [fx, fz] = at(4050, 2.15 + SECTION_HALF + 3)
+  assert.deepEqual(pick(s, h, fx, fz, 1), { layer: 'areas', id: 'a9' })
+  // Past the end of the last section there is nothing of a section.
+  const [ex, ez] = at(4200, 2.15)
+  assert.deepEqual(pick(s, h, ex, ez, 1), { layer: 'areas', id: 'a9' })
+  // A footbridge on the band is taken first, a hidden layer is skipped.
+  s.footbridges.features = [{ id: 'f9', x: mx, z: mz, dir: 0, left: 8, right: 8, median: 2, footLeft: 3, footRight: 3, width: 3, stairsLeft: 'both', stairsRight: 'both', roof: false }]
+  const h2 = buildHash(s)
+  assert.deepEqual(pick(s, h2, mx, mz, 1), { layer: 'footbridges', id: 'f9' })
+  assert.deepEqual(pick(s, h, mx, mz, 1, { visible: (l) => l !== 'viaductSections' }), { layer: 'areas', id: 'a9' })
 })

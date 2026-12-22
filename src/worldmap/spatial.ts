@@ -2,6 +2,7 @@
 // the World Map editor on top of it. Pure, so it is tested here.
 import { area, inside } from './layout.ts'
 import type { Layers, LayerName, Ring } from './types.ts'
+import { sectionRing } from './viaduct.ts'
 
 export type Box = { x0: number; z0: number; x1: number; z1: number }
 /** A feature of a layer. */
@@ -114,7 +115,10 @@ export function roadLine(
 }
 
 /** Layers that can be picked, drawn from the state. */
-const PICKABLE: LayerName[] = ['buildings', 'areas', 'trees', 'roadNodes', 'roads', 'streets', 'zones', 'footbridges']
+const PICKABLE: LayerName[] = ['buildings', 'areas', 'trees', 'roadNodes', 'roads', 'streets', 'zones', 'footbridges', 'viaductSections']
+
+/** Half the width of the band a viaduct section is drawn and picked with, metres. */
+export const SECTION_HALF = 4
 
 /** The two ends of a footbridge's span: from the far side of its left footpath to the far side of its right. */
 export function footbridgeSpan(f: { x: number; z: number; dir: number; left: number; right: number; median: number; footLeft: number; footRight: number }): [[number, number], [number, number]] {
@@ -173,6 +177,8 @@ export function boxOf(layer: LayerName, f: any, nodes?: Map<string, { x: number;
     }
     case 'streets':
       return f.line?.length ? ringBox([f.line]) : null
+    case 'viaductSections':
+      return Number.isFinite(f.start) && Number.isFinite(f.end) && f.start < f.end ? ringBox([sectionRing(f.start, f.end, SECTION_HALF)]) : null
     case 'roads': {
       const a = nodes?.get(f.a),
         b = nodes?.get(f.b)
@@ -236,7 +242,7 @@ export type PickOptions = {
 
 /**
  * What a click at (x, z) means. In priority: a vertex handle, then an edge middle, of the selected feature; the
- * smallest building containing the point; a tree; the smallest area containing the point; a road
+ * smallest building containing the point; a tree; a footbridge; a viaduct section band; the smallest area containing the point; a road
  * node; then roads and streets by their centre line. tol is in metres.
  */
 export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol: number, opts: PickOptions = {}): Hit | null {
@@ -334,6 +340,20 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
     }
     return best
   }
+  /** The section whose band is under the point (the shortest when bands overlap). */
+  const nearestSection = (): Hit | null => {
+    let best: Hit | null = null
+    let bestLen = Infinity
+    for (const id of byLayer.get('viaductSections') ?? []) {
+      const f = feature('viaductSections', id)
+      if (!f || !(f.start < f.end)) continue
+      const ring = sectionRing(f.start, f.end, SECTION_HALF)
+      if (!containing([ring], x, z, tol) || f.end - f.start >= bestLen) continue
+      bestLen = f.end - f.start
+      best = { layer: 'viaductSections', id }
+    }
+    return best
+  }
   const nearestLine = (layer: 'roads' | 'streets'): Hit | null => {
     let best: Hit | null = null
     let bestD = tol
@@ -350,5 +370,5 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
     }
     return best
   }
-  return smallest('buildings') ?? nearestPoint('trees') ?? nearestBridge() ?? smallest('areas') ?? smallest('zones') ?? nearestPoint('roadNodes') ?? nearestLine('roads') ?? nearestLine('streets')
+  return smallest('buildings') ?? nearestPoint('trees') ?? nearestBridge() ?? nearestSection() ?? smallest('areas') ?? smallest('zones') ?? nearestPoint('roadNodes') ?? nearestLine('roads') ?? nearestLine('streets')
 }

@@ -6,13 +6,14 @@ import { widthsAlong } from '../../../src/roads/types.ts'
 import { line6 } from '../../../src/route'
 import { CHUNK, START, chunkLayout } from '../../../src/worldmap/layout.ts'
 import { extent, simplify } from '../../../src/worldmap/outline.ts'
-import { boxOf, key, ringsOf, roadLine } from '../../../src/worldmap/spatial.ts'
+import { SECTION_HALF, boxOf, key, ringsOf, roadLine } from '../../../src/worldmap/spatial.ts'
 import type { Box } from '../../../src/worldmap/spatial.ts'
 import type { LayerName } from '../../../src/worldmap/types.ts'
 import type { DrawContext, MapLayer, WorldMapView } from './view'
 import type { Change, MapStore } from './store'
 import { deckCorners, junctionShapes, stairMarks } from './footbridge-geom'
 import { PALETTE, RANK_COLOUR } from './palette'
+import { bandPath, centrePath, labelBand, drawBand, tickPath } from './viaduct-draw'
 
 export const OUTLINE_IDS = [
   'green',
@@ -24,6 +25,7 @@ export const OUTLINE_IDS = [
   'trees',
   'footbridges',
   'landmarks',
+  'viaductSections',
   'roadEdges',
   'roads',
   'roadLines',
@@ -45,6 +47,7 @@ export const OUTLINE_LABELS: Record<OutlineId, string> = {
   trees: 'Trees (dots)',
   footbridges: 'Footbridges',
   landmarks: 'Landmarks',
+  viaductSections: 'Viaduct sections',
   roadEdges: 'Road surfaces (last bake)',
   roads: 'Streets (frozen, old)',
   roadLines: 'Road centrelines (map data)',
@@ -65,6 +68,7 @@ export const OUTLINE_HINTS: Record<OutlineId, string> = {
   trees: 'One dot per tree planted by hand (the tree and line tools). Shown from 0.3 px/m.',
   footbridges: 'Pedestrian bridges over roads: the deck with stair marks.',
   landmarks: 'Boxes of the landmark buildings (read-only).',
+  viaductSections: 'Stretches of the viaduct coloured by the support the planner uses there (pier, portal, heavy, bridge), with a tick at each boundary. Use the section tool (M) to mark them.',
   roadEdges: 'Road geometry produced by the last bake (kerb lines by road class), not the editable data. Use it to check the solver result.',
   roads: 'Old street pieces. They are no longer the road source but still give facades their direction and are drawn in the map view.',
   roadLines: 'The editable road graph (centre lines and junction nodes) the road solver builds roads from.',
@@ -84,6 +88,7 @@ export const DEFAULT_OUTLINES: OutlineSettings = {
   trees: false,
   footbridges: true,
   landmarks: true,
+  viaductSections: true,
   roadEdges: true,
   roads: false,
   roadLines: true,
@@ -202,6 +207,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     zones: new Grid(store, 'zones'),
     footbridges: new Grid(store, 'footbridges'),
     landmarks: new Grid(store, 'landmarks'),
+    viaductSections: new Grid(store, 'viaductSections'),
   }
   const unsubscribe = store.subscribe((change) => {
     if (change.touched.length || change.reset) for (const grid of Object.values(grids)) grid.update(change)
@@ -301,6 +307,65 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
         ctx.lineWidth = g.px
         ctx.stroke(marks)
         ctx.lineWidth = 1.5 * g.px
+      }
+    },
+  }
+  /** One filled band per viaduct section, by type, with a tick at each boundary; a thick centre line stands in for the band when it is under 5 px wide. */
+  const sectionTypes = ['pier', 'portal', 'heavy', 'bridge'] as const
+  const viaductSections: MapLayer = {
+    id: 'viaductSections',
+    draw(g) {
+      if (!settings.viaductSections) return
+      const { ctx } = g
+      const thin = 2 * SECTION_HALF * g.cam.scale < 5
+      const cells = grids.viaductSections.visible(g, 12)
+      for (const type of sectionTypes) {
+        const c = PALETTE.section[type]
+        ctx.fillStyle = c.fill
+        ctx.strokeStyle = c.stroke
+        ctx.lineWidth = g.px
+        for (const cell of cells) {
+          const p = grids.viaductSections.path(cell, `vs:${type}`, (path, f) => {
+            if (f.type === type && f.start < f.end) bandPath(path, f.start, f.end)
+          })
+          ctx.fill(p)
+          ctx.stroke(p)
+          if (thin) {
+            ctx.lineWidth = 5 * g.px
+            ctx.stroke(grids.viaductSections.path(cell, `vs:c:${type}`, (path, f) => {
+              if (f.type === type && f.start < f.end) centrePath(path, f.start, f.end)
+            }))
+            ctx.lineWidth = g.px
+          }
+        }
+      }
+      if (g.cam.scale >= 0.08) {
+        const ticks = cells.map((cell) =>
+          grids.viaductSections.path(cell, 'vs:t', (path, f) => {
+            if (f.start < f.end) {
+              tickPath(path, f.start)
+              tickPath(path, f.end)
+            }
+          }),
+        )
+        ctx.strokeStyle = PALETTE.handle.outline
+        ctx.lineWidth = 3 * g.px
+        for (const p of ticks) ctx.stroke(p)
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = g.px
+        for (const p of ticks) ctx.stroke(p)
+      }
+      if (g.cam.scale >= 0.2)
+        for (const cell of cells)
+          for (const id of cell.ids) {
+            const f = store.get('viaductSections', id) as Feature | undefined
+            if (f && f.start < f.end && !store.hidden.has(key('viaductSections', id))) labelBand(g, f as any)
+          }
+      // Sections being dragged are drawn from their preview copies; the cells skip them.
+      for (const k of store.hidden) {
+        if (!k.startsWith('viaductSections:')) continue
+        const f = store.previewOf('viaductSections', k.slice('viaductSections:'.length)) as Feature | undefined
+        if (f && f.start < f.end) drawBand(g, f as any, { dash: true })
       }
     },
   }
@@ -545,6 +610,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     roadEdges,
     streets,
     roadLines,
+    viaductSections,
     issues,
     {
       id: 'band',

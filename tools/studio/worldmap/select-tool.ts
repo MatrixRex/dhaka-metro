@@ -3,6 +3,7 @@
 // corner) to reshape it. Dragging only changes previews; letting go commits one undoable step.
 // Coordinates are rounded to 0.1 m; corners snap to other features unless Alt is held.
 import { footbridgeSpan, junctionLandings, pick, ringsOf, roadLine, withRings } from '../../../src/worldmap/spatial.ts'
+import { moveBoundary } from '../../../src/worldmap/viaduct.ts'
 import type { Hit, Target } from '../../../src/worldmap/spatial.ts'
 import type { LayerName, Ring } from '../../../src/worldmap/types.ts'
 import { EDITABLE, translate } from './clipboard'
@@ -12,6 +13,8 @@ import { junctionShapes } from './footbridge-geom'
 import { PALETTE } from './palette'
 import type { MapStore } from './store'
 import type { EditorTool, SnapState } from './toolbox'
+import { bandPath, centreAt, chainageOf, drawHandle, snapChainage } from './viaduct-draw'
+import type { ChainageSnap } from './viaduct-draw'
 import type { MapLayer, Point, WorldMapView } from './view'
 
 export { EDITABLE }
@@ -30,6 +33,7 @@ type Drag =
   | { kind: 'move'; at: Point; client: Client; active: boolean; clicked: Target; items: { target: Target; orig: Feature }[]; list: { target: Target; feature: Feature }[] | null }
   | { kind: 'vertex'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; handle: Handle; preview: Feature | null; snap: Snapped | null }
   | { kind: 'landing'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; arm: number; preview: Feature | null }
+  | { kind: 'boundary'; at: Point; client: Client; active: boolean; target: Target; edge: 'start' | 'end'; list: { target: Target; feature: Feature }[] | null; snap: ChainageSnap | null }
   | { kind: 'box'; at: Point; client: Client; active: boolean; to: Point; additive: boolean }
 
 const same = (a: Target | null | undefined, b: Target | null | undefined) => !!a && !!b && a.layer === b.layer && a.id === b.id
@@ -63,6 +67,8 @@ export function describe(store: MapStore, t: Target | null): string {
       return `${t.id} · zone · floors ${f.floors?.[0]}-${f.floors?.[1]} · density ${f.density}`
     case 'footbridges':
       return f.kind === 'junction' ? `${t.id} · junction footbridge · ${f.arms?.length} arms · ${f.width} m wide` : `${t.id} · footbridge · ${f.width} m wide`
+    case 'viaductSections':
+      return `${t.id} · ${f.type} section · ${f.start}-${f.end} m · ${(f.end - f.start).toFixed(1)} m long`
     case 'roads':
       return `${t.id} · road · ${[...new Set((f.spans as { type: string }[]).map((s) => s.type))].join('/')}${f.spans[0]?.name ? ' · ' + f.spans[0].name : ''}`
     case 'streets':
@@ -159,7 +165,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     for (const k of store.hash.query(r.x0, r.z0, r.x1, r.z1)) {
       const colon = k.indexOf(':')
       const layer = k.slice(0, colon) as LayerName
-      if (!EDITABLE.has(layer) || !env.pickable(layer)) continue
+      // Sections are not boxed: deleting a boxed group must not delete them.
+      if (!EDITABLE.has(layer) || layer === 'viaductSections' || !env.pickable(layer)) continue
       const id = k.slice(colon + 1)
       const f = store.get(layer, id)
       const b = f ? store.boxFor(layer, f) : null
@@ -172,7 +179,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
 
   function startMove(clicked: Target, at: Point, client: Client): Drag {
     const items = selection
-      .filter(editable)
+      .filter((t) => editable(t) && t.layer !== 'viaductSections')
       .map((target) => ({ target, orig: store.get(target.layer, target.id) as Feature }))
       .filter((i) => i.orig)
     return { kind: 'move', at, client, active: false, clicked, items, list: null }
@@ -204,6 +211,20 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           })
           if (arm >= 0) {
             drag = { kind: 'landing', at, client, active: false, target: sel, orig: jf, arm, preview: null }
+            view.redraw()
+            return
+          }
+        }
+      }
+      // The ends of a selected viaduct section are handles: drag one to move the boundary.
+      if (sel?.layer === 'viaductSections') {
+        const sf = store.get('viaductSections', sel.id) as Feature | undefined
+        if (sf) {
+          const reach = (HANDLE_PX * 1.6) / view.cam.scale
+          const ends = (['start', 'end'] as const).map((edge) => ({ edge, p: centreAt(sf[edge]) }))
+          const near = ends.map((e) => ({ ...e, d: Math.hypot(e.p.x - at.x, e.p.z - at.z) })).filter((e) => e.d <= reach).sort((a, b) => a.d - b.d)[0]
+          if (near) {
+            drag = { kind: 'boundary', at, client, active: false, target: sel, edge: near.edge, list: null, snap: null }
             view.redraw()
             return
           }
@@ -243,6 +264,24 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       }
       if (drag.kind === 'box') {
         drag.to = at
+        view.redraw()
+        return
+      }
+      if (drag.kind === 'boundary') {
+        const d = drag
+        const all = store.state.viaductSections.features
+        const f = all.find((x) => x.id === d.target.id)
+        if (!f) return
+        const here = f[d.edge]
+        // Neither the section nor the neighbour that moves with it is a snap target.
+        const skip = new Set<number>()
+        all.forEach((x, i) => {
+          if (x === f || Math.abs((d.edge === 'start' ? x.end : x.start) - here) <= 0.06) skip.add(i)
+        })
+        d.snap = snapChainage(chainageOf(at), view.cam.scale, ev.altKey, env.snap.on && !ev.altKey, all, skip)
+        const edits = moveBoundary(all, f.id, d.edge, d.snap.s)
+        d.list = edits.length ? edits.map((e) => ({ target: { layer: e.layer, id: e.id }, feature: e.after as unknown as Feature })) : null
+        store.setPreviews(d.list)
         view.redraw()
         return
       }
@@ -332,6 +371,14 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         return
       }
       store.setPreviews(null)
+      if (d.kind === 'boundary') {
+        if (d.active && d.list?.length) {
+          const edits = d.list.map((p) => ({ layer: p.target.layer, id: p.target.id, after: p.feature }))
+          store.commit(`Move ${d.edge} of ${d.target.id}${edits.length > 1 ? ' and its neighbour' : ''}`, edits)
+        }
+        view.redraw()
+        return
+      }
       if (d.kind === 'landing') {
         if (d.preview && JSON.stringify(d.preview) !== JSON.stringify(d.orig)) store.commit(`Move landing ${d.arm + 1} of ${d.target.id}`, [{ layer: d.target.layer, id: d.target.id, after: d.preview }])
         view.redraw()
@@ -350,7 +397,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     help: [
       'Click selects a feature; Shift-click adds it to the selection.',
       'Drag empty ground to box-select (features fully inside).',
-      'Drag a selection to move all of it.',
+      'Drag a selection to move all of it (a viaduct section does not move: drag its end squares instead).',
+      'Viaduct section: drag a white square at its start or end to move that boundary; a neighbour touching it moves too, in one step. Alt gives tenths of a metre.',
       'Drag a white square (corner) to reshape; drag a pale diamond (edge middle) to add a corner.',
       'Ctrl-click a corner, or Delete on a clicked corner, removes it (never below 3 points).',
       'Hold Alt to skip snapping for one drag.',
@@ -383,6 +431,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
               }
               shapes.closePath()
             }
+          } else if (t.layer === 'viaductSections') {
+            if (f.start < f.end) bandPath(shapes, f.start, f.end)
           } else if (t.layer === 'footbridges' && f.kind === 'junction') {
             for (const ring of junctionShapes(f as any).rings) {
               for (let i = 0; i < ring.length; i += 2) {
@@ -442,6 +492,13 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
             ctx.fillRect(l.x - h, l.z - h, h * 2, h * 2)
             ctx.strokeRect(l.x - h, l.z - h, h * 2, h * 2)
           })
+        }
+        if (s && pf && s.layer === 'viaductSections') {
+          for (const edge of ['start', 'end'] as const) drawHandle(g, centreAt(pf[edge]), drag?.kind === 'boundary' && drag.edge === edge, accent)
+          if (drag?.kind === 'boundary' && drag.active && drag.snap) {
+            const e = centreAt(drag.snap.s)
+            g.label(`s ${drag.snap.s.toFixed(1)}${drag.snap.kind === 'station' ? ' (station edge)' : drag.snap.kind === 'boundary' ? ' (boundary)' : ''}`, e.x, e.z, { dy: 18, size: 11, fill: '#ffe08a' })
+          }
         }
         if (s && pf && selection.length === 1) {
           const h = (HANDLE_PX * g.px) / 2

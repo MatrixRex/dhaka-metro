@@ -18,6 +18,13 @@ export const PALETTE = {
   tree: 'rgba(95,211,107,0.9)',
   scatteredTree: 'rgba(140,240,150,0.8)',
   footbridge: { fill: 'rgba(255,230,90,0.25)', stroke: '#ffe45c' } as FillStroke,
+  /** One filled band per viaduct section, by what holds the viaduct up there. */
+  section: {
+    pier: { fill: 'rgba(120,200,255,0.42)', stroke: '#78c8ff' },
+    portal: { fill: 'rgba(255,179,71,0.45)', stroke: '#ffb347' },
+    heavy: { fill: 'rgba(255,107,139,0.45)', stroke: '#ff6b8b' },
+    bridge: { fill: 'rgba(179,136,255,0.45)', stroke: '#b388ff' },
+  } as Record<'pier' | 'portal' | 'heavy' | 'bridge', FillStroke>,
   landmark: { fill: 'rgba(255,120,200,0.14)', stroke: '#ff8fd6' } as FillStroke,
   roadLine: '#4de3c4',
   roadNodeFill: '#0d1b18',

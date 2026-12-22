@@ -135,6 +135,9 @@ export async function createMapStore() {
   // --- Issues ---
 
   let issues: Issue[] = validateAll(state)
+  /** Issues made outside the checks (the planner's notes on the viaduct sections), shown with the others. */
+  let extra: Issue[] = []
+  const allIssues = () => (extra.length ? [...issues, ...extra] : issues)
   const issueKey = (i: Issue) => `${i.layer}\0${i.id}\0${i.msg}`
   function revalidate(ids: Set<string>) {
     const kept = issues.filter((i) => i.id !== '-' && !ids.has(i.id))
@@ -143,7 +146,7 @@ export async function createMapStore() {
     issues = [...merged.values()]
   }
   const sortedIssues = () =>
-    [...issues]
+    [...allIssues()]
       .filter((i) => Number.isFinite(i.x) && Number.isFinite(i.z))
       .sort((a, b) => (a.level === b.level ? a.x - b.x || a.z - b.z : a.level === 'error' ? -1 : 1))
 
@@ -164,6 +167,8 @@ export async function createMapStore() {
       ids.add(op.id)
       touched.push({ layer: op.layer, id: op.id, before, after })
     }
+    // Overlaps and gaps name other sections too, so a change to one section checks them all.
+    if (ops.some((op) => op.layer === 'viaductSections')) for (const s of state.viaductSections.features) ids.add(s.id)
     revalidate(ids)
     scheduleDraft()
     if (ops.some((op) => SITE_LAYERS.has(op.layer))) staleSite()
@@ -225,12 +230,17 @@ export async function createMapStore() {
       return index[layer].get(id)
     },
     get issues() {
-      return issues
+      return allIssues()
     },
     get errors() {
-      return issues.filter((i) => i.level === 'error')
+      return allIssues().filter((i) => i.level === 'error')
     },
     sortedIssues,
+    /** Replaces the issues made outside the checks and tells the map and the panel. */
+    setExtraIssues(list: Issue[]) {
+      extra = list
+      emit({ touched: [], reset: false })
+    },
     setPreviews,
     /** The preview copy of a feature, if it is being dragged. */
     previewOf(layer: LayerName, id: string): AnyFeature | undefined {
@@ -243,7 +253,7 @@ export async function createMapStore() {
     boxFor,
     /** The issues of one feature. */
     issuesFor(id: string) {
-      return issues.filter((i) => i.id === id)
+      return allIssues().filter((i) => i.id === id)
     },
     /** A fresh id for a new feature of the layer. Ids are never reused, so this is not undone. */
     newId(layer: LayerName) {

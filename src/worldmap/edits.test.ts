@@ -4,6 +4,7 @@ import { History, MAX_TXNS, applyDraft, applyEdits, applyOps, diffSinceSave, inv
 import type { Op } from './edits.ts'
 import { LAYER_NAMES } from './types.ts'
 import type { Building, Layers, Tree } from './types.ts'
+import { moveBoundary, paintSection, splitSection } from './viaduct.ts'
 
 function empty(): Layers {
   const layers: Record<string, unknown> = {}
@@ -176,4 +177,44 @@ test('applyEdits creates, sets and deletes in order, and invertOps undoes it', (
   assert.equal(s.trees.features[3].z, 7)
   applyOps(s, invertOps(ops))
   assert.deepEqual(s, before)
+})
+
+test('dragging a shared section boundary is one undo step that restores both sections', () => {
+  const s = empty()
+  s.viaductSections.features = [
+    { id: 'v1', type: 'pier', start: 4000, end: 4100 },
+    { id: 'v2', type: 'portal', start: 4100, end: 4200 },
+  ]
+  s.viaductSections.nextId = 3
+  const before = clone(s)
+  const edits = moveBoundary(s.viaductSections.features, 'v1', 'end', 4130)
+  assert.equal(edits.length, 2)
+  const h = new History()
+  const ops = applyEdits(s, edits)
+  h.push('Move boundary', ops)
+  assert.deepEqual(s.viaductSections.features.map((f) => [f.id, f.start, f.end]), [['v1', 4000, 4130], ['v2', 4130, 4200]])
+  const txn = h.undo()!
+  applyOps(s, invertOps(txn.ops))
+  assert.deepEqual(s, before, 'one undo restores both')
+  assert.ok(!h.canUndo)
+  applyOps(s, h.redo()!.ops)
+  assert.deepEqual(s.viaductSections.features.map((f) => [f.start, f.end]), [[4000, 4130], [4130, 4200]])
+})
+
+test('a split and a paint of sections are each one undo step', () => {
+  const s = empty()
+  s.viaductSections.features = [{ id: 'v1', type: 'pier', start: 4000, end: 4200 }]
+  s.viaductSections.nextId = 2
+  const before = clone(s)
+  const h = new History()
+  const cut = splitSection(s.viaductSections.features, 'v1', 4080, s.viaductSections.nextId)
+  h.push('Split', applyEdits(s, cut.edits))
+  assert.equal(s.viaductSections.features.length, 2)
+  const next = paintSection(s.viaductSections.features, 'heavy', 4050, 4150, cut.nextId)
+  h.push('Paint', applyEdits(s, next.edits))
+  assert.deepEqual(s.viaductSections.features.map((f) => [f.type, f.start, f.end]).sort((a, b) => (a[1] as number) - (b[1] as number)), [['pier', 4000, 4050], ['heavy', 4050, 4150], ['pier', 4150, 4200]])
+  applyOps(s, invertOps(h.undo()!.ops))
+  assert.deepEqual(s.viaductSections.features.map((f) => [f.start, f.end]), [[4000, 4080], [4080, 4200]])
+  applyOps(s, invertOps(h.undo()!.ops))
+  assert.deepEqual(s.viaductSections.features, before.viaductSections.features)
 })

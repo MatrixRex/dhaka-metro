@@ -14,6 +14,11 @@ const line = (colour: string, w = 2, dash = false): Mark =>
 const dots = (colour: string): Mark => [5, 13, 21].map((x, i) => `<rect x="${x - 1.5}" y="${i === 1 ? 9 : 4}" width="3" height="3" fill="${colour}"/>`).join('')
 const circle = (c: FillStroke, r = 5): Mark => `<circle cx="13" cy="8" r="${r}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="2"/>`
 
+const sectionMark = (type: keyof typeof PALETTE.section): Mark => {
+  const c = PALETTE.section[type]
+  return `<rect x="1" y="4" width="24" height="8" fill="${c.fill}" stroke="${c.stroke}" stroke-width="1.5"/><line x1="1" y1="1" x2="1" y2="15" stroke="#fff" stroke-width="1.5"/><line x1="25" y1="1" x2="25" y2="15" stroke="#fff" stroke-width="1.5"/>`
+}
+
 const ranks: Mark = RANK_COLOUR.slice(0, 4)
   .map((c, i) => `<line x1="1" y1="${3 + i * 3.5}" x2="25" y2="${3 + i * 3.5}" stroke="${c}" stroke-width="1.5"/>`)
   .join('')
@@ -56,6 +61,10 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
       { mark: line(PALETTE.track, 3), name: 'Track centreline', text: 'the metro line' },
       { mark: circle({ fill: PALETTE.station.fill, stroke: PALETTE.station.stroke }), name: 'Stations', text: 'a blue dot per station' },
       { mark: line(PALETTE.band, 1.5, true), name: '300 m corridor band', text: 'how far from the track the game builds the world' },
+      { mark: sectionMark('pier'), name: 'Viaduct section: pier', text: 'a stretch of the viaduct held up by single piers' },
+      { mark: sectionMark('portal'), name: 'Viaduct section: portal', text: 'portal frames over the road' },
+      { mark: sectionMark('heavy'), name: 'Viaduct section: heavy', text: 'heavy piers (a heavy portal frame where the median is too narrow)' },
+      { mark: sectionMark('bridge'), name: 'Viaduct section: bridge', text: 'a continuous bridge span (not built yet: the planner keeps automatic supports)' },
       { mark: line(PALETTE.chunk.line, 1.5), name: 'Chunk boundaries', text: 'where the game streams the world in pieces, labelled with the chainage in metres' },
     ],
   },

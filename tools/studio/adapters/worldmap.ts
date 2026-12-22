@@ -19,6 +19,9 @@ import { createProperties } from '../worldmap/properties'
 import { createSelectTool } from '../worldmap/select-tool'
 import { createToolbox } from '../worldmap/toolbox'
 import { createLegend } from '../worldmap/legend'
+import { createViaductCheck } from '../worldmap/viaduct-check'
+import type { ViaductCheck } from '../worldmap/viaduct-check'
+import { createViaductTool } from '../worldmap/viaduct-tool'
 import { createImagery, type ImagerySettings } from '../worldmap/tiles'
 import { DEFAULT_OUTLINES, OUTLINE_HINTS, OUTLINE_IDS, OUTLINE_LABELS, createOutlines, type OutlineId, type OutlineSettings } from '../worldmap/layers'
 import { createWorldMapView, type Camera } from '../worldmap/view'
@@ -34,13 +37,14 @@ let cachedRoads: RoadNetwork | null = null
 let unbaked = false
 
 /** Layers that can be locked so that clicks and boxes pass over them. */
-const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges'] as const
+const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges', 'viaductSections'] as const
 const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   buildings: 'Lock buildings',
   areas: 'Lock land cover and water',
   trees: 'Lock trees',
   zones: 'Lock building zones',
   footbridges: 'Lock footbridges',
+  viaductSections: 'Lock viaduct sections',
 }
 type Locks = Record<(typeof LOCKABLE)[number], boolean>
 
@@ -85,7 +89,7 @@ export const adapter: StudioAdapter = {
     const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean }>(SETTINGS_KEY)
     const outlines: OutlineSettings = { ...DEFAULT_OUTLINES, ...saved?.layers }
     const imagerySettings: ImagerySettings = { on: true, opacity: 0.85, maxZoom: 18, ...saved?.imagery }
-    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, ...saved?.locks }
+    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, viaductSections: false, ...saved?.locks }
     const snap = { on: saved?.snap !== false }
     const persist = () => write(SETTINGS_KEY, { layers: outlines, imagery: imagerySettings, locks, snap: snap.on })
 
@@ -107,9 +111,11 @@ export const adapter: StudioAdapter = {
                 ? outlines.footbridges
                 : layer === 'landmarks'
                   ? outlines.landmarks
-                  : layer === 'streets'
-                    ? outlines.roads
-                    : outlines.roadLines
+                  : layer === 'viaductSections'
+                    ? outlines.viaductSections
+                    : layer === 'streets'
+                      ? outlines.roads
+                      : outlines.roadLines
     /** Shown and not locked: what clicks, boxes and snapping may find. */
     const pickable = (layer: LayerName) => visible(layer) && !(locks as Partial<Record<LayerName, boolean>>)[layer]
     /** Why the drawing tools cannot make this type now (its layer is locked); '' when they can. A hidden layer is shown instead. */
@@ -125,6 +131,7 @@ export const adapter: StudioAdapter = {
       }
       return ''
     }
+    let check: ViaductCheck | null = null
     const previews = createPreviews(view, store, outlines)
     const roads = createRoadIndex(() => cachedRoads!)
     const junctions = createJunctionIndex(() => cachedRoads!)
@@ -176,7 +183,8 @@ export const adapter: StudioAdapter = {
     view.layers.push(select.layer)
     const toolbox = createToolbox({ view, store, select, factory, clipboard, snap, blocked, say, onSnapChange: persist })
     toolbox.register(createFootbridgeTool({ view, store, index: roads, junctions, blocked, commit: toolbox.commit, say }))
-    const properties = createProperties(panel, store, select, factory, { previews, roads, junctions, reveal: blocked, say })
+    toolbox.register(createViaductTool({ view, store, select, snap, blocked, say }))
+    const properties = createProperties(panel, store, select, factory, { previews, roads, junctions, reveal: blocked, supportsOf: (id) => check?.supportsOf(id) ?? null, say })
 
     const undoBtn = data.addButton({ title: 'Undo' })
     const redoBtn = data.addButton({ title: 'Redo' })
@@ -208,7 +216,7 @@ export const adapter: StudioAdapter = {
       const layers = store.dirtyLayers()
       const lines = [
         `${store.state.buildings.features.length} buildings · ${store.state.areas.features.length} areas · ${store.state.trees.features.length} trees`,
-        `${store.state.roads.features.length} roads · ${store.state.streets.features.length} streets`,
+        `${store.state.roads.features.length} roads · ${store.state.streets.features.length} streets · ${store.state.viaductSections.features.length} viaduct sections`,
         layers.length ? `Unsaved: ${layers.join(', ')}` : 'Everything is saved',
         `${plural(errors, 'error')} · ${plural(warnings, 'warning')}`,
       ]
@@ -230,6 +238,12 @@ export const adapter: StudioAdapter = {
     }
     const unsubscribe = store.subscribe(() => (uiStale = true))
     select.onSelect(() => (uiStale = true))
+    // The planner's notes on the viaduct sections: built a moment after the map has mounted.
+    check = createViaductCheck(store, () => cachedRoads!)
+    check.onResult(() => {
+      properties.refreshInfo()
+      uiStale = true
+    })
 
     const undo = () => {
       const label = store.undo()
@@ -283,6 +297,7 @@ export const adapter: StudioAdapter = {
           roads?: { changed: boolean; edges: number; junctions: number }
           landmarks?: { changed: boolean }
           footbridges?: { changed: boolean }
+          viaductSections?: { changed: boolean }
           marks?: { warnings: string[] }
         }
         if (!report.ok) {
@@ -294,12 +309,13 @@ export const adapter: StudioAdapter = {
           const changed = (c?: { changed: boolean }) => (c?.changed ? 'changed' : 'unchanged')
           const warnings = report.marks?.warnings ?? []
           say(
-            `Baked. Corridor ${changed(report.corridor)} (${report.corridor?.features} features), roads ${changed(report.roads)} (${report.roads?.edges} edges, ${report.roads?.junctions} junctions), landmarks ${changed(report.landmarks)}, footbridges ${changed(report.footbridges)}.` +
+            `Baked. Corridor ${changed(report.corridor)} (${report.corridor?.features} features), roads ${changed(report.roads)} (${report.roads?.edges} edges, ${report.roads?.junctions} junctions), landmarks ${changed(report.landmarks)}, footbridges ${changed(report.footbridges)}, viaduct sections ${changed(report.viaductSections)}.` +
               (warnings.length ? `\n${warnings.join('\n')}` : ''),
           )
           if (report.roads?.changed) {
             cachedRoads = await loadRoads(`/route/roads.bin.gz?t=${Date.now()}`)
             outline.setNetwork(cachedRoads)
+            check?.networkChanged()
           }
           unbaked = false
           ok = true
@@ -516,6 +532,7 @@ export const adapter: StudioAdapter = {
         window.removeEventListener('pagehide', onHide)
         window.removeEventListener('beforeunload', onHide)
         unsubscribe()
+        check?.dispose()
         outline.dispose()
         properties.dispose()
         previews.dispose()
