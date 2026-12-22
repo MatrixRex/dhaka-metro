@@ -75,7 +75,11 @@ export function createTraffic(
   const control = createControl(graph, routes, tune, () => clock.hour)
   const lineDistance = lineDistances()
   let sim = createSim(graph, routes, control, tune, tune.seed, lineDistance)
-  const signals = createSignalLights(scene, graph, control)
+  const signalControl = {
+    ...control,
+    signal: (j: number, arm: number, now: number) => (sim.overseerActive?.(j) ? 'stop' : control.signal(j, arm, now)),
+  }
+  const signals = createSignalLights(scene, graph, signalControl)
   const beams = createBeams(scene, POOL)
   const sight = corridor && createSight(corridor, VEHICLE_LOD.range)
   /** Metres of the camera over the rails, as last drawn. */

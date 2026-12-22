@@ -200,6 +200,8 @@ export type Sim = {
   inspect?(id: number): VehicleInspect | null
   /** Debug only: keep each vehicle's history for `inspect` (off by default; costs time every step). */
   recordHistory?(on: boolean): void
+  /** True when the intersection traffic overseer has taken over and forced all signals red at `junction`. */
+  overseerActive?(junction: number): boolean
 }
 export type VehicleInspect = {
   id: number

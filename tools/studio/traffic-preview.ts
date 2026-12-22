@@ -208,7 +208,10 @@ export async function createPreview(stage: StudioStage, network: RoadNetwork, un
   }
 
   function drawOverlay(t: number, focus: { x: number; z: number }) {
-    police.forEach((p, i) => lamps!.setColorAt(i, SIGNAL_COLOURS[control!.signal(p.junction, p.arm, t)]))
+    police.forEach((p, i) => {
+      const sig = sim?.overseerActive?.(p.junction) ? 'stop' : control!.signal(p.junction, p.arm, t)
+      lamps!.setColorAt(i, SIGNAL_COLOURS[sig])
+    })
     if (lamps?.instanceColor) lamps.instanceColor.needsUpdate = true
 
     let n = 0

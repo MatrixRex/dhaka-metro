@@ -452,3 +452,51 @@ test('Proto A: intersection left/right overtaking and single-yielder standoffs w
   assert.ok(overtaken >= 5, `expected vehicles to steer laterally inside intersections, saw ${overtaken}`)
   assert.ok(maxRev <= 4, `expected no repeated back-and-forth reversing, max episodes was ${maxRev}`)
 })
+
+test('Proto A: Traffic Overseer takes over stuck intersection, holds all signals red, clears cars, and returns normal control', () => {
+  // All 4 arms stay permanently green at high demand so cross-streams flood and jam the box — ideal Overseer stress test!
+  const sim = createSimA(crossroads(12, 7), routes(), control(() => 'go', 30, 0.9), params, 7)
+  let wasActive = false
+  const enteredDuringOverseer = new Set<number>()
+  let nonRedDuringOverseer = 0
+  let overlapsCount = 0
+  let insideAtTakeover = new Set<number>()
+
+  for (let i = 0; i < 60 * 120; i++) {
+    sim.step(1 / 60, i / 60, { x: 0, z: 0, radius: 400 })
+    const active = sim.overseerActive(0)
+    if (active && !wasActive) {
+      insideAtTakeover = new Set<number>()
+      sim.forEach((v) => {
+        const inf = sim.inspect!(v.id)
+        if (inf && inf.mode === 'crossing' && inf.junction === 0) insideAtTakeover.add(v.id)
+      })
+    } else if (active && wasActive) {
+      sim.forEach((v) => {
+        const inf = sim.inspect!(v.id)
+        if (!inf) return
+        if (inf.mode === 'crossing' && inf.junction === 0 && !insideAtTakeover.has(v.id)) {
+          enteredDuringOverseer.add(v.id)
+        }
+        if (inf.mode === 'driving' && inf.junction === 0 && inf.signal !== 'stop') {
+          nonRedDuringOverseer++
+        }
+      })
+    }
+    wasActive = active
+    if (i % 120 === 0 && i > 0) {
+      const all = list(sim)
+      for (let a = 0; a < all.length; a++)
+        for (let b = a + 1; b < all.length; b++)
+          if (overlaps(all[a], all[b], 0.2)) overlapsCount++
+    }
+  }
+  const stats = sim.overseerStats()
+  console.log('Proto A Overseer:', { ...stats, enteredDuringOverseer: enteredDuringOverseer.size, nonRedDuringOverseer, overlapsCount, dropped: sim.dropped })
+  assert.ok(stats.activations >= 1, `expected Overseer to activate on 4-way all-green jam, got ${stats.activations}`)
+  assert.ok(stats.cleared >= 1, `expected Overseer to clear and return to normal operation, got ${stats.cleared}`)
+  assert.equal(enteredDuringOverseer.size, 0, `${enteredDuringOverseer.size} vehicles entered box while Overseer held all signals red`)
+  assert.equal(nonRedDuringOverseer, 0, `${nonRedDuringOverseer} approach vehicles saw non-red signal during Overseer takeover`)
+  assert.equal(overlapsCount, 0, `found ${overlapsCount} overlaps during Overseer takeover`)
+  assert.equal(sim.dropped, 0, `dropped ${sim.dropped} vehicles`)
+})
