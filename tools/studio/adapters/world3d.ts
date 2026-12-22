@@ -46,7 +46,10 @@ export const adapter: StudioAdapter = {
 
     let world: World3d | null = null
     let trafficPanel: TrafficPanel | null = null
+    let closeLayers: (() => void) | null = null
     const close = () => {
+      closeLayers?.()
+      closeLayers = null
       trafficPanel?.dispose()
       trafficPanel = null
       world?.dispose()
@@ -108,7 +111,7 @@ export const adapter: StudioAdapter = {
       go.addBinding(state, 'z', { label: 'z m', step: 1 })
       go.addButton({ title: 'Go to x, z' }).on('click', () => jump(state.x, state.z, nearestChainage(state.x, state.z)))
 
-      addLayerFolder(panel, () => live.applyLayers())
+      closeLayers = addLayerFolder(panel, () => live.applyLayers())
 
       const traffic = (trafficPanel = await createTrafficPanel(stage, panel, live))
       if (!current()) throw new MountAborted()
@@ -127,6 +130,8 @@ export const adapter: StudioAdapter = {
         presets: traffic.presets,
         save: () => traffic.save(),
         update(dt) {
+          // Under the 2D marks editor the world and its traffic stand still.
+          if (traffic.editing) return traffic.update(dt)
           live.update(dt)
           live.overlays.visible = isLayerShown('traffic')
           traffic.update(dt)
@@ -136,6 +141,7 @@ export const adapter: StudioAdapter = {
           live.setLight()
         },
         stats() {
+          if (traffic.editing) return traffic.stats()
           const p = live.position
           const place = placeOf(p.x, p.z)
           const lod = live.lod()

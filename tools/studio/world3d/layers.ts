@@ -62,6 +62,13 @@ const hidden = new Set<LayerId>(load())
 
 export const isLayerShown = (id: LayerId) => !hidden.has(id)
 
+const listeners = new Set<() => void>()
+/** Calls back after every change of the choice; returns the function that stops it. */
+export function onLayersChanged(listener: () => void) {
+  listeners.add(listener)
+  return () => void listeners.delete(listener)
+}
+
 export function setShownLayers(shown: (id: LayerId) => boolean) {
   const next = LAYER_IDS.filter((id) => !shown(id))
   hidden.clear()
@@ -71,6 +78,7 @@ export function setShownLayers(shown: (id: LayerId) => boolean) {
   } catch {
     // Private mode or a full store: the choice lasts until the page is closed.
   }
+  for (const listener of listeners) listener()
 }
 
 /** Returns the function that applies the choice to the world; cheap enough to call every frame. */

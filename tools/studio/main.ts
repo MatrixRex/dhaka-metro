@@ -635,6 +635,7 @@ async function switchAdapter(id: string): Promise<void> {
     activeAdapter = null
   }
   stage.clearAdapter()
+  stage.setRenderPaused(false)
 
   if (activeFolder) {
     activeFolder.dispose()

@@ -12,6 +12,7 @@ import type { VehicleInspect } from '../../../src/traffic/types.ts'
 import type { CameraPreset, StudioStage } from '../adapters/types'
 import { createMapStore, placeOf } from '../traffic-model'
 import { isLayerShown } from './layers'
+import { createTrafficEditor } from './traffic-editor'
 import { createTrafficOverlay, INSPECT_COLOURS } from './traffic-overlay'
 import type { World3d } from './world'
 
@@ -91,11 +92,16 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
   const debug: TrafficDebug | undefined = world.traffic
   if (!debug) {
     folder.addBinding({ note: 'The old road modes have no traffic controls.' }, 'note', { label: 'Traffic', readonly: true, multiline: true })
-    return { update() {}, stats: () => '', save: async () => false, presets: [] as CameraPreset[], dispose() {} }
+    return { editing: false, update() {}, stats: () => '', save: async () => false, presets: [] as CameraPreset[], dispose() {} }
   }
 
-  const store = await createMapStore(() => {})
+  let onStore = () => {}
+  const store = await createMapStore(() => onStore())
   let disposed = false
+  /** The marks revision the live sim was built from. */
+  let builtRevision = store.revision
+  /** What became of last time's draft, until it is saved or thrown away. */
+  let restored = store.restored
 
   /** Where the camera looks, in surveyed metres. */
   const viewCentre = () => {
@@ -111,6 +117,8 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
     sees: 'game' as TrafficDrive['sees'],
     history: true,
     overlay: true,
+    editing: false,
+    marks: '',
     overseer: 'Idle',
     stats: '',
   }
@@ -119,6 +127,10 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
   debug.record(state.history)
   const overlay = createTrafficOverlay(stage, world)
 
+  folder.addBinding(state, 'editing', { label: 'Marks editor (2D)' }).on('change', (ev: { value: boolean }) => void setEditing(ev.value))
+  const marksLine = folder.addBinding(state, 'marks', { label: 'Marks', readonly: true, multiline: true, rows: 3 })
+  const saveButton = folder.addButton({ title: 'Save marks (Ctrl+S)' })
+  const discardButton = folder.addButton({ title: 'Discard unsaved marks' })
   folder.addBinding(state, 'paused', { label: 'Pause' }).on('change', (ev: { value: boolean }) => (debug.drive.paused = ev.value))
   folder
     .addBinding(state, 'scale', { label: 'Time scale', min: 0.25, max: 8, step: 0.25 })
@@ -156,7 +168,7 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
     shownId = -1
   function renderInspect() {
     const info = overlay.inspect()
-    card.hidden = !info || !isLayerShown('traffic')
+    card.hidden = !info || state.editing || !isLayerShown('traffic')
     if (!info) return
     // Held still under the mouse, so the links in it stay clickable.
     if (info.id === shownId && card.matches(':hover')) return
@@ -181,7 +193,7 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
     select(overlay.pick(e.clientX - r.left, e.clientY - r.top, r.width, r.height))
   }
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape' && overlay.selected >= 0) select(-1)
+    if (e.key === 'Escape' && !state.editing && overlay.selected >= 0) select(-1)
   }
   canvas.addEventListener('pointerdown', onDown)
   canvas.addEventListener('pointerup', onUp)
@@ -199,7 +211,9 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
   const config = buildConfigFolder(panel, 'traffic', { expanded: false })
   const rebuild = () =>
     stage.runBusy('Rebuilding traffic…', () => {
-      if (!disposed) debug.rebuild(structuredClone(store.map), structuredClone(getConfig('traffic')))
+      if (disposed) return
+      builtRevision = store.revision
+      debug.rebuild(structuredClone(store.map), structuredClone(getConfig('traffic')))
     })
   let timer = 0
   const unsubscribe = subscribe('traffic', () => {
@@ -208,6 +222,57 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
   })
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
   if (!same(store.map, debug.map) || !same(getConfig('traffic'), debug.params)) await rebuild()
+
+  function refreshMarks() {
+    const dirty = store.dirty()
+    if (!dirty) restored = ''
+    const draft = !restored ? '' : restored.includes('changed on disk') ? 'map.json changed on disk!' : 'from last time'
+    state.marks = dirty ? `● Unsaved marks\nlive here, not saved\n${draft}` : 'Saved'
+    saveButton.disabled = discardButton.disabled = !dirty
+    marksLine.refresh()
+  }
+  async function save() {
+    if (!store.dirty()) return false
+    const current = builtRevision === store.revision
+    await store.save()
+    // Saving changes no mark: nothing to rebuild for.
+    if (current) builtRevision = store.revision
+    return true
+  }
+  const saveMarks = () =>
+    void save().catch((err) => {
+      console.error(err)
+      alert(err instanceof Error ? err.message : String(err))
+    })
+  saveButton.on('click', saveMarks)
+  discardButton.on('click', () => {
+    if (!store.dirty() || !confirm('Throw away all unsaved map changes?')) return
+    store.revert()
+    if (!state.editing) void rebuild()
+  })
+
+  // --- The 2D marks editor, over the 3D view ---
+
+  const editor = createTrafficEditor(stage, canvas.parentElement!, debug, store, { viewCentre, save: saveMarks })
+  async function setEditing(on: boolean) {
+    state.editing = on
+    if (on) {
+      card.hidden = true
+      await editor.show(true)
+      // Switched back, or left the adapter, while the editor was being built.
+      if (!disposed && state.editing) stage.setRenderPaused(true)
+      else void editor.show(false)
+    } else {
+      void editor.show(false)
+      stage.setRenderPaused(false)
+      if (store.revision !== builtRevision) await rebuild()
+    }
+  }
+  onStore = () => {
+    refreshMarks()
+    editor.changed()
+  }
+  refreshMarks()
 
   // --- Camera presets, in surveyed metres ---
 
@@ -307,7 +372,11 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
 
   let wait = 0
   return {
+    get editing() {
+      return state.editing
+    },
     update(dt: number) {
+      if (state.editing) return editor.frame()
       overlay.update()
       if (--inspectWait <= 0) {
         inspectWait = INSPECT_EVERY
@@ -318,12 +387,8 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
       wait = REFRESH
       refresh()
     },
-    stats: () => `veh ${debug.sim.count} · ${debug.stepMs.toFixed(2)} ms/step`,
-    async save() {
-      if (!store.dirty()) return false
-      await store.save()
-      return true
-    },
+    stats: () => (state.editing ? editor.stats() : `veh ${debug.sim.count} · ${debug.stepMs.toFixed(2)} ms/step`),
+    save,
     presets,
     dispose() {
       disposed = true
@@ -335,6 +400,8 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
       canvas.removeEventListener('pointerup', onUp)
       window.removeEventListener('keydown', onKey)
       card.remove()
+      editor.dispose()
+      stage.setRenderPaused(false)
       overlay.dispose()
     },
   }

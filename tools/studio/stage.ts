@@ -90,6 +90,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
   // Real game post-processing chain (N8AO, glare, bloom, AgX, 3D LUT grade, vignette, SMAA).
   const post = createPost(renderer, scene, camera)
   let gamePost = true
+  let renderPaused = false
   let quality: StudioQuality = 'Balanced'
 
   // Lights driven by createDayNight + game's cascaded shadow maps (CSM).
@@ -720,6 +721,10 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     setShadowSize,
     setShadowRange,
     setGamePost,
+    /** Stops drawing the 3D view while something covers it; the adapter's update still runs. */
+    setRenderPaused(on: boolean) {
+      renderPaused = on
+    },
     getGamePost: () => gamePost,
     setQuality,
     getQuality: () => quality,
@@ -786,8 +791,10 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
         fogSky[15] = camera.far
         fogSky[18] = worldOrigin.x
         fogSky[19] = worldOrigin.z
-        shadows.update(camera, worldOrigin, false)
-        if (gamePost) {
+        if (!renderPaused) shadows.update(camera, worldOrigin, false)
+        if (renderPaused) {
+          // Nothing is drawn: an adapter's 2D view covers the canvas.
+        } else if (gamePost) {
           forward.set(0, 0, -1).applyQuaternion(camera.quaternion)
           post.render(
             dt,
