@@ -566,8 +566,11 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     if (mesh.children.some(isOverlay)) return
     let overlay: T.Mesh
     if (mesh instanceof T.InstancedMesh) {
-      const inst = new T.InstancedMesh(mesh.geometry, getWireMaterial(), mesh.count)
+      // A shader that moves its vertices brings its own wire material.
+      const inst = new T.InstancedMesh(mesh.geometry, (mesh.userData.wireMaterial as T.Material) ?? getWireMaterial(), 0)
       inst.instanceMatrix = mesh.instanceMatrix
+      // The host may draw a different number each frame.
+      Object.defineProperty(inst, 'count', { get: () => mesh.count, set: () => {} })
       inst.frustumCulled = false
       overlay = inst
     } else if (mesh instanceof T.SkinnedMesh) {

@@ -12,6 +12,11 @@ import type { CameraPreset, StudioAdapter } from './types'
 
 type Mode = 'studio' | 'street'
 
+/** The sharpest wheel angle in traffic, in radians (junction turns in src/traffic/sim.ts). */
+const STEER_MAX = 0.5
+/** Seconds for one sweep left, right and back. */
+const STEER_PERIOD = 5
+
 function makePavementTexture(): T.CanvasTexture {
   const c = document.createElement('canvas')
   c.width = c.height = 512
@@ -58,6 +63,28 @@ export const adapter: StudioAdapter = {
       light,
       'both',
     )
+    // The stage's wire overlay has to roll and steer the wheels too.
+    const wires = new Map<T.Material, T.ShaderMaterial>()
+    const wireFor = (material: T.ShaderMaterial) => {
+      let wire = wires.get(material)
+      if (!wire) {
+        wire = new T.ShaderMaterial({
+          defines: material.defines,
+          uniforms: material.uniforms,
+          vertexShader: material.vertexShader,
+          fragmentShader: 'void main(){gl_FragColor=vec4(0.,0.,0.,.55);}',
+          wireframe: true,
+          transparent: true,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        })
+        wire.userData.shared = true
+        wires.set(material, wire)
+      }
+      return wire
+    }
     const fleet = new Fleet(materials, 300, 1)
     stage.adapterRoot.add(fleet)
 
@@ -129,7 +156,10 @@ export const adapter: StudioAdapter = {
       damage: 31,
       lights: false,
       lod: -1,
-      wireframe: false,
+      steer: 0,
+      autoRoll: false,
+      speed: 10,
+      autoSteer: false,
       person: true,
       moving: true,
     }
@@ -192,8 +222,6 @@ export const adapter: StudioAdapter = {
         marker.rotation.y = 0
       }
 
-      for (const m of Object.values(materials)) m.wireframe = state.wireframe
-
       const rng = mulberry32(state.seed)
       const selected = toVec3Palette({ body: state.body, stripe: state.stripe, trim: state.trim })
       const previous = street && items.length === 300 && items[0]?.seed === state.seed ? items : undefined
@@ -228,6 +256,7 @@ export const adapter: StudioAdapter = {
             lights: +state.lights,
             braking: +state.braking,
             travel: street ? 0 : state.travel,
+            steer: street ? 0 : state.steer,
             weather: wear,
             damage,
             skin: type === state.type && state.skin >= 0 ? state.skin : undefined,
@@ -296,14 +325,42 @@ export const adapter: StudioAdapter = {
         { text: 'LOD 2 (Far)', value: 2 },
       ],
     })
-    viewFolder.addBinding(state, 'wireframe', { label: 'Wireframe' })
     const personBinding = viewFolder.addBinding(state, 'person', { label: '1.7 m person' })
     const movingBinding = viewFolder.addBinding(state, 'moving', { label: 'Moving traffic' })
     const travelBinding = viewFolder.addBinding(state, 'travel', { label: 'Wheel travel (m)', min: 0, max: 3, step: 0.01 })
+    const rollBinding = viewFolder.addBinding(state, 'autoRoll', { label: 'Auto roll' })
+    const speedBinding = viewFolder.addBinding(state, 'speed', { label: 'Speed (km/h)', min: 0, max: 60, step: 1 })
+    const steerBinding = viewFolder.addBinding(state, 'steer', {
+      label: 'Steer (rad)',
+      min: -STEER_MAX,
+      max: STEER_MAX,
+      step: 0.01,
+    })
+    const autoSteerBinding = viewFolder.addBinding(state, 'autoSteer', { label: 'Auto steer' })
+    /** Which of the two the selected model can do, from the wheels in its closest LOD. */
+    const wheels = () => {
+      fleet.cng = state.cng
+      const pivot = fleet.batch(state.type, 0).geometry.attributes.pivot
+      let rolls = false
+      let steers = false
+      for (let i = 0; i < pivot.count; i++) {
+        rolls ||= pivot.getX(i) > 0
+        steers ||= pivot.getW(i) > 0.5
+      }
+      return { rolls, steers }
+    }
+    let travel = 0
+    let steerPhase = 0
 
     const syncTrafficVisibility = () => {
       movingBinding.hidden = state.mode !== 'street'
-      travelBinding.hidden = state.mode === 'street'
+      const { rolls, steers } = wheels()
+      const still = state.mode === 'street'
+      travelBinding.hidden = rollBinding.hidden = still || !rolls
+      speedBinding.hidden = still || !rolls || !state.autoRoll
+      steerBinding.hidden = autoSteerBinding.hidden = still || !steers
+      travelBinding.disabled = state.autoRoll
+      steerBinding.disabled = state.autoSteer
       cngBinding.hidden = state.type !== 'cng' && state.mode !== 'street'
       skinBinding.hidden = !PROJECTED[state.type]?.skins
       // Blender models carry their own full-colour paint.
@@ -354,6 +411,10 @@ export const adapter: StudioAdapter = {
     })
     paintFolder.on('change', () => rebuildFleet())
     viewFolder.on('change', (ev: { target: unknown }) => {
+      // Each toggle starts from the slider's pose, and gives it back when off.
+      if (ev.target === rollBinding) travel = state.travel
+      if (ev.target === autoSteerBinding) steerPhase = Math.asin(state.steer / STEER_MAX)
+      if (ev.target === rollBinding || ev.target === autoSteerBinding) syncTrafficVisibility()
       rebuildFleet()
       if (ev.target === personBinding && state.mode === 'studio') {
         stage.applyPreset(computeStudioView('front'))
@@ -385,7 +446,14 @@ export const adapter: StudioAdapter = {
         const street = state.mode === 'street'
         const moving = street && state.moving
         const projection = logicalProjScale(T.MathUtils.degToRad(stage.camera.fov), stage.renderer.domElement.clientHeight)
-        let refresh = dirty || moving
+        const rolling = !street && state.autoRoll
+        const steering = !street && state.autoSteer
+        let refresh = dirty || moving || rolling || steering
+        if (!street) {
+          // The same `travel` and `steer` the traffic writes; the shader divides by each wheel's radius.
+          if (rolling) items[0].travel = travel += (state.speed / 3.6) * dt
+          if (steering) items[0].steer = STEER_MAX * Math.sin((steerPhase += (dt * 2 * Math.PI) / STEER_PERIOD))
+        }
 
         for (let i = 0; i < items.length; i++) {
           const v = items[i]
@@ -412,7 +480,10 @@ export const adapter: StudioAdapter = {
           }
         }
         if (refresh) {
+          const batches = fleet.batches.size
           fleet.update(items)
+          for (const batch of fleet.batches.values()) batch.userData.wireMaterial ??= wireFor(batch.material)
+          if (fleet.batches.size !== batches && (stage.getWireframe() || stage.getSolid())) stage.refreshViewModes()
           dirty = false
         }
 
@@ -432,6 +503,7 @@ export const adapter: StudioAdapter = {
       dispose() {
         folder.dispose()
         fleet.dispose()
+        for (const wire of wires.values()) wire.dispose()
         for (const mat of Object.values(materials)) {
           for (const uniform of Object.values(mat.uniforms)) {
             if (uniform?.value instanceof T.Texture) uniform.value.dispose()
