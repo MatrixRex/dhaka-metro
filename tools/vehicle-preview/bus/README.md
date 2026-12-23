@@ -1,13 +1,13 @@
 # Local bus
 
-One low-poly shell for every Dhaka local bus, with one 512 x 512 atlas per skin. The game picks a skin from the vehicle's seed.
+One low-poly shell for every Dhaka local bus, with one 512 x 512 atlas and one 256 x 256 surface map per skin. The game picks a skin from the vehicle's seed.
 
 |File|What it is|
 |---|---|
 |`shell.json`|Dimensions in metres, contours and the atlas layout|
 |`build.py`|Builds and checks the three LODs, writes the GLBs and `city-bus.blend`|
 |`skins.json`|One entry per skin: landmarks and paint steps in sheet pixels|
-|`skin.py`|Bakes a skin's atlas from its reference sheet|
+|`skin.py`|Bakes a skin's atlas and surface map from its reference sheet|
 |`common.png`|Wheels, wells, underside and steps, shared by all skins|
 
 ## Add a skin
@@ -20,7 +20,7 @@ One low-poly shell for every Dhaka local bus, with one 512 x 512 atlas per skin.
 python tools/vehicle-preview/bus/skin.py <skin id> --sheets E:\path\to\sheets
 ```
 
-You can set `BUS_SHEETS` instead of passing `--sheets`. The command writes `public/vehicles/city-bus-<skin id>.webp` and adds the skin to `src/vehiclegen/bus-skins.json`. The game and the Studio need no code change. All skins share one texture array, so they add no draw calls.
+You can set `BUS_SHEETS` instead of passing `--sheets`. The command writes `public/vehicles/city-bus-<skin id>.webp` and `-surface.webp`, and adds the skin to `src/vehiclegen/bus-skins.json`. The game and the Studio need no code change. All skins share two texture arrays, one for colour and one for the surface maps, so they add no draw calls.
 
 `--scale 2x1 --out <file>` bakes a larger atlas for comparison without touching the shipped one. All shipped skins must be the same size.
 
@@ -31,7 +31,9 @@ You can set `BUS_SHEETS` instead of passing `--sheets`. The command writes `publ
 - `paints` names the skin's main paints with their colour on the side view. See "Matching paint" below.
 - `lamps` are rectangles with a brightness. They go into the atlas alpha: 255 is unlit, 128 fully lit. Headlamps are at the nose, rear lamps at the tail.
 - `bays` and `door` are the window colours, curtains and doorway.
-- `like` never inherits `paint`, `lamps`, `paints`, `protect` or `within`.
+- `turns` are the turn signal lenses, as polygons. They go into the surface map. Cream-red has painted amber lenses at the front, the rear and beside the front wheel. Lime-green has none, so it uses the empty corner lens beside the headlamps and the top half of the rear lens.
+- `gloss` sets the gloss of an area by hand, as `[polygon, 0..1]`.
+- `like` never inherits `paint`, `lamps`, `turns`, `gloss`, `paints`, `protect` or `within`.
 - `wheels` belongs to one skin only, now `cream-red`. Baking it also rewrites `common.png`, so bake the other skins again afterwards.
 
 ## Matching paint
@@ -45,6 +47,18 @@ A view can add:
 - `protect`: areas to leave alone, such as painted decoration, bare metal and window rubber. Lamps, tyres, glass, cloth and the plate are left alone already.
 
 A `paint` step can use a paint's name as its `colour`. Areas are polygons, or two opposite corners.
+
+## Surface map
+
+The map has the same UVs as the atlas. It is not a colour, so nothing converts it, and it is saved lossless because lossy WebP would mix its channels.
+
+|Channel|Holds|Comes from|
+|---|---|---|
+|Red|Gloss: 0 matte, 1 mirror|The material values in `GLOSS` (`skin.py`) for glass, lenses, frames and tyres. Paint is read off the matched picture: clean paint shines, faded or dusty paint less, rust and scratches hardly at all. The skirt and the roof are duller.|
+|Green|Cabin light through the glass|The `interior`, `cloth` and `windscreen` steps, `bays` and `door`: brightest at the top, with seats and bars dark|
+|Blue|Turn signal lenses|`turns`|
+
+How strong all this looks is set in `src/vehiclegen/params.json` (Studio → Vehicles → Vehicle Surface & Lights), without baking again.
 
 ## Change the shell
 

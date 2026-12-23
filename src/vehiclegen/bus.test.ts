@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { DataArrayTexture, ShaderMaterial, Texture, Vector3 } from 'three'
 import { buildVehicle, Fleet, type FleetItem } from './index.ts'
-import { PROJECTED, skinIndex } from './projected.ts'
+import { lampGlsl, PROJECTED, skinIndex } from './projected.ts'
 import { material } from './shader.ts'
 import { axles, SPECS } from './specs.ts'
+import { setBlink, tuning } from './tuning.ts'
+import { packSignals, type InteriorLight, type TurnSignal } from './types.ts'
 
 const { L, W, H } = SPECS['city-bus'].dims
 const TRIANGLES = [566, 236, 114]
@@ -64,7 +67,7 @@ test('Skins are stable per seed, evenly spread, and share one draw call', () => 
   assert.ok(count.every((n) => n > 997 / 3 * 0.8), String(count))
   const array = new DataArrayTexture(new Uint8Array(4 * skins.length), 1, 1, skins.length)
   const none = new Texture()
-  const mat = material(array, none, {}, new Vector3(), W, L, H, undefined, PROJECTED['city-bus'])
+  const mat = material(array, none, {}, new Vector3(), W, L, H, undefined, PROJECTED['city-bus'], array)
   assert.equal(mat.defines.SKINS, skins.length)
   const fleet = new Fleet({ 'city-bus': mat }, 8, 1)
   const bus = (seed: number, skin?: number): FleetItem => ({
@@ -73,6 +76,8 @@ test('Skins are stable per seed, evenly spread, and share one draw call', () => 
   })
   fleet.update([bus(1), bus(2), bus(3), bus(1, skins.length - 1)])
   assert.equal(fleet.batches.size, 1)
+  // The instance matrix takes four of the 16 attributes that WebGL promises.
+  assert.ok(Object.keys(fleet.batch('city-bus', 0).geometry.attributes).filter((n) => n !== 'pigment').length + 4 <= 16)
   const layer = fleet.batch('city-bus', 0).geometry.attributes.skin
   assert.deepEqual([0, 1, 2, 3].map((i) => layer.getX(i)), [...[1, 2, 3].map((s) => skinIndex(s, skins.length)), skins.length - 1])
   fleet.dispose()
@@ -87,4 +92,56 @@ test('Every other model keeps its own shader path', () => {
   assert.deepEqual(cng.defines, { PROJECTED: 1 })
   assert.ok(!plain.fragmentShader.includes('LAMP_MASKS'))
   assert.ok(cng.fragmentShader.includes('vec2(0.324,0.836)'))
+})
+
+/** What the vertex shader makes of motion.y. */
+function unpack(y: number) {
+  const flags = Math.floor(y / 2)
+  return { brake: y - 2 * flags, left: flags % 2, right: Math.floor(flags / 2) % 2, interior: Math.floor(flags / 4) }
+}
+
+test('Brake, signals and cabin light share one float without touching each other', () => {
+  const sides: Record<TurnSignal, number[]> = { off: [0, 0], left: [1, 0], right: [0, 1], hazard: [1, 1] }
+  const cabin: Record<InteriorLight, number> = { auto: 0, on: 1, off: 2 }
+  for (const brake of [0, 0.25, 1]) {
+    // Without flags the value is the plain brake light, as other vehicles use it.
+    assert.equal(packSignals(brake), brake)
+    for (const turn of Object.keys(sides) as TurnSignal[])
+      for (const interior of Object.keys(cabin) as InteriorLight[]) {
+        const y = Math.fround(packSignals(brake, turn, interior))
+        assert.deepEqual(unpack(y), { brake, left: sides[turn][0], right: sides[turn][1], interior: cabin[interior] })
+      }
+  }
+  assert.equal(unpack(packSignals(3, 'left')).brake, 1)
+})
+
+test('The left signal lights the lenses on the left of the vehicle, for skins and footprints alike', () => {
+  const none = new Texture()
+  const array = new DataArrayTexture(new Uint8Array(4), 1, 1, 1)
+  const { vertexShader, fragmentShader } = material(array, none, {}, new Vector3(), W, L, H, undefined, PROJECTED['city-bus'], array)
+  assert.ok(vertexShader.includes('float flags=floor(motion.y*.5); brakeSignal=motion.y-2.*flags;'))
+  assert.ok(vertexShader.includes('signals=vec3(mod(flags,2.),mod(floor(flags*.5),2.),floor(flags*.25));'))
+  // +X is the left: Fleet turns the model about Y only, and the door side has the doorway.
+  assert.ok(fragmentShader.includes('turn*=localPos.x>0.?signals.x:signals.y;'))
+  assert.ok(fragmentShader.includes('turn=surf.b;'))
+  const lens = lampGlsl({ mesh: PROJECTED.cng!.mesh, lamps: [{ kind: 'turn', z: -1, at: [0.4, 0.7], radius: [0.03, 0.05] }] })
+  assert.ok(lens.includes('localPos.z<-1.') && lens.includes('turn=max(turn,m);') && !lens.includes('lamp='))
+  assert.ok(!lampGlsl(PROJECTED.cng!).includes('turn='), 'the CNG has none yet')
+})
+
+test('Signals blink by the clock, not by the frame', () => {
+  setBlink(10)
+  const at = tuning.blink.value
+  for (let t = 10; t < 12; t += 1 / 144) setBlink(t)
+  setBlink(12) // three whole blinks at 1.5 a second
+  assert.ok(Math.abs(tuning.blink.value - at) < 1e-6)
+})
+
+test('Every skin has a lossless surface map of its own', () => {
+  for (const skin of PROJECTED['city-bus']!.skins!) {
+    const file = readFileSync(new URL(`../../public/vehicles/city-bus-${skin}-surface.webp`, import.meta.url))
+    assert.equal(file.toString('latin1', 12, 16), 'VP8L', 'lossy WebP would mix the three masks')
+    const bits = file.readUInt32LE(21)
+    assert.deepEqual([(bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1], [256, 256])
+  }
 })

@@ -7,7 +7,8 @@ import { PROJECTED } from '../../../src/vehiclegen/projected.ts'
 import { setVehicleLight, vehicleLight } from '../../../src/vehiclegen/shader.ts'
 import { LOD_CONFIG, logicalProjScale, pickScreenPxLod, screenPx } from '../../../src/lod/policy.ts'
 import { SPECS, mulberry32, samplePalette } from '../../../src/vehiclegen/specs.ts'
-import { VEHICLE_TYPES, type Lod, type Palette, type VehicleType } from '../../../src/vehiclegen/types.ts'
+import { VEHICLE_TYPES, type Lod, type InteriorLight, type Palette, type TurnSignal, type VehicleType } from '../../../src/vehiclegen/types.ts'
+import { buildConfigFolder } from '../../../src/editor/panel.ts'
 import type { CameraPreset, StudioAdapter } from './types'
 
 type Mode = 'studio' | 'street'
@@ -155,6 +156,9 @@ export const adapter: StudioAdapter = {
       weather: Math.round(initialSpec.defaultWeather * 100),
       damage: 31,
       lights: false,
+      interior: 'auto' as InteriorLight,
+      turn: 'off' as TurnSignal,
+      roughness: false,
       lod: -1,
       steer: 0,
       autoRoll: false,
@@ -255,6 +259,8 @@ export const adapter: StudioAdapter = {
             seed: id,
             lights: +state.lights,
             braking: +state.braking,
+            turn: state.turn,
+            interior: state.interior,
             travel: street ? 0 : state.travel,
             steer: street ? 0 : state.steer,
             weather: wear,
@@ -314,6 +320,16 @@ export const adapter: StudioAdapter = {
     const damage = paintFolder.addBinding(state, 'damage', { label: 'Damage (%)', min: 0, max: 100, step: 1 })
     paintFolder.addBinding(state, 'lights', { label: 'Head & tail lights' })
     paintFolder.addBinding(state, 'braking', { label: 'Brake lights' })
+    const interiorBinding = paintFolder.addBinding(state, 'interior', {
+      label: 'Interior light',
+      options: { 'Auto, by night': 'auto', On: 'on', Off: 'off' },
+    })
+    const turnBinding = paintFolder.addBinding(state, 'turn', {
+      label: 'Turn signal',
+      options: { Off: 'off', Left: 'left', Right: 'right', Hazard: 'hazard' },
+    })
+    const roughnessBinding = paintFolder.addBinding(state, 'roughness', { label: 'Show roughness' })
+    const tuning = buildConfigFolder(folder, 'vehicles', { expanded: false })
 
     const viewFolder = folder.addFolder({ title: 'View & Traffic', expanded: true })
     viewFolder.addBinding(state, 'lod', {
@@ -366,6 +382,11 @@ export const adapter: StudioAdapter = {
       // Blender models carry their own full-colour paint.
       const painted = state.type === 'cng' ? state.cng === 'classic' : !PROJECTED[state.type]
       for (const control of paint) control.hidden = !painted
+      // Skins come with a surface map. In the street they are on the other vehicles too.
+      const surfaced = !still && !PROJECTED[state.type]?.skins
+      interiorBinding.hidden = roughnessBinding.hidden = tuning.folder.hidden = surfaced
+      // The CNG has no signal lenses yet.
+      turnBinding.hidden = surfaced
       damage.hidden = state.mode === 'studio' && !painted
     }
 
@@ -409,7 +430,12 @@ export const adapter: StudioAdapter = {
       folder.refresh()
       rebuildFleet()
     })
-    paintFolder.on('change', () => rebuildFleet())
+    paintFolder.on('change', () => {
+      for (const { uniforms } of Object.values(materials)) {
+        if (uniforms.roughnessView) uniforms.roughnessView.value = +state.roughness
+      }
+      rebuildFleet()
+    })
     viewFolder.on('change', (ev: { target: unknown }) => {
       // Each toggle starts from the slider's pose, and gives it back when off.
       if (ev.target === rollBinding) travel = state.travel
@@ -425,6 +451,7 @@ export const adapter: StudioAdapter = {
       const day = stage.getDayState()
       sunDir.copy(day.light).normalize()
       setVehicleLight(light, day)
+      light.night.value = day.lamps
       fleet.contacts.material.uniforms.daylight.value = day.level
     }
 
@@ -501,6 +528,7 @@ export const adapter: StudioAdapter = {
         }
       },
       dispose() {
+        tuning.dispose()
         folder.dispose()
         fleet.dispose()
         for (const wire of wires.values()) wire.dispose()

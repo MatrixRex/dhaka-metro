@@ -60,6 +60,22 @@ export interface VehicleSpec {
   palettes: Palette[]
 }
 
+export type TurnSignal = 'off' | 'left' | 'right' | 'hazard'
+/** Cabin light. `auto` comes on by night with the headlamps, except on the few buses that keep theirs off. */
+export type InteriorLight = 'auto' | 'on' | 'off'
+
+/**
+ * Brake and signals in one float, `motion.y`, as all 16 vertex attributes are taken:
+ *   motion.y = brake + 2 * flags
+ * `brake` is the 0..1 brake light, so without flags the value is what it always was. `flags` adds up
+ * 1 (left signal), 2 (right signal; both blink as hazard), 4 (cabin light forced on) and 8 (forced off).
+ * The vertex shader takes it apart again.
+ */
+export function packSignals(brake = 0, turn: TurnSignal = 'off', interior: InteriorLight = 'auto') {
+  const flags = { off: 0, left: 1, right: 2, hazard: 3 }[turn] + { auto: 0, on: 4, off: 8 }[interior]
+  return Math.min(1, Math.max(0, brake)) + 2 * flags
+}
+
 /** per-instance data fed to the instanced shader */
 export interface InstanceData {
   x: number
@@ -76,6 +92,10 @@ export interface InstanceData {
   lights: number
   /** 0..1 brake-light signal for shaders (0 = off, 1 = braking) */
   braking?: number
+  /** Turn signal, for Blender models. Off by default: local traffic rarely uses it. */
+  turn?: TurnSignal
+  /** Cabin light, for skins with a surface map. */
+  interior?: InteriorLight
   /** Front-wheel / handlebar steering angle in radians (+ = left, - = right). */
   steer?: number
   /** Body lean angle in radians for two-wheelers (+ = leaning left). */

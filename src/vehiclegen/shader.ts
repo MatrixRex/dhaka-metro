@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { lampGlsl, type ProjectedModel } from './projected.ts'
+import { tuning } from './tuning.ts'
 
 const varying = /* glsl */ `
 varying vec3 localPos, worldPos, worldN, localN, tint;
@@ -7,6 +8,10 @@ varying vec2 texCoord, kind;
 flat varying vec3 bodyPaint, stripePaint, trimPaint;
 flat varying vec4 state;
 flat varying float brakeSignal;
+#ifdef PROJECTED
+// Turn signal on the left and on the right, then the cabin light: 0 by night, 1 on, 2 off.
+flat varying vec3 signals;
+#endif
 `
 const vertexShader = /* glsl */ `
 #include <common>
@@ -26,7 +31,12 @@ uniform vec2 bounds;
 ${varying}
 void main(){
  bodyPaint=body; stripePaint=stripe; trimPaint=trim;
- texCoord=uv; kind=surface; state=condition; brakeSignal=motion.y;
+ texCoord=uv; kind=surface; state=condition;
+ // See packSignals in types.ts.
+ float flags=floor(motion.y*.5); brakeSignal=motion.y-2.*flags;
+ #ifdef PROJECTED
+ signals=vec3(mod(flags,2.),mod(floor(flags*.5),2.),floor(flags*.25));
+ #endif
  #ifdef SKINS
  tint=vec3(1.); skinLayer=skin;
  #else
@@ -75,15 +85,22 @@ uniform bool receiveShadow;
 #include <shadowmask_pars_fragment>
 #include <fog_pars_fragment>
 uniform vec3 sun, sunColour, skyColour, groundColour;
-uniform float reflections, lamps, lampBoost, amber;
+uniform float reflections, night, lamps, lampBoost, amber;
 #ifdef SKINS
-uniform sampler2DArray baseMap;
+uniform sampler2DArray baseMap, surfaceMap;
+uniform vec4 glossLevel;
+uniform vec3 glossSharp, interiorTint, interiorLight;
+uniform float roughnessView;
 flat varying float skinLayer;
 #else
 uniform sampler2D baseMap, segmentMap;
 #endif
 uniform sampler2D filmMap, wearMap, impactMap, letters;
 uniform float height;
+#ifdef PROJECTED
+uniform vec3 signalColour;
+uniform float blink;
+#endif
 ${varying}
 float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 vec3 reflection(vec3 r,float crisp){
@@ -100,11 +117,20 @@ vec3 reflection(vec3 r,float crisp){
  cloud+=.16*smoothstep(.54,.99,sin(az*6.+r.y*13.)*.35+sin(az*3.-r.y*8.)*.6);
  return mix(ground,cloud,sky);
 }
+#ifdef SKINS
+// The same surroundings for any finish: past semi-gloss only pavement below and sky above are left.
+vec3 reflection(vec3 r,float g,float sharp){
+ float up=smoothstep(-.75+.55*g,.75-.45*g,r.y);
+ vec3 soft=mix(vec3(.085,.077,.071),mix(vec3(.6,.68,.78),vec3(.36,.5,.68),max(0.,r.y)),up);
+ return sharp>0.?mix(soft,reflection(r,g),sharp):soft;
+}
+#endif
 void main(){
  int k=int(kind.x+.5);
  bool painted=k==0, glass=k==1, letter=k==7;
  #ifdef SKINS
  vec4 texel=texture(baseMap,vec3(texCoord,skinLayer));
+ vec3 surf=texture(surfaceMap,vec3(texCoord,skinLayer)).rgb;
  #else
  vec4 texel=texture2D(baseMap,texCoord);
  #endif
@@ -163,14 +189,43 @@ void main(){
  vec3 color=albedo*(ambient*.86+sunColour*shade*nl)*ao;
  vec3 R=reflect(-V,N);
  float fresnel=pow(1.-max(0.,dot(N,V)),4.);
+ #ifdef SKINS
+ // Dust takes the shine off. What is left sets both how strong and how sharp a reflection is.
+ gloss=surf.r*(1.-dirt*.7);
+ float spec=glossLevel.x*pow(gloss,glossLevel.y);
+ vec3 env=reflection(R,gloss,smoothstep(.45,.85,gloss))*reflections;
+ color+=spec*env*(glossLevel.z+fresnel*glossLevel.w)*ao;
+ float sunLevel=dot(sunColour,vec3(.2126,.7152,.0722))/.8;
+ float sharpness=exp2(mix(glossSharp.x,glossSharp.y,gloss));
+ color+=spec*shade*pow(max(dot(R,sun),0.),sharpness)*glossSharp.z*sunLevel;
+ #else
  float spec=gloss*(1.-dirt*.9);
  vec3 env=reflection(R,glass?1.:.29)*reflections;
  color+=spec*env*((glass?.34:.23)+fresnel*.69)*ao;
  float sunLevel=dot(sunColour,vec3(.2126,.7152,.0722))/.8;
  color+=spec*shade*pow(max(dot(R,sun),0.),glass?255.:89.)*2.65*sunLevel;
+ #endif
+ #ifdef SKINS
+ // The cabin behind the glass. Kept under the bloom threshold: tubes seen through dusty panes.
+ float pick=hash(vec2(seed*.317,7.));
+ float cabin=signals.z>1.5?0.:signals.z>.5?1.:night*step(pick,interiorLight.z);
+ if(cabin>0.&&surf.g>.003){
+  float own=hash(vec2(seed*.731,3.));
+  // Cloth and wood glow in their own colour, the dark glass in the light's.
+  float top=max(texel.r,max(texel.g,texel.b));
+  vec3 through=mix(vec3(1.),texel.rgb/max(top,.01),smoothstep(.1,.32,top));
+  vec3 tube=interiorTint*mix(vec3(1.),vec3(1.12,1.,.8),own*interiorLight.y*2.);
+  color+=tube*through*surf.g*cabin*interiorLight.x*(1.-interiorLight.y*hash(vec2(seed*.213,11.)));
+ }
+ #endif
  vec3 glow=vec3(0.);
- float lamp=kind.y, coverage=1.;
+ float lamp=kind.y, coverage=1.,turn=0.;
  // LAMP_MASKS
+ #ifdef PROJECTED
+ // +X is the vehicle's left. A lens that signals stops being whatever lamp it also is.
+ turn*=localPos.x>0.?signals.x:signals.y;
+ coverage*=1.-turn;
+ #endif
  if(lamp>.5&&coverage>0.){
   bool tail=lamp>=1.5&&lamp<2.5;
   vec3 lit=lamp<1.5?vec3(1.55,1.31,.86):tail?vec3(1.21,.011,.002):vec3(.85,.204,.006)*amber;
@@ -179,9 +234,21 @@ void main(){
   glow=lit*level*(.22+texel.r)*coverage;
   color+=glow;
  }
+ #ifdef PROJECTED
+ if(turn>0.){
+  float t=fract(blink+hash(vec2(seed*.519,5.)));
+  // A bulb warms up and cools down, lit for a little over half of the cycle.
+  vec3 amberGlow=signalColour*turn*smoothstep(0.,.07,t)*(1.-smoothstep(.55,.68,t));
+  glow+=amberGlow;
+  color+=amberGlow;
+ }
+ #endif
  // Compress highlights on pale roofs without reducing shadow contrast.
  color=min(color,vec3(.74))+.26*(1.-exp(-max(vec3(0.),color-.74)*3.85));
  gl_FragColor=vec4(color+glow*lampBoost,1.);
+ #ifdef SKINS
+ if(roughnessView>.5)gl_FragColor.rgb=vec3(pow(1.-gloss,2.2)*1.6);
+ #endif
  #include <tonemapping_fragment>
  #include <colorspace_fragment>
  #include <fog_fragment>
@@ -195,6 +262,8 @@ export function vehicleLight() {
     groundColour: { value: new T.Color().setRGB(0.234, 0.195, 0.17) },
     /** Strength of the painted sky in glass and paint. */
     reflections: { value: 1 },
+    /** 0 by day to 1 by night, for cabin lights left to themselves. */
+    night: { value: 0 },
     /** Multiplies each instance's lamp state. */
     lamps: { value: 1 },
     /** Extra lamp brightness past the highlight compression. */
@@ -230,6 +299,8 @@ export function material(
   light: VehicleLight = vehicleLight(),
   /** Set for a Blender model. */
   projected?: ProjectedModel,
+  /** Gloss, cabin light and turn signal masks of the skins. */
+  surface?: T.DataArrayTexture,
 ) {
   return new T.ShaderMaterial({
     lights: true,
@@ -237,7 +308,7 @@ export function material(
     side: projected ? T.FrontSide : T.DoubleSide,
     defines: {
       ...(projected && { PROJECTED: 1 }),
-      ...(base instanceof T.DataArrayTexture && { SKINS: base.image.depth }),
+      ...(surface && { SKINS: surface.image.depth }),
     },
     vertexShader,
     fragmentShader: fragmentShader.replace('// LAMP_MASKS', () => (projected ? lampGlsl(projected) : '')),
@@ -248,6 +319,8 @@ export function material(
       sun: { value: sun },
       height: { value: height },
       bounds: { value: new T.Vector2(width / 2, length / 2) },
+      ...(projected && tuning),
+      ...(surface && { surfaceMap: { value: surface }, roughnessView: { value: 0 } }),
       baseMap: { value: base },
       segmentMap: { value: mask },
       letters: { value: shared.letters },

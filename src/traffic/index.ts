@@ -202,6 +202,7 @@ export function createTraffic(
       item.heading = v.heading
       item.travel = v.travel
       item.lights = v.parked ? 0 : 1
+      item.interior = v.parked ? 'off' : 'auto'
       item.braking = !v.parked && v.braking ? 1 : 0
       item.steer = v.parked ? 0 : v.steer
       item.lean = v.parked ? 0 : v.lean

@@ -7,7 +7,8 @@ import { cngVariant, type CngVariant } from './cng.ts'
 import { decodeProjected, PROJECTED, skinIndex } from './projected.ts'
 import { SPECS } from './specs.ts'
 import { material, type VehicleLight } from './shader.ts'
-import { VEHICLE_TYPES, type InstanceData, type Lod, type VehicleType } from './types.ts'
+import { setBlink } from './tuning.ts'
+import { packSignals, VEHICLE_TYPES, type InstanceData, type Lod, type VehicleType } from './types.ts'
 
 export function buildVehicle(type: VehicleType, lod: Lod, variant: CngVariant = 'projected') {
   const model = PROJECTED[type]
@@ -135,7 +136,8 @@ export async function loadVehicleMaterials(
   const names = ['film', 'wear', 'impact']
   for (const model of models) {
     const projected = model === 'cng-classic' ? undefined : PROJECTED[model]
-    if (projected) names.push(...(projected.skins?.map((s) => model + '-' + s) ?? [model + '-projected']))
+    if (projected?.skins) for (const s of projected.skins) names.push(`${model}-${s}`, `${model}-${s}-surface`)
+    else if (projected) names.push(model + '-projected')
     else {
       const name = model === 'cng-classic' ? 'cng' : model
       names.push(name, name + '-segments')
@@ -156,13 +158,12 @@ export async function loadVehicleMaterials(
       const type = model === 'cng-classic' ? 'cng' : model
       const { W, L, H } = SPECS[type].dims
       const projected = model === 'cng-classic' ? undefined : PROJECTED[model]
-      const base = !projected
-        ? textures[type]
-        : projected.skins
-          ? skinArray(projected.skins.map((s) => textures[model + '-' + s] as T.Texture<HTMLImageElement>))
-          : textures[model + '-projected']
+      const array = (part: string) =>
+        skinArray(projected!.skins!.map((s) => textures[`${model}-${s}${part}`] as T.Texture<HTMLImageElement>))
+      const base = !projected ? textures[type] : projected.skins ? array('') : textures[model + '-projected']
+      const surface = projected?.skins && array('-surface')
       const mask = projected ? base : textures[type + '-segments']
-      return [model, material(base, mask, textures, sun, W, L, H, light, projected)]
+      return [model, material(base, mask, textures, sun, W, L, H, light, projected, surface)]
     }),
   ) as VehicleMaterials
 }
@@ -232,7 +233,7 @@ export class Fleet extends T.Group {
     if (!mat) throw new Error('Missing vehicle material for ' + model)
     const g = geometry ?? buildVehicle(type, lod, this.cng),
       n = this.contacts.instanceMatrix.count
-    // motion packs (travel, braking, steer, lean) into one vec4 to stay within 16 vertex attributes.
+    // motion packs (travel, brake and signals, steer, lean) into one vec4 to stay within 16 vertex attributes.
     for (const name of ['body', 'stripe', 'trim', 'condition', 'motion']) {
       const size = name === 'condition' || name === 'motion' ? 4 : 3
       g.setAttribute(
@@ -244,6 +245,7 @@ export class Fleet extends T.Group {
       g.setAttribute('skin', new T.InstancedBufferAttribute(new Float32Array(n), 1).setUsage(T.DynamicDrawUsage))
     const batch = new T.InstancedMesh(g, mat, n)
     batch.receiveShadow = true
+    if (mat.uniforms?.blink) batch.onBeforeRender = () => setBlink()
     batch.castShadow = lod <= this.shadowLod
     // Exclude the transparent areas of the floating type from shadow casting.
     batch.customDepthMaterial = new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking })
@@ -296,7 +298,7 @@ export class Fleet extends T.Group {
       g.attributes.stripe.setXYZ(k, ...v.stripe)
       g.attributes.trim.setXYZ(k, ...v.trim)
       g.attributes.condition.setXYZW(k, v.weather, v.damage, v.seed, v.lights)
-      g.attributes.motion.setXYZW(k, v.travel ?? 0, v.braking ?? 0, v.steer ?? 0, v.lean ?? 0)
+      g.attributes.motion.setXYZW(k, v.travel ?? 0, packSignals(v.braking, v.turn, v.interior), v.steer ?? 0, v.lean ?? 0)
       // Read from the attribute, not the material, which the debug view swaps.
       if (g.attributes.skin) g.attributes.skin.setX(k, v.skin ?? skinIndex(v.seed, PROJECTED[v.type]!.skins!.length))
       const { W, L } = SPECS[v.type].dims

@@ -21,7 +21,8 @@ export interface ProjectedMesh {
  * first, dark outside the second.
  */
 export interface LampMask {
-  kind: 'head' | 'tail'
+  /** `turn` blinks amber on the side that signals. It may overlap a lamp. */
+  kind: 'head' | 'tail' | 'turn'
   /** Lit ahead of this z when positive, behind it when negative. */
   z: number
   /** Centre, from the centreline and the ground. */
@@ -35,7 +36,10 @@ export interface ProjectedModel {
   /** Lens footprints on the body. Skins carry their lamps in the atlas alpha instead. */
   lamps?: LampMask[]
   /** Skin names, one `<type>-<skin>` texture each, all one size and held in a texture array.
-   * Without it the texture is `<type>-projected`. */
+   * Without it the texture is `<type>-projected`.
+   *
+   * Each skin also has a `<type>-<skin>-surface` map with the same UVs, not a colour but three
+   * masks: red gloss (inverse roughness), green cabin light, blue turn signal. */
   skins?: string[]
 }
 
@@ -62,16 +66,17 @@ const float = (n: number) => (Number.isInteger(n) ? n + '.' : String(n))
 const fade = ([full, none]: [number, number], value: string) =>
   `(1.-smoothstep(${float(full)},${float(none)},${value}))`
 
-/** GLSL that sets `lamp` and `coverage`, from the lens footprints or a skin's alpha. */
+/** GLSL that sets `lamp`, `coverage` and `turn`, from the lens footprints or a skin's masks. */
 export function lampGlsl({ lamps = [], skins }: ProjectedModel) {
   // Alpha runs from 1, unlit, to .5, fully lit. The nose holds headlamps and the tail rear lamps.
-  if (skins) return 'coverage=clamp(2.-2.*texel.a,0.,1.);lamp=coverage<.02?0.:localPos.z>0.?1.:2.;'
+  if (skins) return 'coverage=clamp(2.-2.*texel.a,0.,1.);lamp=coverage<.02?0.:localPos.z>0.?1.:2.;turn=surf.b;'
   const lines = lamps.map(({ kind, z, at, radius, size }) => {
     const d = `xy-vec2(${at.map(float)})`
     const mask = radius
       ? fade(radius, `length(${d})`)
       : fade(size![0], `abs(${d}).x`) + '*' + fade(size![1], `abs(${d}).y`)
-    return ` if(localPos.z${z < 0 ? '<' : '>'}${float(z)}){float m=${mask};if(m>coverage){coverage=m;lamp=${kind === 'head' ? '1.' : '2.'};}}`
+    const lit = kind === 'turn' ? 'turn=max(turn,m);' : `if(m>coverage){coverage=m;lamp=${kind === 'head' ? '1.' : '2.'};}`
+    return ` if(localPos.z${z < 0 ? '<' : '>'}${float(z)}){float m=${mask};${lit}}`
   })
   return ['vec2 xy=vec2(abs(localPos.x),localPos.y);coverage=0.;', ...lines].join('\n')
 }

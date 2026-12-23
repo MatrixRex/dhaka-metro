@@ -8,6 +8,7 @@ import reflectionsDefaults from '../reflections/params.json' with { type: 'json'
 import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
 import lodQualityDefaults from '../lod/quality.json' with { type: 'json' }
 import trafficDefaults from '../traffic/params.json' with { type: 'json' }
+import vehicleDefaults from '../vehiclegen/params.json' with { type: 'json' }
 import type { TrafficParams } from '../traffic/types.ts'
 import type { LodConfig, LodQualityConfig, QualityName, SkipLod0Key } from '../lod/types.ts'
 import type { ConfigName, ConfigSchema, ParamSpec } from './types.ts'
@@ -97,6 +98,8 @@ export interface BevelParams {
   minPixels: number
 }
 
+export type VehicleParams = typeof vehicleDefaults
+
 export interface EnvParams {
   cloudCover: number
   fogDensity: number
@@ -157,6 +160,7 @@ export interface ConfigMap {
   lodClasses: LodClassesParams
   lodQuality: LodQualityParams
   traffic: TrafficParams
+  vehicles: VehicleParams
 }
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
@@ -676,6 +680,28 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
     defaults: deepClone(trafficDefaults) as TrafficParams,
     params: trafficParams(),
   },
+  vehicles: {
+    name: 'vehicles',
+    label: 'Vehicle Surface & Lights',
+    file: 'src/vehiclegen/params.json',
+    defaults: deepClone(vehicleDefaults) as VehicleParams,
+    params: [
+      { path: 'gloss.strength', label: 'Mirror finish strength', folder: 'Gloss', type: 'number', min: 0, max: 1.5, step: 0.01 },
+      { path: 'gloss.curve', label: 'Matte falloff', folder: 'Gloss', type: 'number', min: 0.5, max: 4, step: 0.05 },
+      { path: 'gloss.facing', label: 'Face-on reflection', folder: 'Gloss', type: 'number', min: 0, max: 1, step: 0.01 },
+      { path: 'gloss.grazing', label: 'Grazing reflection', folder: 'Gloss', type: 'number', min: 0, max: 2, step: 0.05 },
+      { path: 'gloss.sharpMatte', label: 'Matte sharpness (2^n)', folder: 'Gloss', type: 'number', min: 1, max: 6, step: 0.1 },
+      { path: 'gloss.sharpGloss', label: 'Mirror sharpness (2^n)', folder: 'Gloss', type: 'number', min: 5, max: 12, step: 0.1 },
+      { path: 'gloss.sun', label: 'Sun highlight', folder: 'Gloss', type: 'number', min: 0, max: 6, step: 0.05 },
+      { path: 'interior.strength', label: 'Strength', folder: 'Interior Light', type: 'number', min: 0, max: 1.5, step: 0.01 },
+      { path: 'interior.tint', label: 'Tint', folder: 'Interior Light', type: 'color' },
+      { path: 'interior.variation', label: 'Variation per bus', folder: 'Interior Light', type: 'number', min: 0, max: 0.5, step: 0.01 },
+      { path: 'interior.shareLit', label: 'Share lit', folder: 'Interior Light', type: 'number', min: 0, max: 1, step: 0.01 },
+      { path: 'signal.color', label: 'Color', folder: 'Turn Signal', type: 'color' },
+      { path: 'signal.strength', label: 'Strength', folder: 'Turn Signal', type: 'number', min: 0, max: 4, step: 0.05 },
+      { path: 'signal.rate', label: 'Blinks per second', folder: 'Turn Signal', type: 'number', min: 0.5, max: 3, step: 0.05 },
+    ],
+  },
 }
 
 // Accept JSON config edits at this module boundary so saving a config in Studio
@@ -695,6 +721,7 @@ if (import.meta.hot) {
       '../lod/classes.json',
       '../lod/quality.json',
       '../traffic/params.json',
+      '../vehiclegen/params.json',
     ],
     () => {},
   )

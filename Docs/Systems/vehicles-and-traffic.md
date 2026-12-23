@@ -35,6 +35,8 @@ New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behav
 - New traffic: results must not depend on frame rate. Compare speeds and distances per second, not per step, and test at 60 steps a second as well as 30.
 - The default `cng` uses the projected green Blender model. Add `?cng=classic` to use the procedural version, or select **CNG variant** in Studio → Vehicles. Both use the same simulation type, dimensions and collision footprint. The game passes the selection to both the model worker and the material loader.
 - `city-bus` is a Blender model too, with several skins chosen by seed (`skinIndex` in `vehiclegen/projected.ts`). Its lamps are masked by the atlas alpha. Add skins with `tools/vehicle-preview/bus/README.md`.
+- Bus skins have a second texture, the surface map: gloss, cabin light and turn signal masks (`skins` in `projected.ts`). Vehicles without one keep the old constant gloss. The cabin light comes on with `night.uLamps`, stays off on parked vehicles and on the share of buses set in `params.json`, and must stay under the bloom threshold.
+- Turn signals are an option for every Blender model (`turn` on `InstanceData`: left, right or hazard). Traffic never sets it. `packSignals` in `types.ts` puts them into `motion.y` with the brake light, because all 16 vertex attributes are in use. +X is the vehicle's left. For a model without skins, add a `turn` entry to its `lamps`; the CNG has none.
 - Studio → Vehicles can roll and steer the wheels: **Auto roll** (km/h) and **Auto steer** (±0.5 rad, the sharpest in traffic), or the travel and steer sliders. They write the same `travel` and `steer` as the traffic. Use **Wireframe** under Stage; it follows the wheels through `userData.wireMaterial`.
 - Wheels spin in the vehicle shader using each vertex's `pivot` and distance travelled in metres in `motion.x`. The projected CNG rolls all three wheels and keeps the fork and front wheel aligned with the body. Its textured headlights and brake lights use local-space masks.
 - Old modes: vehicles appear, vanish or change type only out of sight (over 150 m or outside the frustum). A jump of more than 100 m refills at once.
@@ -43,7 +45,7 @@ New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behav
 - No real lights: lamps glow with `night.uLamps` and beams are painted.
 
 ## Tune
-`src/traffic/params.json`, `src/traffic/map.json` and `src/lod/classes.json`; old modes: constants and `TRAITS` in `traffic.ts`; models in `vehiclegen`.
+`src/vehiclegen/params.json` (gloss, cabin light, turn signals; live in Studio → Vehicles and the in-game panel), `src/traffic/params.json`, `src/traffic/map.json` and `src/lod/classes.json`; old modes: constants and `TRAITS` in `traffic.ts`; models in `vehiclegen`.
 
 ## Verify
 `node tools/vehicle-preview/build.mjs` then `check.mjs`. In game, watch a junction and a long road.

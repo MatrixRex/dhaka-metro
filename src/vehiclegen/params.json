@@ -1,0 +1,22 @@
+{
+  "gloss": {
+    "strength": 0.7,
+    "curve": 1.6,
+    "sharpMatte": 3,
+    "sharpGloss": 10,
+    "sun": 4.5,
+    "facing": 0.1,
+    "grazing": 1
+  },
+  "interior": {
+    "strength": 0.29,
+    "tint": "#d2e4ff",
+    "variation": 0.25,
+    "shareLit": 0.9
+  },
+  "signal": {
+    "color": "#ff7a08",
+    "strength": 1.6,
+    "rate": 1.5
+  }
+}

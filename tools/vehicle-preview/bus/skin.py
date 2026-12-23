@@ -1,4 +1,4 @@
-"""Bake one atlas for the shared bus shell from a reference sheet.
+"""Bake one atlas and its surface map for the shared bus shell from a reference sheet.
 
 python tools/vehicle-preview/bus/skin.py <skin id> --sheets <folder>     (or set BUS_SHEETS)
 
@@ -14,6 +14,8 @@ HERE = Path(__file__).parent
 ROOT = HERE.parents[2]
 S = json.loads((HERE / 'shell.json').read_text(encoding='utf8'))
 SKINS = json.loads((HERE / 'skins.json').read_text(encoding='utf8'))
+# Gloss (inverse roughness) by material. Paint runs between its two values by how worn it looks.
+GLOSS = {'glass': .95, 'lens': .84, 'mirror': .97, 'frame': .52, 'sound': .66, 'worn': .3, 'bare': .1, 'rubber': .07, 'wood': .16}
 K = 6       # working pixels per sheet pixel
 FINE = 3    # samples per atlas pixel, each way
 
@@ -113,6 +115,16 @@ def blur(img, sigma):
     return img
 
 
+def soften(m, across, down):
+    """Gaussian of a plain map, with its own width each way. Edges carry on outwards."""
+    for sigma in (across, down):
+        n = int(sigma * 2.5) + 1
+        k = np.exp(-.5 * (np.arange(-n, n + 1) / sigma) ** 2)
+        pad = np.pad(m, ((0, 0), (n, n)), 'edge')
+        m = sum(w * pad[:, i:i + m.shape[1]] for i, w in enumerate(k / k.sum())).T
+    return m
+
+
 def off(lab, centre):
     """Distance from a paint. Lightness counts less than hue, as shading moves it."""
     d = lab - centre
@@ -147,6 +159,9 @@ class View:
         crop = self.sheet.crop([round(v * k) for v in (self.x0, self.y0, self.x0 + w, self.y0 + h)])
         self.img = np.asarray(crop.resize((w * K, h * K), Image.LANCZOS), np.float32).copy()
         self.lamp = np.zeros(self.img.shape[:2], np.float32)
+        # Gloss, interior light and turn signal, and how far the gloss is given and not read off the paint.
+        self.surface = np.zeros((*self.img.shape[:2], 3), np.float32)
+        self.given = np.zeros(self.img.shape[:2], np.float32)
         return self
 
     def px(self, pts):
@@ -157,9 +172,17 @@ class View:
         ImageDraw.Draw(m).polygon(self.px(pts), fill=255)
         return np.asarray(m.filter(ImageFilter.GaussianBlur(soft)), np.float32)[..., None] / 255
 
-    def put(self, pts, colour, soft=2):
+    def put(self, pts, colour, soft=2, gloss=None, light=0):
         m = self.mask(pts, soft)
         self.img = self.img * (1 - m) + np.asarray(colour, np.float32) * m
+        self.cover(m, gloss, light)
+
+    def cover(self, m, gloss=None, light=0):
+        """What a paint step does to the surface. Without a gloss it is paint like any other."""
+        there = np.zeros((*m.shape[:2], 2), np.float32)
+        there[..., 0], there[..., 1] = gloss or 0, light
+        self.surface[..., :2] = self.surface[..., :2] * (1 - m) + there * m
+        self.given = self.given * (1 - m[..., 0]) + (gloss is not None) * m[..., 0]
 
     def grid(self, pts):
         """Unit coordinates inside the polygon's box, for the painted patterns."""
@@ -168,7 +191,16 @@ class View:
         h, w = self.img.shape[:2]
         return (np.arange(w)[None, :] - x0) / (x1 - x0) * np.ones((h, 1)), (np.arange(h)[:, None] - y0) / (y1 - y0) * np.ones((1, w)), (x1 - x0) / (y1 - y0)
 
+    def tyres(self, half):
+        """Masks of the wheel wells the side view shows."""
+        t = np.linspace(0, 2 * np.pi, 40)
+        for axle in ('rearAxle', 'frontAxle'):
+            if axle in self.cfg:
+                yield self.mask([(self.cfg[axle] + half * np.cos(k), self.cfg['skirt'] + half * np.sin(k)) for k in t], 3)
+
     def paint(self):
+        for m in self.tyres(self.cfg.get('archHalf', 0) * .93):
+            self.cover(m, GLOSS['rubber'])
         for op in self.cfg.get('paint', []):
             kind = next(iter(op))
             pts = op[kind]
@@ -179,22 +211,24 @@ class View:
                 ImageDraw.Draw(m).line(self.px(pts), fill=255, width=round(op['width'] * K), joint='curve')
                 m = np.asarray(m.filter(ImageFilter.GaussianBlur(1.5)), np.float32)[..., None] / 255
                 self.img = self.img * (1 - m) + np.asarray(op['colour'], np.float32) * m
+                self.cover(m, .3)
             elif kind == 'fill':
                 self.put(rect, op['colour'])
             elif kind == 'cloth':
                 u, v, _ = self.grid(rect)
-                self.put(rect, cloth(u, v, op['colour'], op.get('folds', 4)))
+                self.put(rect, cloth(u, v, op['colour'], op.get('folds', 4)), gloss=GLOSS['glass'], light=cloth_light(u, v, op.get('folds', 4)))
             elif kind == 'interior':
                 u, v, aspect = self.grid(rect)
-                self.put(rect, interior(u * aspect, v, op.get('bars') and op['bars'] / (rect_height(rect))))
+                bars = op.get('bars') and op['bars'] / (rect_height(rect))
+                self.put(rect, interior(u * aspect, v, bars), gloss=GLOSS['glass'], light=interior_light(u * aspect, v, bars))
             elif kind == 'windscreen':
                 u, v, aspect = self.grid(rect)
                 # Half a windscreen: u runs from the pillar to the centreline.
-                self.put(rect, windscreen(u, v))
+                self.put(rect, windscreen(u, v), gloss=GLOSS['glass'], light=windscreen_light(u, v))
             elif kind == 'strip':
                 u, v, _ = self.grid(rect)
                 edge = np.clip((np.abs(v - .5) - .36) * 30, 0, 1)[..., None]
-                self.put(rect, np.asarray(op['colour'], np.float32) * (1 - edge) + np.asarray(op['border'], np.float32) * edge)
+                self.put(rect, np.asarray(op['colour'], np.float32) * (1 - edge) + np.asarray(op['border'], np.float32) * edge, gloss=.5)
             elif kind == 'plate':
                 self.put(rect, (20, 58, 44))
                 (ax, ay), (bx, by) = rect[0], rect[2]
@@ -206,6 +240,13 @@ class View:
         for (a, b), level in ((l[:2], l[2]) for l in self.cfg.get('lamps', [])):
             m = self.mask(box([a, b]), 4)[..., 0]
             self.lamp = np.maximum(self.lamp, m * level)
+            self.cover(self.mask(box([a, b]), 2), GLOSS['lens'])
+        for pts in self.cfg.get('turns', []):
+            m = self.mask(box(pts), 3)
+            self.cover(m, GLOSS['lens'])
+            self.surface[..., 2] = np.maximum(self.surface[..., 2], m[..., 0])
+        for pts, gloss in self.cfg.get('gloss', []):
+            self.cover(self.mask(box(pts), 3), gloss)
         gain = self.cfg.get('gain')
         if gain:
             self.img *= np.asarray(gain, np.float32)
@@ -219,14 +260,10 @@ class View:
         solid = [next(iter(op.values())) for op in self.cfg.get('paint', []) if next(iter(op)) in ('windscreen', 'interior', 'cloth', 'plate')]
         for pts in solid + self.cfg.get('protect', []):
             guard = np.maximum(guard, self.mask(box(pts), 3)[..., 0])
-        for axle in ('rearAxle', 'frontAxle'):
-            if axle in self.cfg:
-                r = self.cfg['archHalf'] * .93
-                t = np.linspace(0, 2 * np.pi, 40)
-                y = self.cfg['skirt']
-                guard = np.maximum(guard, self.mask([(self.cfg[axle] + r * np.cos(k), y + r * np.sin(k)) for k in t], 3)[..., 0])
+        for m in self.tyres(self.cfg.get('archHalf', 0) * .93):
+            guard = np.maximum(guard, m[..., 0])
         free = 1 - np.maximum(guard, np.clip(self.lamp * 3, 0, 1))
-        self.raw = self.img
+        self.raw, self.guard = self.img, guard
         lab = oklab(self.img)
         h, w = [n // K for n in lab.shape[:2]]
         small = lab[:h * K, :w * K].reshape(h, K, w, K, 3).mean((1, 3))
@@ -265,7 +302,50 @@ class View:
                 out += m[..., None] * ((clean[k] if reference is None else reference.get(k, clean[k])) - local[k])
                 self.member[..., i] = m
         self.img = from_oklab(out).astype(np.float32)
+        self.weather(out, [clean.get(k) if reference is None else reference.get(k, clean.get(k)) for k in paints], metre)
         return clean
+
+    def weather(self, lab, clean, metre):
+        """Read the gloss off the matched picture. Clean paint shines, faded or dusty paint less,
+        and whatever is not paint (rust, bare metal, dirt, dark openings) hardly at all."""
+        h, w = [n // K for n in lab.shape[:2]]
+        coarse = lambda m: m[:h * K, :w * K].reshape(h, K, w, K).mean((1, 3))
+        paint = self.member.sum(-1)
+        fade = np.zeros(lab.shape[:2], np.float32)
+        for i, c in enumerate(clean):
+            if c is not None:
+                d = lab - c
+                # Dust and fading take the colour out, grime the light.
+                pale = np.clip(np.hypot(c[1], c[2]) - np.hypot(lab[..., 1], lab[..., 2]), 0, None)
+                fade += self.member[..., i] * (np.abs(d[..., 0]) * .6 + pale * 2)
+        # Where two paints meet, the blend of both is neither, but it is still paint.
+        both = [np.asarray(Image.fromarray(soften(coarse(self.member[..., i]), 1.6, 1.6).astype(np.float32)).resize(lab.shape[1::-1], Image.BICUBIC)) for i in range(len(clean))]
+        for i, p in enumerate(both):
+            for q in both[i + 1:]:
+                paint = np.maximum(paint, np.clip(p * q * 8, 0, 1) * (1 - self.guard))
+        # Decoration and lens surrounds: colours count as paint, black rubber and openings do not.
+        colour = np.clip((lab[..., 0] - .34) / .14, 0, 1)
+        paint = np.maximum(paint, self.guard * (1 - self.given) * colour)
+        open_ = coarse(1 - np.maximum(self.guard, self.given)) + 1e-3
+        near = lambda m, x, y: soften(coarse(m) * open_, x * metre, y * metre) / soften(open_, x * metre, y * metre)
+        bare = (1 - paint) * (1 - np.maximum(self.guard, self.given))
+        # Worn patches a hand wide, plus the runs that rain draws down the panels.
+        worn = near(fade, .07, .07) * 9 + near(fade, .025, .2) * 9 + near(bare, .09, .14) * 1.2
+        lo, hi = np.percentile(worn[open_ > .5], [5, 82])
+        worn = np.clip((worn - lo) / max(hi - lo, 1e-3), 0, 1)
+        worn = np.asarray(Image.fromarray(worn.astype(np.float32)).resize(lab.shape[1::-1], Image.BICUBIC))
+        paint_gloss = GLOSS['sound'] + (GLOSS['worn'] - GLOSS['sound']) * np.clip(worn, 0, 1)
+        # Road dust climbs from the bottom edge, and the sun and rain have dulled the roof.
+        y = np.arange(lab.shape[0])[:, None] / K + self.y0
+        if 'skirt' in self.cfg:
+            paint_gloss = paint_gloss * (1 - .5 * np.clip((y - self.cfg['skirt']) / metre / .5 + 1, 0, 1))
+        elif 'rows' in self.cfg:
+            paint_gloss = paint_gloss * (1 - .5 * np.clip((y - self.cfg['rows'][0][0]) / metre / .5 + 1, 0, 1))
+        else:
+            paint_gloss = paint_gloss * .62
+        paint = np.clip(paint, 0, 1) ** 1.5
+        gloss = GLOSS['bare'] + (paint_gloss - GLOSS['bare']) * paint
+        self.surface[..., 0] = self.surface[..., 0] * self.given + gloss * (1 - self.given)
 
     def patch(self, rect):
         """Cover a mark with the paint to its left and right, plus some of the paint's grain."""
@@ -276,6 +356,7 @@ class View:
         base = left.mean(1, keepdims=True) * (1 - t) + right.mean(1, keepdims=True) * t
         grain = (left - left.mean((0, 1)))[:, np.arange(x1 - x0) % n]
         self.img[y0:y1, x0:x1] = base + grain * .4
+        self.cover(self.mask(rect))
 
     def sample(self, x, y, img=None):
         img = self.img if img is None else img
@@ -305,6 +386,38 @@ def cloth(u, v, colour, folds):
     return np.asarray(colour, np.float32) * shade[..., None]
 
 
+def cloth_light(u, v, folds):
+    """A curtain with the light on behind it, brightest where one layer hangs."""
+    return .34 * (.8 + .3 * np.sin(u * folds * 2 * np.pi + .6 * np.sin(v * 3))) * (1.1 - .5 * v)
+
+
+SOFT = lambda x, a, b, k: np.clip((x - a) * k, 0, 1) * np.clip((b - x) * k, 0, 1)
+
+
+def seats(u, v):
+    seat = (u * 1.32 + .4) % 1
+    top = .52 + .5 * np.clip(np.abs(seat - .5) - .2, 0, 1) ** 1.6 * 6
+    return np.clip((v - top) * 22, 0, 1) * np.clip((.36 - np.abs(seat - .5)) * 22, 0, 1)
+
+
+def interior_light(u, v, bars=None):
+    """The same view with the ceiling tubes on: brightest at the top, with the far windows, the
+    seat backs and any bars dark against it. Coordinates as for interior()."""
+    out = .3 + .7 * np.clip(1 - v, 0, 1) ** 1.5
+    out = out * (1 - .4 * SOFT((u * .83 + .12) % 1, .1, .9, 9) * SOFT(v, .16, .8, 7))
+    out = out * (1 - .9 * seats(u, v))
+    if bars:
+        out = out * (1 - np.clip(1.5 - np.abs((u % bars) - bars / 2) / .012, 0, 1))
+    return out
+
+
+def windscreen_light(u, v):
+    """Dimmer, as drivers keep the front dark: the glow comes from behind the seat and dashboard."""
+    seat = np.clip((v - .42 - 3 * np.clip(np.abs(u - .47) - .14, 0, 1) ** 1.4) * 20, 0, 1)
+    dash = np.clip((v - .83 - .05 * (1 - u)) * 30, 0, 1)
+    return .34 * (.3 + .7 * np.clip(1 - v, 0, 1) ** 1.2) * (1 - .9 * seat) * (1 - dash) * np.clip(.35 + u, 0, 1)
+
+
 def interior(u, v, bars=None):
     """What a dark bus shows through glass: the far windows' glow behind seat backs.
     u is in window heights, v 0 at the top of the glass to 1 at the sill."""
@@ -313,9 +426,7 @@ def interior(u, v, bars=None):
     soft = lambda x, a, b, k: np.clip((x - a) * k, 0, 1) * np.clip((b - x) * k, 0, 1)
     glow = soft(phase, .1, .9, 9) * soft(v, .16, .8, 7)
     out = base + glow[..., None] * np.array([40, 50, 58], np.float32) * (1.1 - .7 * v)[..., None]
-    seat = (u * 1.32 + .4) % 1
-    top = .52 + .5 * np.clip(np.abs(seat - .5) - .2, 0, 1) ** 1.6 * 6
-    back = np.clip((v - top) * 22, 0, 1) * np.clip((.36 - np.abs(seat - .5)) * 22, 0, 1)
+    back = seats(u, v)
     out = out * (1 - back[..., None]) + np.array([30, 15, 16], np.float32) * (1.25 - .7 * v)[..., None] * back[..., None]
     if bars:
         line = np.clip(1.5 - np.abs((u % bars) - bars / 2) / .012, 0, 1)
@@ -437,7 +548,8 @@ def noise(shape, cell, seed):
 
 
 def bays(cfg, a, b):
-    """Two bays at the real 1.42 m: two sliding panes each, bars, cloth and a post between bays."""
+    """Two bays at the real 1.42 m: two sliding panes each, bars, cloth and a post between bays.
+    Returns the picture, no lamps, and the surface."""
     width, height = 2 * S['bay'], S['cant'] - S['sill']
     x, y = a * width, b * height
     grime = noise(x.shape, 14, 5)[..., None]
@@ -448,41 +560,54 @@ def bays(cfg, a, b):
     dark = interior(x / (bottom - top), glass_v)
     inside = (y > top) & (y < bottom)
     out[inside] = dark[inside]
+    gloss = np.where(inside, GLOSS['glass'], GLOSS['frame'] - .25 * grime[..., 0])
+    light = np.where(inside, interior_light(x / (bottom - top), glass_v), 0)
     for x0, w in cfg.get('curtains', []):
         m = inside & (x > x0) & (x < x0 + w)
         out[m] = cloth((x - x0) / w, glass_v, cfg['cloth'], 4)[m]
+        light[m] = cloth_light((x - x0) / w, glass_v, 4)[m]
     line = lambda d, w: np.clip((w / 2 - np.abs(d)) / .006 + .5, 0, 1)[..., None]
     bar = np.asarray(cfg['bar'], np.float32)
+
+    def metal(m):
+        nonlocal gloss, light
+        gloss, light = gloss * (1 - m[..., 0]) + GLOSS['frame'] * m[..., 0], light * (1 - m[..., 0])
     for h in cfg.get('rails', [.42, .56]):
         m = line(y - h * height - .06, .022) * inside[..., None]
         out = out * (1 - m) + bar * .8 * m
+        metal(m)
     post = np.asarray(cfg['post'], np.float32)
     for k in range(2):
         m = line(x - (k + .5) * S['bay'], .05) * inside[..., None]      # where the two panes meet
         out = out * (1 - m) + frame * .9 * m
+        metal(m)
         for edge in (k * S['bay'] + .075, (k + 1) * S['bay'] - .075):
             m = line(x - edge, .03) * inside[..., None]
             out = out * (1 - m) + frame * m
+            metal(m)
     d = np.minimum(x % S['bay'], S['bay'] - x % S['bay'])
     m = np.clip((.06 - d) / .006 + .5, 0, 1)[..., None]
     out = out * (1 - m) + post * (.8 + .4 * grime) * m
+    metal(m)
     # Contact shade under the header and beside the posts.
     shade = 1 - .45 * np.exp(-np.clip(y - top, 0, 9) / .03) * inside
-    return out * shade[..., None], None
+    return out * shade[..., None], None, np.stack([gloss, light, 0 * gloss], -1)
 
 
 def door_back(style, a, b):
     """The wall behind the doorway: a dark gangway, or a shut folding door."""
     out = interior(a * .8 / 1.1 + .1, np.clip(b * 1.75, 0, 1))
     out *= np.clip(1.15 - .75 * b, .2, 1)[..., None]
+    light = interior_light(a * .8 / 1.1 + .1, np.clip(b * 1.75, 0, 1)) * np.clip(1.15 - .6 * b, .3, 1)
+    pack = lambda gloss, light: np.stack([np.broadcast_to(gloss, a.shape), light, 0 * light], -1)
     if style != 'open':
         paint = np.asarray(style['colour'], np.float32) * (.8 + .3 * noise(a.shape, 12, 9))[..., None]
         glass = (b > .07) & (b < .48) & (np.abs(a % .5 - .25) < .19)
         out = np.where(glass[..., None], out * 1.2, paint)
         out *= (1 - .6 * np.clip(1 - np.abs(a - .5) / .02, 0, 1))[..., None]
-        return out, None
+        return out, None, pack(np.where(glass, GLOSS['glass'], .4), light * glass)
     pole = np.clip(1.4 - np.abs(a - .3) / .022, 0, 1)[..., None]
-    return out * (1 - pole) + np.array([122, 122, 116], np.float32) * (1 - .5 * b)[..., None] * pole, None
+    return out * (1 - pole) + np.array([122, 122, 116], np.float32) * (1 - .5 * b)[..., None] * pole, None, pack(.12 + .5 * pole[..., 0], light * (1 - pole[..., 0]))
 
 
 def common(sheet, scale, wheels, sx, sy):
@@ -533,6 +658,22 @@ def common(sheet, scale, wheels, sx, sy):
     return out
 
 
+def common_surface(tile, a, b):
+    """The same shared tiles, by what they are made of. Only the doorway catches the cabin light."""
+    gloss, light = np.full(a.shape, GLOSS['rubber']), np.zeros(a.shape)
+    if tile in ('wheelFront', 'wheelRear'):
+        r = np.hypot(a - .5, b - .5) * 2
+        gloss = gloss + .22 * np.clip((.56 - r) * 20, 0, 1)
+    elif tile == 'doorSide':
+        gloss = np.where(a < .14, .4, GLOSS['wood'])
+        light = .2 * (1 - .75 * a) * (1 - .55 * b)
+    elif tile == 'steps':
+        gloss, light = np.full(a.shape, .26), np.full(a.shape, .05)
+    elif tile == 'mirror':
+        gloss = np.where((np.abs(a - .25) < .17) & (np.abs(b - .5) < .4), GLOSS['mirror'], .35)
+    return np.stack([gloss, light, 0 * gloss], -1)
+
+
 def down(img, sx):
     h, w = img.shape[:2]
     return img.reshape(h // FINE, FINE, w // FINE, FINE, *img.shape[2:]).mean((1, 3))
@@ -547,7 +688,7 @@ def resolve(skin):
     base = resolve(cfg['like'])
     views = {}
     for name, theirs in base['views'].items():
-        kept = {k: v for k, v in theirs.items() if k not in ('paint', 'lamps', 'gain', 'keep', 'protect', 'paints', 'within')}
+        kept = {k: v for k, v in theirs.items() if k not in ('paint', 'lamps', 'turns', 'gloss', 'gain', 'keep', 'protect', 'paints', 'within')}
         views[name] = {**kept, 'keep': theirs.get('keep', []), **cfg['views'].get(name, {})}
     return {'sheetSize': base['sheetSize'], **cfg, 'views': views}
 
@@ -575,6 +716,7 @@ def tell(paints, report):
 
 
 def bake(skin, sheets, sx=1, sy=1):
+    """The colour atlas, and the surface map at half the shipped atlas size."""
     cfg = resolve(skin)
     names = [cfg['sheet']] if 'sheet' in cfg else [f'{skin}-sheet{e}' for e in ('.jpg', '.jpeg', '.png')]
     found = [sheets / n for n in names if (sheets / n).exists()]
@@ -612,12 +754,15 @@ def bake(skin, sheets, sx=1, sy=1):
     W, H = S['atlas']
     atlas = np.zeros((round(H * sy), round(W * sx), 4), np.float32)
     atlas[..., 3] = 255
+    surface = np.zeros((*atlas.shape[:2], 3), np.float32)
 
-    def place(tile, img, lamp=None):
+    def place(tile, img, lamp=None, made=None):
         x, y, w, h = S['tiles'][tile]
         x, y = round(x * sx), round(y * sy)
         small = down(img, sx)
         atlas[y:y + small.shape[0], x:x + small.shape[1], :3] = small
+        if made is not None:
+            surface[y:y + small.shape[0], x:x + small.shape[1]] = down(made, sx)
         if lamp is not None:
             # Lamps glow through the alpha channel: 255 is unlit, 128 fully lit.
             atlas[y:y + small.shape[0], x:x + small.shape[1], 3] = 255 - 127 * np.clip(down(lamp, sx), 0, 1)
@@ -627,9 +772,10 @@ def bake(skin, sheets, sx=1, sy=1):
                                ('front', view('front'), end('front')), ('rear', view('rear'), end('rear'))):
         a, b = coords(tile, sx, sy)
         img, lamp = make(source, a, b)
-        place(tile, img, lamp)
+        after, source.img = source.img, source.surface
+        place(tile, img, lamp, make(source, a, b)[0])
+        source.img = after
         if paints:
-            after = source.img
             source.img = source.raw
             report[tile] = [make(source, a, b)[0], img]
             source.img = source.member
@@ -638,9 +784,9 @@ def bake(skin, sheets, sx=1, sy=1):
     if paints:
         tell(list(paints), report)
     a, b = coords('bays', sx, sy)
-    place('bays', bays(cfg['bays'], a, b)[0])
+    place('bays', *bays(cfg['bays'], a, b))
     a, b = coords('doorBack', sx, sy)
-    place('doorBack', door_back(cfg['door'], a, b)[0])
+    place('doorBack', *door_back(cfg['door'], a, b))
 
     # The shared tiles are kept as one lossless picture, twice the atlas size.
     store = HERE / 'common.png'
@@ -656,7 +802,10 @@ def bake(skin, sheets, sx=1, sy=1):
         crop = shared.crop([2 * x, 2 * y, 2 * (x + w), 2 * (y + h)]).resize((round(w * sx), round(h * sy)), Image.BOX)
         X, Y = round(x * sx), round(y * sy)
         atlas[Y:Y + crop.height, X:X + crop.width, :3] = np.asarray(crop)
-    return Image.fromarray(np.clip(atlas + .5, 0, 255).astype(np.uint8), 'RGBA')
+        surface[Y:Y + crop.height, X:X + crop.width] = down(common_surface(tile, *coords(tile, sx, sy)), sx)
+    half = surface.reshape(H // 2, 2 * sy, W // 2, 2 * sx, 3).mean((1, 3))
+    return (Image.fromarray(np.clip(atlas + .5, 0, 255).astype(np.uint8), 'RGBA'),
+            Image.fromarray(np.clip(half * 255 + .5, 0, 255).astype(np.uint8), 'RGB'))
 
 
 if __name__ == '__main__':
@@ -669,10 +818,14 @@ if __name__ == '__main__':
     if not o.sheets or not Path(o.sheets).is_dir():
         raise SystemExit('Reference sheets are not in the repository. Pass --sheets <folder> or set BUS_SHEETS'
                          + (f' (not a folder: {o.sheets})' if o.sheets else ''))
-    atlas = bake(o.skin, Path(o.sheets), *[int(n) for n in o.scale.split('x')])
+    atlas, surface = bake(o.skin, Path(o.sheets), *[int(n) for n in o.scale.split('x')])
     out = o.out or ROOT / 'public' / 'vehicles' / f'city-bus-{o.skin}.webp'
     atlas.save(out, quality=92, method=6, exact=True)
-    print(out, atlas.size, f'{out.stat().st_size / 1024:.0f} KB')
+    # Lossless: lossy WebP shares its colour planes between neighbours, which mixes the three masks.
+    masks = out.with_name(out.stem + '-surface.webp')
+    surface.save(masks, lossless=True, quality=100, method=6)
+    for path, image in ((out, atlas), (masks, surface)):
+        print(path, image.size, f'{path.stat().st_size / 1024:.0f} KB')
     if not o.out:
         # The game reads its skins from this list.
         listing = ROOT / 'src' / 'vehiclegen' / 'bus-skins.json'

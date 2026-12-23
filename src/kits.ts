@@ -150,7 +150,7 @@ async function loadBuildings(renderer: T.WebGLRenderer, mark?: Mark) {
 export async function loadKits(sun: T.Vector3, renderer: T.WebGLRenderer, mark?: Mark) {
   const timed = <V>(step: string, work: Promise<V>) => work.then((value) => (mark?.(step, true), value))
   const light = vehicleLight()
-  light.lamps = night.uLamps
+  light.lamps = light.night = night.uLamps
   light.lampBoost.value = 3
   light.amber.value = 0
   type Vehicle = { type: VehicleType; lod: Lod; geometry: Packed }
