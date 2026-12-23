@@ -51,9 +51,10 @@ export interface ProjectedModel {
   paint?: BodyPaint
   /** Clothes, helmet and skin by the seed, for a model with `paint` whose mesh has rider regions. */
   rider?: RiderColours
-  /** Openwork cut out by the atlas alpha, in shadows too. The edge of a hole passes through the alpha
-   * of a lit lamp, so lamps only count above this height in metres. */
-  cutoutBelow?: number
+  /** Openwork cut out by the atlas alpha, in shadows too. The edge of a hole, and in small mips the edge
+   * of a tile beside one, passes through the alpha of a lit lamp. So lamps only count above `lampY`,
+   * ahead of `headZ` and behind `tailZ`, in metres with the wheels straight. */
+  openwork?: { lampY: number; headZ: number; tailZ: number }
   /** Where the steering axis stands, for a head tube well behind the front axle. */
   steerZ?: number
 }
@@ -61,7 +62,8 @@ export interface ProjectedModel {
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   'city-bus': { mesh: busMesh, skins: busSkins },
   motorcycle: {
-    mesh: motorcycleMesh, skins: ['base'], paint: motorcyclePaint, rider: motorcycleRider, cutoutBelow: 0.64, steerZ: 0.48,
+    mesh: motorcycleMesh, skins: ['base'], paint: motorcyclePaint, rider: motorcycleRider, steerZ: 0.48,
+    openwork: { lampY: 0.69, headZ: 0.53, tailZ: -0.82 },
   },
   cng: {
     mesh: cngMesh,
@@ -85,12 +87,14 @@ const fade = ([full, none]: [number, number], value: string) =>
   `(1.-smoothstep(${float(full)},${float(none)},${value}))`
 
 /** GLSL that sets `lamp`, `coverage` and `turn`, from the lens footprints or a skin's masks. */
-export function lampGlsl({ lamps = [], skins, cutoutBelow }: ProjectedModel) {
+export function lampGlsl({ lamps = [], skins, openwork }: ProjectedModel) {
   // Alpha runs from 1, unlit, to .5, fully lit. The nose holds headlamps and the tail rear lamps.
   if (skins)
     return (
       'coverage=clamp(2.-2.*texel.a,0.,1.);' +
-      (cutoutBelow === undefined ? '' : `coverage*=step(${float(cutoutBelow)},localPos.y);`) +
+      (openwork
+        ? `coverage*=step(${float(openwork.lampY)},tint.y)*(step(${float(openwork.headZ)},tint.z)+step(tint.z,${float(openwork.tailZ)}));`
+        : '') +
       'lamp=coverage<.02?0.:localPos.z>0.?1.:2.;turn=surf.b;'
     )
   const lines = lamps.map(({ kind, z, at, radius, size }) => {

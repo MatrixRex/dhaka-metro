@@ -461,7 +461,7 @@ export function material(
       ...(surface && { SKINS: surface.map.image.depth }),
       ...(projected?.paint && { PAINT: 1 }),
       ...(projected?.rider && { RIDER: 1 }),
-      ...(projected?.cutoutBelow !== undefined && { CUTOUT: 1 }),
+      ...(projected?.openwork && { CUTOUT: 1 }),
     },
     vertexShader,
     fragmentShader: fragmentShader.replace('// LAMP_MASKS', () => (projected ? lampGlsl(projected) : '')),

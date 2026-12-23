@@ -28,7 +28,7 @@ The rider's faces belong to bones named after what is worn (`Shirt`, `Trousers`,
 
 ## Cutouts
 
-The wheels, crash bar, stays and number plate guard are flat cards. The atlas alpha cuts out their holes, and the shadow uses the same holes. Alpha also marks the lamps, and the edge of a hole passes through the same values, so lamps only count above `cutoutBelow` in `src/vehiclegen/projected.ts`. Keep holes under that height and lamps over it. Beyond LOD0 the wheel sides are squares that the atlas cuts round.
+The wheels, crash bar, stays and number plate guard are flat cards. The atlas alpha cuts out their holes, and the shadow uses the same holes. Alpha also marks the lamps. The edge of a hole passes through the same values, and so does the edge of a tile beside one when seen from afar. So lamps only count inside the limits in `openwork` in `src/vehiclegen/projected.ts`. Move those if a lamp moves, and keep holes out of them. Beyond LOD0 the wheel sides are squares that the atlas cuts round.
 
 ## Bake the atlas
 

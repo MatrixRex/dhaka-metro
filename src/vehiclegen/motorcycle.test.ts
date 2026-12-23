@@ -151,11 +151,25 @@ test('Bike and rider share one draw call, and the palette attributes carry the c
   mat.dispose()
 })
 
-test('Holes are cut from the picture and the shadow, and their edges never glow', () => {
+test('Holes are cut from the picture and the shadow, and only the lenses can glow', () => {
   const array = new DataArrayTexture(new Uint8Array(4), 1, 1, 1)
   const mat = material(array, new Texture(), {}, new Vector3(), W, L, H, undefined, model, { map: array, axles: [1, -1] })
-  assert.ok(mat.fragmentShader.includes('coverage*=step(0.64,localPos.y);'))
-  assert.ok(model.cutoutBelow! > 2 * axles(SPECS.motorcycle).wheelR, 'the wheels are openwork')
+  const { lampY, headZ, tailZ } = model.openwork!
+  assert.ok(mat.fragmentShader.includes('coverage*=step(0.69,tint.y)*(step(0.53,tint.z)+step(tint.z,-0.82));'))
+  assert.ok(lampY > 2 * axles(SPECS.motorcycle).wheelR, 'the wheels are openwork')
+  // Nothing but the cowl, the front signals and the tail reaches there.
+  for (const lod of LODS) {
+    const { position, surface } = buildVehicle('motorcycle', lod).attributes
+    let lit = 0
+    for (let i = 0; i < position.count; i++) {
+      const [y, z] = [position.getY(i), position.getZ(i)]
+      if (y < lampY || (z < headZ && z > tailZ)) continue
+      assert.equal(surface.getX(i), 8)
+      assert.ok(z > 0 ? z < 0.68 : z > -0.96, `${y} ${z}`)
+      lit++
+    }
+    assert.ok(lit > 0)
+  }
   const fleet = new Fleet({ motorcycle: mat }, 4, 1)
   const depth = fleet.batch('motorcycle', 0).customDepthMaterial!
   assert.equal(depth.customProgramCacheKey(), 'vehicle-cutout')
