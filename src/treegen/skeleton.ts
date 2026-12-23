@@ -25,6 +25,8 @@ export interface Branch {
   startT: number
   /** grown to hold up a leaf card: built however thin it is */
   support?: boolean
+  /** whorled spawns only: which whorl (tier) of its parent the branch belongs to, 0 = lowest */
+  tier?: number
 }
 
 export interface LeafAnchor {
@@ -148,6 +150,13 @@ export interface SpawnCfg {
   weight?: [number, number, number]
   /** shorten the lowest children: length x `factor` at tStart, full again `span` further up */
   baseShort?: { span: number; factor: number }
+  /**
+   * tiered (pagoda) crowns: children come in whorls. `count` is then the number of whorls, spread evenly over
+   * tStart..tEnd; each holds `per` children evenly round the parent, every whorl turned on from the last.
+   * `tJitter` moves a whorl (share of the whorl spacing), `spread` moves each child along the parent (share of
+   * the range), `azJitter` turns each child (radians).
+   */
+  whorl?: { per: [number, number]; tJitter: number; spread: number; azJitter: number }
 }
 
 export interface BroadleafCfg {
@@ -220,6 +229,30 @@ export function sampleBranch(b: Branch, t: number): { p: Vector3; tan: Vector3; 
 }
 
 const GOLDEN = Math.PI * (3 - Math.sqrt(5)) * 2
+
+/** Where along the parent, and at what turn round it, each child of a whorled spawn grows. */
+function whorlSlots(sc: SpawnCfg, rng: Rng): { t: number; az: number; tier: number }[] {
+  const wh = sc.whorl!
+  const n = rng.int(sc.count[0], sc.count[1])
+  const out: { t: number; az: number; tier: number }[] = []
+  const span = sc.tEnd - sc.tStart
+  let turn = rng.next() * Math.PI * 2
+  for (let w = 0; w < n; w++) {
+    const per = rng.int(wh.per[0], wh.per[1])
+    const tw = sc.tStart + ((w + 0.5 + rng.range(-wh.tJitter, wh.tJitter)) / n) * span
+    // the next whorl is turned half a gap on, so its limbs fill the gaps of the one below; back and forth, not
+    // always the same way, or the tiers, longer below, line up into spiral arms seen from above
+    turn += (w % 2 === 0 ? 1 : -1) * (Math.PI / per) * (0.7 + 0.6 * rng.next()) + rng.range(-0.2, 0.2)
+    for (let j = 0; j < per; j++) {
+      out.push({
+        t: Math.max(sc.tStart, Math.min(sc.tEnd, tw + rng.range(-wh.spread, wh.spread) * span)),
+        az: turn + (j / per) * Math.PI * 2 + rng.range(-wh.azJitter, wh.azJitter),
+        tier: w,
+      })
+    }
+  }
+  return out
+}
 
 export function crownFromPoints(pts: { p: Vector3; w?: number }[], pad = 1.08): Crown {
   let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
@@ -348,9 +381,10 @@ export function growBroadleaf(cfg: BroadleafCfg, rng: Rng): Skeleton {
     const parents = branches.filter((b) => b.level === parentLevel)
     const goldenBase = rng.next() * Math.PI * 2
     for (const parent of parents) {
-      const count = rng.int(sc.count[0], sc.count[1])
+      const slots = sc.whorl ? whorlSlots(sc, rng) : null
+      const count = slots ? slots.length : rng.int(sc.count[0], sc.count[1])
       for (let i = 0; i < count; i++) {
-        const t = sc.tStart + ((i + rng.range(0.15, 0.85)) / count) * (sc.tEnd - sc.tStart)
+        const t = slots ? slots[i].t : sc.tStart + ((i + rng.range(0.15, 0.85)) / count) * (sc.tEnd - sc.tStart)
         const smp = sampleBranch(parent, t)
         const Lbase = sc.lenAbs ? rng.range(sc.lenAbs[0], sc.lenAbs[1]) : parent.length * rng.range((sc.lenRatio ?? [0.6, 0.6])[0], (sc.lenRatio ?? [0.6, 0.6])[1])
         const tu = sc.taperPow ? Math.pow(Math.max(0, (t - sc.tStart) / (sc.tEnd - sc.tStart)), sc.taperPow) : t
@@ -361,7 +395,7 @@ export function growBroadleaf(cfg: BroadleafCfg, rng: Rng): Skeleton {
         if (sc.lenJitter) L *= 1 + sc.lenJitter * rng.range(-1, 1)
         const r0 = Math.max(0.011, smp.r * rng.range(sc.radiusRatio[0], sc.radiusRatio[1]))
         const ang = (rng.range(sc.angle[0], sc.angle[1]) * Math.PI) / 180
-        const az = sc.golden ? goldenBase + i * GOLDEN + parentLevel * 1.3 + rng.range(-0.25, 0.25) : rng.next() * Math.PI * 2
+        const az = slots ? goldenBase + slots[i].az : sc.golden ? goldenBase + i * GOLDEN + parentLevel * 1.3 + rng.range(-0.25, 0.25) : rng.next() * Math.PI * 2
         // perpendicular axis around the tangent, at azimuth az
         const ref = Math.abs(smp.tan.y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(1, 0, 0)
         const u = new Vector3().crossVectors(smp.tan, ref).normalize()
@@ -387,7 +421,8 @@ export function growBroadleaf(cfg: BroadleafCfg, rng: Rng): Skeleton {
         }
         // start slightly inside the parent so the collar overlaps it
         const start = smp.p.clone().addScaledVector(dir, -Math.min(0.08, smp.r * 0.5))
-        makeBranch(parentLevel + 1, branches.indexOf(parent), 0, start, dir, L, r0, t, sc.weight ? byHeight(sc.weight) : 1)
+        const child = makeBranch(parentLevel + 1, branches.indexOf(parent), 0, start, dir, L, r0, t, sc.weight ? byHeight(sc.weight) : 1)
+        if (slots) child.tier = slots[i].tier
       }
     }
   }

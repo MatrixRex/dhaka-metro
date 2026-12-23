@@ -126,6 +126,10 @@
       "debdaru": {
         "near": 800,
         "mid": 40
+      },
+      "kathbadam": {
+        "near": 1100,
+        "mid": 40
       }
     }
   }

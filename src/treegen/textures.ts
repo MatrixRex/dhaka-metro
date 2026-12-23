@@ -10,6 +10,11 @@ export interface TreeTextureSet {
   barkBroadNormal: T.DataTexture
   barkPalm: T.DataTexture
   barkPalmNormal: T.DataTexture
+  /** kathbadam bark; older callers leave it out and kathbadam falls back to the broadleaf bark */
+  barkKathbadam?: T.DataTexture
+  barkKathbadamNormal?: T.DataTexture
+  /** kathbadam's own leaf texture; without it kathbadam's leaves are drawn with the atlas (wrong) */
+  foliageKathbadam?: T.DataTexture
 }
 
 export async function loadImage(url: string): Promise<HTMLImageElement> {
@@ -105,15 +110,20 @@ export async function makeImageTexture(url: string, opts: { srgb: boolean; repea
   return tex
 }
 
-export async function loadTreeTextures(urls: { foliage: string; barkBroad: string; barkBroadNormal: string; barkPalm: string; barkPalmNormal: string }, maxAnisotropy = 4): Promise<TreeTextureSet> {
-  const [foliage, barkBroad, barkBroadNormal, barkPalm, barkPalmNormal] = await Promise.all([
+export async function loadTreeTextures(urls: { foliage: string; barkBroad: string; barkBroadNormal: string; barkPalm: string; barkPalmNormal: string; barkKathbadam?: string; barkKathbadamNormal?: string; foliageKathbadam?: string }, maxAnisotropy = 4): Promise<TreeTextureSet> {
+  const kath = urls.barkKathbadam && urls.barkKathbadamNormal
+    ? Promise.all([makeImageTexture(urls.barkKathbadam, { srgb: true, maxAnisotropy }), makeImageTexture(urls.barkKathbadamNormal, { srgb: false, maxAnisotropy })])
+    : Promise.resolve(null)
+  const [foliage, barkBroad, barkBroadNormal, barkPalm, barkPalmNormal, kathMaps, foliageKathbadam] = await Promise.all([
     makeFoliageTexture(urls.foliage, maxAnisotropy),
     makeImageTexture(urls.barkBroad, { srgb: true, maxAnisotropy }),
     makeImageTexture(urls.barkBroadNormal, { srgb: false, maxAnisotropy }),
     makeImageTexture(urls.barkPalm, { srgb: true, maxAnisotropy }),
     makeImageTexture(urls.barkPalmNormal, { srgb: false, maxAnisotropy }),
+    kath,
+    urls.foliageKathbadam ? makeFoliageTexture(urls.foliageKathbadam, maxAnisotropy) : Promise.resolve(undefined),
   ])
-  return { foliage, barkBroad, barkBroadNormal, barkPalm, barkPalmNormal }
+  return { foliage, barkBroad, barkBroadNormal, barkPalm, barkPalmNormal, barkKathbadam: kathMaps?.[0], barkKathbadamNormal: kathMaps?.[1], foliageKathbadam }
 }
 
 export type { AtlasMeta }

@@ -2,6 +2,7 @@
 import type { BroadleafCfg, PalmCfg } from './skeleton'
 import type { SpeciesId } from './types'
 import { CELL } from './types'
+import KATH_SHEET from './kathbadam-cards.json'
 
 export interface SprayCfg {
   /** vertical aim of the cards at the crown centre (0 = level, negative = hanging) */
@@ -34,6 +35,55 @@ export interface SprayCfg {
   apex?: { count: number; span: number }
 }
 
+/**
+ * Pad cards for tiered crowns: `perLimb` cards overlap along the outer part of every whorl limb, alternating
+ * sides, the last one at the tip. Normals lean toward a flattened dome round each tier and the cards darken
+ * toward the trunk and on the lower tiers.
+ */
+/** one picture on a card sheet: pixel rectangle, the stem's x (px from the left) and its scale against the source card */
+export interface SheetCard { x: number; y: number; w: number; h: number; stem: number; scale: number; sourceW: number; sourceH: number }
+export interface CardSheet { file: string; width: number; height: number; source: string; cards: Record<string, SheetCard> }
+
+export interface PadCfg {
+  perLimb: number
+  /** bare inner share of each limb before the first card: lowest tier, highest tier */
+  innerBare: [number, number]
+  /** card width (m) before the per-card scale; the length follows from the picture's aspect */
+  width: number
+  /** sideways turn of the cards off their limb, radians, alternating sides */
+  side: [number, number]
+  /** sag of the card's sides, degrees, and upward curl of its far end, share of length */
+  arch: number
+  curl: number
+  /** random height step between neighbouring cards (m), so they do not fight, and their random pitch and roll (rad) */
+  lift: number
+  pitchVar: number
+  /** card grid, [across, along], near and mid */
+  gridNear: [number, number]
+  gridMid: [number, number]
+  /** the card picture sheet (own texture): a full card plus sub-crops cut along gaps between the leaves */
+  sheet: CardSheet
+  /** card-type weights (sheet card names) for cards along a limb, at its tip, the crest and the cap */
+  kinds: { limb: Record<string, number>; tip: Record<string, number>; crest: Record<string, number>; cap: Record<string, number> }
+  /** random size spread of the limb cards (share) and warm/cool hue shift per card (share) */
+  sizeVar: number
+  hueVar: number
+  /**
+   * normals lean `blend` (0..1) toward a flattened dome round each tier: centred `lift` m over the whorl,
+   * 1.15 x the tier's reach wide and `height` m high (lowest tier, highest tier)
+   */
+  dome: { blend: number; lift: number; height: [number, number] }
+  /** darkening toward the trunk and on the lower tiers, 0..1 */
+  ao: number
+  /**
+   * upright cards on each limb, one at each `along`, facing out and leaning `lean` rad outward, `scale` x the pad size:
+   * gives the flat tiers their height from the side. Its drawn stem is cut away by the leaf shader.
+   */
+  crest?: { along: number[]; scale: number; lean: number }
+  /** flat cards round the trunk top, turned up `pitch` rad, so the top tier has no bare centre */
+  cap?: { count: number; scale: number; pitch: number }
+}
+
 export interface CardCfg {
   /** branch cells (atlas names); the first is used */
   cells: [string, number][]
@@ -51,6 +101,8 @@ export interface CardCfg {
   tipCurl: number
   /** fan of three cards on each branch end, instead of one randomly rolled card */
   spray?: SprayCfg
+  /** large arched cards laid along every tier (whorl) limb instead of on anchors; replaces spray */
+  pads?: PadCfg
   /** texture tint (multiplied with vertex colour and atlas) */
   tint: [number, number, number]
   /** per-clump brightness variation */
@@ -59,7 +111,10 @@ export interface CardCfg {
 
 export interface SpeciesPreset {
   id: SpeciesId
-  bark: 'broad' | 'palm'
+  /** bark texture set: broad is shared by most broadleaf trees */
+  bark: 'broad' | 'palm' | 'kathbadam'
+  /** leaf texture: the shared atlas (default) or kathbadam's own (the pad cards' UVs are in kathbadam-cards.json) */
+  foliage?: 'atlas' | 'kathbadam'
   broadleaf?: BroadleafCfg
   palm?: PalmCfg
   /** tube sides per branch level: near and mid. Index = level (clamped to last). */
@@ -278,6 +333,66 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
     },
     aoStrength: 0.1,
     midCell: 1.3,
+    midScale: 1.6,
+  },
+
+  // Kathbadam (tropical almond): a slender, slightly leaning trunk that runs up through the crown, carrying
+  // whorls of near-flat limbs in 3-4 open tiers (pagoda shape), wide low and small on top. Each limb forks
+  // sympodially and every shoot ends in a rosette of large leaves, so the cards sit at the shoot tips.
+  kathbadam: {
+    id: 'kathbadam',
+    bark: 'kathbadam',
+    foliage: 'kathbadam',
+    barkSidesNear: [10, 6, 4],
+    // the mid LOD leaves out the side forks (sides < 3)
+    barkSidesMid: [7, 4, 0],
+    midMinRadius: [0, 0, 0],
+    barkTile: 1.0,
+    broadleaf: {
+      trunk: { length: 7.0, r0: 0.3, steps: 10, bend: 0.02, lean: 0.12 },
+      shapes: [
+        { steps: 10, bend: 0.02, taper: 0.3 },
+        // tier limbs: almost straight, rising a little, the tips turning up
+        { steps: 5, bend: 0.03, tipLift: 0.08, minDirY: -0.05, maxDirY: 0.45, taper: 0.25 },
+        // one short side fork per limb
+        { steps: 2, bend: 0.05, taper: 0.5 },
+      ],
+      spawns: [
+        // the tiers: 3-4 whorls of 5 limbs from 46 % of the trunk up, wide and flat low down, shorter higher up
+        { count: [3, 4], tStart: 0.46, tEnd: 1.0, whorl: { per: [5, 5], tJitter: 0.08, spread: 0.01, azJitter: 0.12 },
+          angle: [80, 86], elevation: [5, 10, 16], lenAbs: [5.0, 5.0], lengthTaper: [1.0, 0.7], taperPow: 1,
+          radiusRatio: [0.45, 0.55] },
+        { count: [1, 1], tStart: 0.52, tEnd: 0.64, angle: [28, 36], elevation: [4, 8, 12], lenRatio: [0.3, 0.38],
+          radiusRatio: [0.45, 0.55] },
+      ],
+      // anchors only outline the crown: the leaves are the pad cards along the limbs
+      anchorLevel: 1,
+      anchorSpacing: 99,
+      tipAnchors: [1, 1],
+      parentTipAnchors: 0,
+    },
+    card: {
+      // no atlas cell: the cards read their own texture (foliage-kathbadam.webp, see pads.sheet)
+      cells: [],
+      size: [1, 1],
+      aspect: 1,
+      spacing: 1,
+      droop: 0,
+      bend: 0,
+      tipCurl: 0,
+      // after the user's own builder: big arched pad cards overlapping along each tier limb
+      pads: { perLimb: 5, innerBare: [0.3, 0.16], width: 3.2, side: [0.52, 0.76], arch: 18, curl: 0.14, lift: 0.5, pitchVar: 0.3,
+        sheet: KATH_SHEET as CardSheet,
+        kinds: { limb: { full: 0.4, left: 0.2, right: 0.2, top: 0.2 }, tip: { full: 0.6, top: 0.4 }, crest: { top: 1 }, cap: { top: 0.6, full: 0.4 } },
+        sizeVar: 0.12, hueVar: 0.05,
+        gridNear: [4, 3], gridMid: [3, 2], dome: { blend: 0.85, lift: 0.35, height: [1.54, 1.19] }, ao: 0.65,
+        crest: { along: [0.38, 0.62, 0.86], scale: 0.75, lean: 0.6 }, cap: { count: 6, scale: 1.1, pitch: 0.3 } },
+      // blue held up: the warm sun, the sky and the tone curve turn the leaves yellow-green against the card
+      tint: [0.74, 0.88, 1.0],
+      tintVar: 0.08,
+    },
+    aoStrength: 0.08,
+    midCell: 1.2,
     midScale: 1.6,
   },
 

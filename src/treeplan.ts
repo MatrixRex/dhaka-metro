@@ -10,7 +10,7 @@ const CENTRE = 2.15
 /** Half a pier shaft, with a little air. */
 const PIER = 1.6
 
-export const SPECIES: SpeciesId[] = ['mango', 'krishnachura', 'raintree', 'debdaru', 'coconut']
+export const SPECIES: SpeciesId[] = ['mango', 'krishnachura', 'raintree', 'debdaru', 'coconut', 'kathbadam']
 /** Two seeded trees of each species; a model is species * 2 + variant. */
 export const VARIANT_SEEDS: Record<SpeciesId, [number, number]> = {
   mango: [1, 4],
@@ -18,14 +18,16 @@ export const VARIANT_SEEDS: Record<SpeciesId, [number, number]> = {
   raintree: [1, 2],
   debdaru: [1, 3],
   coconut: [1, 2],
+  kathbadam: [5, 4],
 }
 export const MODELS = SPECIES.flatMap((species) => VARIANT_SEEDS[species].map((seed) => ({ species, seed })))
 /** The generator grows open-ground trees; beside a street they are smaller. */
-const BASE: Record<SpeciesId, number> = { mango: 0.8, krishnachura: 0.65, raintree: 0.7, debdaru: 0.85, coconut: 0.95 }
-// Shares in SPECIES order: mapped street trees, then the scatter in parks.
+const BASE: Record<SpeciesId, number> = { mango: 0.8, krishnachura: 0.65, raintree: 0.7, debdaru: 0.85, coconut: 0.95, kathbadam: 0.85 }
+// Shares in SPECIES order: mapped street trees, then the scatter in parks. Kathbadam lines streets and
+// footpaths all over Dhaka, so it takes a fifth of the street trees and fewer in the parks.
 const MIX = [
-  [0.25, 0.2, 0.2, 0.2, 0.15],
-  [0.3, 0.15, 0.3, 0.15, 0.1],
+  [0.2, 0.16, 0.16, 0.16, 0.12, 0.2],
+  [0.27, 0.13, 0.27, 0.13, 0.09, 0.11],
 ]
 
 export function hash(x: number, z: number) {

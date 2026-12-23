@@ -26,18 +26,29 @@ export class TreeKit {
   constructor(renderer: T.WebGLRenderer, atlas: AtlasMeta, tex: TreeTextureSet, look?: FoliageLook) {
     this.renderer = renderer
     this.atlas = atlas
-    this.materials = createTreeMaterials(tex.foliage, tex.barkBroad, tex.barkBroadNormal, tex.barkPalm, tex.barkPalmNormal, look)
+    const kath = tex.barkKathbadam && tex.barkKathbadamNormal ? { map: tex.barkKathbadam, normal: tex.barkKathbadamNormal } : undefined
+    this.materials = createTreeMaterials(tex.foliage, tex.barkBroad, tex.barkBroadNormal, tex.barkPalm, tex.barkPalmNormal, look, kath, tex.foliageKathbadam)
   }
 
   get wind() {
     return this.materials.wind
   }
 
+  /** the leaf material: kathbadam has its own texture, every other species shares the atlas */
+  foliageMaterialFor(species: SpeciesId): T.MeshStandardMaterial {
+    return PRESETS[species].foliage === 'kathbadam' ? this.materials.foliageKathbadam : this.materials.foliage
+  }
+  foliageDepthMaterialFor(species: SpeciesId): T.MeshDepthMaterial {
+    return PRESETS[species].foliage === 'kathbadam' ? this.materials.foliageKathbadamDepth : this.materials.foliageDepth
+  }
+
   barkMaterialFor(species: SpeciesId): T.MeshStandardMaterial {
-    return PRESETS[species].bark === 'palm' ? this.materials.barkPalm : this.materials.barkBroad
+    const bark = PRESETS[species].bark
+    return bark === 'palm' ? this.materials.barkPalm : bark === 'kathbadam' ? this.materials.barkKathbadam : this.materials.barkBroad
   }
   barkDepthMaterialFor(species: SpeciesId): T.MeshDepthMaterial {
-    return PRESETS[species].bark === 'palm' ? this.materials.barkPalmDepth : this.materials.barkBroadDepth
+    const bark = PRESETS[species].bark
+    return bark === 'palm' ? this.materials.barkPalmDepth : bark === 'kathbadam' ? this.materials.barkKathbadamDepth : this.materials.barkBroadDepth
   }
 
   makeBundle(species: SpeciesId, seed: number): TreeSkeletonBundle {
@@ -80,7 +91,7 @@ export class TreeKit {
   /** Bake the far impostor for an asset (uses its mid geometry, the LOD it takes over from). Call after the sun is set. */
   bakeImpostor(asset: TreeAsset, lights: ImpostorLights, opts?: ImpostorOptions) {
     const barkMat = this.barkMaterialFor(asset.species)
-    const imp = bakeImpostor(this.renderer, asset.mid, barkMat, this.materials, lights, opts)
+    const imp = bakeImpostor(this.renderer, asset.mid, barkMat, this.materials, lights, opts, this.foliageMaterialFor(asset.species))
     asset.far = { geometry: imp.geometry, material: imp.material, texture: imp.texture.texture }
     asset.stats.far = 2
     this.impostorTargets.push(imp.texture)
@@ -97,9 +108,13 @@ export class TreeKit {
     this.impostorTargets = []
     this.materials.foliage.dispose()
     this.materials.foliageDepth.dispose()
+    this.materials.foliageKathbadam.dispose()
+    this.materials.foliageKathbadamDepth.dispose()
     this.materials.barkBroad.dispose()
     this.materials.barkBroadDepth.dispose()
     this.materials.barkPalm.dispose()
     this.materials.barkPalmDepth.dispose()
+    this.materials.barkKathbadam.dispose()
+    this.materials.barkKathbadamDepth.dispose()
   }
 }

@@ -87,10 +87,19 @@ export interface TreeMaterials {
   wind: WindState
   foliage: T.MeshStandardMaterial
   foliageDepth: T.MeshDepthMaterial
+  /**
+   * kathbadam's leaves: its own texture (the shared atlas when it is not given), no young / old leaf shift, a
+   * cooler back-light and no noise in the leaf cut-out
+   */
+  foliageKathbadam: T.MeshStandardMaterial
+  foliageKathbadamDepth: T.MeshDepthMaterial
   barkBroad: T.MeshStandardMaterial
   barkBroadDepth: T.MeshDepthMaterial
   barkPalm: T.MeshStandardMaterial
   barkPalmDepth: T.MeshDepthMaterial
+  /** kathbadam's own grey-brown bark with lichen (the broadleaf bark when its maps are not given) */
+  barkKathbadam: T.MeshStandardMaterial
+  barkKathbadamDepth: T.MeshDepthMaterial
   /** strength of the young / old leaf colour variation (0 = off) */
   uAgeVar: { value: number }
   /** 1 = show the baked vertex AO only */
@@ -99,25 +108,19 @@ export interface TreeMaterials {
   uSolid: { value: number }
 }
 
+/** back-light colour through kathbadam's leaves (the shared one, 1.28 / 1.22 / 0.7, turns them yellow) */
+const KATH_THRU = '0.95, 1.12, 0.82'
+
 export interface FoliageLook {
   translucent: number
   roughness: number
   normalStrength: number
 }
 
-export function createTreeMaterials(foliageMap: T.Texture, barkBroadTex: T.Texture, barkBroadNTex: T.Texture, barkPalmTex: T.Texture, barkPalmNTex: T.Texture, look: FoliageLook = { translucent: 0.75, roughness: 0.82, normalStrength: 1.0 }): TreeMaterials {
+export function createTreeMaterials(foliageMap: T.Texture, barkBroadTex: T.Texture, barkBroadNTex: T.Texture, barkPalmTex: T.Texture, barkPalmNTex: T.Texture, look: FoliageLook = { translucent: 0.75, roughness: 0.82, normalStrength: 1.0 }, barkKathbadam?: { map: T.Texture; normal: T.Texture }, foliageKathbadamMap?: T.Texture): TreeMaterials {
   const wind = makeWindState()
 
   // ---------------- foliage
-  const foliage = new T.MeshStandardMaterial({
-    map: foliageMap,
-    vertexColors: true,
-    side: T.DoubleSide,
-    alphaTest: ALPHA_TEST,
-    roughness: look.roughness,
-    metalness: 0,
-    dithering: true,
-  })
   const uTranslucency = { value: look.translucent }
   const uAoView = { value: 0 }
   const uSolid = { value: 0 }
@@ -142,6 +145,17 @@ export function createTreeMaterials(foliageMap: T.Texture, barkBroadTex: T.Textu
       .replace('#include <common>', '#include <common>\nuniform float uAoView;\nvarying float vAo;')
       .replace('#include <dithering_fragment>', '#include <dithering_fragment>\nif ( uAoView > 0.5 ) gl_FragColor = vec4( vec3( vAo ), 1.0 );')
   }
+  /** `kath`: kathbadam's variant; everything it changes is behind it, so the shared material compiles as before */
+  const makeFoliage = (map: T.Texture, kath: boolean) => {
+  const foliage = new T.MeshStandardMaterial({
+    map,
+    vertexColors: true,
+    side: T.DoubleSide,
+    alphaTest: ALPHA_TEST,
+    roughness: look.roughness,
+    metalness: 0,
+    dithering: true,
+  })
   foliage.onBeforeCompile = (shader) => {
     injectWindVertex(shader, wind)
     lodFade(shader, uNoFade)
@@ -161,7 +175,7 @@ float leafHash( vec2 p ) { return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) *
       .replace('#include <color_fragment>', `#include <color_fragment>
   // a mirrored card would show its drawn stem sticking out at the free end: drop what is not leaf there
   if ( vLeaf.z < 0.22 && diffuseColor.g - diffuseColor.r < 0.004 ) discard;
-  {
+  ${kath ? '' : `{
     // jittered cells about 80 atlas pixels wide, different on every card
     vec2 q = vMapUv * vec2( textureSize( map, 0 ) ) / 80.0;
     q += 0.45 * vec2( sin( q.y * 2.3 ), sin( q.x * 2.9 ) );
@@ -181,18 +195,16 @@ float leafHash( vec2 p ) { return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) *
       frond = mix( frond, lum * vec3( 1.6, 1.32, 0.42 ), smoothstep( 0.22, 0.95, ragged ) );
       diffuseColor.rgb = mix( frond, lum * vec3( 1.55, 0.98, 0.52 ), smoothstep( 0.95, 1.4, ragged ) );
     }
-  }`)
-    // cards seen edge-on fade out, so their planes do not read as streaks
+  }`}`)
+    // leaf cut-out (no fade of cards turning edge-on: the user does not want it on any tree)
     shader.fragmentShader = shader.fragmentShader.replace('#include <alphatest_fragment>', `
   if ( uSolid < 0.5 ) {
-    vec3 cardN = normalize( cross( dFdx( vViewPosition ), dFdy( vViewPosition ) ) );
-    diffuseColor.a *= mix( smoothstep( 0.03, 0.28, abs( dot( cardN, normalize( vViewPosition ) ) ) ), 1.0, uNoFade );
     #ifdef ALPHA_TO_COVERAGE
     // With MSAA the leaf's edge covers part of the pixel's samples, and needs no noise.
     diffuseColor.a = clamp( ( diffuseColor.a - alphaTest ) / max( fwidth( diffuseColor.a ), 0.001 ) + 0.5, 0.0, 1.0 );
     if ( diffuseColor.a <= 0.0 ) discard;
     #else
-    if ( diffuseColor.a < alphaTest + ( treeNoise( gl_FragCoord.xy + vec2( 47.0, 17.0 ) ) - 0.5 ) * 0.45 * ( 1.0 - uNoFade ) ) discard;
+    if ( diffuseColor.a < alphaTest + ( treeNoise( gl_FragCoord.xy + vec2( 47.0, 17.0 ) ) - 0.5 ) * ${kath ? '0.0' : '0.45'} * ( 1.0 - uNoFade ) ) discard;
     #endif
   } else diffuseColor.a = 1.0;`)
     shader.uniforms.uTranslucency = uTranslucency
@@ -211,13 +223,17 @@ reflectedLight.indirectDiffuse *= 1.3;
   vec3 tL = directionalLights[ 0 ].direction;
   vec3 tV = normalize( vViewPosition );
   float thru = pow( saturate( dot( -tV, tL ) ), 2.0 );
-  vec3 thruCol = diffuseColor.rgb * vec3( 1.28, 1.22, 0.7 );
+  vec3 thruCol = diffuseColor.rgb * vec3( ${kath ? KATH_THRU : '1.28, 1.22, 0.7'} );
   reflectedLight.directDiffuse += directionalLights[ 0 ].color * thruCol * ( thru * uTranslucency * RECIPROCAL_PI );
 }
 #endif`,
       )
   }
-  foliage.customProgramCacheKey = () => 'tree-foliage-v6'
+  foliage.customProgramCacheKey = () => (kath ? 'tree-foliage-kathbadam-v4' : 'tree-foliage-v6')
+  return foliage
+  }
+  const foliage = makeFoliage(foliageMap, false)
+  const foliageKathbadam = makeFoliage(foliageKathbadamMap ?? foliageMap, true)
 
 
   // ---------------- bark
@@ -248,19 +264,26 @@ reflectedLight.indirectDiffuse *= 1.3;
   }
   const [barkBroadMat, barkBroadDepth] = makeBark(barkBroadTex, barkBroadNTex, 'broad', 0.95, look.normalStrength)
   const [barkPalmMat, barkPalmDepth] = makeBark(barkPalmTex, barkPalmNTex, 'palm', 0.88, look.normalStrength * 1.1)
+  // smoother than the other broadleaf barks, so its shallow fissures get a lighter normal map
+  const [barkKathMat, barkKathDepth] = makeBark(barkKathbadam?.map ?? barkBroadTex, barkKathbadam?.normal ?? barkBroadNTex, 'kathbadam', 0.9, look.normalStrength * 0.8)
 
   // ---------------- shadow depth for foliage (alpha cutout, same wind)
-  const foliageDepth = new T.MeshDepthMaterial({
-    depthPacking: T.RGBADepthPacking,
-    map: foliageMap,
-    alphaTest: ALPHA_TEST,
-    side: T.DoubleSide,
-  })
-  foliageDepth.onBeforeCompile = (shader) => {
-    injectWindVertex(shader, wind)
-    lodFade(shader, uNoFade)
+  const makeFoliageDepth = (map: T.Texture) => {
+    const d = new T.MeshDepthMaterial({
+      depthPacking: T.RGBADepthPacking,
+      map,
+      alphaTest: ALPHA_TEST,
+      side: T.DoubleSide,
+    })
+    d.onBeforeCompile = (shader) => {
+      injectWindVertex(shader, wind)
+      lodFade(shader, uNoFade)
+    }
+    d.customProgramCacheKey = () => 'tree-foliage-depth-v1'
+    return d
   }
-  foliageDepth.customProgramCacheKey = () => 'tree-foliage-depth-v1'
+  const foliageDepth = makeFoliageDepth(foliageMap)
+  const foliageKathbadamDepth = makeFoliageDepth(foliageKathbadamMap ?? foliageMap)
 
-  return { wind, foliage, foliageDepth, barkBroad: barkBroadMat, barkBroadDepth, barkPalm: barkPalmMat, barkPalmDepth, uAoView, uSolid, uNoFade, uAgeVar }
+  return { wind, foliage, foliageDepth, foliageKathbadam, foliageKathbadamDepth, barkBroad: barkBroadMat, barkBroadDepth, barkPalm: barkPalmMat, barkPalmDepth, barkKathbadam: barkKathMat, barkKathbadamDepth: barkKathDepth, uAoView, uSolid, uNoFade, uAgeVar }
 }

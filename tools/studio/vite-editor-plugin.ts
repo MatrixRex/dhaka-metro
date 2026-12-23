@@ -54,11 +54,16 @@ const TREE_FILE_NAMES = {
   barkBroadNormal: 'bark-broadleaf-normal.webp',
   barkPalm: 'bark-palm.webp',
   barkPalmNormal: 'bark-palm-normal.webp',
+  barkKathbadam: 'bark-kathbadam.webp',
+  barkKathbadamNormal: 'bark-kathbadam-normal.webp',
+  foliageKathbadam: 'foliage-kathbadam.webp',
 } as const
 
 interface SlotDef {
   file: string
   key: boolean
+  /** packing step instead of process.mjs: a Python script (path from the repo root) */
+  pack?: string
 }
 
 function getTreeSlots(root: string): Record<string, SlotDef> {
@@ -70,8 +75,11 @@ function getTreeSlots(root: string): Record<string, SlotDef> {
     'krishnachura-green': { file: join(baked, 'branch-krishnachura-green.png'), key: true },
     raintree: { file: join(baked, 'branch-raintree.png'), key: true },
     debdaru: { file: join(baked, 'branch-debdaru.png'), key: true },
+    // kathbadam's own leaf texture, cut from one picture of a branch pad (background already removed)
+    kathbadam: { file: resolve(root, 'Docs/Features/trees/refs/kathbadam-pad-card.png'), key: false, pack: 'tools/tree-textures/kathbadam-sources.py' },
     'bark-broadleaf': { file: join(raw, 'bark-broadleaf.png'), key: false },
     'bark-palm': { file: join(raw, 'bark-palm.png'), key: false },
+    'bark-kathbadam': { file: join(raw, 'bark-kathbadam.png'), key: false },
     coconut: { file: join(raw, 'frond-coconut.png'), key: false }, // process.mjs cleans fronds itself
   }
 }
@@ -516,7 +524,9 @@ export function editorPlugin(): Plugin {
             : null
           mkdirSync(dirname(slotDef.file), { recursive: true })
           copyFileSync(dest, slotDef.file)
-          const pack = await runProcess(root, process.execPath, ['tools/tree-textures/process.mjs'])
+          const pack = slotDef.pack
+            ? await runProcess(root, py, [slotDef.pack])
+            : await runProcess(root, process.execPath, ['tools/tree-textures/process.mjs'])
           if (!pack.ok) return { ok: false, step: 'pack', log: pack.out }
           return { ok: true, saved }
         } finally {

@@ -63,6 +63,9 @@ async function loadTrees(renderer: T.WebGLRenderer, mark?: Mark) {
       barkBroadNormal: file('bark-broadleaf-normal.webp'),
       barkPalm: file('bark-palm.webp'),
       barkPalmNormal: file('bark-palm-normal.webp'),
+      barkKathbadam: file('bark-kathbadam.webp'),
+      barkKathbadamNormal: file('bark-kathbadam-normal.webp'),
+      foliageKathbadam: file('foliage-kathbadam.webp'),
     },
     renderer.capabilities.getMaxAnisotropy(),
   )
@@ -91,7 +94,7 @@ async function loadTrees(renderer: T.WebGLRenderer, mark?: Mark) {
   // The distant rows, baked from the same trees, before their materials are patched for the game.
   const treeline = { atlas: bakeTreeline(renderer, kit, assets), uniforms: treelineUniforms() }
   // No room left for spot light shadows in these shaders (spotless.ts).
-  for (const m of [kit.materials.foliage, kit.materials.barkBroad, kit.materials.barkPalm]) spotless(m)
+  for (const m of [kit.materials.foliage, kit.materials.foliageKathbadam, kit.materials.barkBroad, kit.materials.barkPalm, kit.materials.barkKathbadam]) spotless(m)
   // The billboards are lit once, then dimmed and tinted by this as the day goes.
   const light = { value: new T.Vector3(1, 1, 1) }
   const sun = new T.DirectionalLight(0xffe2bc, 3)
@@ -106,6 +109,7 @@ async function loadTrees(renderer: T.WebGLRenderer, mark?: Mark) {
   mark?.('trees: treeline + billboard bake', true)
   // The game draws with MSAA (post.ts); the billboard bake above does not.
   kit.materials.foliage.alphaToCoverage = true
+  kit.materials.foliageKathbadam.alphaToCoverage = true
   return { kit, assets, sizes, light, treeline }
 }
 export type TreeModels = Awaited<ReturnType<typeof loadTrees>>

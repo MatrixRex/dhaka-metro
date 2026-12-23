@@ -36,6 +36,16 @@ export interface PivotState {
   mode?: 'orbit' | 'crosshair'
 }
 
+/**
+ * Prop orbit: the camera orbits and zooms around a fixed point instead of the raycast hit under the view centre.
+ * The point is the world centre at half the object's height, (0, height / 2, 0), for one prop standing at the
+ * origin (trees now; any single-prop adapter later). `height` is read on every drag, so it follows rebuilds;
+ * return 0 or less to fall back to the raycast orbit (for example in a forest view).
+ */
+export interface PropOrbit {
+  height: () => number
+}
+
 export interface StudioStageOptions {
   onStats?: (line: string) => void
   onEnvUpdate?: (env: EnvTuning) => void
@@ -182,7 +192,10 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
   //   RMB drag              = free-look in place (+ WASD/Q/E/Shift fly, wheel fly speed)
   //   MMB (or Shift+LMB)    = pan
   //   Wheel                 = dolly zoom toward center hit
+  // With a prop orbit set (setPropOrbit), LMB orbit and the wheel use the prop's centre instead of the raycast.
   const pivot = new T.Vector3(0, 2, 0)
+  let propOrbit: PropOrbit | null = null
+  const propCenter = new T.Vector3()
   const controls = {
     target: pivot,
     minDistance: 0.5,
@@ -252,6 +265,19 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     forward.set(0, 0, -1).applyQuaternion(camera.quaternion)
     const fallback = T.MathUtils.clamp(orbitDist, 8, Math.min(120, controls.maxDistance))
     return camera.position.clone().addScaledVector(forward, fallback)
+  }
+
+  /** the prop orbit's centre (world centre at half the prop's height), or null when none applies */
+  function propPivot(): T.Vector3 | null {
+    const h = propOrbit?.height() ?? 0
+    if (!(h > 0)) return null
+    return propCenter.set(-worldOrigin.x, h * 0.5, -worldOrigin.z)
+  }
+
+  /** keeps the camera where it is and turns it to face `target`, so the next orbit step does not jump */
+  function aimAt(target: T.Vector3) {
+    camera.lookAt(target)
+    syncAnglesFromCamera()
   }
 
   function emitPivot(visible: boolean, mode: 'orbit' | 'crosshair' = 'orbit') {
@@ -334,7 +360,11 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     } else {
       dragKind = 'orbit'
       cameraMode = 'orbit'
-      pivot.copy(pickCenterPivot())
+      const prop = propPivot()
+      if (prop) {
+        pivot.copy(prop)
+        aimAt(pivot)
+      } else pivot.copy(pickCenterPivot())
       orbitDist = T.MathUtils.clamp(camera.position.distanceTo(pivot), controls.minDistance, controls.maxDistance)
       emitPivot(true, 'orbit')
       canvas.style.cursor = 'grabbing'
@@ -394,6 +424,19 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     e.preventDefault()
     if (dragKind === 'fly') {
       flySpeed = T.MathUtils.clamp(flySpeed * Math.exp(-e.deltaY * 0.0012), 2, 400)
+      return
+    }
+    const prop = propPivot()
+    if (prop) {
+      // prop orbit: zoom in and out along the line to the prop's centre, always facing it
+      pivot.copy(prop)
+      const dist = camera.position.distanceTo(pivot)
+      const next = T.MathUtils.clamp(dist * Math.exp(e.deltaY * 0.0012), Math.max(controls.minDistance, 1), controls.maxDistance)
+      tmpMove.copy(camera.position).sub(pivot)
+      if (tmpMove.lengthSq() < 1e-6) tmpMove.set(0, 0, 1)
+      camera.position.copy(pivot).addScaledVector(tmpMove.normalize(), next)
+      aimAt(pivot)
+      orbitDist = next
       return
     }
     const target = pickCenterPivot()
@@ -500,7 +543,13 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     })
   }
 
+  function setPropOrbit(next: PropOrbit | null) {
+    propOrbit = next
+  }
+
   function clearAdapter(root: T.Object3D = adapterRoot) {
+    // a prop orbit belongs to the adapter that set it
+    if (root === adapterRoot) propOrbit = null
     const geometries = new Set<T.BufferGeometry>()
     const materials = new Set<T.Material>()
     root.traverse((obj) => {
@@ -716,6 +765,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     getPose,
     applyPreset,
     setCameraYawPitch,
+    setPropOrbit,
     setGroundVisible,
     setGroundY,
     setShadowSize,

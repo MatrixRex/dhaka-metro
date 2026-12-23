@@ -129,7 +129,7 @@ export function impostorMaterial(rt: T.Texture, span: T.Vector2, centerY: number
   return mat
 }
 
-export function bakeImpostor(renderer: T.WebGLRenderer, lod: { foliage: T.BufferGeometry; bark: T.BufferGeometry }, barkMat: T.Material, mats: TreeMaterials, lights: ImpostorLights, opts: ImpostorOptions = {}): BakedImpostor {
+export function bakeImpostor(renderer: T.WebGLRenderer, lod: { foliage: T.BufferGeometry; bark: T.BufferGeometry }, barkMat: T.Material, mats: TreeMaterials, lights: ImpostorLights, opts: ImpostorOptions = {}, foliageMat: T.MeshStandardMaterial = mats.foliage): BakedImpostor {
   const views = 16 // 4x4 atlas; the shader assumes this
   const cell = opts.cell ?? 256
   const el = ((opts.elevationDeg ?? 9) * Math.PI) / 180
@@ -179,9 +179,9 @@ export function bakeImpostor(renderer: T.WebGLRenderer, lod: { foliage: T.Buffer
   // Bake copies: alpha-blended cut-outs so the target stores premultiplied colour + coverage,
   // which keeps filtering and mipmaps free of dark halos.
   // Material.clone() does not carry onBeforeCompile over, so re-attach the wind/translucency hooks.
-  const folMat = mats.foliage.clone()
-  folMat.onBeforeCompile = mats.foliage.onBeforeCompile
-  folMat.customProgramCacheKey = () => 'tree-foliage-bake-v1'
+  const folMat = foliageMat.clone()
+  folMat.onBeforeCompile = foliageMat.onBeforeCompile
+  folMat.customProgramCacheKey = () => (foliageMat === mats.foliage ? 'tree-foliage-bake-v1' : 'tree-foliage-bake-' + foliageMat.customProgramCacheKey())
   folMat.transparent = true
   folMat.forceSinglePass = true
   folMat.depthWrite = true

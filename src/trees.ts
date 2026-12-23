@@ -68,7 +68,7 @@ export function createTrees(
         group,
         cap,
         [
-          { geometry: asset[lod].foliage, material: kit.materials.foliage, depth: kit.materials.foliageDepth },
+          { geometry: asset[lod].foliage, material: kit.foliageMaterialFor(asset.species), depth: kit.foliageDepthMaterialFor(asset.species) },
           {
             geometry: asset[lod].bark,
             material: kit.barkMaterialFor(asset.species),

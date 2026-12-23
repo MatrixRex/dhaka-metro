@@ -1,7 +1,9 @@
 // Processes raw tree textures (Docs/Features/trees/textures-raw) into runtime assets in public/trees:
-//   foliage-atlas.webp (lossless, needs Python with Pillow) 2048x2560 RGBA atlas (4 leaf-cluster cells 512x512 + coconut frond 1024x512)
+//   foliage-atlas.webp (lossless, needs Python with Pillow) 2048x2560 RGBA atlas (branch cards 1024 and 512, coconut frond 1024x512);
+//   kathbadam's leaves are a texture of their own, made by kathbadam-sources.py
 //   bark-broadleaf.webp / bark-broadleaf-normal.webp
 //   bark-palm.webp / bark-palm-normal.webp
+//   bark-kathbadam.webp / bark-kathbadam-normal.webp
 //   atlas.json         cell rects, cut-out outlines, frond profile, stats
 // Uses the installed Chrome (via Playwright) for image decoding/encoding, no extra npm deps.
 // Any raw file that is missing is replaced by a visibly synthetic placeholder and reported loudly.
@@ -17,7 +19,7 @@ mkdirSync(OUT, { recursive: true })
 const ATLAS_W = 2048, ATLAS_H = 2560
 const RAW_NAMES = [
   'leaf-mango', 'leaf-krishnachura', 'leaf-raintree', 'flower-krishnachura',
-  'frond-coconut', 'bark-broadleaf', 'bark-palm',
+  'frond-coconut', 'bark-broadleaf', 'bark-palm', 'bark-kathbadam',
 ]
 const present = {}
 for (const n of RAW_NAMES) {
@@ -26,6 +28,7 @@ for (const n of RAW_NAMES) {
   else console.warn(`[process] MISSING raw texture ${n}.png -> using placeholder`)
 }
 
+// kathbadam has its own leaf texture (kathbadam-sources.py), not a cell here
 for (const n of ['mango', 'krishnachura', 'krishnachura-green', 'raintree', 'debdaru']) {
   present['branch-' + n] = 'data:image/png;base64,' + readFileSync(`Docs/Features/trees/textures-baked/branch-${n}.png`).toString('base64')
 }
@@ -324,10 +327,11 @@ const result = await page.evaluate(async ({ present, ATLAS_W, ATLAS_H }) => {
     g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, 512, 512)
     return { c, placeholder: false }
   }
-  const bb = await barkCanvas('bark-broadleaf', false), bp = await barkCanvas('bark-palm', true)
+  const bb = await barkCanvas('bark-broadleaf', false), bp = await barkCanvas('bark-palm', true), bk = await barkCanvas('bark-kathbadam', false)
   const barkOut = {
     broad: { color: bb.c.toDataURL('image/webp', 0.92), normal: normalFromColor(bb.c, 2.6).toDataURL('image/webp', 0.95), placeholder: bb.placeholder },
     palm: { color: bp.c.toDataURL('image/webp', 0.92), normal: normalFromColor(bp.c, 3.0).toDataURL('image/webp', 0.95), placeholder: bp.placeholder },
+    kathbadam: { color: bk.c.toDataURL('image/webp', 0.92), normal: normalFromColor(bk.c, 2.2).toDataURL('image/webp', 0.95), placeholder: bk.placeholder },
   }
   return { atlasPNG, meta, barkOut, log }
 }, { present, ATLAS_W, ATLAS_H })
@@ -341,8 +345,10 @@ writeFileSync(join(OUT, 'bark-broadleaf.webp'), b64(result.barkOut.broad.color))
 writeFileSync(join(OUT, 'bark-broadleaf-normal.webp'), b64(result.barkOut.broad.normal))
 writeFileSync(join(OUT, 'bark-palm.webp'), b64(result.barkOut.palm.color))
 writeFileSync(join(OUT, 'bark-palm-normal.webp'), b64(result.barkOut.palm.normal))
+writeFileSync(join(OUT, 'bark-kathbadam.webp'), b64(result.barkOut.kathbadam.color))
+writeFileSync(join(OUT, 'bark-kathbadam-normal.webp'), b64(result.barkOut.kathbadam.normal))
 writeFileSync(join(OUT, 'atlas.json'), JSON.stringify(result.meta, null, 1))
 for (const [k, v] of Object.entries(result.meta.cells)) {
   console.log(k, JSON.stringify({ content: v.content, coverage: v.coverage, outlineArea: v.outlineArea, killed: v.killed, fringeSolid: v.fringeSolid, placeholder: v.placeholder || false }))
 }
-console.log('files:', ['foliage-atlas.webp', 'bark-broadleaf.webp', 'bark-broadleaf-normal.webp', 'bark-palm.webp', 'bark-palm-normal.webp'].map((f) => f + ' ' + Math.round(readFileSync(join(OUT, f)).length / 1024) + 'KB').join(', '))
+console.log('files:', ['foliage-atlas.webp', 'bark-broadleaf.webp', 'bark-broadleaf-normal.webp', 'bark-palm.webp', 'bark-palm-normal.webp', 'bark-kathbadam.webp', 'bark-kathbadam-normal.webp'].map((f) => f + ' ' + Math.round(readFileSync(join(OUT, f)).length / 1024) + 'KB').join(', '))

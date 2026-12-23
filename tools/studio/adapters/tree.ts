@@ -1,5 +1,6 @@
 // Studio Workbench adapter: procedural Dhaka trees, forest LOD preview, live lod.json editor & texture drop.
 import * as T from 'three'
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 // @ts-expect-error -- virtual module served by tools/studio/vite-editor-plugin.ts
 import { atlas as initialAtlas, files as initialFiles } from 'virtual:tree-assets'
 import { buildConfigFolder } from '../../../src/editor/panel'
@@ -9,6 +10,7 @@ import {
   Rng,
   SPECIES_IDS,
   SPECIES_LABEL,
+  ALPHA_TEST,
   TreeKit,
   boundingRadius,
   loadTreeTextures,
@@ -29,6 +31,9 @@ interface TreeFiles {
   barkBroadNormal: string
   barkPalm: string
   barkPalmNormal: string
+  barkKathbadam?: string
+  barkKathbadamNormal?: string
+  foliageKathbadam?: string
 }
 
 interface TextureUpdatedEvent {
@@ -54,6 +59,7 @@ const FOREST_SEEDS: Record<SpeciesId, number> = {
   raintree: 303,
   coconut: 404,
   debdaru: 505,
+  kathbadam: 606,
 }
 
 const DROP_SLOTS: ReadonlyArray<{ id: string; label: string }> = [
@@ -62,8 +68,10 @@ const DROP_SLOTS: ReadonlyArray<{ id: string; label: string }> = [
   { id: 'krishnachura-green', label: 'Krishna. (green)' },
   { id: 'raintree', label: 'Raintree' },
   { id: 'debdaru', label: 'Debdaru' },
+  { id: 'kathbadam', label: 'Kathbadam' },
   { id: 'bark-broadleaf', label: 'Bark broadleaf' },
   { id: 'bark-palm', label: 'Bark palm' },
+  { id: 'bark-kathbadam', label: 'Bark kathbadam' },
   { id: 'coconut', label: 'Coconut frond' },
 ]
 
@@ -97,6 +105,12 @@ const PROMPT_DEFAULTS: Record<SpeciesId, { size: string; leaves: string; extras:
     leaves: 'narrow lanceolate glossy green leaves with wavy margins growing alternately',
     extras: 'no flowers, no fruit',
     bark: 'dark brownish-grey thin drooping twig',
+  },
+  kathbadam: {
+    size: '1.3 m',
+    leaves: 'large obovate glossy dark green leaves 15-25 cm with pale veins, in star-shaped rosettes of 6-9 at every shoot tip, a few turning yellow or red-orange',
+    extras: 'no flowers, no fruit',
+    bark: 'grey-brown smooth twigs, forking in a flat fan',
   },
 }
 
@@ -361,6 +375,52 @@ function setFade(geo: T.BufferGeometry, index: number, value: number): void {
   attr.needsUpdate = true
 }
 
+/**
+ * The near LOD (LOD0) of one tree as a binary glTF, for inspection in Blender: leaves and bark as two meshes
+ * with plain PBR materials on the game's own textures (atlas, bark colour and normal). The game-only vertex
+ * data (wind, AO, age, fade) is left out; vertex colour keeps the baked tint and AO.
+ */
+async function exportLod0Glb(asset: TreeAsset, kit: TreeKit): Promise<ArrayBuffer> {
+  const name = `${asset.species}_seed${asset.seed}_LOD0`
+  const clean = (g: T.BufferGeometry) => {
+    const c = new T.BufferGeometry()
+    for (const k of ['position', 'normal', 'uv', 'color']) c.setAttribute(k, g.getAttribute(k).clone())
+    c.setIndex(g.getIndex()!.clone())
+    return c
+  }
+  const bark = kit.barkMaterialFor(asset.species)
+  const leavesMat = new T.MeshStandardMaterial({
+    name: `${asset.species}_leaves`,
+    map: kit.foliageMaterialFor(asset.species).map,
+    alphaTest: ALPHA_TEST,
+    side: T.DoubleSide,
+    vertexColors: true,
+    roughness: 0.8,
+  })
+  const barkMat = new T.MeshStandardMaterial({
+    name: `${asset.species}_bark`,
+    map: bark.map,
+    normalMap: bark.normalMap,
+    vertexColors: true,
+    roughness: bark.roughness,
+  })
+  const group = new T.Group()
+  group.name = name
+  const leaves = new T.Mesh(clean(asset.near.foliage), leavesMat)
+  leaves.name = `${name}_leaves`
+  const wood = new T.Mesh(clean(asset.near.bark), barkMat)
+  wood.name = `${name}_bark`
+  group.add(wood, leaves)
+  try {
+    return (await new GLTFExporter().parseAsync(group, { binary: true })) as ArrayBuffer
+  } finally {
+    leaves.geometry.dispose()
+    wood.geometry.dispose()
+    leavesMat.dispose()
+    barkMat.dispose()
+  }
+}
+
 function disposeTreeAsset(asset: TreeAsset | null): void {
   if (!asset) return
   asset.near.foliage.dispose()
@@ -376,6 +436,9 @@ function disposeTextureSet(set: TreeTextureSet | null): void {
   set.barkBroadNormal.dispose()
   set.barkPalm.dispose()
   set.barkPalmNormal.dispose()
+  set.barkKathbadam?.dispose()
+  set.barkKathbadamNormal?.dispose()
+  set.foliageKathbadam?.dispose()
 }
 
 interface ForestTree {
@@ -421,7 +484,7 @@ function makeForestLayout(): ForestTree[] {
     if (!ok) continue
     const p = r.next()
     const species: SpeciesId =
-      p < 0.28 ? 'mango' : p < 0.46 ? 'krishnachura' : p < 0.64 ? 'raintree' : p < 0.82 ? 'coconut' : 'debdaru'
+      p < 0.24 ? 'mango' : p < 0.39 ? 'krishnachura' : p < 0.54 ? 'raintree' : p < 0.69 ? 'coconut' : p < 0.84 ? 'debdaru' : 'kathbadam'
     trees.push({ x, z, species, scale: r.range(0.86, 1.14), rot: r.range(0, Math.PI * 2) })
   }
   return trees
@@ -443,28 +506,38 @@ interface SingleSlot {
 
 interface GhostMaterials {
   fol: T.MeshStandardMaterial
+  folKathbadam: T.MeshStandardMaterial
   broad: T.MeshStandardMaterial
   palm: T.MeshStandardMaterial
+  kathbadam: T.MeshStandardMaterial
 }
 
 function createGhostMaterials(kit: TreeKit): GhostMaterials {
   const fol = kit.materials.foliage.clone()
   fol.colorWrite = false
   fol.depthWrite = false
+  const folKathbadam = kit.materials.foliageKathbadam.clone()
+  folKathbadam.colorWrite = false
+  folKathbadam.depthWrite = false
   const broad = kit.materials.barkBroad.clone()
   broad.colorWrite = false
   broad.depthWrite = false
   const palm = kit.materials.barkPalm.clone()
   palm.colorWrite = false
   palm.depthWrite = false
-  return { fol, broad, palm }
+  const kathbadam = kit.materials.barkKathbadam.clone()
+  kathbadam.colorWrite = false
+  kathbadam.depthWrite = false
+  return { fol, folKathbadam, broad, palm, kathbadam }
 }
 
 function disposeGhostMaterials(ghosts: GhostMaterials | null): void {
   if (!ghosts) return
   ghosts.fol.dispose()
+  ghosts.folKathbadam.dispose()
   ghosts.broad.dispose()
   ghosts.palm.dispose()
+  ghosts.kathbadam.dispose()
 }
 
 const fmtInt = (n: number) => Math.round(n).toLocaleString('en-US')
@@ -520,11 +593,15 @@ export const adapter: StudioAdapter = {
     person.position.set(2.9, 0, 1.7)
     root.add(person)
 
+    // ?species=kathbadam&seed=2&lod=near opens on that tree (capture scripts use it)
+    const query = new URLSearchParams(location.search)
+    const qSeed = Number(query.get('seed'))
+    const qLod = query.get('lod') as LodOverride | null
     const state = {
       mode: 'single' as SceneMode,
-      species: 'mango' as SpeciesId,
-      seed: 7,
-      lod: 'auto' as LodOverride,
+      species: SPECIES_IDS.find((sp) => sp === query.get('species')) ?? ('mango' as SpeciesId),
+      seed: query.get('seed') !== null && Number.isFinite(qSeed) ? Math.max(0, Math.floor(qSeed)) : 7,
+      lod: qLod && ['auto', 'near', 'mid', 'far'].includes(qLod) ? qLod : ('auto' as LodOverride),
       ageVar: 1.0,
       wind: 0.6,
       aoView: false,
@@ -678,18 +755,21 @@ export const adapter: StudioAdapter = {
 
       const barkMat = kit.barkMaterialFor(state.species)
       const barkDepth = kit.barkDepthMaterialFor(state.species)
-      s.folNear.material = kit.materials.foliage
-      s.folMid.material = kit.materials.foliage
-      s.folNear.customDepthMaterial = kit.materials.foliageDepth
-      s.folMid.customDepthMaterial = kit.materials.foliageDepth
+      const folMat = kit.foliageMaterialFor(state.species)
+      const folDepth = kit.foliageDepthMaterialFor(state.species)
+      s.folNear.material = folMat
+      s.folMid.material = folMat
+      s.folNear.customDepthMaterial = folDepth
+      s.folMid.customDepthMaterial = folDepth
       s.barkNear.material = barkMat
       s.barkMid.material = barkMat
       s.barkNear.customDepthMaterial = barkDepth
       s.barkMid.customDepthMaterial = barkDepth
       s.far.material = asset.far!.material
-      s.ghostFol.material = ghosts.fol
-      s.ghostFol.customDepthMaterial = kit.materials.foliageDepth
-      s.ghostBark.material = state.species === 'coconut' ? ghosts.palm : ghosts.broad
+      s.ghostFol.material = folMat === kit.materials.foliage ? ghosts.fol : ghosts.folKathbadam
+      s.ghostFol.customDepthMaterial = folDepth
+      const barkKind = PRESETS[state.species].bark
+      s.ghostBark.material = barkKind === 'palm' ? ghosts.palm : barkKind === 'kathbadam' ? ghosts.kathbadam : ghosts.broad
       s.ghostBark.customDepthMaterial = barkDepth
 
       fadeAttr(asset.near.foliage, 1)
@@ -750,9 +830,9 @@ export const adapter: StudioAdapter = {
         }
 
         const far = mkInst(farGeo, asset.far!.material, false, false)
-        const nearFol = mkInst(asset.near.foliage, kit.materials.foliage, true, false, kit.materials.foliageDepth)
+        const nearFol = mkInst(asset.near.foliage, kit.foliageMaterialFor(sp), true, false, kit.foliageDepthMaterialFor(sp))
         const nearBark = mkInst(asset.near.bark, kit.barkMaterialFor(sp), true, true, kit.barkDepthMaterialFor(sp))
-        const midFol = mkInst(asset.mid.foliage, kit.materials.foliage, true, false, kit.materials.foliageDepth)
+        const midFol = mkInst(asset.mid.foliage, kit.foliageMaterialFor(sp), true, false, kit.foliageDepthMaterialFor(sp))
         const midBark = mkInst(asset.mid.bark, kit.barkMaterialFor(sp), true, true, kit.barkDepthMaterialFor(sp))
 
         forestInst.push({ species: sp, asset, farGeo, nearFol, nearBark, midFol, midBark, far, trees })
@@ -984,6 +1064,20 @@ export const adapter: StudioAdapter = {
       if (disposed) return
       if (state.mode === 'single') refreshSingleLod()
       else refreshForestLod()
+    })
+
+    const exportBtn = panel.addButton({ title: 'Export LOD0 (.glb)' })
+    exportBtn.on('click', () => {
+      if (disposed || !single?.asset) return
+      const asset = single.asset
+      void stage.runBusy('Exporting GLB…', async () => {
+        const bytes = await exportLod0Glb(asset, kit)
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(new Blob([bytes], { type: 'model/gltf-binary' }))
+        a.download = `${asset.species}-seed${asset.seed}-LOD0.glb`
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+      })
     })
 
     panel.addBinding(state, 'ageVar', {
@@ -1268,6 +1362,9 @@ export const adapter: StudioAdapter = {
         barkBroadNormal: withCacheBust(currentFiles.barkBroadNormal, ts),
         barkPalm: withCacheBust(currentFiles.barkPalm, ts),
         barkPalmNormal: withCacheBust(currentFiles.barkPalmNormal, ts),
+        barkKathbadam: currentFiles.barkKathbadam && withCacheBust(currentFiles.barkKathbadam, ts),
+        barkKathbadamNormal: currentFiles.barkKathbadamNormal && withCacheBust(currentFiles.barkKathbadamNormal, ts),
+        foliageKathbadam: currentFiles.foliageKathbadam && withCacheBust(currentFiles.foliageKathbadam, ts),
       }
 
       try {
@@ -1356,6 +1453,11 @@ export const adapter: StudioAdapter = {
       }, 250)
     }
 
+    // orbit around the single tree's centre (world centre, half its height); the forest keeps the raycast orbit
+    stage.setPropOrbit({
+      height: () => (!disposed && state.mode === 'single' && single?.asset ? single.asset.height : 0),
+    })
+
     // Initial scene build
     applyMode()
 
@@ -1411,6 +1513,7 @@ export const adapter: StudioAdapter = {
         dropRoot.removeEventListener('drop', preventDropNav)
         dropRoot.remove()
         treeLodFolder.dispose()
+        stage.setPropOrbit(null)
 
         disposeSingleSlot()
         disposeForest()

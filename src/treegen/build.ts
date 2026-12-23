@@ -1,9 +1,9 @@
 // Turns a skeleton into GPU geometry: bark tubes, cut-out leaf cards and palm fronds.
 // Two LODs are built from the same skeleton: 'near' (full) and 'mid' (fewer/larger cards, low-poly wood).
-import { BufferGeometry, Float32BufferAttribute, IcosahedronGeometry, Quaternion, Vector3 } from 'three'
+import { BufferGeometry, Euler, Float32BufferAttribute, IcosahedronGeometry, Quaternion, Vector3 } from 'three'
 import type { AtlasCell, AtlasMeta, SpeciesId } from './types'
 import type { Branch, BranchNode, Crown, FrondSpec, LeafAnchor, Skeleton } from './skeleton'
-import { frondCurve, growBroadleaf, growPalm, palmTrunk, sampleBranch } from './skeleton'
+import { crownFromPoints, frondCurve, growBroadleaf, growPalm, palmTrunk, sampleBranch } from './skeleton'
 import { PRESETS, type SpeciesPreset } from './species'
 import { Rng, hashSeed } from './rng'
 
@@ -100,7 +100,8 @@ export function makeSkeletonBundle(species: SpeciesId, seed: number): TreeSkelet
 
   // Decide once per anchor what kind of card it carries (shared by near & mid).
   const anchorCell: (string | null)[] = []
-  for (let i = 0; i < skel.anchors.length; i++) {
+  // pad trees take their cards from their own sheet, not from anchors
+  for (let i = 0; i < (preset.card.pads ? 0 : skel.anchors.length); i++) {
     const a = skel.anchors[i]
     const r = new Rng(hashSeed(species, seed, 'anchor', i))
     let cellName: string | null = null
@@ -129,6 +130,7 @@ export function makeSkeletonBundle(species: SpeciesId, seed: number): TreeSkelet
     anchorCell.push(cellName)
   }
   const bundle = { species, seed, skel, anchorCell }
+  if (preset.card.pads && skel.kind === 'broadleaf') fitPadCrown(preset, bundle)
   if (preset.card.spray && !preset.card.spray.bough && skel.kind === 'broadleaf') growSupports(preset, bundle)
   if (preset.card.spray?.weep && preset.broadleaf?.domeShell) growWeepers(preset, bundle)
   return bundle
@@ -270,6 +272,26 @@ export interface Clump {
   /** an arching bough card: `segs` lengthwise strips, shaded from stem to tip */
   bough?: boolean
   segs?: number
+  /** a pad card (species with card.pads) */
+  pad?: PadInfo
+}
+
+interface PadInfo {
+  /** card orientation: +z along the card from its stem end, +y its upper face */
+  q: Quaternion
+  width: number
+  grid: [number, number]
+  /** the tier's dome: centre and radii */
+  domeC: Vector3
+  domeR: Vector3
+  /** card brightness from the trunk-and-tier darkening */
+  shade: number
+  /** standing card: faces out from its dome */
+  upright?: boolean
+  /** card type in the species' card sheet, mirrored or not, and a warm (+) or cool (-) shift */
+  kind: string
+  mirror: boolean
+  warm: number
 }
 
 const UP = new Vector3(0, 1, 0)
@@ -431,6 +453,7 @@ function growSupports(preset: SpeciesPreset, bundle: TreeSkeletonBundle) {
 
 /** Thin the leaf anchors to an even spacing and give each survivor an outward-facing branch clump. */
 function makeClumps(preset: SpeciesPreset, bundle: TreeSkeletonBundle, lod: 'near' | 'mid'): Clump[] {
+  if (preset.card.pads) return padClumps(preset, bundle, lod)
   const { skel, anchorCell } = bundle
   const cc = preset.card
   const c = skel.crown
@@ -634,8 +657,178 @@ function addSpray(out: Clump[], preset: SpeciesPreset, crown: Crown, a: LeafAnch
   }
 }
 
+// ------------------------------------------------------------------ pad cards (tiered crowns)
+
+/**
+ * Pad cards along every whorl limb: `perLimb` overlapping cards from the end of the bare inner stretch out to
+ * the tip, alternating sides of the limb, the tip card facing on and turned up a little; standing cards on the
+ * limbs and a cap round the trunk top. Each card is one of the sheet's card types, some mirrored, each a little
+ * warmer or cooler. Same cards for both LODs, the mid one on a coarser grid.
+ */
+function padClumps(preset: SpeciesPreset, bundle: TreeSkeletonBundle, lod: 'near' | 'mid'): Clump[] {
+  const pd = preset.card.pads!
+  const cc = preset.card
+  const sheet = pd.sheet
+  const { skel } = bundle
+  const rng = new Rng(hashSeed(bundle.species, bundle.seed, 'pads'))
+  const trunk = skel.branches[0]
+  const limbs = skel.branches.filter((b) => b.level === 1 && b.tier !== undefined)
+  if (!limbs.length) return []
+  const tiers = Math.max(...limbs.map((b) => b.tier!)) + 1
+  // each tier's reach: its longest limb, measured flat from the trunk
+  const reach = new Array<number>(tiers).fill(0)
+  for (const b of limbs) {
+    const o = b.nodes[0].p, e = b.nodes[b.nodes.length - 1].p
+    reach[b.tier!] = Math.max(reach[b.tier!], Math.hypot(e.x - o.x, e.z - o.z))
+  }
+  const grid = lod === 'near' ? pd.gridNear : pd.gridMid
+  const out: Clump[] = []
+  const n = pd.perLimb
+  const pick = (weights: Record<string, number>) => {
+    let tot = 0
+    for (const k in weights) tot += weights[k]
+    let r = rng.next() * tot
+    for (const k in weights) if ((r -= weights[k]) <= 0) return k
+    return Object.keys(weights)[0]
+  }
+  const fullW = sheet.cards.full.sourceW
+  const card = (base: Vector3, along: number, bendW: number, q: Quaternion, scale: number, tf: number, domeC: Vector3, domeR: Vector3, kind: string, upright = false) => {
+    const sc = sheet.cards[kind]
+    // every card type at the same leaf size: its width follows its share of the whole picture
+    const width = pd.width * scale * (sc.sourceW / fullW)
+    const shade = 1 + (Math.min(1, Math.max(0.35, 0.45 + 0.4 * along + 0.25 * tf)) - 1) * pd.ao
+    const warm = rng.range(-1, 1) * pd.hueVar
+    out.push({
+      base,
+      axis: new Vector3(0, 0, 1).applyQuaternion(q),
+      length: (width * sc.h) / sc.w,
+      cell: kind,
+      roll: 0,
+      bendW,
+      tint: 1 + cc.tintVar * rng.range(-1, 1),
+      phase: rng.next() * Math.PI * 2,
+      // standing cards have no arch: the mid LOD draws them on the coarsest grid
+      pad: { q, width, grid: upright && lod === 'mid' ? [2, 2] : grid, domeC, domeR, shade, upright, kind, mirror: rng.next() < 0.5, warm },
+    })
+  }
+  const domeOf = (origin: Vector3, tier: number) => {
+    const tf = tiers === 1 ? 1 : tier / (tiers - 1)
+    const domeC = origin.clone()
+    domeC.y += pd.dome.lift
+    const rr = reach[tier] * 1.15
+    return { tf, domeC, domeR: new Vector3(rr, pd.dome.height[0] + (pd.dome.height[1] - pd.dome.height[0]) * tf, rr) }
+  }
+  limbs.forEach((limb, li) => {
+    const origin = sampleBranch(trunk, limb.startT).p
+    const { tf, domeC, domeR } = domeOf(origin, limb.tier!)
+    const bare = pd.innerBare[0] + (pd.innerBare[1] - pd.innerBare[0]) * tf
+    const tip = limb.nodes[limb.nodes.length - 1].p
+    const yaw = Math.atan2(tip.x - origin.x, tip.z - origin.z)
+    for (let c = 0; c < n; c++) {
+      const isTip = c === n - 1
+      // a little jitter along the limb, so the card ends do not ring the trunk from above
+      const along = isTip ? 0.92 : Math.min(0.88, bare + (0.84 - bare) * (c / Math.max(1, n - 2)) + rng.range(-0.05, 0.05))
+      const s = sampleBranch(limb, along)
+      const base = s.p.clone()
+      base.y += (rng.next() - 0.5) * pd.lift
+      const scale = (isTip ? 0.78 + rng.next() * 0.09 : 0.9 + rng.next() * 0.24) * (1 + pd.sizeVar * rng.range(-1, 1))
+      // sides mostly alternate, now and then not, so no two limbs repeat
+      const flip = ((c + li) % 2 === 0 ? 1 : -1) * (rng.next() < 0.2 ? -1 : 1)
+      const turn = isTip ? (rng.next() - 0.5) * 0.16 : flip * (pd.side[0] + rng.next() * (pd.side[1] - pd.side[0]))
+      // Euler YXZ, as in the builder: a negative pitch lifts the card's far end
+      const pitch = isTip ? -(0.16 + rng.next() * 0.1) : (rng.next() - 0.5) * 2 * pd.pitchVar
+      const roll = (rng.next() - 0.5) * 2 * pd.pitchVar
+      const q = new Quaternion().setFromEuler(new Euler(pitch, yaw + turn, roll, 'YXZ'))
+      card(base, along, Math.min(1, s.bendW + 0.1), q, scale, tf, domeC, domeR, pick(isTip ? pd.kinds.tip : pd.kinds.limb))
+    }
+    for (const along of pd.crest?.along ?? []) {
+      // standing on the limb, picture upright, the top leaning out
+      const s = sampleBranch(limb, along)
+      const q = new Quaternion().setFromEuler(new Euler(-(Math.PI / 2 - pd.crest!.lean) + (rng.next() - 0.5) * 0.2, yaw + (rng.next() - 0.5) * 1.6, 0, 'YXZ'))
+      card(s.p.clone(), along, Math.min(1, s.bendW + 0.1), q, pd.crest!.scale * (0.9 + 0.2 * rng.next()), tf, domeC, domeR, pick(pd.kinds.crest), true)
+    }
+  })
+  if (pd.cap) {
+    // round the trunk top, inside the highest tier's dome
+    const top = trunk.nodes[trunk.nodes.length - 1]
+    const { tf, domeC, domeR } = domeOf(top.p, tiers - 1)
+    const turn = rng.next() * Math.PI * 2
+    for (let i = 0; i < pd.cap.count; i++) {
+      const q = new Quaternion().setFromEuler(new Euler(-pd.cap.pitch + (rng.next() - 0.5) * 0.2, turn + (i / pd.cap.count) * Math.PI * 2 + rng.range(-0.3, 0.3), (rng.next() - 0.5) * 0.18, 'YXZ'))
+      const base = top.p.clone()
+      base.y += (rng.next() - 0.3) * pd.lift
+      card(base, 1, 0.3, q, pd.cap.scale * (0.9 + 0.2 * rng.next()), tf, domeC, domeR, pick(pd.kinds.cap))
+    }
+  }
+  return out
+}
+
+/** The crown and height of a pad tree come from its cards, which reach well past the limbs. */
+function fitPadCrown(preset: SpeciesPreset, bundle: TreeSkeletonBundle) {
+  const pts: { p: Vector3 }[] = []
+  for (const k of padClumps(preset, bundle, 'near')) {
+    const side = new Vector3(1, 0, 0).applyQuaternion(k.pad!.q).multiplyScalar(k.pad!.width / 2)
+    for (const t of [0, 1]) for (const sgn of [-1, 1]) pts.push({ p: k.base.clone().addScaledVector(k.axis, k.length * t).addScaledVector(side, sgn) })
+  }
+  if (!pts.length) return
+  const skel = bundle.skel
+  skel.crown = crownFromPoints(pts, 1.0)
+  skel.height = Math.max(skel.height, (skel.crown.cy + skel.crown.ry) * 1.02)
+}
+
+/**
+ * One arched pad card on a grid: the sides sag, the far end curls up, a slight hump along its length. Normals
+ * lean toward the tier's dome; colour carries the card's shade. UVs come from the species' own card sheet.
+ */
+function addPadCard(buf: MeshBuf, preset: SpeciesPreset, k: Clump, height: number) {
+  const pd = preset.card.pads!
+  const P = k.pad!
+  const sc = pd.sheet.cards[P.kind]
+  const W = P.width
+  const L = k.length
+  // where the stem leaves the picture, as a share of its width: the card's pivot on the branch
+  const stem = P.mirror ? 1 - sc.stem / sc.w : sc.stem / sc.w
+  const [sx, sz] = P.grid
+  // standing cards stay flat across
+  const arch = P.upright ? 0 : Math.sin((pd.arch * Math.PI) / 180)
+  const face = new Vector3(0, 1, 0).applyQuaternion(P.q)
+  if (P.upright && face.dot(new Vector3(k.base.x - P.domeC.x, 0, k.base.z - P.domeC.z)) < 0) face.negate()
+  const tint = preset.card.tint
+  const lit = k.tint * P.shade
+  const cr = tint[0] * lit * (1 + P.warm), cg = tint[1] * lit, cb = tint[2] * lit * (1 - P.warm)
+  const p = new Vector3(), d = new Vector3(), nrm = new Vector3()
+  const first = buf.pos.length / 3
+  for (let iz = 0; iz <= sz; iz++) {
+    const tz = iz / sz
+    for (let ix = 0; ix <= sx; ix++) {
+      const tx = ix / sx
+      const nx = (tx - 0.5) * 2
+      const y = -Math.pow(Math.abs(nx), 1.65) * arch * W * 0.48 * (0.35 + 0.65 * tz)
+        + Math.pow(tz, 2.2) * pd.curl * L * 0.45
+        + Math.sin(tz * Math.PI) * 0.08 * L
+      p.set((tx - stem) * W, y, tz * L).applyQuaternion(P.q).add(k.base)
+      d.set((p.x - P.domeC.x) / P.domeR.x ** 2, (p.y - P.domeC.y) / P.domeR.y ** 2, (p.z - P.domeC.z) / P.domeR.z ** 2).normalize()
+      nrm.copy(face).multiplyScalar(1 - pd.dome.blend).addScaledVector(d, pd.dome.blend).normalize()
+      const u = (sc.x + (P.mirror ? 1 - tx : tx) * sc.w) / pd.sheet.width
+      const v = 1 - (sc.y + (1 - tz) * sc.h) / pd.sheet.height
+      const sway = Math.pow(Math.max(0, Math.min(1.2, p.y / height)), 1.5)
+      const i = buf.vert(p.x, p.y, p.z, nrm.x, nrm.y, nrm.z, u, v, cr, cg, cb, sway, k.bendW, 0.6 * tz, k.phase)
+      buf.ao[i] = P.shade
+      // a standing card's drawn stem would stand on the limb as a bare stick: the shader cuts it (picture height)
+      if (P.upright) buf.stem[i] = tz
+    }
+  }
+  for (let iz = 0; iz < sz; iz++) {
+    for (let ix = 0; ix < sx; ix++) {
+      const a = first + iz * (sx + 1) + ix, b = a + 1, c = a + sx + 1, e = c + 1
+      buf.idx.push(a, c, b, b, c, e)
+    }
+  }
+}
+
 /** One trimmed, V-folded, sagging card: 8 triangles. */
 function addClump(buf: MeshBuf, preset: SpeciesPreset, atlas: AtlasMeta, k: Clump, crown: Crown, height: number) {
+  if (k.pad) return addPadCard(buf, preset, k, height)
   const cell = atlas.cells[k.cell]
   if (!cell?.strip) return
   const cc = preset.card
@@ -974,7 +1167,8 @@ export function buildLod(preset: SpeciesPreset, bundle: TreeSkeletonBundle, atla
     ? makeClumps(preset, bundle, 'near').flatMap((k) => [0.3, 0.6, 0.9].map((t) => k.base.clone().addScaledVector(k.axis, k.length * t)))
     : mass
   const ao = normalizeOcclusion(makeOcclusion(filled, preset.aoStrength), filled)
-  applyOcclusion(fol, ao, 0.3)
+  // pad cards carry their own darkening (trunk side and lower tiers)
+  if (!preset.card.pads) applyOcclusion(fol, ao, 0.3)
   applyOcclusion(bark, ao, 0.45)
 
   return {

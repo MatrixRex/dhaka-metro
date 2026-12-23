@@ -47,6 +47,7 @@ export const adapter: StudioAdapter = {
     const textures = await loadTreeTextures(files, stage.renderer.capabilities.getMaxAnisotropy())
     const kit = new TreeKit(stage.renderer, atlas, textures)
     kit.materials.foliage.alphaToCoverage = true
+    kit.materials.foliageKathbadam.alphaToCoverage = true
     const assets = MODELS.map(({ species, seed }) => kit.buildAsset(species, seed))
 
     const started = performance.now()
@@ -143,7 +144,7 @@ export const adapter: StudioAdapter = {
         const mine = spots.filter((s) => s.model === model)
         if (!mine.length) return
         for (const [geometry, mat] of [
-          [asset.mid.foliage, kit.materials.foliage],
+          [asset.mid.foliage, kit.foliageMaterialFor(asset.species)],
           [asset.mid.bark, kit.barkMaterialFor(asset.species)],
         ] as const) {
           const mesh = new T.InstancedMesh(geometry, mat, mine.length * 3)

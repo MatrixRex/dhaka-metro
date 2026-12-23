@@ -1,0 +1,48 @@
+{
+ "file": "foliage-kathbadam.webp",
+ "width": 2048,
+ "height": 2560,
+ "source": "Docs/Features/trees/refs/kathbadam-pad-card.png",
+ "cards": {
+  "full": {
+   "x": 16,
+   "y": 16,
+   "w": 1843,
+   "h": 1096,
+   "stem": 918.2,
+   "scale": 1.0,
+   "sourceW": 1843,
+   "sourceH": 1096
+  },
+  "left": {
+   "x": 16,
+   "y": 1136,
+   "w": 1019,
+   "h": 1016,
+   "stem": 901.5,
+   "scale": 0.9818,
+   "sourceW": 1038,
+   "sourceH": 1035
+  },
+  "right": {
+   "x": 1059,
+   "y": 1136,
+   "w": 973,
+   "h": 1042,
+   "stem": 65.0,
+   "scale": 0.9818,
+   "sourceW": 991,
+   "sourceH": 1061
+  },
+  "top": {
+   "x": 16,
+   "y": 2202,
+   "w": 755,
+   "h": 342,
+   "stem": 412.9,
+   "scale": 0.6854,
+   "sourceW": 1102,
+   "sourceH": 499
+  }
+ }
+}

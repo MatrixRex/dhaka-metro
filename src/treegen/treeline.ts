@@ -52,7 +52,7 @@ function clump(assets: TreeAsset[], seed: number): Placed[] {
     }
   })
   return shrubs.concat(Array.from({ length: count }, (_, i) => ({
-    asset: of(r.next() < 0.8 ? ['mango', 'krishnachura', 'raintree', 'debdaru'] : ['coconut']),
+    asset: of(r.next() < 0.8 ? ['mango', 'krishnachura', 'raintree', 'debdaru', 'kathbadam'] : ['coconut']),
     x: ((i + r.next()) / count - 0.5) * 30,
     y: 0,
     z: (r.next() - 0.5) * 16,
@@ -129,7 +129,7 @@ export function bakeTreeline(renderer: T.WebGLRenderer, kit: TreeKit, assets: Tr
     const box = new T.Box3()
     const meshes = trees.flatMap(({ asset, x, y, z, scale, rot }) =>
       (['foliage', 'bark'] as const).map((part) => {
-        const source = part === 'foliage' ? kit.materials.foliage : kit.barkMaterialFor(asset.species)
+        const source = part === 'foliage' ? kit.foliageMaterialFor(asset.species) : kit.barkMaterialFor(asset.species)
         const mesh = new T.Mesh(asset.mid[part], material(source, 'colour'))
         mesh.position.set(x, y, z)
         mesh.rotation.y = rot
