@@ -179,6 +179,8 @@ export type Wall = {
   /** Density of posters, slogans and stains, 0-1. */
   overlays: number
   gates?: WallGate[]
+  /** Made by Fill walls (src/worldmap/wallfill.ts); dropped when the wall is edited by hand, so a new Fill leaves it alone. */
+  gen?: true
   /** Open line, no repeated end point. */
   line: Ring
 }

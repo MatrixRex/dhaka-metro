@@ -43,6 +43,10 @@ class Buf {
   part: number[] = []
   ovA: number[] = []
   ovB: number[] = []
+  /** aPanel per vertex: the panel face it belongs to (faceKey: panel * 2 + side), -1 for posts, caps, railings, kerbs. */
+  pnl: number[] = []
+  /** The panel face the next vertices belong to (set by emitSweep). */
+  face = -1
   /** Explicit normals (the railing); empty for the wall, whose normals are creased afterwards. */
   nrm: number[] = []
   private seed: number
@@ -60,6 +64,7 @@ class Buf {
     this.part.push(PART[f.part])
     this.ovA.push(...v.a)
     this.ovB.push(...v.b)
+    this.pnl.push(this.face)
   }
   tri(a: Vtx, b: Vtx, c: Vtx, f: Face, hint?: [number, number, number]) {
     if (hint) {
@@ -180,6 +185,7 @@ class Buf {
     g.setAttribute('aPart', new T.Float32BufferAttribute(this.part, 1))
     g.setAttribute('aOverlayA', new T.Float32BufferAttribute(this.ovA, 4))
     g.setAttribute('aOverlayB', new T.Float32BufferAttribute(this.ovB, 4))
+    g.setAttribute('aPanel', new T.Float32BufferAttribute(this.pnl, 1))
     return g
   }
 }
@@ -323,6 +329,7 @@ function emitSweep(buf: Buf, plan: WallPlan, panel: PanelPlan, span: SpanPlan, l
     const items = ov.get(faceKey(panel.index, side))
     for (const band of bands) {
       if (band.both && side === 1) continue
+      buf.face = faceKey(panel.index, side)
       const w0 = band.both ? band.w0 : sg * band.w0,
         w1 = band.both ? band.w1 : sg * band.w1
       // Outward in the section: (dy, -dw) for side 0, mirrored in w for side 1.
@@ -366,6 +373,7 @@ function emitSweep(buf: Buf, plan: WallPlan, panel: PanelPlan, span: SpanPlan, l
       }
     }
   }
+  buf.face = -1
 }
 
 function emitPost(buf: Buf, post: PostPlan, plan: WallPlan, lod: WallLod, faces: Record<PartName, Face>, ox: number, oz: number, bury: number) {

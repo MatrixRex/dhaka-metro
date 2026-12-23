@@ -272,6 +272,7 @@ function wallChecks(f: any, r: Report) {
   if (!finite(f.t) || f.t < WALL_LIMITS.t[0] || f.t > WALL_LIMITS.t[1]) r.error(id, `t ${f.t} is outside ${WALL_LIMITS.t[0]}-${WALL_LIMITS.t[1]} m`, x, z)
   if (!Number.isInteger(f.seed)) r.error(id, `seed ${f.seed} is not a whole number`, x, z)
   if (!finite(f.overlays) || f.overlays < 0 || f.overlays > 1) r.error(id, `overlays ${f.overlays} is outside 0-1`, x, z)
+  if (f.gen !== undefined && f.gen !== true) r.error(id, `gen ${JSON.stringify(f.gen)} is not true`, x, z)
   if (!isRing(f.line)) {
     r.error(id, 'line: not a list of x, z pairs of finite numbers')
     return

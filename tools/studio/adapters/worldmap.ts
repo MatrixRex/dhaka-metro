@@ -22,6 +22,7 @@ import { createLegend } from '../worldmap/legend'
 import { createViaductCheck } from '../worldmap/viaduct-check'
 import type { ViaductCheck } from '../worldmap/viaduct-check'
 import { createViaductTool } from '../worldmap/viaduct-tool'
+import { createWallFill } from '../worldmap/wall-fill'
 import { createImagery, type ImagerySettings } from '../worldmap/tiles'
 import { DEFAULT_OUTLINES, OUTLINE_HINTS, OUTLINE_IDS, OUTLINE_LABELS, createOutlines, type OutlineId, type OutlineSettings } from '../worldmap/layers'
 import { createWorldMapView, type Camera } from '../worldmap/view'
@@ -207,6 +208,12 @@ export const adapter: StudioAdapter = {
     const gameBakeBtn = data.addButton({ title: 'Save + bake, then view' })
     const gameStaleBtn = data.addButton({ title: 'View the last bake anyway' })
     gameBakeBtn.hidden = gameStaleBtn.hidden = true
+    const fillBtn = data.addButton({ title: 'Fill walls' })
+    fillBtn.element.title =
+      'Generates walls along the back of the footpaths of every road near the line, in the gaps between buildings, with gates now and then (one undo step). Replaces the walls a previous fill made, except those edited since; hand-drawn walls are never touched.'
+    const clearWallsBtn = data.addButton({ title: 'Clear generated walls' })
+    const aroundBtn = data.addButton({ title: 'Wall around selection (O)' })
+    aroundBtn.element.title = 'A closed wall round each selected building, area or zone, with one gate on the side nearest a road (one undo step).'
     let gameTarget: { s: number; x: number; z: number; span?: number; to: 'studio' | 'game' } | null = null
     let showAt: { x: number; z: number } | null = null
     let baking = false
@@ -335,6 +342,18 @@ export const adapter: StudioAdapter = {
       return ok
     }
     bakeBtn.on('click', () => void bake())
+    const wallFill = createWallFill(store, () => cachedRoads!)
+    fillBtn.on('click', async () => {
+      try {
+        say(await stage.runBusy('Filling walls…', () => wallFill.fill()))
+      } catch (err) {
+        console.error('fill walls', err)
+        say(`Fill walls failed: ${err instanceof Error ? err.message : String(err)}`, true)
+      }
+    })
+    clearWallsBtn.on('click', () => say(wallFill.clear()))
+    const wallAround = () => say(wallFill.around(select.selection))
+    aroundBtn.on('click', wallAround)
     showBtn.on('click', () => {
       if (showAt) view.centreOn(showAt.x, showAt.z, Math.max(view.cam.scale, 0.8))
     })
@@ -443,6 +462,9 @@ export const adapter: StudioAdapter = {
       } else if (e.altKey) return
       else if (k === 'g') {
         viewIn(e.shiftKey ? 'game' : 'studio', true)
+        e.preventDefault()
+      } else if (k === 'o' && !e.shiftKey && toolbox.active === select.tool && select.selection.length) {
+        wallAround()
         e.preventDefault()
       } else if (k === 'delete' || k === 'backspace') {
         if (select.deleteSelected()) {

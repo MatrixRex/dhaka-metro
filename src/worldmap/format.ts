@@ -53,7 +53,7 @@ const writers: Record<string, Writer> = {
       Array.isArray(f.gates) && f.gates.length
         ? ',"gates":[' + f.gates.map((g: any) => `{"at":${num(g.at, 1)},"width":${num(g.width, 1)},"kind":${str(g.kind)}}`).join(',') + ']'
         : ''
-    },"line":${list(f.line, 1)}}`,
+    }${f.gen === true ? ',"gen":true' : ''},"line":${list(f.line, 1)}}`,
 }
 
 /** The canonical text of a layer file, ending in a newline. */

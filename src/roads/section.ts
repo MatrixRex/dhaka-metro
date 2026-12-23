@@ -436,18 +436,32 @@ export function createRoadSections(network: RoadNetwork) {
     zonesAt: (s: number): Zones => zonesOf(crossLine(cells, s)),
     /** What the ground is at a place in the corridor's frame. */
     groundAt(x: number, z: number): Ground {
-      let found: Ground = 'open'
-      for (const poly of cells.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
-        if (x < poly.box[0] || x > poly.box[2] || z < poly.box[1] || z > poly.box[3] || !insideFlat(x, z, poly.p)) continue
-        if (poly.kind === KIND.carriageway) return 'carriageway'
-        if (poly.kind === KIND.median) found = 'median'
-        else if (found === 'open') found = 'footpath'
-      }
-      return found
+      return groundOf(cells, x, z)
     },
     /** Chainage ranges with a junction under the deck: long spans should put no pillar there. */
     junctionRanges,
   }
+}
+
+/** What the ground is at x, z among the polygons of a ground index. */
+function groundOf(cells: Map<number, Poly[]>, x: number, z: number): Ground {
+  let found: Ground = 'open'
+  for (const poly of cells.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
+    if (x < poly.box[0] || x > poly.box[2] || z < poly.box[1] || z > poly.box[3] || !insideFlat(x, z, poly.p)) continue
+    if (poly.kind === KIND.carriageway) return 'carriageway'
+    if (poly.kind === KIND.median) found = 'median'
+    else if (found === 'open') found = 'footpath'
+  }
+  return found
+}
+
+/**
+ * What the ground is at a place in the corridor's frame, from the network alone: the groundAt of
+ * createRoadSections without its table along the line, so it is quick to make anywhere.
+ */
+export function createGroundLookup(network: RoadNetwork): (x: number, z: number) => Ground {
+  const cells = groundIndex(network)
+  return (x, z) => groundOf(cells, x, z)
 }
 
 function insideFlat(x: number, z: number, p: number[]) {

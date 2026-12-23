@@ -11,6 +11,7 @@ import type { Layers, LayerName } from '../../../src/worldmap/types.ts'
 import { makeSite } from '../../../src/worldmap/site.ts'
 import type { Site } from '../../../src/worldmap/site.ts'
 import { validateAll } from '../../../src/worldmap/validate.ts'
+import { ownEdits } from '../../../src/worldmap/wallfill.ts'
 import type { Issue } from '../../../src/worldmap/validate.ts'
 
 export const DRAFT_KEY = 'dhaka-studio.worldmap-draft.v1'
@@ -293,9 +294,13 @@ export async function createMapStore() {
       return () => void listeners.delete(fn)
     },
 
-    /** Applies edits as one undoable step. Each edit sets or creates a feature or, with after null, deletes it. */
-    commit(label: string, edits: Edit[]) {
-      const ops = applyEdits(state, edits)
+    /**
+     * Applies edits as one undoable step. Each edit sets or creates a feature or, with after null, deletes it.
+     * A wall made by Fill walls that is changed or copied here loses its gen flag (it is hand-owned from
+     * then on), unless keepGen is set, as the fill itself does.
+     */
+    commit(label: string, edits: Edit[], opts: { keepGen?: boolean } = {}) {
+      const ops = applyEdits(state, opts.keepGen ? edits : ownEdits(state, edits))
       if (!ops.length) return false
       history.push(label, ops)
       applied(ops)

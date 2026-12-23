@@ -471,3 +471,23 @@ test('fence: each level has at most 40% of the triangles above, within budget', 
   const [t0] = sum(buildWallDetailed(fence([0, 0, 100, 0]), P).pieces)
   assert.ok(t0 / 100 <= 60, `LOD0 ${t0 / 100} a metre`)
 })
+
+test('a closed wall (its ends meet, as Wall around makes it) builds with one post at the closure for every type', async () => {
+  const { planJoints } = await import('../worldmap/walls.ts')
+  // A 20 x 12 m rectangle, starting and ending in the middle of its first side.
+  const line = [10, 0, 20, 0, 20, 12, 0, 12, 0, 0, 10, 0]
+  for (const type of ['plastered-concrete', 'brick-railing', 'chainlink-fence'] as const) {
+    const ends = planJoints([{ id: 'w1', h: 2.4, t: 0.25, line }]).get('w1')!
+    assert.deepEqual(
+      ends.map((e) => e.post),
+      [true, false],
+    )
+    const spec: WallSpec = { id: 'w1', type, h: 2.4, t: 0.25, seed: 3, overlays: 0.4, line, gates: [{ at: 30, width: 3, kind: 'opening' }], ends }
+    const built = buildWallDetailed(spec, P)
+    const at0 = built.plan.posts.filter((q) => q.s < 0.01).length
+    const atEnd = built.plan.posts.filter((q) => q.s > 63.99).length
+    assert.equal(at0, 1, `${type}: one post at the start`)
+    assert.equal(atEnd, 0, `${type}: none at the end, which meets it`)
+    for (const piece of built.pieces) for (const g of piece.lods) assert.ok(g.getAttribute('position').count > 0)
+  }
+})
