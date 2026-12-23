@@ -71,10 +71,6 @@ function disposeMaterialTextures(mat: T.Material) {
   }
 }
 
-function hasWireframe(mat: T.Material): mat is T.Material & { wireframe: boolean } {
-  return 'wireframe' in mat && typeof (mat as { wireframe?: unknown }).wireframe === 'boolean'
-}
-
 export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStageOptions = {}) {
   const renderer = new T.WebGLRenderer({
     canvas,
@@ -516,31 +512,106 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     pivot.copy(camera.position).addScaledVector(forward, Math.max(8, orbitDist))
   }
 
-  // Wireframe override preserving each material's original wireframe flag.
+  // View modes: "wireframe" draws a single-colour wire overlay on top of the
+  // geometry (materials untouched); "solid" swaps every mesh to one plain
+  // untextured, opaque material. Both are re-applied idempotently via refreshViewModes().
   let wireframeOn = false
-  const originalWireframes = new WeakMap<T.Material, boolean>()
+  let solidOn = false
+  const originalMaterials = new WeakMap<T.Mesh, T.Material | T.Material[]>()
+  const wireOverlays = new Set<T.Mesh>()
+  let wireMaterial: T.MeshBasicMaterial | null = null
+  let solidMaterial: T.MeshStandardMaterial | null = null
 
-  function applyWireframeToMaterial(mat: T.Material, on: boolean) {
-    if (!hasWireframe(mat)) return
-    if (on) {
-      if (!originalWireframes.has(mat)) originalWireframes.set(mat, mat.wireframe)
-      mat.wireframe = true
-    } else if (originalWireframes.has(mat)) {
-      mat.wireframe = originalWireframes.get(mat) ?? false
-      originalWireframes.delete(mat)
+  function getWireMaterial() {
+    if (!wireMaterial) {
+      wireMaterial = new T.MeshBasicMaterial({
+        color: 0x000000,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.55,
+        toneMapped: false,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+      wireMaterial.userData.shared = true
     }
+    return wireMaterial
+  }
+
+  function getSolidMaterial() {
+    if (!solidMaterial) {
+      solidMaterial = new T.MeshStandardMaterial({
+        color: 0xb8bcc2,
+        roughness: 0.9,
+        metalness: 0,
+        side: T.DoubleSide,
+      })
+      solidMaterial.userData.shared = true
+    }
+    return solidMaterial
+  }
+
+  function isOverlay(obj: T.Object3D) {
+    return obj.userData.wireOverlay === true
+  }
+
+  function removeWireOverlays() {
+    for (const o of wireOverlays) o.removeFromParent()
+    wireOverlays.clear()
+  }
+
+  function addWireOverlay(mesh: T.Mesh) {
+    if (mesh.children.some(isOverlay)) return
+    let overlay: T.Mesh
+    if (mesh instanceof T.InstancedMesh) {
+      const inst = new T.InstancedMesh(mesh.geometry, getWireMaterial(), mesh.count)
+      inst.instanceMatrix = mesh.instanceMatrix
+      inst.frustumCulled = false
+      overlay = inst
+    } else if (mesh instanceof T.SkinnedMesh) {
+      const skinned = new T.SkinnedMesh(mesh.geometry, getWireMaterial())
+      skinned.bind(mesh.skeleton, mesh.bindMatrix)
+      overlay = skinned
+    } else {
+      overlay = new T.Mesh(mesh.geometry, getWireMaterial())
+    }
+    overlay.userData.wireOverlay = true
+    overlay.raycast = () => {}
+    overlay.castShadow = false
+    overlay.receiveShadow = false
+    overlay.renderOrder = 999
+    mesh.add(overlay)
+    wireOverlays.add(overlay)
+  }
+
+  function applyViewModes() {
+    adapterRoot.traverse((obj) => {
+      if (isOverlay(obj) || !(obj instanceof T.Mesh)) return
+      const original = originalMaterials.get(obj)
+      if (solidOn) {
+        if (!original) originalMaterials.set(obj, obj.material)
+        obj.material = Array.isArray(obj.material)
+          ? obj.material.map(() => getSolidMaterial())
+          : getSolidMaterial()
+      } else if (original) {
+        obj.material = original
+        originalMaterials.delete(obj)
+      }
+      if (wireframeOn) addWireOverlay(obj)
+    })
+    if (!wireframeOn) removeWireOverlays()
   }
 
   function setWireframe(on: boolean) {
     wireframeOn = on
-    adapterRoot.traverse((obj) => {
-      if (!(obj instanceof T.Mesh)) return
-      if (Array.isArray(obj.material)) {
-        for (const mat of obj.material) applyWireframeToMaterial(mat, on)
-      } else if (obj.material) {
-        applyWireframeToMaterial(obj.material, on)
-      }
-    })
+    applyViewModes()
+  }
+
+  function setSolid(on: boolean) {
+    solidOn = on
+    applyViewModes()
   }
 
   function setPropOrbit(next: PropOrbit | null) {
@@ -553,6 +624,11 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     const geometries = new Set<T.BufferGeometry>()
     const materials = new Set<T.Material>()
     root.traverse((obj) => {
+      if (isOverlay(obj)) wireOverlays.delete(obj as T.Mesh)
+      if (obj instanceof T.Mesh && originalMaterials.has(obj)) {
+        obj.material = originalMaterials.get(obj)!
+        originalMaterials.delete(obj)
+      }
       if ('geometry' in obj && obj.geometry instanceof T.BufferGeometry) {
         geometries.add(obj.geometry)
       }
@@ -565,10 +641,6 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
       }
     })
     for (const mat of materials) {
-      if (originalWireframes.has(mat)) {
-        if (hasWireframe(mat)) mat.wireframe = originalWireframes.get(mat) ?? false
-        originalWireframes.delete(mat)
-      }
       if (!mat.userData?.shared) {
         disposeMaterialTextures(mat)
         mat.dispose()
@@ -785,6 +857,9 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     getDayState,
     setWireframe,
     getWireframe: () => wireframeOn,
+    setSolid,
+    getSolid: () => solidOn,
+    refreshViewModes: applyViewModes,
     runBusy,
     clearAdapter,
     setOrigin,

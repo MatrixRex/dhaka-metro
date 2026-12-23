@@ -355,6 +355,7 @@ buildEnvControls(stageFolder, {
 const stageControlsState = {
   ground: true,
   wireframe: false,
+  solid: false,
   gamePost: true,
   quality: 'Balanced' as 'Low' | 'Balanced' | 'High',
 }
@@ -386,11 +387,16 @@ wireframeBinding.on('change', (ev) => {
   stage.setWireframe(ev.value)
 })
 
+const solidBinding = stageFolder.addBinding(stageControlsState, 'solid', { label: 'Solid' })
+solidBinding.on('change', (ev) => {
+  stage.setSolid(ev.value)
+})
+
 stageFolder.addButton({ title: 'Reset View' }).on('click', () => {
   resetActiveView()
 })
 
-buildConfigFolder(stageFolder, 'env')
+buildConfigFolder(stageFolder, 'env', { expanded: false })
 
 // Toast feedback helper.
 let toastTimer: number | null = null
@@ -704,8 +710,8 @@ async function switchAdapter(id: string): Promise<void> {
       activePresetIndex = -1
     }
 
-    if (stageControlsState.wireframe) {
-      stage.setWireframe(true)
+    if (stageControlsState.wireframe || stageControlsState.solid) {
+      stage.refreshViewModes()
     }
 
     renderPresets()
@@ -843,6 +849,20 @@ window.addEventListener('studio:adapter-updated', (ev) => {
 })
 
 if (import.meta.hot) {
+  // Log what triggered a full page reload (Vite sends this just before it reloads).
+  import.meta.hot.on('vite:beforeFullReload', (payload: { path?: string }) => {
+    console.warn('[studio] full reload caused by:', payload?.path ?? '(unknown)')
+    try {
+      sessionStorage.setItem('studio:lastReload', JSON.stringify({ path: payload?.path ?? null, at: new Date().toISOString() }))
+    } catch {}
+  })
+  try {
+    const last = sessionStorage.getItem('studio:lastReload')
+    if (last) {
+      console.warn('[studio] this page was reloaded because of:', JSON.parse(last))
+      sessionStorage.removeItem('studio:lastReload')
+    }
+  } catch {}
   import.meta.hot.on('editor:asset-changed', (payload: { rel?: string }) => {
     const rel = payload?.rel ?? ''
     // Tree adapter handles live texture drops itself via editor:tree-textures-updated.

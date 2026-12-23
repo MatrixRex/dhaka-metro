@@ -782,7 +782,7 @@ export const adapter: StudioAdapter = {
       prevFarGeo?.dispose()
       for (const g of new Set(prevEmpty)) g.dispose()
 
-      if (stage.getWireframe()) stage.setWireframe(true)
+      if (stage.getWireframe() || stage.getSolid()) stage.refreshViewModes()
     }
 
     const buildForest = () => {
@@ -838,7 +838,7 @@ export const adapter: StudioAdapter = {
         forestInst.push({ species: sp, asset, farGeo, nearFol, nearBark, midFol, midBark, far, trees })
       }
 
-      if (stage.getWireframe()) stage.setWireframe(true)
+      if (stage.getWireframe() || stage.getSolid()) stage.refreshViewModes()
     }
 
     const pxScale = () => {
@@ -963,7 +963,7 @@ export const adapter: StudioAdapter = {
         si.asset.far!.geometry = si.farGeo
         si.far.material = si.asset.far!.material
       }
-      if (stage.getWireframe()) stage.setWireframe(true)
+      if (stage.getWireframe() || stage.getSolid()) stage.refreshViewModes()
     }
 
     const applyMode = () => {
