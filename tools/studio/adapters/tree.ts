@@ -69,6 +69,7 @@ const DROP_SLOTS: ReadonlyArray<{ id: string; label: string }> = [
   { id: 'krishnachura-green', label: 'Krishna. (green)' },
   { id: 'raintree', label: 'Raintree' },
   { id: 'debdaru', label: 'Debdaru' },
+  { id: 'mehegani', label: 'Mehegani' },
   { id: 'kathbadam', label: 'Kathbadam' },
   { id: 'bark-broadleaf', label: 'Bark broadleaf' },
   { id: 'bark-palm', label: 'Bark palm' },

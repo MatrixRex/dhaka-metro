@@ -46,6 +46,7 @@ export const CELL = {
   leafKrishnaGreen: 'leaf-krishnachura-green',
   leafRaintree: 'leaf-raintree',
   leafDebdaru: 'leaf-debdaru',
+  leafMehegani: 'leaf-mehegani',
   flowerKrishna: 'flower-krishnachura',
   frondCoconut: 'frond-coconut',
 } as const

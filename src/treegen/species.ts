@@ -301,7 +301,7 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
 
   // Mehegani (mahogany, Swietenia mahagoni): a leaning trunk that runs up through the crown and forks into a few
   // steep limbs, giving an upright egg about 1.3x taller than wide: widest low, rounded on top. It is lopsided, with a
-  // heavy low limb on one side. Leaves stand outward in bunches round every shoot; placeholder mango leaf until its own card exists.
+  // heavy low limb on one side. Leaves stand outward in bunches round every shoot; its own pinnate leaf card (leaf-mehegani).
   mehegani: {
     id: 'mehegani',
     bark: 'broad',
@@ -335,15 +335,15 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
       shell: { count: 900, rMin: 0.55, rMax: 1.0, yMin: -0.8, yMax: 1.0 },
     },
     card: {
-      cells: [[CELL.leafMango, 1]],
-      size: [2.3, 3.0],
+      cells: [[CELL.leafMehegani, 1]],
+      size: [3.0, 3.8],
       aspect: 1.0,
       spacing: 0.95,
       droop: 0.5,
       bend: 0.18,
       tipCurl: 0.3,
       spray: { pitch: 0.8, rimDrop: 0.5, wrap: 0.2, yaw: 0.9, roll: 0.5, view: 'side' },
-      tint: [0.55, 0.62, 0.55],
+      tint: [0.62, 0.74, 0.7],
       tintVar: 0.14,
     },
     aoStrength: 0.09,
