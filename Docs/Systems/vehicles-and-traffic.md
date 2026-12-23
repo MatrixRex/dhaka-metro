@@ -34,6 +34,7 @@ New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behav
 - New traffic: when a junction stays stuck, the overseer turns every arm red, clears the vehicles inside, then hands it back. If it has already failed once there, it removes one vehicle at a time, only where the camera cannot see it (`Focus.hidden`).
 - New traffic: results must not depend on frame rate. Compare speeds and distances per second, not per step, and test at 60 steps a second as well as 30.
 - The default `cng` uses the projected green Blender model. Add `?cng=classic` to use the procedural version, or select **CNG variant** in Studio → Vehicles. Both use the same simulation type, dimensions and collision footprint. The game passes the selection to both the model worker and the material loader.
+- `city-bus` is a Blender model too, with several skins chosen by seed (`skinIndex` in `vehiclegen/projected.ts`). Its lamps are masked by the atlas alpha. Add skins with `tools/vehicle-preview/bus/README.md`.
 - Wheels spin in the vehicle shader using each vertex's `pivot` and distance travelled in metres in `motion.x`. The projected CNG rolls all three wheels and keeps the fork and front wheel aligned with the body. Its textured headlights and brake lights use local-space masks.
 - Old modes: vehicles appear, vanish or change type only out of sight (over 150 m or outside the frustum). A jump of more than 100 m refills at once.
 - Off-screen vehicles closer than 45 m are still drawn, for shadows.

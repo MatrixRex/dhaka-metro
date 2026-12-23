@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { lampGlsl, type ProjectedModel } from './projected.ts'
 
 const varying = /* glsl */ `
 varying vec3 localPos, worldPos, worldN, localN, tint;
@@ -11,14 +12,26 @@ const vertexShader = /* glsl */ `
 #include <common>
 #include <fog_pars_vertex>
 #include <shadowmap_pars_vertex>
-attribute vec3 pigment, body, stripe, trim;
+attribute vec3 body, stripe, trim;
+#ifdef SKINS
+// In place of pigment, which is always white here, to stay within 16 vertex attributes.
+attribute float skin;
+flat varying float skinLayer;
+#else
+attribute vec3 pigment;
+#endif
 attribute vec2 surface;
 attribute vec4 pivot, condition, motion;
 uniform vec2 bounds;
 ${varying}
 void main(){
  bodyPaint=body; stripePaint=stripe; trimPaint=trim;
- texCoord=uv; kind=surface; tint=pigment; state=condition; brakeSignal=motion.y;
+ texCoord=uv; kind=surface; state=condition; brakeSignal=motion.y;
+ #ifdef SKINS
+ tint=vec3(1.); skinLayer=skin;
+ #else
+ tint=pigment;
+ #endif
  localPos=position; localN=normal;
  // 1. Wheels roll about their own axle; pivot.x is rolling radius, pivot.y is axle Z.
  if(pivot.x>0.){
@@ -63,7 +76,13 @@ uniform bool receiveShadow;
 #include <fog_pars_fragment>
 uniform vec3 sun, sunColour, skyColour, groundColour;
 uniform float reflections, lamps, lampBoost, amber;
-uniform sampler2D baseMap, segmentMap, filmMap, wearMap, impactMap, letters;
+#ifdef SKINS
+uniform sampler2DArray baseMap;
+flat varying float skinLayer;
+#else
+uniform sampler2D baseMap, segmentMap;
+#endif
+uniform sampler2D filmMap, wearMap, impactMap, letters;
 uniform float height;
 ${varying}
 float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
@@ -84,13 +103,20 @@ vec3 reflection(vec3 r,float crisp){
 void main(){
  int k=int(kind.x+.5);
  bool painted=k==0, glass=k==1, letter=k==7;
+ #ifdef SKINS
+ vec4 texel=texture(baseMap,vec3(texCoord,skinLayer));
+ #else
  vec4 texel=texture2D(baseMap,texCoord);
+ #endif
  vec3 albedo=tint*pow(texel.rgb,vec3(2.2));
+ #ifndef SKINS
  if(painted){
   vec3 mask=texture2D(segmentMap,texCoord).rgb;
   vec3 palette=bodyPaint*mask.r+stripePaint*mask.g+trimPaint*mask.b;
   albedo=palette*min(1.,texel.r*1.38);
- }else if(letter){
+ }else
+ #endif
+ if(letter){
   vec4 glyph=texture2D(letters,texCoord);
   if(glyph.a<.32)discard;
   albedo=pow(glyph.rgb,vec3(2.2));
@@ -99,7 +125,7 @@ void main(){
  vec3 N=normalize(worldN);
  if(dot(N,V)<0.)N=-N;
  float wet=state.x, damage=state.y;
- #ifdef CNG_PROJECTED
+ #ifdef PROJECTED
  // The baked gates and opaque glass already include the trim and patina.
  wet*=.22;
  #endif
@@ -144,19 +170,7 @@ void main(){
  color+=spec*shade*pow(max(dot(R,sun),0.),glass?255.:89.)*2.65*sunLevel;
  vec3 glow=vec3(0.);
  float lamp=kind.y, coverage=1.;
- #ifdef CNG_PROJECTED
- // The lenses are painted into large triangles. Mask the actual lens
- // footprints in metres so the emissive area stays fixed at every LOD.
- vec2 xy=vec2(abs(localPos.x),localPos.y);
- if(localPos.z>.52){
-  lamp=1.;
-  coverage=1.-smoothstep(.053,.073,length(xy-vec2(.324,.836)));
- }else if(localPos.z< -1.14){
-  lamp=2.;
-  vec2 d=abs(xy-vec2(.435,.676));
-  coverage=(1.-smoothstep(.031,.048,d.x))*(1.-smoothstep(.079,.106,d.y));
- }
- #endif
+ // LAMP_MASKS
  if(lamp>.5&&coverage>0.){
   bool tail=lamp>=1.5&&lamp<2.5;
   vec3 lit=lamp<1.5?vec3(1.55,1.31,.86):tail?vec3(1.21,.011,.002):vec3(.85,.204,.006)*amber;
@@ -214,13 +228,19 @@ export function material(
   length: number,
   height: number,
   light: VehicleLight = vehicleLight(),
+  /** Set for a Blender model. */
+  projected?: ProjectedModel,
 ) {
   return new T.ShaderMaterial({
     lights: true,
     fog: true,
-    side: T.DoubleSide,
+    side: projected ? T.FrontSide : T.DoubleSide,
+    defines: {
+      ...(projected && { PROJECTED: 1 }),
+      ...(base instanceof T.DataArrayTexture && { SKINS: base.image.depth }),
+    },
     vertexShader,
-    fragmentShader,
+    fragmentShader: fragmentShader.replace('// LAMP_MASKS', () => (projected ? lampGlsl(projected) : '')),
     uniforms: {
       ...T.UniformsUtils.clone(T.UniformsLib.lights),
       ...T.UniformsUtils.clone(T.UniformsLib.fog),

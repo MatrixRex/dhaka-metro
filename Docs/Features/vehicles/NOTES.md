@@ -1,10 +1,13 @@
 # Road vehicles
-_Last updated 2026-12-22_
+_Last updated 2026-12-23_
 
 ## CNG in game
 The default `cng` shares a 1024 × 1024 full-colour atlas across three instanced LODs. The baked green bypasses palette tint. Use `?cng=classic` for the procedural version. Open `/tools/studio/index.html?adapter=vehicle&vehicle=cng` to compare variants, move the wheels, test lamps or force a detail level. Auto uses the traffic pixel thresholds.
 
 After exporting `public/vehicles/cng_LOD{0,1,2}.glb`, run `node tools/vehicle-preview/build.mjs --reuse-atlases`. The converter writes `src/vehiclegen/cng-mesh.json` and `public/vehicles/cng-projected.webp`. It maps the three rigid wheel joints to axle IDs. Fleet centres the rear-axle origin using the specification and draws one batch per occupied LOD. The game needs no live skeleton. Run `node --experimental-strip-types --test src/vehiclegen/cng.test.ts` for focused checks.
+
+## Local bus in game
+`city-bus` is one Blender shell with three instanced LODs and a 512 × 512 atlas per skin (`cream-red`, `lime-green`), picked by seed. The skins sit in one texture array, so mixed skins share a draw call. There is no palette tint, and lamp masks are in the atlas alpha. Choose a skin in Studio → Vehicles. To add a skin or change the shell, see `tools/vehicle-preview/bus/README.md`. Buses carry no lettering or logos, and reference sheets stay outside the repository.
 
 ## Goal and visual direction
 The original procedural generator and offline quality preview follow BRIEF.md and use SPEC.md for wheel placement, proportions and colours. The following notes and measurements describe that preview.
@@ -29,7 +32,7 @@ The final 4.5-second sample averaged 103.5 FPS on the RTX 3060 Laptop GPU with 3
 
 |Vehicle|LOD 0|LOD 1|LOD 2|
 |---|---:|---:|---:|
-|City bus|27674|10968|2424|
+|City bus (Blender)|566|236|114|
 |Sedan|18154|7262|2176|
 |Microbus|22042|8534|2232|
 |CNG (projected, default)|1200|474|198|

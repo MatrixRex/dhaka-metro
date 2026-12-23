@@ -1,0 +1,44 @@
+# Local bus
+
+One low-poly shell for every Dhaka local bus, with one 512 x 512 atlas per skin. The game picks a skin from the vehicle's seed.
+
+|File|What it is|
+|---|---|
+|`shell.json`|Dimensions in metres, contours and the atlas layout|
+|`build.py`|Builds and checks the three LODs, writes the GLBs and `city-bus.blend`|
+|`skins.json`|One entry per skin: landmarks and paint steps in sheet pixels|
+|`skin.py`|Bakes a skin's atlas from its reference sheet|
+|`common.png`|Wheels, wells, underside and steps, shared by all skins|
+
+## Add a skin
+
+1. Put the reference sheet in a folder outside the repository, named `<skin id>-sheet.jpg` (or `.png`). **Never commit a sheet.**
+2. Add an entry to `skins.json`. A sheet with the same layout as an earlier one starts from `"like": "lime-green"` and lists only what differs.
+3. Bake it. Python needs NumPy and Pillow.
+
+```powershell
+python tools/vehicle-preview/bus/skin.py <skin id> --sheets E:\path\to\sheets
+```
+
+You can set `BUS_SHEETS` instead of passing `--sheets`. The command writes `public/vehicles/city-bus-<skin id>.webp` and adds the skin to `src/vehiclegen/bus-skins.json`. The game and the Studio need no code change. All skins share one texture array, so they add no draw calls.
+
+`--scale 2x1 --out <file>` bakes a larger atlas for comparison without touching the shipped one. All shipped skins must be the same size.
+
+## Config
+
+- `views` holds the landmarks of the side, top, front and rear drawings. `keep` marks spans that must not stretch, such as a hatch.
+- `paint` removes lettering, badges and leftovers by filling them with the surrounding paint. The steps are `fill`, `patch`, `line`, `strip`, `plate`, `cloth`, `interior` and `windscreen`. Buses carry no text or logos.
+- `lamps` are rectangles with a brightness. They go into the atlas alpha: 255 is unlit, 128 fully lit. Headlamps are at the nose, rear lamps at the tail.
+- `bays` and `door` are the window colours, curtains and doorway.
+- `like` never inherits `paint` or `lamps`.
+- `wheels` belongs to one skin only, now `cream-red`. Baking it also rewrites `common.png`, so bake the other skins again afterwards.
+
+## Change the shell
+
+```powershell
+& 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe' --background --factory-startup --python-exit-code 1 --python tools/vehicle-preview/bus/build.py
+node tools/vehicle-preview/build.mjs --reuse-atlases
+node --experimental-strip-types --test src/vehiclegen/bus.test.ts
+```
+
+The Blender step stops on open edges, flipped or flat triangles, and parts that cut each other with the wheels rolled or steered. If you move a tile in `shell.json`, bake every skin again first. The GLB origin is on the ground under the rear axle, +Z forward, +X on the bus's left (the door side).

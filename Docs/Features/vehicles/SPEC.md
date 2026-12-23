@@ -4,7 +4,7 @@ Use millimetres, overall body width without mirrors, height from road, WB betwee
 
 |Preset|L × W × H|WB|F|Wheel|Plan silhouette and construction|
 |---|---|---:|---:|---:|---|
-|city-bus|10500 × 2500 × 3180|5330|2210|1010 × 275 R22.5|Flat nose, twin rear tyres, long rear overhang, shallow crowned roof with ribs and two vents, split sliding windows|
+|city-bus|10500 × 2500 × 3180|5330|2000|950 × 270 R22.5|Flat nose, twin rear tyres, long rear overhang, shallow crowned roof with ribs and two vents, split sliding windows|
 |sedan|4360 × 1695 × 1460|2600|895|610 × 175 R15|Four doors, separate boot, short antenna, visible glass front and rear|
 |microbus|4695 × 1695 × 1980|2570|1050|693 × 195 R15|Cab over front wheels, long ribbed roof, sliding door and track, single rear hatch|
 |cng|2635 × 1300 × 1700|2000|320|457 × 100 R10|One front, two rear, curved nose, gated mesh sides, black vinyl canopy, rear engine slots|

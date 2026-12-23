@@ -3,6 +3,7 @@ import '@fontsource/noto-sans-bengali/bengali-700.css'
 import * as T from 'three'
 import { Fleet, loadVehicleMaterials, type FleetItem } from '../../../src/vehiclegen/index.ts'
 import { cngVariant } from '../../../src/vehiclegen/cng.ts'
+import { PROJECTED } from '../../../src/vehiclegen/projected.ts'
 import { setVehicleLight, vehicleLight } from '../../../src/vehiclegen/shader.ts'
 import { LOD_CONFIG, logicalProjScale, pickScreenPxLod, screenPx } from '../../../src/lod/policy.ts'
 import { SPECS, mulberry32, samplePalette } from '../../../src/vehiclegen/specs.ts'
@@ -116,6 +117,8 @@ export const adapter: StudioAdapter = {
       mode: 'studio' as Mode,
       type: initialType as VehicleType,
       cng: cngVariant(),
+      /** Skin index for the selected type, or -1 to let each vehicle's seed choose. */
+      skin: -1,
       travel: 0,
       braking: false,
       seed: 101,
@@ -227,6 +230,7 @@ export const adapter: StudioAdapter = {
             travel: street ? 0 : state.travel,
             weather: wear,
             damage,
+            skin: type === state.type && state.skin >= 0 ? state.skin : undefined,
           })
           z += spec.dims.L / 2 + 1.2 + rng() * 2.6
         }
@@ -260,6 +264,16 @@ export const adapter: StudioAdapter = {
       label: 'CNG variant',
       options: { Projected: 'projected', Classic: 'classic' },
     })
+    const skinOptions = () => [
+      { text: 'By seed', value: -1 },
+      ...(PROJECTED[state.type]?.skins ?? []).map((text, value) => ({ text, value })),
+    ]
+    const makeSkinBinding = () => {
+      const binding = folder.addBinding(state, 'skin', { label: 'Skin', options: skinOptions(), index: 3 })
+      binding.on('change', () => rebuildFleet())
+      return binding
+    }
+    let skinBinding = makeSkinBinding()
     const seedBinding = folder.addBinding(state, 'seed', { label: 'Seed', min: 0, max: 99999, step: 1 })
     const nextBtn = folder.addButton({ title: 'Next seed' })
 
@@ -291,8 +305,11 @@ export const adapter: StudioAdapter = {
       movingBinding.hidden = state.mode !== 'street'
       travelBinding.hidden = state.mode === 'street'
       cngBinding.hidden = state.type !== 'cng' && state.mode !== 'street'
-      for (const control of paint) control.hidden = state.type === 'cng' && state.cng === 'projected'
-      damage.hidden = state.mode === 'studio' && state.type === 'cng' && state.cng === 'projected'
+      skinBinding.hidden = !PROJECTED[state.type]?.skins
+      // Blender models carry their own full-colour paint.
+      const painted = state.type === 'cng' ? state.cng === 'classic' : !PROJECTED[state.type]
+      for (const control of paint) control.hidden = !painted
+      damage.hidden = state.mode === 'studio' && !painted
     }
 
     modeBinding.on('change', () => {
@@ -311,6 +328,9 @@ export const adapter: StudioAdapter = {
     })
     typeBinding.on('change', () => {
       syncDefaultsForType()
+      state.skin = -1
+      skinBinding.dispose()
+      skinBinding = makeSkinBinding()
       syncTrafficVisibility()
       presets.splice(0, 3, computeStudioView('front'), computeStudioView('side'), computeStudioView('back'))
       folder.refresh()

@@ -3,13 +3,15 @@ import { Parts } from './parts.ts'
 import { cullCasters } from '../casters.ts'
 import { closed } from './closed.ts'
 import { cycle, cng, motorcycle } from './open.ts'
-import { cngVariant, projectedCng, type CngVariant } from './cng.ts'
+import { cngVariant, type CngVariant } from './cng.ts'
+import { decodeProjected, PROJECTED, skinIndex } from './projected.ts'
 import { SPECS } from './specs.ts'
 import { material, type VehicleLight } from './shader.ts'
 import { VEHICLE_TYPES, type InstanceData, type Lod, type VehicleType } from './types.ts'
 
 export function buildVehicle(type: VehicleType, lod: Lod, variant: CngVariant = 'projected') {
-  if (type === 'cng' && variant === 'projected') return projectedCng(lod)
+  const model = PROJECTED[type]
+  if (model && !(type === 'cng' && variant === 'classic')) return decodeProjected(type, lod, model.mesh)
   const b = new Parts(SPECS[type], lod)
   b.wheels()
   if (type.startsWith('cycle')) cycle(b)
@@ -91,6 +93,30 @@ async function lettering(source: LetteringFont) {
   return tex
 }
 
+/** The skins of one type as layers of one texture, so that they share a draw call. */
+function skinArray(skins: T.Texture<HTMLImageElement>[]) {
+  const { width, height } = skins[0].image
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+  const data = new Uint8Array(width * height * 4 * skins.length)
+  skins.forEach((skin, k) => {
+    if (skin.image.width !== width || skin.image.height !== height) throw new Error('Skins must share one size')
+    ctx.clearRect(0, 0, width, height) // or lamp alpha blends with the skin before
+    ctx.drawImage(skin.image, 0, 0)
+    data.set(ctx.getImageData(0, 0, width, height).data, k * width * height * 4)
+    skin.dispose()
+  })
+  const array = new T.DataArrayTexture(data, width, height, skins.length)
+  array.magFilter = T.LinearFilter
+  array.minFilter = T.LinearMipmapLinearFilter
+  array.generateMipmaps = true
+  array.anisotropy = 4
+  array.needsUpdate = true
+  return array
+}
+
 type VehicleModel = VehicleType | 'cng-classic'
 type VehicleMaterials = Partial<Record<VehicleModel, T.ShaderMaterial>>
 
@@ -108,7 +134,8 @@ export async function loadVehicleMaterials(
   if (variant !== 'projected') models.push('cng-classic')
   const names = ['film', 'wear', 'impact']
   for (const model of models) {
-    if (model === 'cng') names.push('cng-projected')
+    const projected = model === 'cng-classic' ? undefined : PROJECTED[model]
+    if (projected) names.push(...(projected.skins?.map((s) => model + '-' + s) ?? [model + '-projected']))
     else {
       const name = model === 'cng-classic' ? 'cng' : model
       names.push(name, name + '-segments')
@@ -128,20 +155,26 @@ export async function loadVehicleMaterials(
     models.map((model) => {
       const type = model === 'cng-classic' ? 'cng' : model
       const { W, L, H } = SPECS[type].dims
-      const projected = model === 'cng'
-      const base = textures[projected ? 'cng-projected' : type]
-      const m = material(base, projected ? base : textures[type + '-segments'], textures, sun, W, L, H, light)
-      if (projected) {
-        m.defines.CNG_PROJECTED = 1
-        m.side = T.FrontSide
-      }
-      return [model, m]
+      const projected = model === 'cng-classic' ? undefined : PROJECTED[model]
+      const base = !projected
+        ? textures[type]
+        : projected.skins
+          ? skinArray(projected.skins.map((s) => textures[model + '-' + s] as T.Texture<HTMLImageElement>))
+          : textures[model + '-projected']
+      const mask = projected ? base : textures[type + '-segments']
+      return [model, material(base, mask, textures, sun, W, L, H, light, projected)]
     }),
   ) as VehicleMaterials
 }
 
 /** `distance` is from the camera; items given nearest first are culled per shadow cascade. */
-export type FleetItem = InstanceData & { type: VehicleType; lod: Lod; distance?: number }
+export type FleetItem = InstanceData & {
+  type: VehicleType
+  lod: Lod
+  distance?: number
+  /** Index into the type's skins. Chosen by the seed when left out. */
+  skin?: number
+}
 const contactMaterial = () =>
   new T.ShaderMaterial({
     transparent: true,
@@ -207,6 +240,8 @@ export class Fleet extends T.Group {
         new T.InstancedBufferAttribute(new Float32Array(n * size), size).setUsage(T.DynamicDrawUsage),
       )
     }
+    if (mat.defines?.SKINS)
+      g.setAttribute('skin', new T.InstancedBufferAttribute(new Float32Array(n), 1).setUsage(T.DynamicDrawUsage))
     const batch = new T.InstancedMesh(g, mat, n)
     batch.receiveShadow = true
     batch.castShadow = lod <= this.shadowLod
@@ -262,6 +297,8 @@ export class Fleet extends T.Group {
       g.attributes.trim.setXYZ(k, ...v.trim)
       g.attributes.condition.setXYZW(k, v.weather, v.damage, v.seed, v.lights)
       g.attributes.motion.setXYZW(k, v.travel ?? 0, v.braking ?? 0, v.steer ?? 0, v.lean ?? 0)
+      // Read from the attribute, not the material, which the debug view swaps.
+      if (g.attributes.skin) g.attributes.skin.setX(k, v.skin ?? skinIndex(v.seed, PROJECTED[v.type]!.skins!.length))
       const { W, L } = SPECS[v.type].dims
       m.scale(scale.set(W * 1.38, 1, L * 1.19)).setPosition(v.x, v.y + 0.009, v.z)
       this.contacts.setMatrixAt(i, m)
@@ -272,8 +309,8 @@ export class Fleet extends T.Group {
       b.visible = b.count > 0
       if (!b.visible) continue
       upload(b.instanceMatrix, b.count)
-      for (const name of ['body', 'stripe', 'trim', 'condition', 'motion'])
-        upload(b.geometry.attributes[name] as T.BufferAttribute, b.count)
+      for (const name of ['body', 'stripe', 'trim', 'condition', 'motion', 'skin'])
+        if (b.geometry.attributes[name]) upload(b.geometry.attributes[name] as T.BufferAttribute, b.count)
     }
     if (this.warming) this.keepWarm()
   }

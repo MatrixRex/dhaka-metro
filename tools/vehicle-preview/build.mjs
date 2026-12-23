@@ -21,17 +21,36 @@ async function bundle(file) {
   return result[0].output[0].code
 }
 mkdirSync(output, { recursive: true })
-// Rebuild the compact geometry and one shared colour atlas from the three
-// self-contained Blender exports, including when reusing procedural atlases.
+// Blender models: the compact geometry comes from the three self-contained exports,
+// including when reusing procedural atlases. `skins` keeps a model's atlases out of the
+// conversion, because its own script writes them.
+const projected = {
+  cng: {
+    units: 10000,
+    atlas: [1024, 1024],
+    joints: { CNG: 'body', Wheel_F: 'front', Wheel_L: 'rear', Wheel_R: 'rear' },
+  },
+  'city-bus': {
+    units: 4000,
+    atlas: [512, 512],
+    joints: { Body: 'body', Wheel_FL: 'frontLeft', Wheel_FR: 'frontRight', Wheel_R: 'rear' },
+    skins: true,
+  },
+}
 {
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
   try {
     const page = await browser.newPage()
-    await page.addScriptTag({ content: await bundle('cng/convert') })
-    const urls = [0, 1, 2].map((lod) => data(output + '/cng_LOD' + lod + '.glb', 'model/gltf-binary'))
-    const { levels, atlas } = await page.evaluate((urls) => window.VehiclePreview.convert(urls), urls)
-    writeFileSync('src/vehiclegen/cng-mesh.json', JSON.stringify(levels, null, 2) + '\n')
-    writeFileSync(output + '/cng-projected.webp', Buffer.from(atlas.split(',')[1], 'base64'))
+    await page.addScriptTag({ content: await bundle('convert') })
+    for (const [type, { skins, ...options }] of Object.entries(projected)) {
+      const urls = [0, 1, 2].map((lod) => data(output + '/' + type + '_LOD' + lod + '.glb', 'model/gltf-binary'))
+      const { mesh, atlas } = await page.evaluate(
+        ([urls, options]) => window.VehiclePreview.convert(urls, options),
+        [urls, options],
+      )
+      writeFileSync('src/vehiclegen/' + type + '-mesh.json', JSON.stringify(mesh, null, 2) + '\n')
+      if (!skins) writeFileSync(output + '/' + type + '-projected.webp', Buffer.from(atlas.split(',')[1], 'base64'))
+    }
   } finally {
     await browser.close()
   }

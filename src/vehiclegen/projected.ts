@@ -1,0 +1,119 @@
+// Vehicles modelled in Blender: one full-colour atlas (no palette tint), three compact LOD
+// meshes and rigid wheels. tools/vehicle-preview/convert.ts writes the mesh JSON.
+import { BufferAttribute, BufferGeometry } from 'three'
+import busMesh from './city-bus-mesh.json' with { type: 'json' }
+import busSkins from './bus-skins.json' with { type: 'json' }
+import cngMesh from './cng-mesh.json' with { type: 'json' }
+import { axles, SPECS } from './specs.ts'
+import { JOINT, type Lod, type VehicleType } from './types.ts'
+
+export interface ProjectedMesh {
+  /** Position units per metre. An Int16 reaches 32767 / units metres from the rear axle. */
+  units: number
+  /** Kingpin distance from the centreline in metres, for `frontLeft` and `frontRight`. */
+  steerX?: number
+  levels: { vertices: string; indices: string }[]
+}
+
+/**
+ * A lens painted in the atlas, masked in metres so that the lit area is the same at every LOD.
+ * It is mirrored across the centreline. Each `[full, none]` pair is a half size: lit inside the
+ * first, dark outside the second.
+ */
+export interface LampMask {
+  kind: 'head' | 'tail'
+  /** Lit ahead of this z when positive, behind it when negative. */
+  z: number
+  /** Centre, from the centreline and the ground. */
+  at: [x: number, y: number]
+  radius?: [full: number, none: number]
+  size?: [x: [full: number, none: number], y: [full: number, none: number]]
+}
+
+export interface ProjectedModel {
+  mesh: ProjectedMesh
+  /** Lens footprints on the body. Skins carry their lamps in the atlas alpha instead. */
+  lamps?: LampMask[]
+  /** Skin names, one `<type>-<skin>` texture each, all one size and held in a texture array.
+   * Without it the texture is `<type>-projected`. */
+  skins?: string[]
+}
+
+export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
+  'city-bus': { mesh: busMesh, skins: busSkins },
+  cng: {
+    mesh: cngMesh,
+    lamps: [
+      { kind: 'head', z: 0.52, at: [0.324, 0.836], radius: [0.053, 0.073] },
+      { kind: 'tail', z: -1.14, at: [0.435, 0.676], size: [[0.031, 0.048], [0.079, 0.106]] },
+    ],
+  },
+}
+
+/** A stable pick from `count` skins for a vehicle's seed. */
+export function skinIndex(seed: number, count: number) {
+  // An integer hash: neighbouring seeds must not run through the skins in order.
+  let h = Math.imul(seed ^ 0x5b8d, 0x9e3779b1)
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b)
+  return ((h ^ (h >>> 13)) >>> 0) % count
+}
+
+const float = (n: number) => (Number.isInteger(n) ? n + '.' : String(n))
+const fade = ([full, none]: [number, number], value: string) =>
+  `(1.-smoothstep(${float(full)},${float(none)},${value}))`
+
+/** GLSL that sets `lamp` and `coverage`, from the lens footprints or a skin's alpha. */
+export function lampGlsl({ lamps = [], skins }: ProjectedModel) {
+  // Alpha runs from 1, unlit, to .5, fully lit. The nose holds headlamps and the tail rear lamps.
+  if (skins) return 'coverage=clamp(2.-2.*texel.a,0.,1.);lamp=coverage<.02?0.:localPos.z>0.?1.:2.;'
+  const lines = lamps.map(({ kind, z, at, radius, size }) => {
+    const d = `xy-vec2(${at.map(float)})`
+    const mask = radius
+      ? fade(radius, `length(${d})`)
+      : fade(size![0], `abs(${d}).x`) + '*' + fade(size![1], `abs(${d}).y`)
+    return ` if(localPos.z${z < 0 ? '<' : '>'}${float(z)}){float m=${mask};if(m>coverage){coverage=m;lamp=${kind === 'head' ? '1.' : '2.'};}}`
+  })
+  return ['vec2 xy=vec2(abs(localPos.x),localPos.y);coverage=0.;', ...lines].join('\n')
+}
+
+function decode(encoded: string) {
+  const bytes = atob(encoded)
+  return Uint8Array.from(bytes, (c) => c.charCodeAt(0)).buffer
+}
+
+/** Static bind pose. Fleet rolls and steers the rigid wheels in its vertex shader, with no
+ * per-instance skeleton. */
+export function decodeProjected(type: VehicleType, lod: Lod, { units, steerX = 0, levels }: ProjectedMesh) {
+  const { frontZ, rearZ, wheelR } = axles(SPECS[type])
+  const level = levels[lod]
+  const src = new Int16Array(decode(level.vertices))
+  const count = src.length / 9
+  const position = new BufferAttribute(new Float32Array(count * 3), 3)
+  const normal = new BufferAttribute(new Float32Array(count * 3), 3)
+  const uv = new BufferAttribute(new Float32Array(count * 2), 2)
+  const surface = new BufferAttribute(new Float32Array(count * 2), 2)
+  const pivot = new BufferAttribute(new Float32Array(count * 4), 4)
+  for (let i = 0; i < count; i++) {
+    const k = i * 9
+    // The GLB is +Z forward in metres, with the origin on the ground under the rear axle.
+    position.setXYZ(i, src[k] / units, src[k + 1] / units, src[k + 2] / units + rearZ)
+    normal.setXYZ(i, src[k + 3] / 32767, src[k + 4] / 32767, src[k + 5] / 32767)
+    uv.setXY(i, src[k + 6] / 32767, src[k + 7] / 32767)
+    surface.setX(i, 8) // full-colour albedo, no palette substitution
+    const joint = src[k + 8]
+    if (joint === JOINT.rear) pivot.setXYZW(i, wheelR, rearZ, 0, 0)
+    else if (joint === JOINT.front) pivot.setXYZW(i, wheelR, frontZ, 0, 0)
+    // +X is the vehicle's left.
+    else if (joint) pivot.setXYZW(i, wheelR, frontZ, joint === JOINT.frontLeft ? steerX : -steerX, 1)
+  }
+  const g = new BufferGeometry()
+  g.name = type + '_LOD' + lod
+  g.setAttribute('position', position)
+  g.setAttribute('normal', normal)
+  g.setAttribute('uv', uv)
+  g.setAttribute('surface', surface)
+  g.setAttribute('pivot', pivot)
+  g.setAttribute('pigment', new BufferAttribute(new Float32Array(count * 3).fill(1), 3))
+  g.setIndex(new BufferAttribute(new Uint16Array(decode(level.indices)), 1))
+  return g
+}

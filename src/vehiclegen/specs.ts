@@ -12,7 +12,7 @@ export const SPECS: Record<VehicleType, VehicleSpec> = {
   'city-bus': {
     type: 'city-bus',
     label: 'City bus',
-    dims: { L: 10.5, W: 2.5, H: 3.18, wb: 5.33, F: 2.21, wheelD: 1.01, wheelW: 0.275, rimD: 0.5715 },
+    dims: { L: 10.5, W: 2.5, H: 3.18, wb: 5.33, F: 2, wheelD: 0.95, wheelW: 0.27, rimD: 0.5715 },
     frontWheel: 'heavy',
     rearWheel: 'heavy',
     dualRear: true,
