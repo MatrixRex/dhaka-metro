@@ -22,6 +22,7 @@ const savedState: { [K in ConfigName]: ConfigMap[K] } = {
   lodClasses: deepClone(CONFIG_SCHEMAS.lodClasses.defaults),
   lodQuality: deepClone(CONFIG_SCHEMAS.lodQuality.defaults),
   traffic: deepClone(CONFIG_SCHEMAS.traffic.defaults),
+  motorcycle: deepClone(CONFIG_SCHEMAS.motorcycle.defaults),
   vehicles: deepClone(CONFIG_SCHEMAS.vehicles.defaults),
 }
 
@@ -36,6 +37,7 @@ const currentState: { [K in ConfigName]: ConfigMap[K] } = {
   lodClasses: deepClone(CONFIG_SCHEMAS.lodClasses.defaults),
   lodQuality: deepClone(CONFIG_SCHEMAS.lodQuality.defaults),
   traffic: deepClone(CONFIG_SCHEMAS.traffic.defaults),
+  motorcycle: deepClone(CONFIG_SCHEMAS.motorcycle.defaults),
   vehicles: deepClone(CONFIG_SCHEMAS.vehicles.defaults),
 }
 

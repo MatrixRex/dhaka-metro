@@ -29,6 +29,10 @@ attribute vec2 surface;
 attribute vec4 pivot, condition, motion;
 uniform vec2 bounds;
 ${varying}
+#ifdef RIDER
+// See RiderColours in motorcycle.ts.
+vec3 unpackColour(float c){return pow(vec3(floor(c/65536.),mod(floor(c/256.),256.),mod(c,256.))/255.,vec3(2.2));}
+#endif
 void main(){
  bodyPaint=body; stripePaint=stripe; trimPaint=trim;
  texCoord=uv; kind=surface; state=condition;
@@ -36,6 +40,10 @@ void main(){
  float flags=floor(motion.y*.5); brakeSignal=motion.y-2.*flags;
  #ifdef PROJECTED
  signals=vec3(mod(flags,2.),mod(floor(flags*.5),2.),floor(flags*.25));
+ #endif
+ #ifdef RIDER
+ // Shirt, trousers, helmet and skin (REGION in types.ts) are painted like the body, in their own colour.
+ if(surface.x>8.5)bodyPaint=surface.x<9.5?stripe:unpackColour(surface.x<10.5?trim.x:surface.x<11.5?trim.y:trim.z);
  #endif
  #ifdef SKINS
  // Where the point is at rest, so that wear stays put while the wheels turn. Wheels get none.
@@ -50,9 +58,10 @@ void main(){
   localPos.yz=pivot.xy+roll*(position.yz-pivot.xy); localN.yz=roll*normal.yz;
  }
  // 2. Front wheels, forks and handlebars yaw about (pivot.z, pivot.y) when pivot.w > 0.5.
+ // Whatever pivot.w has over 1 is how far behind the axle they turn.
  if(pivot.w>.5&&abs(motion.z)>1e-4){
   float cs=cos(motion.z), ss=sin(motion.z);
-  vec2 sp=vec2(pivot.z,pivot.y);
+  vec2 sp=vec2(pivot.z,pivot.y+1.-pivot.w);
   vec2 d=localPos.xz-sp;
   localPos.xz=sp+vec2(d.x*cs+d.y*ss,-d.x*ss+d.y*cs);
   localN.xz=vec2(localN.x*cs+localN.z*ss,-localN.x*ss+localN.z*cs);
@@ -96,6 +105,9 @@ uniform vec4 glossLevel, wearLevel, dustLevel;
 uniform vec2 bounds, axles;
 uniform vec3 glossSharp, interiorTint, interiorLight;
 uniform float roughnessView;
+#ifdef PAINT
+uniform float cabinLit, shine;
+#endif
 flat varying float skinLayer;
 #else
 uniform sampler2D baseMap, segmentMap;
@@ -167,6 +179,10 @@ void main(){
  #endif
  #ifdef SKINS
  vec3 albedo=pow(texel.rgb,vec3(2.2));
+ #ifdef PAINT
+ // The atlas is black where there is paint, so that the sum has no halo at any mip level.
+ albedo+=bodyPaint*clamp(surf.a*2.0079-1.0079,0.,1.);
+ #endif
  #else
  vec3 albedo=tint*pow(texel.rgb,vec3(2.2));
  #endif
@@ -204,6 +220,10 @@ void main(){
  #ifdef SKINS
  float gloss=surf.r, wheel=kind.y;
  float paint=clamp(surf.a*2.0079-1.0079,0.,1.);
+ #ifdef RIDER
+ float dressed=step(8.5,kind.x); // cloth and skin do not rust, dent or chip
+ paint*=1.-dressed;
+ #endif
  Spot place=spot(tint,axis.y>.73);
  vec3 film=mix(worn(filmMap,place,.591,offset).rgb,vec3(.45,.5,.1),wheel);
  // 1. Fade. The same everywhere on one vehicle, so that the panels still match.
@@ -228,7 +248,12 @@ void main(){
   float scrape=smoothstep(.2,.7,wear.g)*mix(.35,1.,rough)*much*(.6+.4*ground)*wearLevel.y;
   float flake=smoothstep(.2,.7,wear.b)*rough*much*(.55+.45*ground)*wearLevel.y;
   // House paint by brush: nearly the old colour, a little too dark or too pale, with its own even sheen.
+  #ifdef PAINT
+  // Enough of a difference to see on black, and no whiter than white.
+  albedo=mix(albedo,mix(vec3(dot(albedo,vec3(.33))),albedo,.8)*(faded.x>0.?.72:1.06)+.012,repaint);
+  #else
   albedo=mix(albedo,mix(vec3(dot(albedo,vec3(.33))),albedo,.72)*(faded.x>0.?.66:1.35),repaint);
+  #endif
   gloss=mix(gloss,.5,repaint*.8);
   // Primer, dull, where paint has flaked off.
   albedo=mix(albedo,vec3(.12,.1,.088),flake);
@@ -254,6 +279,12 @@ void main(){
  dirt=mix(dirt,.2*wet*dustLevel.x,wheel);
  // Panes are wiped now and then, and the cabin is out of the weather.
  dirt*=mix(1.,.45,(1.-paint)*smoothstep(.7,.9,surf.r))*mix(1.,.4,step(surf.r,.7)*smoothstep(.02,.1,surf.g));
+ #ifdef PAINT
+ dirt*=mix(.55,1.,paint); // black trim and glass would turn brown
+ #endif
+ #ifdef RIDER
+ dirt*=mix(.6,1.,paint)*(1.-.2*dressed); // a bike is wiped down, and its rider only a little dusty
+ #endif
  #else
  vec3 film=texture2D(filmMap,uv1).rgb;
  float dirt=wet*(film.r*(.49+ground*.77)+.53*film.g*ground+film.b*(1.-abs(N.y))*.59+.14*max(0.,N.y));
@@ -298,8 +329,16 @@ void main(){
  // Dust takes the shine off. What is left sets both how strong and how sharp a reflection is.
  gloss*=1.-dirt*.85;
  float spec=glossLevel.x*pow(gloss,glossLevel.y);
- vec3 env=reflection(R,gloss,smoothstep(.45,.85,gloss))*reflections;
- color+=spec*env*(glossLevel.z+fresnel*glossLevel.w)*ao;
+ float sharp=smoothstep(.45,.85,gloss);
+ vec3 env=reflection(R,gloss,sharp)*reflections;
+ float facing=glossLevel.z;
+ #ifdef PAINT
+ // Lacquer shows a clean horizon. On flat dark panels the blocks of the skyline would be stripes.
+ vec3 horizon=mix(vec3(.075,.068,.063),mix(vec3(.68,.75,.84),vec3(.3,.45,.66),max(0.,R.y)),smoothstep(-.08,.2,R.y));
+ env=mix(env,horizon*reflections,paint*sharp);
+ facing+=shine*paint;
+ #endif
+ color+=spec*env*(facing+fresnel*glossLevel.w)*ao;
  float sunLevel=dot(sunColour,vec3(.2126,.7152,.0722))/.8;
  float sharpness=exp2(mix(glossSharp.x,glossSharp.y,gloss*(1.-.45*bent)));
  // A crumpled face spreads the sun over more of itself, so no part of it sparkles.
@@ -314,7 +353,12 @@ void main(){
  #ifdef SKINS
  // The cabin behind the glass. Kept under the bloom threshold: tubes seen through dusty panes.
  float pick=hash(vec2(seed*.317,7.));
- float cabin=signals.z>1.5?0.:signals.z>.5?1.:night*step(pick,interiorLight.z);
+ #ifdef PAINT
+ float lit=cabinLit;
+ #else
+ float lit=interiorLight.z;
+ #endif
+ float cabin=signals.z>1.5?0.:signals.z>.5?1.:night*step(pick,lit);
  if(cabin>0.&&surf.g>.003){
   float own=hash(vec2(seed*.731,3.));
   // Cloth and wood glow in their own colour, the dark glass in the light's.
@@ -415,6 +459,9 @@ export function material(
     defines: {
       ...(projected && { PROJECTED: 1 }),
       ...(surface && { SKINS: surface.map.image.depth }),
+      ...(projected?.paint && { PAINT: 1 }),
+      ...(projected?.rider && { RIDER: 1 }),
+      ...(projected?.cutoutBelow !== undefined && { CUTOUT: 1 }),
     },
     vertexShader,
     fragmentShader: fragmentShader.replace('// LAMP_MASKS', () => (projected ? lampGlsl(projected) : '')),
@@ -431,6 +478,7 @@ export function material(
         axles: { value: new T.Vector2(...surface.axles) },
         roughnessView: { value: 0 },
       }),
+      ...(projected?.paint && { cabinLit: projected.paint.cabinLit, shine: projected.paint.shine }),
       baseMap: { value: base },
       segmentMap: { value: mask },
       letters: { value: shared.letters },

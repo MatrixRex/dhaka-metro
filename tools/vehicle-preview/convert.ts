@@ -2,7 +2,7 @@
 // traffic renderer. Each wheel joint becomes a rigid joint ID for Fleet.
 import { MeshStandardMaterial, SkinnedMesh, Vector3 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { JOINT } from '../../src/vehiclegen/types.ts'
+import { JOINT, REGION } from '../../src/vehiclegen/types.ts'
 
 export interface ConvertOptions {
   /** Joint name in the GLB to its ID. */
@@ -10,13 +10,17 @@ export interface ConvertOptions {
   units: number
   /** Expected size of the embedded atlas. */
   atlas: [number, number]
+  /** Joints of a rider. His triangles must come last, and each level records where they start. */
+  rider?: string[]
+  /** Joints whose faces take a colour of the rider's. */
+  regions?: Record<string, keyof typeof REGION>
 }
 
 function encode(data: Int16Array | Uint16Array) {
   return btoa(String.fromCharCode(...new Uint8Array(data.buffer)))
 }
 
-export async function convert(urls: string[], { joints, units, atlas }: ConvertOptions) {
+export async function convert(urls: string[], { joints, units, atlas, rider, regions = {} }: ConvertOptions) {
   const loader = new GLTFLoader()
   const canvas = document.createElement('canvas')
   ;[canvas.width, canvas.height] = atlas
@@ -41,6 +45,7 @@ export async function convert(urls: string[], { joints, units, atlas }: ConvertO
       if (!(name in joints)) throw new Error('Unknown joint ' + name)
       return JOINT[joints[name]]
     })
+    const regionIds = mesh.skeleton.bones.map(({ name }) => (name in regions ? REGION[regions[name]] : 0))
     const packed = new Int16Array(position.count * 9)
     for (let i = 0; i < position.count; i++) {
       if (skinWeight.getX(i) !== 1) throw new Error('Vertices must have rigid weights')
@@ -52,14 +57,25 @@ export async function convert(urls: string[], { joints, units, atlas }: ConvertO
       }
       packed[i * 9 + 6] = Math.round(uv.getX(i) * 32767)
       packed[i * 9 + 7] = Math.round(uv.getY(i) * 32767)
-      packed[i * 9 + 8] = jointIds[skinIndex.getX(i)]
+      packed[i * 9 + 8] = jointIds[skinIndex.getX(i)] + 8 * regionIds[skinIndex.getX(i)]
     }
     // Front wheels steer about their own joint.
     const left = mesh.skeleton.bones[jointIds.indexOf(JOINT.frontLeft)]
     if (left && !levels.length) steerX = Math.round(left.getWorldPosition(new Vector3()).x * 10000) / 10000
     const indices = mesh.geometry.index
     if (!indices || position.count > 65535) throw new Error('Unexpected index layout')
-    levels.push({ vertices: encode(packed), indices: encode(new Uint16Array(indices.array)) })
+    let start: number | undefined
+    if (rider) {
+      const his = (k: number) => rider.includes(mesh.skeleton.bones[skinIndex.getX(indices.getX(k))].name)
+      start = 0
+      while (start < indices.count && !his(start)) start++
+      for (let k = start; k < indices.count; k++) if (!his(k)) throw new Error('The rider must come last')
+    }
+    levels.push({
+      vertices: encode(packed),
+      indices: encode(new Uint16Array(indices.array)),
+      ...(start === undefined ? {} : { rider: start }),
+    })
   }
   return { mesh: { units, ...(steerX === undefined ? {} : { steerX }), levels }, atlas: canvas.toDataURL('image/webp', 0.95) }
 }

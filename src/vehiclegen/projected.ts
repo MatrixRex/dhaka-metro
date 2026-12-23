@@ -4,6 +4,9 @@ import { BufferAttribute, BufferGeometry } from 'three'
 import busMesh from './city-bus-mesh.json' with { type: 'json' }
 import busSkins from './bus-skins.json' with { type: 'json' }
 import cngMesh from './cng-mesh.json' with { type: 'json' }
+import motorcycleMesh from './motorcycle-mesh.json' with { type: 'json' }
+import { motorcyclePaint, motorcycleRider, type RiderColours } from './motorcycle.ts'
+import type { BodyPaint } from './paint.ts'
 import { axles, SPECS } from './specs.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
 
@@ -12,7 +15,8 @@ export interface ProjectedMesh {
   units: number
   /** Kingpin distance from the centreline in metres, for `frontLeft` and `frontRight`. */
   steerX?: number
-  levels: { vertices: string; indices: string }[]
+  /** `rider` is the first index of a rider, who comes last, so that a parked vehicle can be drawn without him. */
+  levels: { vertices: string; indices: string; rider?: number }[]
 }
 
 /**
@@ -42,10 +46,23 @@ export interface ProjectedModel {
    * masks: red gloss (inverse roughness), green cabin light, blue turn signal and, in the upper
    * half of alpha, painted metal that may rust and dent. */
   skins?: string[]
+  /** One body colour per vehicle, by its seed. The atlas then leaves the paint black, and the alpha
+   * of the surface map is the paint's shade as well as its place. */
+  paint?: BodyPaint
+  /** Clothes, helmet and skin by the seed, for a model with `paint` whose mesh has rider regions. */
+  rider?: RiderColours
+  /** Openwork cut out by the atlas alpha, in shadows too. The edge of a hole passes through the alpha
+   * of a lit lamp, so lamps only count above this height in metres. */
+  cutoutBelow?: number
+  /** Where the steering axis stands, for a head tube well behind the front axle. */
+  steerZ?: number
 }
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   'city-bus': { mesh: busMesh, skins: busSkins },
+  motorcycle: {
+    mesh: motorcycleMesh, skins: ['base'], paint: motorcyclePaint, rider: motorcycleRider, cutoutBelow: 0.64, steerZ: 0.48,
+  },
   cng: {
     mesh: cngMesh,
     lamps: [
@@ -68,9 +85,14 @@ const fade = ([full, none]: [number, number], value: string) =>
   `(1.-smoothstep(${float(full)},${float(none)},${value}))`
 
 /** GLSL that sets `lamp`, `coverage` and `turn`, from the lens footprints or a skin's masks. */
-export function lampGlsl({ lamps = [], skins }: ProjectedModel) {
+export function lampGlsl({ lamps = [], skins, cutoutBelow }: ProjectedModel) {
   // Alpha runs from 1, unlit, to .5, fully lit. The nose holds headlamps and the tail rear lamps.
-  if (skins) return 'coverage=clamp(2.-2.*texel.a,0.,1.);lamp=coverage<.02?0.:localPos.z>0.?1.:2.;turn=surf.b;'
+  if (skins)
+    return (
+      'coverage=clamp(2.-2.*texel.a,0.,1.);' +
+      (cutoutBelow === undefined ? '' : `coverage*=step(${float(cutoutBelow)},localPos.y);`) +
+      'lamp=coverage<.02?0.:localPos.z>0.?1.:2.;turn=surf.b;'
+    )
   const lines = lamps.map(({ kind, z, at, radius, size }) => {
     const d = `xy-vec2(${at.map(float)})`
     const mask = radius
@@ -91,6 +113,8 @@ function decode(encoded: string) {
  * per-instance skeleton. */
 export function decodeProjected(type: VehicleType, lod: Lod, { units, steerX = 0, levels }: ProjectedMesh) {
   const { frontZ, rearZ, wheelR } = axles(SPECS[type])
+  // 1 steers about the axle itself; more moves the steering axis back by the rest.
+  const steers = 1 + frontZ - (PROJECTED[type]?.steerZ ?? frontZ)
   const level = levels[lod]
   const src = new Int16Array(decode(level.vertices))
   const count = src.length / 9
@@ -105,12 +129,15 @@ export function decodeProjected(type: VehicleType, lod: Lod, { units, steerX = 0
     position.setXYZ(i, src[k] / units, src[k + 1] / units, src[k + 2] / units + rearZ)
     normal.setXYZ(i, src[k + 3] / 32767, src[k + 4] / 32767, src[k + 5] / 32767)
     uv.setXY(i, src[k + 6] / 32767, src[k + 7] / 32767)
-    surface.setX(i, 8) // full-colour albedo, no palette substitution
-    const joint = src[k + 8]
+    // 8: full-colour albedo, no palette substitution. 9 and up: the rider's regions (REGION).
+    surface.setX(i, 8 + (src[k + 8] >> 3))
+    const joint = src[k + 8] & 7
     if (joint === JOINT.rear) pivot.setXYZW(i, wheelR, rearZ, 0, 0)
     else if (joint === JOINT.front) pivot.setXYZW(i, wheelR, frontZ, 0, 0)
+    // Turns with the front wheel, but does not roll.
+    else if (joint === JOINT.fork) pivot.setXYZW(i, 0, frontZ, 0, steers)
     // +X is the vehicle's left.
-    else if (joint) pivot.setXYZW(i, wheelR, frontZ, joint === JOINT.frontLeft ? steerX : -steerX, 1)
+    else if (joint) pivot.setXYZW(i, wheelR, frontZ, joint === JOINT.frontLeft ? steerX : -steerX, steers)
   }
   const g = new BufferGeometry()
   g.name = type + '_LOD' + lod

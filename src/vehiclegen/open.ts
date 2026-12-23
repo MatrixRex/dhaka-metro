@@ -4,21 +4,16 @@ import type { Vec3 } from './geo.ts'
 const skin = '#935f44',
   shirt = '#48889c',
   denim = '#334354'
-function rider(b: Parts, y: number, z: number, grip: Vec3, mode: 'pedal' | 'motor' | 'cab') {
-  const pedal = mode === 'pedal',
-    motor = mode === 'motor'
-  const lean = pedal ? 0.195 : motor ? 0.123 : 0.052
+function rider(b: Parts, y: number, z: number, grip: Vec3, mode: 'pedal' | 'cab') {
+  const pedal = mode === 'pedal'
+  const lean = pedal ? 0.195 : 0.052
   const chest = z + lean,
-    sweater = motor ? '#72564b' : pedal ? shirt : '#a2aaa3'
+    sweater = pedal ? shirt : '#a2aaa3'
   b.ball([0, y + 0.01, z], [0.158, 0.115, 0.154], denim)
   b.ball([0, y + 0.276, z + 0.5 * lean], [0.184, 0.308, 0.128], sweater, 0, lean * 1.9)
   b.line(skin, 0.063, [0, y + 0.446, chest], [0, y + 0.59, chest + 0.042])
   b.ball([0, y + 0.644, chest + 0.058], [0.098, 0.135, 0.108], skin, 0, 0.13)
-  if (motor) {
-    b.ball([0, y + 0.678, chest + 0.045], [0.128, 0.145, 0.146], black)
-    b.ball([0, y + 0.665, chest + 0.128], [0.121, 0.08, 0.091], glass)
-    b.ball([0, y + 0.602, chest + 0.117], [0.101, 0.049, 0.093], rubber)
-  } else b.ball([0, y + 0.718, chest + 0.043], [0.101, 0.075, 0.112], black)
+  b.ball([0, y + 0.718, chest + 0.043], [0.101, 0.075, 0.112], black)
   for (const s of sides) {
     const a: Vec3 = [s * 0.147, y + 0.438, chest]
     const e: Vec3 = [s * (grip[0] + 0.022), y + 0.227, mix(chest, grip[2], 0.46)]
@@ -31,11 +26,9 @@ function rider(b: Parts, y: number, z: number, grip: Vec3, mode: 'pedal' | 'moto
     const hip: Vec3 = [s * 0.09, y, z]
     const foot: Vec3 = pedal
       ? [s * 0.121, 0.34 + s * 0.149, z + 0.144 + s * 0.07]
-      : motor
-        ? [s * 0.178, 0.32, z + 0.07]
-        : [s * 0.135, 0.409, z + 0.375]
+      : [s * 0.135, 0.409, z + 0.375]
     const knee: Vec3 = [
-      s * (motor ? 0.184 : 0.128),
+      s * 0.128,
       pedal ? y - 0.199 + s * 0.127 : y - 0.074,
       z + (pedal ? 0.309 + s * 0.065 : 0.354),
     ]
@@ -304,64 +297,4 @@ export function cng(b: Parts) {
   b.text(10, [0, 0.913, -1.302], 0.416, 0.126, -1)
   b.mirror(0.551, 1.067, 0.714, 1.095, 0.168)
   rider(b, 0.729, 0.268, [0.238, 0.924, 0.697], 'cab')
-}
-
-export function motorcycle(b: Parts) {
-  const { rear, front } = b
-  b.steerPivot = [0, front, 1]
-  fender(b, 0, front, 0.3, 0.058, 'body')
-  b.steerPivot = [0, 0, 0]
-  fender(b, 0, rear, 0.309, 0.065, black)
-  b.line(iron, 0.049, [0, 0.728, -0.697], [0, 0.564, -0.06], [0, 0.744, 0.426])
-  b.ball([0, 0.757, 0.204], [0.169, 0.171, 0.296], 'body', 0, -0.086)
-  b.ball([0, 0.703, 0.19], [0.17, 0.066, 0.232], 'stripe')
-  b.ball([0, 0.735, -0.411], [0.149, 0.076, 0.455], black, 0, 0.127)
-  b.ball([0, 0.662, -0.493], [0.131, 0.084, 0.404], 'body', 0, 0.157)
-  b.ball([0, 0.557, -0.197], [0.144, 0.122, 0.193], rubber)
-  b.box([0, 0.432, 0.093], [0.274, 0.269, 0.29], iron, 0.058)
-  b.line(steel, 0.13, [-0.149, 0.358, 0.064], [0.149, 0.358, 0.064])
-  for (const s of sides) {
-    b.steerPivot = [0, front, 1]
-    b.line(steel, 0.03, [s * 0.071, 0.303, front], [s * 0.071, 0.965, 0.407])
-    b.line(iron, 0.038, [s * 0.071, 0.303, front], [s * 0.071, 0.541, 0.562])
-    b.steerPivot = [0, 0, 0]
-    b.line(iron, 0.032, [s * 0.081, 0.308, rear], [s * 0.094, 0.316, 0.111])
-    b.line(steel, 0.018, [s * 0.106, 0.312, rear], [s * 0.106, 0.676, -0.451])
-    b.steerPivot = [0, front, 1]
-    b.line(steel, 0.021, [0, 0.96, 0.417], [s * 0.221, 1.01, 0.397], [s * 0.343, 0.976, 0.335])
-    b.line(black, 0.026, [s * 0.224, 1.01, 0.393], [s * 0.347, 0.976, 0.326])
-    b.steerPivot = [0, 0, 0]
-    b.line(iron, 0.017, [s * 0.084, 0.294, -0.092], [s * 0.208, 0.294, -0.092])
-    for (const d of sides) {
-      b.steerPivot = d > 0 ? [0, front, 1] : [0, 0, 0]
-      b.ball([s * 0.161, d > 0 ? 0.867 : 0.757, d > 0 ? 0.561 : -0.847], [0.039, 0.036, 0.05], amber, 3)
-    }
-    b.steerPivot = [0, 0, 0]
-    if (b.detail) {
-      b.steerPivot = [0, front, 1]
-      b.line(steel, 0.012, [s * 0.234, 1, 0.39], [s * 0.292, 1.184, 0.397])
-      b.ball([s * 0.31, 1.196, 0.397], [0.071, 0.046, 0.023], black)
-      b.steerPivot = [0, 0, 0]
-      for (let i = 0; i < 9; i++)
-        b.line(
-          iron,
-          0.009,
-          [s * 0.106, 0.369 + 0.027 * i, rear + 0.014 * i],
-          [s * 0.106, 0.382 + 0.027 * i, rear + 0.014 * i],
-        )
-    }
-  }
-  if (b.detail) for (let i = 0; i < 7; i++) b.box([0, 0.479 + i * 0.024, 0.16], [0.259, 0.011, 0.166], steel)
-  b.line(steel, 0.029, [-0.075, 0.436, 0.204], [-0.122, 0.329, 0.289], [-0.144, 0.204, 0.165], [-0.144, 0.225, -0.419])
-  b.line(iron, 0.068, [-0.143, 0.241, -0.234], [-0.143, 0.392, -0.883])
-  b.line(steel, 0.046, [-0.177, 0.256, -0.295], [-0.177, 0.39, -0.848])
-  b.steerPivot = [0, front, 1]
-  b.ball([0, 0.929, 0.511], [0.149, 0.158, 0.128], 'body', 0, 0.215)
-  b.ball([0, 0.917, 0.61], [0.106, 0.111, 0.052], white, 1)
-  b.panel([0, 0.918, 0.657], 0.195, 0.193, 1, white, 'round', 1)
-  b.steerPivot = [0, 0, 0]
-  b.box([0, 0.749, -0.884], [0.236, 0.11, 0.089], red, 0.038, 2)
-  b.box([0, 0.581, -0.904], [0.19, 0.116, 0.023], white)
-  b.text(6, [0, 0.583, -0.918], 0.178, 0.079, -1)
-  rider(b, 0.855, -0.167, [0.286, 0.996, 0.358], 'motor')
 }

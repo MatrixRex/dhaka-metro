@@ -9,6 +9,7 @@ import { LOD_CONFIG, logicalProjScale, pickScreenPxLod, screenPx } from '../../.
 import { SPECS, mulberry32, samplePalette } from '../../../src/vehiclegen/specs.ts'
 import { VEHICLE_TYPES, type Lod, type InteriorLight, type Palette, type TurnSignal, type VehicleType } from '../../../src/vehiclegen/types.ts'
 import { buildConfigFolder } from '../../../src/editor/panel.ts'
+import { subscribe } from '../../../src/editor/store.ts'
 import type { CameraPreset, StudioAdapter } from './types'
 
 type Mode = 'studio' | 'street'
@@ -147,6 +148,8 @@ export const adapter: StudioAdapter = {
       cng: cngVariant(),
       /** Skin index for the selected type, or -1 to let each vehicle's seed choose. */
       skin: -1,
+      /** Body colour of a type with one per vehicle, or -1 for the seed's. */
+      colour: -1,
       travel: 0,
       braking: false,
       seed: 101,
@@ -266,6 +269,7 @@ export const adapter: StudioAdapter = {
             weather: wear,
             damage,
             skin: type === state.type && state.skin >= 0 ? state.skin : undefined,
+            colour: type === state.type && state.colour >= 0 && (!street || i % 3 === 0) ? state.colour : undefined,
           })
           z += spec.dims.L / 2 + 1.2 + rng() * 2.6
         }
@@ -309,6 +313,14 @@ export const adapter: StudioAdapter = {
       return binding
     }
     let skinBinding = makeSkinBinding()
+    const makeColourBinding = () => {
+      const names = PROJECTED[state.type]?.paint?.names ?? []
+      const options = [{ text: 'By seed', value: -1 }, ...names.map((text, value) => ({ text, value }))]
+      const binding = folder.addBinding(state, 'colour', { label: 'Body colour', options, index: 4 })
+      binding.on('change', () => rebuildFleet())
+      return binding
+    }
+    let colourBinding = makeColourBinding()
     const seedBinding = folder.addBinding(state, 'seed', { label: 'Seed', min: 0, max: 99999, step: 1 })
     const nextBtn = folder.addButton({ title: 'Next seed' })
 
@@ -330,6 +342,9 @@ export const adapter: StudioAdapter = {
     })
     const roughnessBinding = paintFolder.addBinding(state, 'roughness', { label: 'Show roughness' })
     const tuning = buildConfigFolder(folder, 'vehicles', { expanded: false })
+    const bikeColours = buildConfigFolder(folder, 'motorcycle', { expanded: false })
+    // Fleet reads the list on its next update.
+    const stopBikeColours = subscribe('motorcycle', () => (dirty = true))
 
     const viewFolder = folder.addFolder({ title: 'View & Traffic', expanded: true })
     viewFolder.addBinding(state, 'lod', {
@@ -378,13 +393,16 @@ export const adapter: StudioAdapter = {
       travelBinding.disabled = state.autoRoll
       steerBinding.disabled = state.autoSteer
       cngBinding.hidden = state.type !== 'cng' && state.mode !== 'street'
-      skinBinding.hidden = !PROJECTED[state.type]?.skins
+      skinBinding.hidden = (PROJECTED[state.type]?.skins?.length ?? 0) < 2
+      colourBinding.hidden = !PROJECTED[state.type]?.paint
+      bikeColours.folder.hidden = !still && state.type !== 'motorcycle'
       // Blender models carry their own full-colour paint.
       const painted = state.type === 'cng' ? state.cng === 'classic' : !PROJECTED[state.type]
       for (const control of paint) control.hidden = !painted
       // Skins come with a surface map. In the street they are on the other vehicles too.
       const surfaced = !still && !PROJECTED[state.type]?.skins
       interiorBinding.hidden = roughnessBinding.hidden = tuning.folder.hidden = surfaced
+      if (!still && state.type === 'motorcycle') interiorBinding.hidden = true // it has no cabin
       // The CNG has no signal lenses yet.
       turnBinding.hidden = surfaced
       damage.hidden = state.mode === 'studio' && !painted && !PROJECTED[state.type]?.skins
@@ -409,6 +427,9 @@ export const adapter: StudioAdapter = {
       state.skin = -1
       skinBinding.dispose()
       skinBinding = makeSkinBinding()
+      state.colour = -1
+      colourBinding.dispose()
+      colourBinding = makeColourBinding()
       syncTrafficVisibility()
       presets.splice(0, 3, computeStudioView('front'), computeStudioView('side'), computeStudioView('back'))
       folder.refresh()
@@ -529,6 +550,8 @@ export const adapter: StudioAdapter = {
       },
       dispose() {
         tuning.dispose()
+        bikeColours.dispose()
+        stopBikeColours()
         folder.dispose()
         fleet.dispose()
         for (const wire of wires.values()) wire.dispose()

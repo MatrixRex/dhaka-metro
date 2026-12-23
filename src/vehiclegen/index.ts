@@ -2,7 +2,7 @@ import * as T from 'three'
 import { Parts } from './parts.ts'
 import { cullCasters } from '../casters.ts'
 import { closed } from './closed.ts'
-import { cycle, cng, motorcycle } from './open.ts'
+import { cycle, cng } from './open.ts'
 import { cngVariant, type CngVariant } from './cng.ts'
 import { decodeProjected, PROJECTED, skinIndex } from './projected.ts'
 import { axles, SPECS } from './specs.ts'
@@ -17,7 +17,6 @@ export function buildVehicle(type: VehicleType, lod: Lod, variant: CngVariant = 
   b.wheels()
   if (type.startsWith('cycle')) cycle(b)
   else if (type === 'cng') cng(b)
-  else if (type === 'motorcycle') motorcycle(b)
   else closed(b)
   const data = b.finalize(52),
     g = new T.BufferGeometry()
@@ -176,6 +175,8 @@ export type FleetItem = InstanceData & {
   distance?: number
   /** Index into the type's skins. Chosen by the seed when left out. */
   skin?: number
+  /** Index into the colours of a type with body paint. Chosen by the seed when left out. */
+  colour?: number
 }
 const contactMaterial = () =>
   new T.ShaderMaterial({
@@ -199,6 +200,22 @@ const contactMaterial = () =>
  // Under a real shadow only the darkness right beneath the body is left to add.
  gl_FragColor=vec4(.035,.026,.021,.67*a*(1.-.65*vCasts*daylight));}`,
   })
+
+/** Cuts the openwork of a skinned model out of its shadow as well. */
+function cutShadow(depth: T.MeshDepthMaterial, baseMap: T.IUniform) {
+  const compile = depth.onBeforeCompile
+  depth.onBeforeCompile = (shader, renderer) => {
+    compile(shader, renderer)
+    shader.uniforms.baseMap = baseMap
+    shader.vertexShader =
+      'varying vec2 cutUv;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n cutUv=uv;')
+    shader.fragmentShader =
+      'varying vec2 cutUv;\nuniform mediump sampler2DArray baseMap;\n' +
+      shader.fragmentShader.replace('void main() {', 'void main() {\n if(texture(baseMap,vec3(cutUv,0.)).a<.26)discard;')
+  }
+  // Or three would share the program of the other vehicles' shadows.
+  depth.customProgramCacheKey = () => 'vehicle-cutout'
+}
 
 // A fleet owns its geometry and instance buffers. Materials can be shared
 // between fleets and LODs. Rendering needs one draw per occupied bucket.
@@ -258,6 +275,7 @@ export class Fleet extends T.Group {
           '#include <project_vertex>\n if(surface.x==7.)gl_Position=vec4(2.,2.,2.,1.);',
         )
     }
+    if (mat.defines?.CUTOUT) cutShadow(batch.customDepthMaterial as T.MeshDepthMaterial, mat.uniforms.baseMap)
     batch.frustumCulled = false
     batch.userData.distances = []
     if (batch.castShadow) cullCasters(batch, batch.userData.distances, () => this.warming)
@@ -295,9 +313,15 @@ export class Fleet extends T.Group {
       batch.setMatrixAt(k, m)
       batch.userData.distances[k] = v.distance ?? 0
       this.contacts.geometry.attributes.casts.setX(i, +batch.castShadow)
-      g.attributes.body.setXYZ(k, ...v.body)
-      g.attributes.stripe.setXYZ(k, ...v.stripe)
-      g.attributes.trim.setXYZ(k, ...v.trim)
+      const paint = PROJECTED[v.type]?.paint
+      if (paint) paint.write(g.attributes.body, k, v.seed, v.colour)
+      else g.attributes.body.setXYZ(k, ...v.body)
+      const rider = PROJECTED[v.type]?.rider
+      if (rider) rider.write(g.attributes.stripe, g.attributes.trim, k, v.seed)
+      else {
+        g.attributes.stripe.setXYZ(k, ...v.stripe)
+        g.attributes.trim.setXYZ(k, ...v.trim)
+      }
       g.attributes.condition.setXYZW(k, v.weather, v.damage, v.seed, v.lights)
       g.attributes.motion.setXYZW(k, v.travel ?? 0, packSignals(v.braking, v.turn, v.interior), v.steer ?? 0, v.lean ?? 0)
       // Read from the attribute, not the material, which the debug view swaps.

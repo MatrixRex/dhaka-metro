@@ -17,7 +17,9 @@ export const VEHICLE_TYPES: VehicleType[] = [
 export type Lod = 0 | 1 | 2
 
 /** Joint IDs in the ninth value of each packed vertex of a Blender model. */
-export const JOINT = { body: 0, front: 1, rear: 2, frontLeft: 3, frontRight: 4 } as const
+export const JOINT = { body: 0, front: 1, rear: 2, frontLeft: 3, frontRight: 4, fork: 5 } as const
+/** What a rider wears, in the bits of that value above the joint. Each region takes its own colour. */
+export const REGION = { shirt: 1, trousers: 2, helmet: 3, skin: 4 } as const
 export type WheelElem = 'heavy' | 'alloy' | 'steel' | 'wire' | 'moto'
 
 export interface Dims {
