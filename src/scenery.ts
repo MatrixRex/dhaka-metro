@@ -325,7 +325,7 @@ export async function scenery(
   const skipRoad = roads ? (roads.mode === 'new' ? 'all' : roads.covers) : undefined
   const roadData =
     roads?.mode === 'new'
-      ? { network: roads.network, groundAt: roads.sections.groundAt, islands: roads.islands }
+      ? { network: roads.network, groundAt: roads.sections.groundAt, islands: roads.islands, medianBushes: roads.medianBushes }
       : undefined
   const city = cityStream(world, corridor, surfaces.asphalt, vehicles, skipRoad, roadData, clock)
   // Merged chunks carry their tints per vertex.

@@ -6,7 +6,9 @@ import { line6 } from './route'
 import { GROUND } from './city'
 import type { TreeModels } from './kits'
 import type { View } from './kits'
-import { planTree } from './treeplan.ts'
+import { planMedianBush, planTree } from './treeplan.ts'
+import { chainageAt } from './worldmap/viaduct.ts'
+import type { MedianSpot } from './roads/props'
 import { LOD_PX, boundingRadius, screenPx } from './treegen/lod'
 import {
   createFadeState,
@@ -53,6 +55,7 @@ export function createTrees(
   corridor: Corridor,
   models: TreeModels,
   groundAt?: (x: number, z: number) => Ground,
+  medianBushes: MedianSpot[] = [],
 ) {
   const { kit } = models
   const group = new T.Group()
@@ -86,6 +89,17 @@ export function createTrees(
   })
 
   const cache = new Map<number, TreeRec[]>()
+  // The median bushes by corridor chunk, with their chainage.
+  const chunk = corridor.count > 1 ? corridor.middle(1) - corridor.middle(0) : 1,
+    first = corridor.middle(0) - chunk / 2
+  const bushesBy = new Map<number, { spot: MedianSpot; s: number }[]>()
+  for (const spot of medianBushes) {
+    const s = chainageAt(spot.x, spot.z)
+    const j = Math.min(corridor.count - 1, Math.max(0, Math.floor((s - first) / chunk)))
+    const list = bushesBy.get(j)
+    if (list) list.push({ spot, s })
+    else bushesBy.set(j, [{ spot, s }])
+  }
   const quat = new T.Quaternion(),
     up = new T.Vector3(0, 1, 0),
     pos = new T.Vector3(),
@@ -130,13 +144,16 @@ export function createTrees(
         for (let i = 0; i < ring.length; i += 2) {
           const x = ring[i],
             z = ring[i + 1]
-          let y = GROUND
+          let y = GROUND,
+            median = false
           if (groundAt) {
             const g = groundAt(x, z)
-            if (g === 'carriageway' || g === 'median') continue
-            if (g === 'footpath') y = GROUND + FOOTPATH_H
+            if (g === 'carriageway') continue
+            // A median gets a bush by default (treeplan.ts), on the kerb-high bed like a footpath.
+            median = g === 'median'
+            if (g === 'footpath' || median) y = GROUND + FOOTPATH_H
           }
-          const tree = planTree(x, z, f.param & 1, at, models.sizes, (f.param >> 1) - 1)
+          const tree = planTree(x, z, f.param & 1, at, models.sizes, (f.param >> 1) - 1, median)
           if (!tree) continue
           const asset = models.assets[tree.model]
           // A crown may brush a wall, but a tree beside one grows smaller, to a limit.
@@ -155,6 +172,19 @@ export function createTrees(
             fade: createFadeState(-2),
           })
         }
+    }
+    for (const { spot, s } of bushesBy.get(j) ?? []) {
+      const bush = planMedianBush(spot.x, spot.z, s, spot.room, models.sizes)
+      if (!bush) continue
+      const asset = models.assets[bush.model],
+        y = GROUND + spot.y
+      list.push({
+        model: bush.model,
+        matrix: new T.Matrix4().compose(pos.set(spot.x, y, spot.z), quat.setFromAxisAngle(up, bush.rot), scl.setScalar(bush.scale)),
+        centre: new T.Vector3(spot.x, y + asset.height * 0.5 * bush.scale, spot.z),
+        radius: boundingRadius(asset) * bush.scale,
+        fade: createFadeState(-2),
+      })
     }
     cache.set(j, list)
     return list

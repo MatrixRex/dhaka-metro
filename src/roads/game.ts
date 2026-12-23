@@ -16,7 +16,7 @@ import { alongLine, crossbeams, pillarIslands, type Island, type PillarFootprint
 import { createRoadMaterial } from './material'
 import { buildRoadGeometry, splitRoads, toBufferGeometry, type Lod, type RoadPart } from './mesh'
 import { loadRoads } from './network'
-import { buildPropGeometry, createPropMaterial, toPropBufferGeometry, type Obstacle } from './props'
+import { buildPropGeometry, createPropMaterial, medianBushes, toPropBufferGeometry, type MedianSpot, type Obstacle } from './props'
 import { createRoadSections, type RoadSections } from './section'
 import type { RoadNetwork } from './types'
 import type { IslandObstacle } from '../traffic/types'
@@ -220,6 +220,8 @@ export type GameRoads = {
   root: T.Group
   /** The pier islands as circles, for the traffic to steer round. */
   islands: IslandObstacle[]
+  /** Where the medians get a generated bush (src/trees.ts plants them; the props leave the medians to them). */
+  medianBushes: MedianSpot[]
   /** Call when the floating origin moves. */
   setOrigin: (origin: { x: number; z: number }) => void
   /** Stream and update visibility for chainage `at` and camera far plane `view`. */
@@ -355,8 +357,9 @@ export async function createGameRoads(
         islands,
         beams,
         underLine,
-        // The game has its own street lamps (src/streetlights.ts).
+        // The game has its own street lamps (src/streetlights.ts), and its own bushes in the medians.
         lamps: false,
+        bushes: true,
       })
       if (pData.index.length) {
         const geo = toPropBufferGeometry(pData)
@@ -509,6 +512,7 @@ export async function createGameRoads(
     mode,
     root,
     islands: islandCircles(islands),
+    medianBushes: medianBushes(activeNetwork, { islands, beams, underLine, lamps: false }),
     setOrigin(origin) {
       originVec.set(origin.x, origin.z)
       roadMat.setOrigin(origin)

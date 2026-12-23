@@ -53,6 +53,11 @@ export type PropOptions = {
   underLine?: (x: number, z: number) => boolean
   /** Lamp posts; the game has its own (src/streetlights.ts). */
   lamps?: boolean
+  /**
+   * Median planting is left to the generated bushes (src/trees.ts): no saplings or shrub props in medians;
+   * their spots come from medianBushes().
+   */
+  bushes?: boolean
   /** Changes every random choice. */
   seed?: number
   /** Test only: every point is tested against every junction, as the check for the junction grid. */
@@ -72,6 +77,7 @@ export const SPACING = {
   grate: 18,
   sapling: 2.6,
   shrub: 3.2,
+  bush: 4.5,
   board: 42,
   /** Guard rails come in runs of this length, some of them. */
   guardRun: 48,
@@ -305,7 +311,16 @@ export function distanceToRing(x: number, z: number, ring: Float32Array) {
 
 // ---------------------------------------------------------------------------- placement
 
-const KIND = { pole: 1, lamp: 2, grate: 3, guard: 4, rail: 5, sapling: 6, shrub: 7, board: 8, bollard: 9 }
+const KIND = { pole: 1, lamp: 2, grate: 3, guard: 4, rail: 5, sapling: 6, shrub: 7, board: 8, bollard: 9, bush: 10 }
+
+/** Where a generated bush stands in a median: surveyed x, z, height of the soil (above GROUND), and the half width of the bed. */
+export type MedianSpot = { x: number; z: number; y: number; room: number }
+const spotsOf = new WeakMap<Piece[], MedianSpot[]>()
+
+/** The bush spots in the medians, for the same options as the props drawn with `bushes` set. */
+export function medianBushes(network: RoadNetwork, options: PropOptions = {}): MedianSpot[] {
+  return spotsOf.get(placeProps(network, { ...options, bushes: true })) ?? []
+}
 
 const ids = new WeakMap<object, number>()
 let nextId = 1
@@ -313,8 +328,8 @@ const idOf = (o: object | undefined) => (o ? (ids.get(o) ?? (ids.set(o, nextId),
 
 /** Every piece of the network, worked out once per network and set of options. */
 export function placeProps(network: RoadNetwork, options: PropOptions = {}): Piece[] {
-  const { obstacles = [], islands = [], beams = [], underLine, lamps = true, seed = 1, everyJunction = false } = options
-  const tag = `${everyJunction}:${lamps}:${seed}:${obstacles.length}:${idOf(options.obstacles)}:${idOf(options.islands)}:${idOf(options.beams)}:${idOf(underLine)}`
+  const { obstacles = [], islands = [], beams = [], underLine, lamps = true, bushes = false, seed = 1, everyJunction = false } = options
+  const tag = `${everyJunction}:${lamps}:${bushes}:${seed}:${obstacles.length}:${idOf(options.obstacles)}:${idOf(options.islands)}:${idOf(options.beams)}:${idOf(underLine)}`
   const beamed = (x: number, z: number) => beams.some((o) => onRect(o, x, z, 0.3))
   let byOptions = placed.get(network)
   if (!byOptions) placed.set(network, (byOptions = new Map()))
@@ -322,6 +337,7 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
   if (known) return known
 
   const pieces: Piece[] = []
+  const spots: MedianSpot[] = []
   const clear = clearance(network, obstacles, islands, everyJunction)
   const rand = (...keys: number[]) => hash01(seed, ...keys)
   const jitter = (c: Rgb, k: number, amount = 0.08) => shade(c, 1 - amount / 2 + amount * k)
@@ -539,6 +555,20 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
     const onMedian = (c: number, margin: number) =>
       (!median.nose[0] || c >= median.c0 + margin) && (!median.nose[1] || c <= median.c1 - margin)
     const posts = () => [...grid(RAILING.bay, 0, 0.6)].filter(({ c }) => onMedian(c, 0.1))
+    /** A loose row of bush spots down the bed, `room(c)` metres either side of the middle, soil `base` high. */
+    const bushRow = (room: (c: number) => number, base: number) => {
+      for (const { k, c: c0 } of grid(SPACING.bush, 0.25, 1.5)) {
+        if (rand(KIND.bush, k) > 0.92) continue
+        const c = c0 + (rand(KIND.bush, k, 1) - 0.5) * 1.6
+        if (!onMedian(c, 1)) continue
+        const r = room(c)
+        if (r < 0.35) continue
+        const a = sampleAt(edge, chain, c)
+        const l = lateral(a, (rand(KIND.bush, k, 2) - 0.5) * Math.max(0, r - 0.4))
+        if (!clear(l.x, l.z, 0.5, e)) continue
+        spots.push({ x: l.x, z: l.z, y: a.y + base, room: r })
+      }
+    }
     if (pr.median > 0 && pr.medianType === 'metro-rail') {
       const { width, soil } = MEDIAN['metro-rail']
       /** How far from the middle the railing stands at chainage c. */
@@ -581,8 +611,9 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
             to = new T.Vector3(r.x, a.y + soil, r.z)
           bay(a.seg, from, to, undefined, (out, p, q, lod, post) => railingBay(out, p, q, lod, post))
         }
-        // Saplings in the soil, some staked.
-        for (const { k, c: c0 } of grid(SPACING.sapling, 0.5, 1.2)) {
+        // Saplings in the soil, some staked; or the generated bushes.
+        if (bushes) bushRow(offAt, soil)
+        else for (const { k, c: c0 } of grid(SPACING.sapling, 0.5, 1.2)) {
           if (rand(KIND.sapling, k) > 0.72) continue
           const c = c0 + (rand(KIND.sapling, k, 1) - 0.5) * 1.2
           if (!onMedian(c, 0.4)) continue
@@ -618,7 +649,8 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
           () => advertBoard('mid', variant, w),
         ])
       }
-      if (bed)
+      if (bed && bushes) bushRow((c) => at(c).median / 2 - width, soil)
+      else if (bed)
         for (const { k, c: c0 } of grid(SPACING.shrub, 0.5, 1.5)) {
           if (rand(KIND.shrub, k) > 0.62) continue
           const c = c0 + (rand(KIND.shrub, k, 1) - 0.5) * 2
@@ -717,6 +749,7 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
     })
   })
 
+  spotsOf.set(pieces, spots)
   byOptions.set(tag, pieces)
   return pieces
 }

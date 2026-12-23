@@ -10,7 +10,7 @@ export type AreaKind = (typeof AREA_KINDS)[number]
 /** The param of a ground cover polygon in the corridor's green group (water has its own group). */
 export const COVER = { green: 0, bare: 1, scrub: 2, paved: 3 } as const
 /** In the order of SPECIES in src/treeplan.ts. */
-export const TREE_SPECIES = ['mango', 'krishnachura', 'raintree', 'debdaru', 'coconut'] as const
+export const TREE_SPECIES = ['mango', 'krishnachura', 'raintree', 'debdaru', 'coconut', 'kathbadam', 'mehegani', 'bush', 'tallbush'] as const
 export type TreeSpecies = (typeof TREE_SPECIES)[number]
 /** In the order of FAMILY_IDS in src/buildinggen/types.ts. */
 export const BUILDING_FAMILIES = ['shop-strip', 'shop-house', 'tiled-grille', 'ribbed', 'glass-panel', 'brick-infill'] as const

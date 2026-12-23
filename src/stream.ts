@@ -19,6 +19,7 @@ import {
 } from './lod/index.ts'
 import type { Ground } from './roads/section'
 import type { RoadNetwork } from './roads/types'
+import type { MedianSpot } from './roads/props'
 
 // Live references into src/lod/classes.json, scaled by the active quality profile.
 const BASE_ROADS = LOD_CONFIG.overrides.roadsLegacy,
@@ -36,7 +37,7 @@ export function cityStream(
   asphalt: T.Material,
   vehicles: FleetKit,
   skipRoad?: 'all' | ((x: number, z: number) => boolean),
-  roadData?: { network: RoadNetwork; groundAt: (x: number, z: number) => Ground; islands: IslandObstacle[] },
+  roadData?: { network: RoadNetwork; groundAt: (x: number, z: number) => Ground; islands: IslandObstacle[]; medianBushes?: MedianSpot[] },
   clock = { hour: 12 },
 ) {
   const build = cityMeshes(corridor, asphalt, skipRoad)
@@ -44,7 +45,7 @@ export function cityStream(
   const buildings = createBuildings(scene, corridor, vehicles.buildings, vehicles.builders)
   createLandmarks(scene)
   const footbridges = createFootbridges(scene, vehicles.buildings)
-  const trees = createTrees(scene, corridor, vehicles.trees, roadData?.groundAt)
+  const trees = createTrees(scene, corridor, vehicles.trees, roadData?.groundAt, roadData?.medianBushes)
   const treeline = createTreeline(scene, corridor, vehicles.trees)
   // The new road network has its own traffic; the old road modes keep the lane followers.
   const dhaka = roadData
