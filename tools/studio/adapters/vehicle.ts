@@ -360,6 +360,9 @@ export const adapter: StudioAdapter = {
     const stopMicrobus = subscribe('microbus', () => (dirty = true))
 
     const colours = buildConfigFolder(folder, 'rickshaw', { expanded: false })
+    const bikeColours = buildConfigFolder(folder, 'motorcycle', { expanded: false })
+    // Fleet reads the list on its next update.
+    const stopBikeColours = subscribe('motorcycle', () => (dirty = true))
 
     const viewFolder = folder.addFolder({ title: 'View & Traffic', expanded: true })
     viewFolder.addBinding(state, 'lod', {
@@ -412,6 +415,7 @@ export const adapter: StudioAdapter = {
       sedanColours.folder.hidden = !still && state.type !== 'sedan'
       microbusColours.folder.hidden = !still && state.type !== 'microbus'
       colours.folder.hidden = !PROJECTED[state.type]?.regions
+      bikeColours.folder.hidden = !still && state.type !== 'motorcycle'
       // Blender models carry their own full-colour paint.
       const painted = state.type === 'cng' ? state.cng === 'classic' : !PROJECTED[state.type]
       for (const control of paint) control.hidden = !painted
@@ -419,7 +423,8 @@ export const adapter: StudioAdapter = {
       // Skins come with a surface map. In the street they are on the other vehicles too.
       const { skins, surface } = PROJECTED[state.type] ?? {}
       const bare = !still && (painted || !skins)
-      interiorBinding.hidden = turnBinding.hidden = bare
+      turnBinding.hidden = bare
+      interiorBinding.hidden = bare || (!still && state.type === 'motorcycle') // it has no cabin
       roughnessBinding.hidden = tuning.folder.hidden = bare && !surface
       damage.hidden = state.mode === 'studio' && !painted && !skins && !surface
     }
@@ -579,6 +584,8 @@ export const adapter: StudioAdapter = {
         microbusColours.dispose()
         stopMicrobus()
         colours.dispose()
+        bikeColours.dispose()
+        stopBikeColours()
         folder.dispose()
         fleet.dispose()
         for (const wire of wires.values()) wire.dispose()

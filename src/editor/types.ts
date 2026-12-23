@@ -10,6 +10,7 @@ export type ConfigName =
   | 'lodQuality'
   | 'traffic'
   | 'microbus'
+  | 'motorcycle'
   | 'vehicles'
   | 'sedan'
   | 'rickshaw'

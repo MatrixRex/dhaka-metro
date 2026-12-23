@@ -146,6 +146,7 @@ export async function generate(urls: Record<string, string>) {
     if (spec.type === 'sedan') continue // and tools/vehicle-preview/sedan the car's
     if (spec.type === 'truck') continue // so does tools/vehicle-preview/truck
     if (spec.type.startsWith('cycle')) continue // and tools/vehicle-preview/rickshaw and van
+    if (spec.type === 'motorcycle') continue // see tools/vehicle-preview/motorcycle
     const { base, segments } = paint(spec)
     output[spec.type] = base
     output[spec.type + '-segments'] = segments

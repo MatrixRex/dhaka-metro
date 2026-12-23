@@ -46,6 +46,17 @@ const projected = {
     joints: { Body: 'body', Wheel_F: 'front', Fork: 'fork', Wheel_R: 'rear' },
     skins: true,
   },
+  motorcycle: {
+    units: 10000,
+    atlas: [512, 256],
+    joints: {
+      Body: 'body', Wheel_R: 'rear', Wheel_F: 'frontLeft', Fork: 'fork',
+      Shoes: 'body', Trousers: 'body', Helmet: 'body', Shirt: 'body', Shirt_Fork: 'fork', Skin: 'body', Skin_Fork: 'fork',
+    },
+    rider: ['Shoes', 'Trousers', 'Helmet', 'Shirt', 'Shirt_Fork', 'Skin', 'Skin_Fork'],
+    regions: { Shirt: 'shirt', Shirt_Fork: 'shirt', Trousers: 'trousers', Helmet: 'helmet', Skin: 'skin', Skin_Fork: 'skin' },
+    skins: true,
+  },
   'city-bus': {
     units: 4000,
     atlas: [512, 512],

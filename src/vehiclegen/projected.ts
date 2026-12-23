@@ -16,6 +16,8 @@ import vanMesh from './cycle-van-mesh.json' with { type: 'json' }
 import rickshawCutouts from './cycle-rickshaw-cutouts.json' with { type: 'json' }
 import rickshawMesh from './cycle-rickshaw-mesh.json' with { type: 'json' }
 import { RICKSHAW, VAN, type Regions } from './regions.ts'
+import motorcycleMesh from './motorcycle-mesh.json' with { type: 'json' }
+import { motorcyclePaint, motorcycleRider, type RiderColours } from './motorcycle.ts'
 import { axles, SPECS } from './specs.ts'
 import { cngInterior, truckInterior, type tuning } from './tuning.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
@@ -71,6 +73,12 @@ export interface ProjectedModel {
   regions?: Regions
   /** Its cut-out tiles: x, y, width and height in texels. */
   cutouts?: number[][]
+  /** Clothes, helmet and skin by the seed, for a model with `paint` whose mesh has rider regions. */
+  rider?: RiderColours
+  /** Openwork cut out by the atlas alpha, in shadows too. The edge of a hole, and in small mips the edge
+   * of a tile beside one, passes through the alpha of a lit lamp. So lamps only count above `lampY`,
+   * ahead of `headZ` and behind `tailZ`, in metres with the wheels straight. */
+  openwork?: { lampY: number; headZ: number; tailZ: number }
   /** Where the steering axis stands, for a head tube well behind the front axle. */
   steerZ?: number
 }
@@ -83,6 +91,10 @@ export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   truck: { mesh: truckMesh, skins: truckSkins, interior: truckInterior },
   'cycle-rickshaw': { mesh: rickshawMesh, regions: RICKSHAW, cutouts: rickshawCutouts, surface: true, steerZ: 0.64 },
   'cycle-van': { mesh: vanMesh, regions: VAN, cutouts: vanCutouts, surface: true, steerZ: 0.785 },
+  motorcycle: {
+    mesh: motorcycleMesh, skins: ['base'], paint: motorcyclePaint, rider: motorcycleRider, steerZ: 0.48,
+    openwork: { lampY: 0.69, headZ: 0.53, tailZ: -0.82 },
+  },
 }
 
 /** A stable pick from `count` skins for a vehicle's seed. */
@@ -98,12 +110,15 @@ const fade = ([full, none]: [number, number], value: string) =>
   `(1.-smoothstep(${float(full)},${float(none)},${value}))`
 
 /** GLSL that sets `lamp`, `coverage` and `turn`, from the lens footprints or a skin's masks. */
-export function lampGlsl({ lamps = [], skins, bars }: ProjectedModel) {
+export function lampGlsl({ lamps = [], skins, bars, openwork }: ProjectedModel) {
   // Alpha runs from 1, unlit, to .5, fully lit. The nose holds headlamps and the tail rear lamps.
   if (skins)
     return (
       'coverage=clamp(2.-2.*texel.a,0.,1.);' +
       (bars ? `if(localPos.y<${float(bars.under)}||abs(localPos.z)<${float(bars.within)})coverage=0.;` : '') +
+      (openwork
+        ? `coverage*=step(${float(openwork.lampY)},tint.y)*(step(${float(openwork.headZ)},tint.z)+step(tint.z,${float(openwork.tailZ)}));`
+        : '') +
       'lamp=coverage<.02?0.:localPos.z>0.?1.:2.;turn=surf.b;'
     )
   const lines = lamps.map(({ kind, z, at, radius, size }) => {
@@ -142,8 +157,9 @@ export function decodeProjected(type: VehicleType, lod: Lod, { units, steerX = 0
     position.setXYZ(i, src[k] / units, src[k + 1] / units, src[k + 2] / units + rearZ)
     normal.setXYZ(i, src[k + 3] / 32767, src[k + 4] / 32767, src[k + 5] / 32767)
     uv.setXY(i, src[k + 6] / 32767, src[k + 7] / 32767)
-    surface.setX(i, 8) // full-colour albedo, no palette substitution
-    const joint = src[k + 8]
+    // 8: full-colour albedo, no palette substitution. 9 and up: the rider's regions (REGION).
+    surface.setX(i, 8 + (src[k + 8] >> 3))
+    const joint = src[k + 8] & 7
     if (joint === JOINT.rear) pivot.setXYZW(i, wheelR, rearZ, 0, 0)
     // A single front wheel, and the fork and fender that turn with it but do not roll.
     else if (joint === JOINT.front || joint === JOINT.fork) pivot.setXYZW(i, joint === JOINT.front ? wheelR : 0, frontZ, 0, steers)

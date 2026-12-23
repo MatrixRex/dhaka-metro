@@ -45,6 +45,7 @@ const CONFIG_FILES: Record<string, string> = {
   lodQuality: 'src/lod/quality.json',
   traffic: 'src/traffic/params.json',
   microbus: 'src/vehiclegen/microbus-paint.json',
+  motorcycle: 'src/vehiclegen/motorcycle-paint.json',
   vehicles: 'src/vehiclegen/params.json',
   sedan: 'src/vehiclegen/sedan-paint.json',
   rickshaw: 'src/vehiclegen/rickshaw-colours.json',

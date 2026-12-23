@@ -2,7 +2,7 @@ import * as T from 'three'
 import { Parts } from './parts.ts'
 import { cullCasters } from '../casters.ts'
 import { closed } from './closed.ts'
-import { cng, motorcycle } from './open.ts'
+import { cng } from './open.ts'
 import { cngVariant, type CngVariant } from './cng.ts'
 import { decodeProjected, PROJECTED, skinIndex } from './projected.ts'
 import { cutoutTexture, regionPicks } from './regions.ts'
@@ -17,7 +17,6 @@ export function buildVehicle(type: VehicleType, lod: Lod, variant: CngVariant = 
   const b = new Parts(SPECS[type], lod)
   b.wheels()
   if (type === 'cng') cng(b)
-  else if (type === 'motorcycle') motorcycle(b)
   else closed(b)
   const data = b.finalize(52),
     g = new T.BufferGeometry()
@@ -287,7 +286,7 @@ export class Fleet extends T.Group {
           '#include <project_vertex>\n if(surface.x==7.)gl_Position=vec4(2.,2.,2.,1.);',
         )
     }
-    if (g.attributes.skin && PROJECTED[type]?.bars) openShadow(batch.customDepthMaterial, mat)
+    if (mat.defines?.CUTOUT) openShadow(batch.customDepthMaterial, mat)
     batch.frustumCulled = false
     batch.userData.distances = []
     if (batch.castShadow) cullCasters(batch, batch.userData.distances, () => this.warming)
@@ -325,7 +324,7 @@ export class Fleet extends T.Group {
       batch.setMatrixAt(k, m)
       batch.userData.distances[k] = v.distance ?? 0
       this.contacts.geometry.attributes.casts.setX(i, +batch.castShadow)
-      const { regions, paint } = PROJECTED[v.type] ?? {}
+      const { regions, paint, rider } = PROJECTED[v.type] ?? {}
       if (regions) {
         const picks = regionPicks(v.seed, regions)
         g.attributes.body.setXYZ(k, picks[0], picks[1], picks[2])
@@ -333,9 +332,10 @@ export class Fleet extends T.Group {
       } else {
         if (paint) paint.write(g.attributes.body, k, v.seed, v.colour)
         else g.attributes.body.setXYZ(k, ...v.body)
-        g.attributes.stripe.setXYZ(k, ...v.stripe)
+        if (!rider) g.attributes.stripe.setXYZ(k, ...v.stripe)
       }
-      g.attributes.trim.setXYZ(k, ...v.trim)
+      if (rider) rider.write(g.attributes.stripe, g.attributes.trim, k, v.seed)
+      else g.attributes.trim.setXYZ(k, ...v.trim)
       g.attributes.condition.setXYZW(k, v.weather, v.damage, v.seed, v.lights)
       g.attributes.motion.setXYZW(k, v.travel ?? 0, packSignals(v.braking, v.turn, v.interior), v.steer ?? 0, v.lean ?? 0)
       // Read from the attribute, not the material, which the debug view swaps.

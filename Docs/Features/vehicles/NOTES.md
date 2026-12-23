@@ -24,6 +24,9 @@ The reference sheet's overhangs do not match the 2 m wheelbase, so the body keep
 ## Cycle van in game
 `cycle-van` is the flatbed of the same family: the rickshaw's bicycle, wheels and puller from `tools/vehicle-preview/pedal`, with its own 512 × 256 atlas. The seed picks the saddle, the tone of the boards, the frame colour and the puller's clothes. It carries no cargo yet. See `tools/vehicle-preview/van/README.md`.
 
+## Motorcycle in game
+`motorcycle` is a low-poly Blender commuter bike with its rider in one mesh: 700 / 332 / 156 triangles, one 512 × 256 atlas and one draw call per LOD. The body colour, shirt, trousers, helmet and skin come from `src/vehiclegen/motorcycle-paint.json` by weight and seed, each picked on its own. The palettes in `SPECS.motorcycle` no longer colour it. The fork, bar, cowl and hands turn with the front wheel. Pick a body colour in Studio → Vehicles. To change the bike, see `tools/vehicle-preview/motorcycle/README.md`. It carries no brand marks or lettering, its plates are blank, and the reference sheet stays outside the repository.
+
 ## Goal and visual direction
 The original procedural generator and offline quality preview follow BRIEF.md and use SPEC.md for wheel placement, proportions and colours. The following notes and measurements describe that preview.
 
@@ -55,7 +58,7 @@ The final 4.5-second sample averaged 103.5 FPS on the RTX 3060 Laptop GPU with 3
 |Cycle rickshaw (Blender)|694|300|128|
 |Cycle van (Blender)|512|214|90|
 |Truck (Blender)|655|311|144|
-|Motorcycle|9308|3040|1024|
+|Motorcycle and rider (Blender)|700|332|156|
 |Pickup|20818|7992|2218|
 
 ## Limits

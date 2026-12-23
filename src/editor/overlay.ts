@@ -506,6 +506,7 @@ export function mountDevOverlay(ctx: { world: DevWorld; sim: any }): () => void 
     buildConfigFolder(shadersPage, 'env', { expanded: false, onStatus }),
     buildConfigFolder(shadersPage, 'reflections', { expanded: false, onStatus }),
     buildConfigFolder(shadersPage, 'microbus', { expanded: false, onStatus }),
+    buildConfigFolder(shadersPage, 'motorcycle', { expanded: false, onStatus }),
     buildConfigFolder(shadersPage, 'vehicles', { expanded: false, onStatus }),
     buildConfigFolder(shadersPage, 'sedan', { expanded: false, onStatus }),
     buildConfigFolder(shadersPage, 'rickshaw', { expanded: false, onStatus }),

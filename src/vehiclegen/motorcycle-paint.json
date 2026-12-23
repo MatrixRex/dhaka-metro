@@ -1,0 +1,43 @@
+{
+  "colours": [
+    { "name": "Black", "colour": "#101114", "weight": 34 },
+    { "name": "Red", "colour": "#9e1719", "weight": 26 },
+    { "name": "Blue", "colour": "#1c3f86", "weight": 15 },
+    { "name": "Dark grey", "colour": "#43474c", "weight": 8 },
+    { "name": "Silver", "colour": "#8f9498", "weight": 5 },
+    { "name": "Maroon", "colour": "#4f101b", "weight": 5 },
+    { "name": "Dark green", "colour": "#173f2d", "weight": 2.5 },
+    { "name": "Orange", "colour": "#c4560c", "weight": 2.5 },
+    { "name": "White", "colour": "#d6d6d0", "weight": 2 }
+  ],
+  "lightness": 0.07,
+  "cabinLit": 0,
+  "shine": 0.03,
+  "shirts": [
+    { "name": "White", "colour": "#cfd1cc", "weight": 20 },
+    { "name": "Light blue", "colour": "#8fabc4", "weight": 20 },
+    { "name": "Checked grey-blue", "colour": "#66788a", "weight": 16 },
+    { "name": "Navy", "colour": "#2b3143", "weight": 12 },
+    { "name": "Olive", "colour": "#62633f", "weight": 11 },
+    { "name": "Maroon", "colour": "#662830", "weight": 11 },
+    { "name": "Mustard", "colour": "#b0842f", "weight": 10 }
+  ],
+  "trousers": [
+    { "name": "Charcoal", "colour": "#45474c", "weight": 30 },
+    { "name": "Dark denim", "colour": "#384152", "weight": 30 },
+    { "name": "Black", "colour": "#2d2d31", "weight": 25 },
+    { "name": "Dark brown", "colour": "#54483c", "weight": 15 }
+  ],
+  "helmets": [
+    { "name": "Black", "colour": "#1a1b1d", "weight": 60 },
+    { "name": "Red", "colour": "#94191b", "weight": 12 },
+    { "name": "Blue", "colour": "#1f3f80", "weight": 10 },
+    { "name": "White", "colour": "#d0d1cd", "weight": 9 },
+    { "name": "Silver", "colour": "#8b9094", "weight": 9 }
+  ],
+  "skin": [
+    { "name": "Light brown", "colour": "#a17a5c", "weight": 25 },
+    { "name": "Brown", "colour": "#86604a", "weight": 45 },
+    { "name": "Dark brown", "colour": "#684a39", "weight": 30 }
+  ]
+}

@@ -31,6 +31,10 @@ attribute vec2 surface;
 attribute vec4 pivot, condition, motion;
 uniform vec2 bounds;
 ${varying}
+#ifdef RIDER
+// See RiderColours in motorcycle.ts.
+vec3 unpackColour(float c){return pow(vec3(floor(c/65536.),mod(floor(c/256.),256.),mod(c,256.))/255.,vec3(2.2));}
+#endif
 void main(){
  bodyPaint=body; stripePaint=stripe; trimPaint=trim;
  texCoord=uv; kind=surface; state=condition;
@@ -38,6 +42,10 @@ void main(){
  float flags=floor(motion.y*.5); brakeSignal=motion.y-2.*flags;
  #ifdef PROJECTED
  signals=vec3(mod(flags,2.),mod(floor(flags*.5),2.),floor(flags*.25));
+ #endif
+ #ifdef RIDER
+ // Shirt, trousers, helmet and skin (REGION in types.ts) are painted like the body, in their own colour.
+ if(surface.x>8.5)bodyPaint=surface.x<9.5?stripe:unpackColour(surface.x<10.5?trim.x:surface.x<11.5?trim.y:trim.z);
  #endif
  #ifdef SURFACE
  // Where the point is at rest, so that wear stays put while the wheels turn. Wheels get none.
@@ -234,6 +242,10 @@ void main(){
  #ifdef SURFACE
  float gloss=surf.r, wheel=kind.y;
  float paint=clamp(surf.a*2.0079-1.0079,0.,1.);
+ #ifdef RIDER
+ float dressed=step(8.5,kind.x); // cloth and skin do not rust, dent or chip
+ paint*=1.-dressed;
+ #endif
  Spot place=spot(tint,axis.y>.73);
  ${regionScale}
  vec3 film=mix(worn(filmMap,place,.591,offset).rgb,vec3(.45,.5,.1),wheel);
@@ -297,6 +309,9 @@ void main(){
  dirt*=mix(1.,.45,(1.-paint)*smoothstep(.7,.9,surf.r))*mix(1.,.4,step(surf.r,.7)*smoothstep(.02,.1,surf.g));
  #ifdef PAINT
  dirt*=mix(.55,1.,paint); // black trim and glass would turn brown
+ #endif
+ #ifdef RIDER
+ dirt*=mix(.6,1.,paint)*(1.-.2*dressed); // a bike is wiped down, and its rider only a little dusty
  #endif
  #else
  vec3 film=texture2D(filmMap,uv1).rgb;
@@ -478,6 +493,8 @@ export function material(
       ...(cutout && { REGIONS: 1 }),
       ...(boarded(projected?.regions) && { BOARDS: 1 }),
       ...(projected?.paint && { PAINT: 1 }),
+      ...(projected?.rider && { RIDER: 1 }),
+      ...((projected?.openwork || projected?.bars) && { CUTOUT: 1 }),
     },
     vertexShader,
     fragmentShader: fragmentShader.replace('// LAMP_MASKS', () => (projected ? lampGlsl(projected) : '')),

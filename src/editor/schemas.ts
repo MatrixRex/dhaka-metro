@@ -9,6 +9,7 @@ import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
 import lodQualityDefaults from '../lod/quality.json' with { type: 'json' }
 import trafficDefaults from '../traffic/params.json' with { type: 'json' }
 import microbusDefaults from '../vehiclegen/microbus-paint.json' with { type: 'json' }
+import motorcycleDefaults from '../vehiclegen/motorcycle-paint.json' with { type: 'json' }
 import vehicleDefaults from '../vehiclegen/params.json' with { type: 'json' }
 import sedanDefaults from '../vehiclegen/sedan-paint.json' with { type: 'json' }
 import rickshawDefaults from '../vehiclegen/rickshaw-colours.json' with { type: 'json' }
@@ -102,6 +103,7 @@ export interface BevelParams {
 }
 
 export type MicrobusParams = typeof microbusDefaults
+export type MotorcycleParams = typeof motorcycleDefaults
 export type VehicleParams = typeof vehicleDefaults
 export type SedanParams = typeof sedanDefaults
 
@@ -166,10 +168,17 @@ export interface ConfigMap {
   lodQuality: LodQualityParams
   traffic: TrafficParams
   microbus: MicrobusParams
+  motorcycle: MotorcycleParams
   vehicles: VehicleParams
   sedan: SedanParams
   rickshaw: typeof rickshawDefaults
 }
+
+/** A colour and a weight for each entry of a list in motorcycle-paint.json. */
+const weightedColours = (list: string, folder: string, colours: { name: string }[]): ParamSpec[] => [
+  ...colours.map(({ name }, i): ParamSpec => ({ path: `${list}.${i}.colour`, label: name, folder, type: 'color' })),
+  ...colours.map(({ name }, i): ParamSpec => ({ path: `${list}.${i}.weight`, label: name, folder: `${folder}: How Common`, type: 'number', min: 0, max: 100, step: 0.5 })),
+]
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
 
@@ -702,6 +711,22 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'cabinLit', label: 'Cabin light on', folder: 'Per Vehicle', type: 'number', min: 0, max: 1, step: 0.01 },
     ],
   },
+  motorcycle: {
+    name: 'motorcycle',
+    label: 'Motorcycle Colours',
+    file: 'src/vehiclegen/motorcycle-paint.json',
+    note: 'Bike and rider each take their colours by the seed. A weight of 20 is twice as common as one of 10.',
+    defaults: deepClone(motorcycleDefaults) as MotorcycleParams,
+    params: [
+      ...weightedColours('colours', 'Paint', motorcycleDefaults.colours),
+      { path: 'lightness', label: 'Lightness spread', folder: 'Per Bike', type: 'number', min: 0, max: 0.3, step: 0.01 },
+      { path: 'shine', label: 'Lacquer shine', folder: 'Per Bike', type: 'number', min: 0, max: 0.5, step: 0.01 },
+      ...weightedColours('shirts', 'Shirts', motorcycleDefaults.shirts),
+      ...weightedColours('trousers', 'Trousers', motorcycleDefaults.trousers),
+      ...weightedColours('helmets', 'Helmets', motorcycleDefaults.helmets),
+      ...weightedColours('skin', 'Skin', motorcycleDefaults.skin),
+    ],
+  },
   vehicles: {
     name: 'vehicles',
     label: 'Vehicle Surface & Lights',
@@ -791,6 +816,7 @@ if (import.meta.hot) {
       '../lod/quality.json',
       '../traffic/params.json',
       '../vehiclegen/microbus-paint.json',
+      '../vehiclegen/motorcycle-paint.json',
       '../vehiclegen/params.json',
       '../vehiclegen/sedan-paint.json',
       '../vehiclegen/rickshaw-colours.json',
