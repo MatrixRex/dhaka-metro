@@ -20,3 +20,5 @@ tools/**/_debug.mjs
 tools/**/.analyze.mjs
 tools/**/.dbg*
 tools/tree-textures/inspect*.mjs
+__pycache__/
+*.blend1
