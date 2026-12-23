@@ -60,6 +60,7 @@ const FOREST_SEEDS: Record<SpeciesId, number> = {
   coconut: 404,
   debdaru: 505,
   kathbadam: 606,
+  mehegani: 707,
 }
 
 const DROP_SLOTS: ReadonlyArray<{ id: string; label: string }> = [
@@ -105,6 +106,12 @@ const PROMPT_DEFAULTS: Record<SpeciesId, { size: string; leaves: string; extras:
     leaves: 'narrow lanceolate glossy green leaves with wavy margins growing alternately',
     extras: 'no flowers, no fruit',
     bark: 'dark brownish-grey thin drooping twig',
+  },
+  mehegani: {
+    size: '90 cm',
+    leaves: 'pinnate compound leaves of 6-10 glossy dark green leaflets, each leaflet 8-12 cm, ovate-lanceolate with a pointed tip, paired along a central rachis',
+    extras: 'no flowers, no fruit',
+    bark: 'grey-brown thin woody twigs, lightly fissured',
   },
   kathbadam: {
     size: '1.3 m',

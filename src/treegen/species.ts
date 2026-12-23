@@ -299,6 +299,58 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
     midScale: 1.75,
   },
 
+  // Mehegani (mahogany, Swietenia mahagoni): a leaning trunk that runs up through the crown and forks into a few
+  // steep limbs, giving an upright egg about 1.3x taller than wide: widest low, rounded on top. It is lopsided, with a
+  // heavy low limb on one side. Leaves stand outward in bunches round every shoot; placeholder mango leaf until its own card exists.
+  mehegani: {
+    id: 'mehegani',
+    bark: 'broad',
+    barkSidesNear: [10, 7, 5, 4, 3, 3],
+    barkSidesMid: [8, 5, 4, 3, 3, 3],
+    midMinRadius: [0, 0, 0.02, 0.035, 0.04, 0.045],
+    barkTile: 1.2,
+    broadleaf: {
+      trunk: { length: 5.2, r0: 0.78, steps: 6, bend: 0.16, lean: 0.14 },
+      leader: { count: 2, angle: [10, 24], lenAbs: [11.0, 13.5], radiusRatio: [0.55, 0.66] },
+      shapes: [
+        { steps: 6, bend: 0.05 },
+        { steps: 7, bend: 0.1, up: 0.06, minDirY: 0.1, maxDirY: 0.95, taper: 0.28 },
+        { steps: 5, bend: 0.14, up: 0.04, minDirY: -0.1, taper: 0.32 },
+        { steps: 3, bend: 0.14, minDirY: -0.3, taper: 0.34 },
+        { steps: 2, bend: 0.14, minDirY: -0.4, taper: 0.36 },
+      ],
+      spawns: [
+        // a heavy low limb or two off the trunk reaching out to one side, and lighter ones above
+        { count: [3, 4], tStart: 0.5, tEnd: 1.0, angle: [40, 62], lenAbs: [6.0, 12.0], lengthTaper: [1.6, 0.45], radiusRatio: [0.38, 0.5], golden: true, radialBias: 0.2, minDirY: 0 },
+        { count: [5, 6], tStart: 0.2, tEnd: 0.95, angle: [32, 56], lenRatio: [0.46, 0.64], lengthTaper: [1.3, 0.45], radiusRatio: [0.45, 0.58], radialBias: 0.3, minDirY: 0.05 },
+        { count: [3, 4], tStart: 0.22, tEnd: 0.95, angle: [32, 58], lenRatio: [0.42, 0.58], lengthTaper: [1.1, 0.6], radiusRatio: [0.5, 0.62], radialBias: 0.2, minDirY: -0.2 },
+        { count: [2, 3], tStart: 0.22, tEnd: 0.95, angle: [34, 60], lenRatio: [0.42, 0.56], radiusRatio: [0.52, 0.64], radialBias: 0.1, minDirY: -0.3 },
+      ],
+      anchorLevel: 3,
+      anchorSpacing: 0,
+      tipAnchors: [1, 2],
+      tipScatter: { xy: 0.4, yLow: -0.16, yHigh: 0.24 },
+      parentTipAnchors: 1,
+      // fills the egg between the shoots; widened a little below the middle
+      shell: { count: 900, rMin: 0.55, rMax: 1.0, yMin: -0.8, yMax: 1.0 },
+    },
+    card: {
+      cells: [[CELL.leafMango, 1]],
+      size: [2.3, 3.0],
+      aspect: 1.0,
+      spacing: 0.95,
+      droop: 0.5,
+      bend: 0.18,
+      tipCurl: 0.3,
+      spray: { pitch: 0.8, rimDrop: 0.5, wrap: 0.2, yaw: 0.9, roll: 0.5, view: 'side' },
+      tint: [0.55, 0.62, 0.55],
+      tintVar: 0.14,
+    },
+    aoStrength: 0.09,
+    midCell: 1.2,
+    midScale: 1.7,
+  },
+
   // Tall, narrow, conical tree with a straight trunk and short branches that hang. The same
   // preset serves tall trees and the medium ones planted in road dividers: scale the instance.
   debdaru: {

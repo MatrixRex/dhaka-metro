@@ -19,10 +19,11 @@ export const VARIANT_SEEDS: Record<SpeciesId, [number, number]> = {
   debdaru: [1, 3],
   coconut: [1, 2],
   kathbadam: [5, 4],
+  mehegani: [1, 2],
 }
 export const MODELS = SPECIES.flatMap((species) => VARIANT_SEEDS[species].map((seed) => ({ species, seed })))
 /** The generator grows open-ground trees; beside a street they are smaller. */
-const BASE: Record<SpeciesId, number> = { mango: 0.8, krishnachura: 0.65, raintree: 0.7, debdaru: 0.85, coconut: 0.95, kathbadam: 0.85 }
+const BASE: Record<SpeciesId, number> = { mango: 0.8, krishnachura: 0.65, raintree: 0.7, debdaru: 0.85, coconut: 0.95, kathbadam: 0.85, mehegani: 0.8 }
 // Shares in SPECIES order: mapped street trees, then the scatter in parks. Kathbadam lines streets and
 // footpaths all over Dhaka, so it takes a fifth of the street trees and fewer in the parks.
 const MIX = [
