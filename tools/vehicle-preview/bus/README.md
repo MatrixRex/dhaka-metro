@@ -28,10 +28,23 @@ You can set `BUS_SHEETS` instead of passing `--sheets`. The command writes `publ
 
 - `views` holds the landmarks of the side, top, front and rear drawings. `keep` marks spans that must not stretch, such as a hatch.
 - `paint` removes lettering, badges and leftovers by filling them with the surrounding paint. The steps are `fill`, `patch`, `line`, `strip`, `plate`, `cloth`, `interior` and `windscreen`. Buses carry no text or logos.
+- `paints` names the skin's main paints with their colour on the side view. See "Matching paint" below.
 - `lamps` are rectangles with a brightness. They go into the atlas alpha: 255 is unlit, 128 fully lit. Headlamps are at the nose, rear lamps at the tail.
 - `bays` and `door` are the window colours, curtains and doorway.
-- `like` never inherits `paint` or `lamps`.
+- `like` never inherits `paint`, `lamps`, `paints`, `protect` or `within`.
 - `wheels` belongs to one skin only, now `cream-red`. Baking it also rewrites `common.png`, so bake the other skins again afterwards.
+
+## Matching paint
+
+The drawings light each view differently, so the bake shifts every named paint on the front, rear, roof and cab to its colour on the side. It works in OKLab and follows the paint's local average, so broad light goes while rust, scratches and panel lines stay. The bake prints each paint's median colour per tile before and after, with its CIEDE2000 distance from the side. Aim for less than 3 on whole tiles. The corner rows also hold the grime and shading there, so they stay higher.
+
+A view can add:
+
+- `paints`: a starting colour where that view is far from the side, or `null` where the paint is absent.
+- `within`: the areas a paint can be in. Use it when one paint in shade looks like another, or rust looks like red.
+- `protect`: areas to leave alone, such as painted decoration, bare metal and window rubber. Lamps, tyres, glass, cloth and the plate are left alone already.
+
+A `paint` step can use a paint's name as its `colour`. Areas are polygons, or two opposite corners.
 
 ## Change the shell
 

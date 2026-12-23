@@ -57,10 +57,85 @@ def spread(a, b, za, zb, keep, natural):
     return out
 
 
+# ---- colour ----
+TO_LMS = np.array([[.4122214708, .5363325363, .0514459929], [.2119034982, .6806995451, .1073969566], [.0883024619, .2817188376, .6299787005]], np.float32)
+TO_OK = np.array([[.2104542553, .7936177850, -.0040720468], [1.9779984951, -2.4285922050, .4505937099], [.0259040371, .7827717662, -.8086757660]], np.float32)
+TO_XYZ = np.array([[.4124564, .3575761, .1804375], [.2126729, .7151522, .0721750], [.0193339, .1191920, .9503041]])
+
+
+def linear(rgb):
+    c = np.clip(np.asarray(rgb, np.float32), 0, 255) / 255
+    return np.where(c <= .04045, c / 12.92, ((c + .055) / 1.055) ** 2.4)
+
+
+def oklab(rgb):
+    return np.cbrt(linear(rgb) @ TO_LMS.T) @ TO_OK.T
+
+
+def from_oklab(lab):
+    c = np.clip((lab @ np.linalg.inv(TO_OK).T.astype(np.float32)) ** 3 @ np.linalg.inv(TO_LMS).T.astype(np.float32), 0, 1)
+    return 255 * np.where(c <= .0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - .055)
+
+
+def cielab(rgb):
+    t = linear(rgb) @ TO_XYZ.T / [.95047, 1, 1.08883]
+    f = np.where(t > (6 / 29) ** 3, np.cbrt(t), t / (3 * (6 / 29) ** 2) + 4 / 29)
+    return np.array([116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])])
+
+
+def delta_e(p, q):
+    """CIEDE2000 between two sRGB colours."""
+    (L1, a1, b1), (L2, a2, b2) = cielab(p), cielab(q)
+    g = lambda c: np.sqrt(c ** 7 / (c ** 7 + 25 ** 7))
+    k = 1 + .5 * (1 - g((np.hypot(a1, b1) + np.hypot(a2, b2)) / 2))
+    a1, a2 = a1 * k, a2 * k
+    C1, C2 = np.hypot(a1, b1), np.hypot(a2, b2)
+    h1, h2 = np.degrees(np.arctan2(b1, a1)) % 360, np.degrees(np.arctan2(b2, a2)) % 360
+    dh = (h2 - h1 + 180) % 360 - 180
+    H = h1 + dh / 2
+    L, C = (L1 + L2) / 2, (C1 + C2) / 2
+    cos = lambda d: np.cos(np.radians(d))
+    T = 1 - .17 * cos(H - 30) + .24 * cos(2 * H) + .32 * cos(3 * H + 6) - .2 * cos(4 * H - 63)
+    dl = (L2 - L1) / (1 + .015 * (L - 50) ** 2 / np.sqrt(20 + (L - 50) ** 2))
+    dc = (C2 - C1) / (1 + .045 * C)
+    dH = 2 * np.sqrt(C1 * C2) * np.sin(np.radians(dh / 2)) / (1 + .015 * C * T)
+    turn = -2 * g(C) * np.sin(np.radians(60 * np.exp(-((H % 360 - 275) / 25) ** 2)))
+    return float(np.sqrt(dl ** 2 + dc ** 2 + dH ** 2 + turn * dc * dH))
+
+
+def blur(img, sigma):
+    """Wide Gaussian of a float picture, dark beyond its edges."""
+    n = int(sigma * 2.5) + 1
+    k = np.exp(-.5 * (np.arange(-n, n + 1) / sigma) ** 2).astype(np.float32)
+    for _ in range(2):
+        pad = np.pad(img, ((n, n), (0, 0), (0, 0)))
+        img = sum(w * pad[i:i + len(img)] for i, w in enumerate(k / k.sum())).transpose(1, 0, 2)
+    return img
+
+
+def off(lab, centre):
+    """Distance from a paint. Lightness counts less than hue, as shading moves it."""
+    d = lab - centre
+    return np.sqrt((.36 * d[..., 0]) ** 2 + d[..., 1] ** 2 + d[..., 2] ** 2)
+
+
+def typical(lab, seed):
+    """The commonest colour near the seed, which is the clean paint."""
+    at = start = oklab(seed)
+    for width in (.045, .04, .035, .03, .025, .025, .025, .025):
+        w = np.exp(-.5 * (off(lab, at) / width) ** 2)
+        if w.sum() < 20:
+            return None
+        at = (lab * w[..., None]).sum((0, 1)) / w.sum()
+    # Far from the seed it is some other paint, or grime.
+    return at if off(at, start) < .07 else None
+
+
 # ---- drawing in sheet coordinates ----
 class View:
-    def __init__(self, sheet, cfg, scale):
+    def __init__(self, sheet, cfg, scale, paints={}):
         self.cfg = cfg
+        self.paints = paints
         self.scale = scale
         self.sheet = sheet
 
@@ -97,7 +172,8 @@ class View:
         for op in self.cfg.get('paint', []):
             kind = next(iter(op))
             pts = op[kind]
-            rect = pts if len(pts) > 2 else [pts[0], [pts[1][0], pts[0][1]], pts[1], [pts[0][0], pts[1][1]]]
+            op = {k: self.paints.get(v, v) if isinstance(v, str) else v for k, v in op.items()}     # a paint by name
+            rect = box(pts)
             if kind == 'line':
                 m = Image.new('L', self.img.shape[1::-1])
                 ImageDraw.Draw(m).line(self.px(pts), fill=255, width=round(op['width'] * K), joint='curve')
@@ -128,12 +204,68 @@ class View:
             else:
                 raise SystemExit('Unknown paint step ' + kind)
         for (a, b), level in ((l[:2], l[2]) for l in self.cfg.get('lamps', [])):
-            m = self.mask([a, [b[0], a[1]], b, [a[0], b[1]]], 4)[..., 0]
+            m = self.mask(box([a, b]), 4)[..., 0]
             self.lamp = np.maximum(self.lamp, m * level)
         gain = self.cfg.get('gain')
         if gain:
             self.img *= np.asarray(gain, np.float32)
         return self
+
+    def match(self, paints, reference, metre):
+        """Shift every named paint to its reference colour. The shift follows the paint's own local
+        average, so that broad light on the drawing goes and rust, scratches and panel lines stay.
+        `metre` is sheet pixels per metre. Returns the clean colour of each paint in this view."""
+        guard = np.zeros(self.img.shape[:2], np.float32)
+        solid = [next(iter(op.values())) for op in self.cfg.get('paint', []) if next(iter(op)) in ('windscreen', 'interior', 'cloth', 'plate')]
+        for pts in solid + self.cfg.get('protect', []):
+            guard = np.maximum(guard, self.mask(box(pts), 3)[..., 0])
+        for axle in ('rearAxle', 'frontAxle'):
+            if axle in self.cfg:
+                r = self.cfg['archHalf'] * .93
+                t = np.linspace(0, 2 * np.pi, 40)
+                y = self.cfg['skirt']
+                guard = np.maximum(guard, self.mask([(self.cfg[axle] + r * np.cos(k), y + r * np.sin(k)) for k in t], 3)[..., 0])
+        free = 1 - np.maximum(guard, np.clip(self.lamp * 3, 0, 1))
+        self.raw = self.img
+        lab = oklab(self.img)
+        h, w = [n // K for n in lab.shape[:2]]
+        small = lab[:h * K, :w * K].reshape(h, K, w, K, 3).mean((1, 3))
+        open_ = free[:h * K, :w * K].reshape(h, K, w, K).mean((1, 3))
+        seeds = {**paints, **self.cfg.get('paints', {})}
+        # Where a paint can be at all, for one that looks like another in the shade.
+        room = {k: np.ones(lab.shape[:2], np.float32) for k, v in seeds.items() if v}
+        for k, areas in self.cfg.get('within', {}).items():
+            if k in room:
+                room[k] = np.max([self.mask(box(p), 3)[..., 0] for p in areas], 0)
+        rough = {k: m[:h * K:K, :w * K:K] for k, m in room.items()}
+        clean = {k: typical(np.where((open_ * m)[..., None] > .9, small, 9), seeds[k]) for k, m in rough.items()}
+        clean = {k: v for k, v in clean.items() if v is not None}
+        sigma = .13 * metre
+        near = lambda d, a, b: 1 - np.clip((d - a) / (b - a), 0, 1) ** 2 * (3 - 2 * np.clip((d - a) / (b - a), 0, 1))
+        grow = lambda m: np.stack([np.asarray(Image.fromarray(m[..., c]).resize((lab.shape[1], lab.shape[0]), Image.BICUBIC)) for c in range(3)], -1)
+        local = {k: np.broadcast_to(v, small.shape).astype(np.float32) for k, v in clean.items()}
+        for _ in range(4):      # let each average follow the light across the panel
+            reach = {k: rough[k] * near(off(small, m), .025, .06) for k, m in local.items()}
+            for k in local:
+                rest = sum(reach.values()) + 1e-6
+                m = (reach[k] ** 2 / rest * open_)[..., None]
+                drift = blur(m * (small - clean[k]), sigma) / (blur(m, sigma) + .02)
+                local[k] = clean[k] + np.clip(drift, [-.2, -.025, -.03], [.14, .025, .03]).astype(np.float32)
+        # The same average for every view, so that the reference view keeps its own colour.
+        rest = sum(reach.values()) + 1e-6 if reach else 1
+        clean = {k: (m * (w := (reach[k] ** 2 / rest * open_)[..., None])).sum((0, 1)) / w.sum() for k, m in local.items()}
+        local = {k: grow(m.astype(np.float32)) for k, m in local.items()}
+        reach = {k: room[k] * near(off(lab, m), .035, .08) for k, m in local.items()}
+        rest = sum(reach.values()) + 1e-6 if reach else 1
+        out = lab.copy()
+        self.member = np.zeros((*lab.shape[:2], len(paints)), np.float32)
+        for i, k in enumerate(paints):
+            if k in reach:
+                m = reach[k] ** 2 / rest * free
+                out += m[..., None] * ((clean[k] if reference is None else reference.get(k, clean[k])) - local[k])
+                self.member[..., i] = m
+        self.img = from_oklab(out).astype(np.float32)
+        return clean
 
     def patch(self, rect):
         """Cover a mark with the paint to its left and right, plus some of the paint's grain."""
@@ -156,6 +288,11 @@ class View:
             fx, fy = fx[..., None], fy[..., None]
         return (img[j, i] * (1 - fx) * (1 - fy) + img[j, i + 1] * fx * (1 - fy)
                 + img[j + 1, i] * (1 - fx) * fy + img[j + 1, i + 1] * fx * fy)
+
+
+def box(pts):
+    """A polygon, which two opposite corners stand for when it is a rectangle."""
+    return pts if len(pts) > 2 else [pts[0], [pts[1][0], pts[0][1]], pts[1], [pts[0][0], pts[1][1]]]
 
 
 def rect_height(r):
@@ -361,6 +498,13 @@ def common(sheet, scale, wheels, sx, sy):
         # Averaged with itself turned half round, so that no baked light rolls with the wheel.
         img = (view.sample(c[0] + dx * k * c[2], c[1] + dy * k * c[3]) + view.sample(c[0] - dx * k * c[2], c[1] - dy * k * c[3])) / 2
         grey = img.mean(-1, keepdims=True)
+        # Light and shade still left on two opposite sides would turn with the wheel too.
+        ring, turn = np.minimum(r * 24, 23).astype(int), 2 * np.arctan2(dy, dx)
+        mean = lambda q: np.bincount(ring.ravel(), (q * grey[..., 0]).ravel(), 24) / np.bincount(ring.ravel(), minlength=24)
+        at = (np.arange(24) + .5) / 24
+        side = sum(np.interp(r, at, 2 * mean(wave) / mean(np.ones_like(r))) * wave for wave in (np.cos(turn), np.sin(turn)))
+        even = 1 / np.clip(1 + side, .6, 1.6)[..., None]
+        img, grey = img * even, grey * even
         out[tile] = np.clip((img * .5 + grey * .5 - 50) * 1.25 + 38, 14, 200)
     a, b = coords('tread', sx, sy)
     grooves = .5 + .5 * np.sign(np.sin(b * 2 * np.pi * 10))
@@ -395,17 +539,39 @@ def down(img, sx):
 
 
 def resolve(skin):
-    """The skin's config, on top of the landmarks of the sheet it is `like`. Paint steps and
-    lamps belong to one sheet and are never inherited."""
+    """The skin's config, on top of the landmarks of the sheet it is `like`. Paint steps, lamps and
+    protected areas belong to one sheet and are never inherited."""
     cfg = SKINS[skin]
     if 'like' not in cfg:
         return cfg
     base = resolve(cfg['like'])
     views = {}
     for name, theirs in base['views'].items():
-        kept = {k: v for k, v in theirs.items() if k not in ('paint', 'lamps', 'gain', 'keep')}
+        kept = {k: v for k, v in theirs.items() if k not in ('paint', 'lamps', 'gain', 'keep', 'protect', 'paints', 'within')}
         views[name] = {**kept, 'keep': theirs.get('keep', []), **cfg['views'].get(name, {})}
     return {'sheetSize': base['sheetSize'], **cfg, 'views': views}
+
+
+def tell(paints, report):
+    """Median clean colour of each paint on each tile before and after matching, and how far
+    (CIEDE2000) it is from the flank. The corner rows compare the strips that meet."""
+    n = lambda t: report[t][0].shape
+    strips = [(t, t, np.s_[:, :], 'flank', np.s_[:, :]) for t in report]
+    strips += [('front corner', 'front', np.s_[:, int(n('front')[1] * .86):], 'flank', np.s_[:, int(n('flank')[1] * .94):]),
+               ('rear corner', 'rear', np.s_[:, int(n('rear')[1] * .86):], 'flank', np.s_[:, :int(n('flank')[1] * .06)]),
+               ('roof edge', 'roof', np.s_[int(n('roof')[0] * .7):, :], 'flank', np.s_[:int(n('flank')[0] * .3), :])]
+    print(f'{"paint":8}{"where":14}{"before":>16}{"dE":>6}{"after":>16}{"dE":>6}')
+    for i, paint in enumerate(paints):
+        for label, tile, cut, other, cut2 in strips:
+            def median(t, c, k):
+                m = report[t][2][c][..., i] > .6
+                return np.median(report[t][k][c][m], 0) if m.sum() > 300 else None
+            got = [median(tile, cut, k) for k in (0, 1)]
+            to = [median(other, cut2, k) for k in (0, 1)]
+            if got[0] is None or to[0] is None:
+                continue
+            cells = [f'{" ".join(str(round(v)) for v in g):>16}{delta_e(g, t):6.1f}' for g, t in zip(got, to)]
+            print(f'{paint:8}{label:14}{"".join(cells)}')
 
 
 def bake(skin, sheets, sx=1, sy=1):
@@ -419,6 +585,7 @@ def bake(skin, sheets, sx=1, sy=1):
     if abs(sheet.height / scale - cfg['sheetSize'][1]) > 1:
         raise SystemExit(f'{found[0].name} is {sheet.size}, not the shape of sheetSize {cfg["sheetSize"]}')
     v = cfg['views']
+    paints, reference, report = cfg.get('paints', {}), {}, {}
 
     def view(name):
         c = v[name]
@@ -430,7 +597,17 @@ def bake(skin, sheets, sx=1, sy=1):
         else:
             xs = [x for r in c['rows'] for x in r[1:3]]
             ys = [r[0] for r in c['rows']]
-        return View(sheet, c, scale).open([min(xs), min(ys), max(xs), max(ys)]).paint()
+        shown = View(sheet, c, scale, paints).open([min(xs), min(ys), max(xs), max(ys)]).paint()
+        if name == 'side':
+            size = c['archHalf'] / S['arch']['half']
+        elif name == 'top':
+            size = abs(c['shoulder'] - c['centre']) / S['roof']['shoulder']
+        else:
+            size = (c['rows'][0][2] - c['rows'][0][1]) / (2 * S[name][0][-1][0])
+        clean = shown.match(paints, reference or None, size)
+        if name == 'side':
+            reference.update(clean)
+        return shown
 
     W, H = S['atlas']
     atlas = np.zeros((round(H * sy), round(W * sx), 4), np.float32)
@@ -451,6 +628,15 @@ def bake(skin, sheets, sx=1, sy=1):
         a, b = coords(tile, sx, sy)
         img, lamp = make(source, a, b)
         place(tile, img, lamp)
+        if paints:
+            after = source.img
+            source.img = source.raw
+            report[tile] = [make(source, a, b)[0], img]
+            source.img = source.member
+            report[tile].append(make(source, a, b)[0])
+            source.img = after
+    if paints:
+        tell(list(paints), report)
     a, b = coords('bays', sx, sy)
     place('bays', bays(cfg['bays'], a, b)[0])
     a, b = coords('doorBack', sx, sy)
