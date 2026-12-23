@@ -1,5 +1,6 @@
 """Closed low-poly parts, collision checks and rigid GLB export, shared by the vehicle builders."""
 import bpy, bmesh, functools, math
+from pathlib import Path
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
@@ -152,3 +153,25 @@ def export(objects, bones, name, path, rig_name):
                               use_selection=True, export_yup=True, export_animations=False, export_def_bones=False)
     bpy.data.objects.remove(obj, do_unlink=True)
     bpy.data.objects.remove(rig, do_unlink=True)
+
+
+def save(path):
+    """Writes the .blend with its pictures packed. The repository is public, so no folder of this
+    computer may end up in the file. A path is a fixed-size field that keeps what stood behind a
+    shorter new one, so each is filled up first."""
+    for image in bpy.data.images:
+        if image.source != 'FILE':
+            continue
+        data = image.packed_file.data if image.packed_file else Path(bpy.path.abspath(image.filepath_raw)).read_bytes()
+        if image.packed_file:
+            image.unpack(method='REMOVE')
+        image.filepath_raw = '/' * 1000
+        image.filepath_raw = '//preview.png'
+        image.pack(data=data, data_len=len(data))
+    for screen in bpy.data.screens:
+        for space in (s for area in screen.areas for s in area.spaces):
+            if space.type == 'FILE_BROWSER' and space.params:
+                space.params.directory = b'/' * 1000
+                space.params.directory = b'//'
+    bpy.context.preferences.filepaths.save_version = 0
+    bpy.ops.wm.save_as_mainfile(filepath=str(path), compress=True)

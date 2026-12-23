@@ -469,6 +469,4 @@ out = ROOT / '.cache' / 'truck'
 out.mkdir(parents=True, exist_ok=True)
 (out / 'report.json').write_text(json.dumps(report, indent=1))
 (out / 'uvs.json').write_text(json.dumps(uvs))
-if path.exists():
-    image.pack()
-bpy.ops.wm.save_as_mainfile(filepath=str(HERE / 'truck.blend'))
+meshkit.save(HERE / 'truck.blend')

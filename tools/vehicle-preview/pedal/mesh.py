@@ -6,12 +6,14 @@ Points are (x, y, z) in the game's axes: +X the vehicle's left, y up, +Z forward
 in the middle of the footprint. Cards are pairs of faces, one for each side. The bicycle's numbers
 are the rickshaw's, and D moves them to another front axle.
 """
-import bpy, bmesh, functools, json, math
+import bpy, bmesh, functools, json, math, sys
 from pathlib import Path
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 ROOT = Path(__file__).parents[3]
+sys.path.append(str(Path(__file__).parents[1]))
+from meshkit import save  # noqa: E402
 
 
 def load(here, name):
@@ -508,5 +510,4 @@ def run(build, joints):
     print(json.dumps(report, indent=1))
     (CACHE / 'report.json').write_text(json.dumps(report, indent=1))
     (CACHE / 'uvs.json').write_text(json.dumps(uvs))
-    image.pack()
-    bpy.ops.wm.save_as_mainfile(filepath=str(HERE / f'{NAME}.blend'), compress=True)
+    save(HERE / f'{NAME}.blend')

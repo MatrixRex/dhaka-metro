@@ -9,7 +9,7 @@ from mathutils import Vector
 HERE = Path(__file__).parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))
-from meshkit import Part, check, export
+from meshkit import Part, check, export, save
 S = json.loads((HERE / 'shell.json').read_text(encoding='utf8'))
 AW, AH = S['atlas']
 FZ, RZ = S['axles']['front'], S['axles']['rear']
@@ -360,6 +360,4 @@ print(json.dumps(report, indent=1))
 out = ROOT / '.cache' / 'microbus'
 (out / 'report.json').write_text(json.dumps(report, indent=1))
 (out / 'uvs.json').write_text(json.dumps(uvs))
-image.pack()
-bpy.context.preferences.filepaths.save_version = 0
-bpy.ops.wm.save_as_mainfile(filepath=str(HERE / 'microbus.blend'), compress=True)
+save(HERE / 'microbus.blend')

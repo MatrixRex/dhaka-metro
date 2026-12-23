@@ -627,5 +627,4 @@ for lod in (0, 1, 2):
 print(json.dumps(report, indent=1))
 if not clean and '--draft' not in sys.argv:
     raise SystemExit('Parts intersect')
-image.pack()
-bpy.ops.wm.save_as_mainfile(filepath=str(HERE / 'motorcycle.blend'), compress=True)
+meshkit.save(HERE / 'motorcycle.blend')

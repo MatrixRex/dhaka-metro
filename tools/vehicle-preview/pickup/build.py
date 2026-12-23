@@ -436,5 +436,4 @@ out = ROOT / '.cache' / 'pickup'
 out.mkdir(parents=True, exist_ok=True)
 (out / 'report.json').write_text(json.dumps(report, indent=1))
 (out / 'uvs.json').write_text(json.dumps(uvs))
-image.pack()
-bpy.ops.wm.save_as_mainfile(filepath=str(HERE / 'pickup.blend'))
+meshkit.save(HERE / 'pickup.blend')
