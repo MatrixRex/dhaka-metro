@@ -35,6 +35,7 @@ New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behav
 - New traffic: results must not depend on frame rate. Compare speeds and distances per second, not per step, and test at 60 steps a second as well as 30.
 - The default `cng` uses the projected green Blender model. Add `?cng=classic` to use the procedural version, or select **CNG variant** in Studio → Vehicles. Both use the same simulation type, dimensions and collision footprint. The game passes the selection to both the model worker and the material loader.
 - `city-bus` is a Blender model too, with several skins chosen by seed (`skinIndex` in `vehiclegen/projected.ts`). Its lamps are masked by the atlas alpha. Add skins with `tools/vehicle-preview/bus/README.md`.
+- `sedan` is a Blender model with one atlas and a body colour per car, picked by seed from the weighted list in `src/vehiclegen/sedan-paint.json` (`paint.ts`). The atlas is black where there is paint, and the shader adds `body colour x paint mask`, so edges stay clean at every mip level. Its surface map is as large as the atlas for this. `paint` in `projected.ts` switches it on for a model. See `tools/vehicle-preview/sedan/README.md`.
 - Bus skins have a second texture, the surface map: gloss, cabin light, turn signal and paint masks (`skins` in `projected.ts`). Vehicles without one keep the old constant gloss. The cabin light comes on with `night.uLamps`, stays off on parked vehicles and on the share of buses set in `params.json`, and must stay under the bloom threshold.
 - Vehicles with a surface map also wear one by one: rust, chips, repaint, dents and dust from `seed`, `damage` and `weather`, on painted metal only. The pattern is laid out in metres round the body (`around` in `shader.ts`), so it crosses tile seams and differs left and right. Change colour and gloss with the same mask. Amounts are under `wear` in `params.json`. Other Blender models still get dust only.
 - Turn signals are an option for every Blender model (`turn` on `InstanceData`: left, right or hazard). Traffic never sets it. `packSignals` in `types.ts` puts them into `motion.y` with the brake light, because all 16 vertex attributes are in use. +X is the vehicle's left. For a model without skins, add a `turn` entry to its `lamps`; the CNG has none.
@@ -46,7 +47,7 @@ New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behav
 - No real lights: lamps glow with `night.uLamps` and beams are painted.
 
 ## Tune
-`src/vehiclegen/params.json` (gloss, cabin light, turn signals; live in Studio → Vehicles and the in-game panel), `src/traffic/params.json`, `src/traffic/map.json` and `src/lod/classes.json`; old modes: constants and `TRAITS` in `traffic.ts`; models in `vehiclegen`.
+`src/vehiclegen/params.json` (gloss, cabin light, turn signals; live in Studio → Vehicles and the in-game panel), `src/vehiclegen/sedan-paint.json` (car colours, same places), `src/traffic/params.json`, `src/traffic/map.json` and `src/lod/classes.json`; old modes: constants and `TRAITS` in `traffic.ts`; models in `vehiclegen`.
 
 ## Verify
 `node tools/vehicle-preview/build.mjs` then `check.mjs`. In game, watch a junction and a long road.

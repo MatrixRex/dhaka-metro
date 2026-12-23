@@ -4,6 +4,8 @@ import { BufferAttribute, BufferGeometry } from 'three'
 import busMesh from './city-bus-mesh.json' with { type: 'json' }
 import busSkins from './bus-skins.json' with { type: 'json' }
 import cngMesh from './cng-mesh.json' with { type: 'json' }
+import sedanMesh from './sedan-mesh.json' with { type: 'json' }
+import { sedanPaint, type BodyPaint } from './paint.ts'
 import { axles, SPECS } from './specs.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
 
@@ -42,10 +44,14 @@ export interface ProjectedModel {
    * masks: red gloss (inverse roughness), green cabin light, blue turn signal and, in the upper
    * half of alpha, painted metal that may rust and dent. */
   skins?: string[]
+  /** One body colour per vehicle, by its seed. The atlas then leaves the paint black, and the alpha
+   * of the surface map is the paint's shade as well as its place. */
+  paint?: BodyPaint
 }
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   'city-bus': { mesh: busMesh, skins: busSkins },
+  sedan: { mesh: sedanMesh, skins: ['base'], paint: sedanPaint },
   cng: {
     mesh: cngMesh,
     lamps: [
