@@ -248,6 +248,10 @@ void main(){
  #endif
  Spot place=spot(tint,axis.y>.73);
  ${regionScale}
+ #ifdef CROSSWALLS
+ // The way round the body does not pass a wall across its middle.
+ if(axis.z>.73&&abs(tint.z)<bounds.y*.72){place.at=tint.xy; place.dx=dFdx(tint.xy); place.dy=dFdy(tint.xy);}
+ #endif
  vec3 film=mix(worn(filmMap,place,.591,offset).rgb,vec3(.45,.5,.1),wheel);
  // 1. Fade. The same everywhere on one vehicle, so that the panels still match.
  vec2 faded=vec2(hash(vec2(seed*.417,13.)),hash(vec2(seed*.623,17.)))*2.-1.;
@@ -384,7 +388,7 @@ void main(){
  #ifdef PAINT
  float lit=cabinLit;
  #else
- float lit=interiorLight.z;
+ float lit=CABIN_SHARE;
  #endif
  float cabin=signals.z>1.5?0.:signals.z>.5?1.:night*step(pick,lit);
  if(cabin>0.&&surf.g>.003){
@@ -494,10 +498,13 @@ export function material(
       ...(boarded(projected?.regions) && { BOARDS: 1 }),
       ...(projected?.paint && { PAINT: 1 }),
       ...(projected?.rider && { RIDER: 1 }),
-      ...((projected?.openwork || projected?.bars) && { CUTOUT: 1 }),
+      ...((projected?.openwork || projected?.bars || projected?.openAbove !== undefined) && { CUTOUT: 1 }),
+      ...(surface && projected?.openAbove !== undefined && { CROSSWALLS: 1 }),
     },
     vertexShader,
-    fragmentShader: fragmentShader.replace('// LAMP_MASKS', () => (projected ? lampGlsl(projected) : '')),
+    fragmentShader: fragmentShader
+      .replace('CABIN_SHARE', String(projected?.cabinShare ?? 'interiorLight.z'))
+      .replace('// LAMP_MASKS', () => (projected ? lampGlsl(projected) : '')),
     uniforms: {
       ...T.UniformsUtils.clone(T.UniformsLib.lights),
       ...T.UniformsUtils.clone(T.UniformsLib.fog),

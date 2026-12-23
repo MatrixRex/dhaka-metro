@@ -69,6 +69,12 @@ const projected = {
     joints: { Body: 'body', Wheel_FL: 'frontLeft', Wheel_FR: 'frontRight', Wheel_R: 'rear' },
     skins: true,
   },
+  pickup: {
+    units: 10000,
+    atlas: [512, 256],
+    joints: { Body: 'body', Wheel_FL: 'frontLeft', Wheel_FR: 'frontRight', Wheel_R: 'rear' },
+    skins: true,
+  },
   truck: {
     units: 7000,
     atlas: [512, 256],

@@ -12,7 +12,7 @@ Use millimetres, overall body width without mirrors, height from road, WB betwee
 |cycle-van|2790 × 1210 × 1110|1790|360|710 × 44, 28 in nominal bicycle|Same pedal front, flat plank platform over two rear wheels, no cabin, deck at 770|
 |truck|5880 × 2100 × 2650|3240|1190|840 × 220 R17.5|Small tipper: two axles, rear duals, cab-over, open ribbed steel body, tall headboard with a lip over the cab (cab roof 2300)|
 |motorcycle|2020 × 785 × 1080|1285|355|601 × 80 R17 front, 618 × 100 R17 rear|Commuter single, long two-up seat, small cowl, exposed engine, right exhaust|
-|pickup|5260 × 1835 × 1810|3085|895|744 × 245 R16|Double cab, separate open short bed, dark ribbed liner, single rear tyres|
+|pickup|3800 × 1500 × 1850|2100|800|530 × 145 R12|Mini pickup (Tata Ace type). Forward cab with a raked nose, gap, open flat bed with slatted sides, open headboard 50 above the cab with the spare tyre on it, single rear tyres|
 
 ## Palette, lettering and wear
 
@@ -28,7 +28,7 @@ Hex values are sRGB. Each row lists variable segments. Keep rubber #202124, smok
 |cycle-van|Weathered grey-brown planks; dark green, dark red, black or rusty frame; lists in `rickshaw-colours.json`|Blank|Heavy abrasion, exposed pale wood, rusty fasteners and dusty spokes|
 |truck|Worn yellow cab and bumper, bare rusty steel body with green marks on the tailgate and yellow ones on the lower rail|None, plain green plates|Scrapes and chips on the cab, scratches, dents and rust on the steel|
 |motorcycle|Tank and side cowls #A92324, #244C89 or #202328, optional #CBCED1 flash|Usually none, occasional ঢাকা মেট্রো plate and small 125 on side|Light road film, scratched exhaust guard, dulled seat|
-|pickup|Cab and bed #F0F0E8, #B4BBC1 or #285887, bumper #393C40 or matching|Usually blank, optional নিজস্ব / PRIVATE on doors|Mostly sound, scraped bed lip, dented tailgate on work examples|
+|pickup|Whole skins: `blue`, dark blue cab and lighter bed with a yellow side strip, and `yellow`, cream roof and a blue side stripe|ভাড়ায় চালিত on the side strip, আল্লাহ হাফেজ or ধন্যবাদ on the tailgate|Rust on edges and hinges, scraped nose, worn bed floor|
 
 ## Lamps
 
@@ -44,7 +44,7 @@ Positions below are approximate centre height / absolute lateral offset from cen
 |cycle-van|Usually absent|Reflectors 700/500, often absent|
 |truck|Corner lamps 830/850 with the turn signal wrapping round the side, small side marker ahead of the door|Under the tailgate: red 900/730, amber 900/910|
 |motorcycle|Cowl 915/0, indicators 880/175|Under seat 815/0, indicators 770/165|
-|pickup|Broad corners 920/725|Vertical bed ends 940/810, cab stop 1700/0|
+|pickup|Swept corners 760/520|Under the tailgate 500/500|
 
 ## Evidence and limits
 

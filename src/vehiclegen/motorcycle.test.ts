@@ -172,6 +172,6 @@ test('Holes are cut from the picture and the shadow, and only the lenses can glo
   }
   const fleet = new Fleet({ motorcycle: mat }, 4, 1)
   const depth = fleet.batch('motorcycle', 0).customDepthMaterial!
-  assert.equal(depth.customProgramCacheKey(), 'vehicle-cutout')
+  assert.equal(depth.customProgramCacheKey(), 'vehicle-openings')
   fleet.dispose()
 })

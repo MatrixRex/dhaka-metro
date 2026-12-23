@@ -18,6 +18,8 @@ import rickshawMesh from './cycle-rickshaw-mesh.json' with { type: 'json' }
 import { RICKSHAW, VAN, type Regions } from './regions.ts'
 import motorcycleMesh from './motorcycle-mesh.json' with { type: 'json' }
 import { motorcyclePaint, motorcycleRider, type RiderColours } from './motorcycle.ts'
+import pickupMesh from './pickup-mesh.json' with { type: 'json' }
+import pickupSkins from './pickup-skins.json' with { type: 'json' }
 import { axles, SPECS } from './specs.ts'
 import { cngInterior, truckInterior, type tuning } from './tuning.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
@@ -81,10 +83,17 @@ export interface ProjectedModel {
   openwork?: { lampY: number; headZ: number; tailZ: number }
   /** Where the steering axis stands, for a head tube well behind the front axle. */
   steerZ?: number
+  /** The atlas alpha cuts openings, such as between slats. Above this height, in metres, which must
+   * leave a margin under the lowest one for the mipmaps, alpha holds no lamps.
+   * Shadows are cut in the same places. */
+  openAbove?: number
+  /** Share of the vehicles that light their cabin by night, in place of the one in params.json. */
+  cabinShare?: number
 }
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   'city-bus': { mesh: busMesh, skins: busSkins },
+  pickup: { mesh: pickupMesh, skins: pickupSkins, openAbove: 0.9, cabinShare: 0.15 },
   cng: { mesh: cngMesh, skins: cngSkins, interior: cngInterior },
   sedan: { mesh: sedanMesh, skins: ['base'], paint: sedanPaint },
   microbus: { mesh: microbusMesh, skins: ['base'], paint: microbusPaint, bars: { under: 0.77, within: 1.7 } },
@@ -110,7 +119,7 @@ const fade = ([full, none]: [number, number], value: string) =>
   `(1.-smoothstep(${float(full)},${float(none)},${value}))`
 
 /** GLSL that sets `lamp`, `coverage` and `turn`, from the lens footprints or a skin's masks. */
-export function lampGlsl({ lamps = [], skins, bars, openwork }: ProjectedModel) {
+export function lampGlsl({ lamps = [], skins, bars, openwork, openAbove }: ProjectedModel) {
   // Alpha runs from 1, unlit, to .5, fully lit. The nose holds headlamps and the tail rear lamps.
   if (skins)
     return (
@@ -119,6 +128,7 @@ export function lampGlsl({ lamps = [], skins, bars, openwork }: ProjectedModel) 
       (openwork
         ? `coverage*=step(${float(openwork.lampY)},tint.y)*(step(${float(openwork.headZ)},tint.z)+step(tint.z,${float(openwork.tailZ)}));`
         : '') +
+      (openAbove === undefined ? '' : `if(localPos.y>${float(openAbove)})coverage=0.;`) +
       'lamp=coverage<.02?0.:localPos.z>0.?1.:2.;turn=surf.b;'
     )
   const lines = lamps.map(({ kind, z, at, radius, size }) => {

@@ -27,6 +27,9 @@ The reference sheet's overhangs do not match the 2 m wheelbase, so the body keep
 ## Motorcycle in game
 `motorcycle` is a low-poly Blender commuter bike with its rider in one mesh: 700 / 332 / 156 triangles, one 512 × 256 atlas and one draw call per LOD. The body colour, shirt, trousers, helmet and skin come from `src/vehiclegen/motorcycle-paint.json` by weight and seed, each picked on its own. The palettes in `SPECS.motorcycle` no longer colour it. The fork, bar, cowl and hands turn with the front wheel. Pick a body colour in Studio → Vehicles. To change the bike, see `tools/vehicle-preview/motorcycle/README.md`. It carries no brand marks or lettering, its plates are blank, and the reference sheet stays outside the repository.
 
+## Mini pickup in game
+`pickup` is a Tata Ace type built like the bus: one Blender shell, three instanced LODs and a 512 × 256 atlas per skin (`blue`, `yellow`), picked by seed. The slatted rail and the headboard are cut by the atlas alpha, in shadows too (`openAbove` in `projected.ts`). Each skin has a surface map like the bus, for gloss, cabin light, turn signals and wear; `cabinShare` keeps most cabins dark. `yellow` is a recolour of `blue` by config. See `tools/vehicle-preview/pickup/README.md`, and `tools/vehicle-preview/lettering/README.md` for the Bangla lettering and its font licences. The pickup branches in `closed.ts` are no longer used.
+
 ## Goal and visual direction
 The original procedural generator and offline quality preview follow BRIEF.md and use SPEC.md for wheel placement, proportions and colours. The following notes and measurements describe that preview.
 
@@ -59,7 +62,7 @@ The final 4.5-second sample averaged 103.5 FPS on the RTX 3060 Laptop GPU with 3
 |Cycle van (Blender)|512|214|90|
 |Truck (Blender)|655|311|144|
 |Motorcycle and rider (Blender)|700|332|156|
-|Pickup|20818|7992|2218|
+|Mini pickup (Blender)|570|276|116|
 
 ## Limits
 Procedural reflections approximate the sky and skyline. Up close, some panel seams, lamp housings and cabin corners are simplified. The weather masks can repeat on long panels. Static mannequins, decals and wheel faces are designed for traffic views. The independent preview excludes the game environment and baked traffic playback.
