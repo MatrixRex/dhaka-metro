@@ -378,10 +378,10 @@ export const adapter: StudioAdapter = {
       travelBinding.disabled = state.autoRoll
       steerBinding.disabled = state.autoSteer
       cngBinding.hidden = state.type !== 'cng' && state.mode !== 'street'
-      skinBinding.hidden = !PROJECTED[state.type]?.skins
       // Blender models carry their own full-colour paint.
       const painted = state.type === 'cng' ? state.cng === 'classic' : !PROJECTED[state.type]
       for (const control of paint) control.hidden = !painted
+      skinBinding.hidden = painted || !PROJECTED[state.type]?.skins
       // Skins come with a surface map. In the street they are on the other vehicles too.
       const bare = !still && (painted || !PROJECTED[state.type]?.skins)
       interiorBinding.hidden = roughnessBinding.hidden = tuning.folder.hidden = bare
