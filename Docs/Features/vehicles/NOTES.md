@@ -9,6 +9,9 @@ After exporting `public/vehicles/cng_LOD{0,1,2}.glb`, run `node tools/vehicle-pr
 ## Local bus in game
 `city-bus` is one Blender shell with three instanced LODs and a 512 × 512 atlas per skin (`cream-red`, `lime-green`), picked by seed. The skins sit in one texture array, so mixed skins share a draw call. There is no palette tint, and lamp masks are in the atlas alpha. Choose a skin in Studio → Vehicles. To add a skin or change the shell, see `tools/vehicle-preview/bus/README.md`. Buses carry no lettering or logos, and reference sheets stay outside the repository.
 
+## Mini pickup in game
+`pickup` is a Tata Ace type built like the bus: one Blender shell, three instanced LODs and a 512 × 256 atlas per skin (`blue`, `yellow`), picked by seed. The slatted rail and the headboard are cut by the atlas alpha, in shadows too (`openAbove` in `projected.ts`). `yellow` is a recolour of `blue` by config. See `tools/vehicle-preview/pickup/README.md`, and `tools/vehicle-preview/lettering/README.md` for the Bangla lettering and its font licences. The pickup branches in `closed.ts` are no longer used.
+
 ## Goal and visual direction
 The original procedural generator and offline quality preview follow BRIEF.md and use SPEC.md for wheel placement, proportions and colours. The following notes and measurements describe that preview.
 
@@ -41,7 +44,7 @@ The final 4.5-second sample averaged 103.5 FPS on the RTX 3060 Laptop GPU with 3
 |Cycle van|9480|2822|1076|
 |Truck|28250|9408|2646|
 |Motorcycle|9308|3040|1024|
-|Pickup|20818|7992|2218|
+|Mini pickup (Blender)|570|276|116|
 
 ## Limits
 Procedural reflections approximate the sky and skyline. Up close, some panel seams, lamp housings and cabin corners are simplified. The weather masks can repeat on long panels. Static mannequins, decals and wheel faces are designed for traffic views. The independent preview excludes the game environment and baked traffic playback.

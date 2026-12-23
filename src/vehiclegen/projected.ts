@@ -4,6 +4,8 @@ import { BufferAttribute, BufferGeometry } from 'three'
 import busMesh from './city-bus-mesh.json' with { type: 'json' }
 import busSkins from './bus-skins.json' with { type: 'json' }
 import cngMesh from './cng-mesh.json' with { type: 'json' }
+import pickupMesh from './pickup-mesh.json' with { type: 'json' }
+import pickupSkins from './pickup-skins.json' with { type: 'json' }
 import { axles, SPECS } from './specs.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
 
@@ -42,10 +44,15 @@ export interface ProjectedModel {
    * masks: red gloss (inverse roughness), green cabin light, blue turn signal and, in the upper
    * half of alpha, painted metal that may rust and dent. */
   skins?: string[]
+  /** The atlas alpha cuts openings, such as between slats. Above this height, in metres, which must
+   * leave a margin under the lowest one for the mipmaps, alpha holds no lamps.
+   * Shadows are cut in the same places. */
+  openAbove?: number
 }
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   'city-bus': { mesh: busMesh, skins: busSkins },
+  pickup: { mesh: pickupMesh, skins: pickupSkins, openAbove: 0.9 },
   cng: {
     mesh: cngMesh,
     lamps: [
@@ -68,9 +75,14 @@ const fade = ([full, none]: [number, number], value: string) =>
   `(1.-smoothstep(${float(full)},${float(none)},${value}))`
 
 /** GLSL that sets `lamp`, `coverage` and `turn`, from the lens footprints or a skin's masks. */
-export function lampGlsl({ lamps = [], skins }: ProjectedModel) {
+export function lampGlsl({ lamps = [], skins, openAbove }: ProjectedModel) {
   // Alpha runs from 1, unlit, to .5, fully lit. The nose holds headlamps and the tail rear lamps.
-  if (skins) return 'coverage=clamp(2.-2.*texel.a,0.,1.);lamp=coverage<.02?0.:localPos.z>0.?1.:2.;turn=surf.b;'
+  if (skins)
+    return (
+      'coverage=clamp(2.-2.*texel.a,0.,1.);' +
+      (openAbove === undefined ? '' : `if(localPos.y>${float(openAbove)})coverage=0.;`) +
+      'lamp=coverage<.02?0.:localPos.z>0.?1.:2.;turn=surf.b;'
+    )
   const lines = lamps.map(({ kind, z, at, radius, size }) => {
     const d = `xy-vec2(${at.map(float)})`
     const mask = radius

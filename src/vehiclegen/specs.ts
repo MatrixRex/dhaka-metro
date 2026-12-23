@@ -127,8 +127,8 @@ export const SPECS: Record<VehicleType, VehicleSpec> = {
   },
   pickup: {
     type: 'pickup',
-    label: 'Pickup',
-    dims: { L: 5.26, W: 1.835, H: 1.81, wb: 3.085, F: 0.895, wheelD: 0.744, wheelW: 0.245, rimD: 0.4064 },
+    label: 'Mini pickup',
+    dims: { L: 3.8, W: 1.5, H: 1.85, wb: 2.1, F: 0.8, wheelD: 0.53, wheelW: 0.145, rimD: 0.3048 },
     frontWheel: 'steel',
     rearWheel: 'steel',
     dualRear: false,

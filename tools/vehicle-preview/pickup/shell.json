@@ -1,0 +1,51 @@
+{
+  "about": "The mini pickup in metres: +Z forward, +X the vehicle's left, z = 0 at the middle of the 3.8 m length. build.py makes the mesh from it, skin.py the atlas. Rows of the nose are [height, z on the centreline, half width, how far the plan curve runs back].",
+  "atlas": [512, 256],
+  "inset": 2,
+  "tiles": {
+    "bedSide": [0, 0, 304, 82],
+    "sideText": [0, 82, 304, 28],
+    "tailText": [76, 110, 228, 32],
+    "headboard": [0, 110, 76, 124],
+    "tread": [0, 234, 76, 22],
+    "chassis": [76, 142, 156, 16],
+    "bar": [76, 158, 64, 12],
+    "post": [140, 158, 52, 12],
+    "railTop": [192, 158, 40, 12],
+    "inner": [76, 170, 156, 42],
+    "floor": [76, 212, 156, 44],
+    "rear": [232, 142, 72, 64],
+    "roof": [232, 206, 72, 50],
+    "cabSide": [304, 0, 104, 156],
+    "wheel": [304, 156, 76, 76],
+    "dark": [380, 156, 28, 76],
+    "under": [304, 232, 104, 24],
+    "front": [408, 0, 104, 188],
+    "cabBack": [408, 188, 64, 68],
+    "mirror": [472, 188, 40, 40],
+    "rack": [472, 228, 40, 28]
+  },
+  "axles": { "front": 1.1, "rear": -1.0 },
+  "wheel": { "radius": 0.265, "width": 0.145, "outer": 0.74 },
+  "nose": {
+    "rows": [
+      [0.33, 1.82, 0.74, 1.0],
+      [0.62, 1.9, 0.75, 1.0],
+      [0.95, 1.83, 0.75, 1.0],
+      [1.14, 1.71, 0.745, 0.7],
+      [1.72, 1.385, 0.665, 0.35],
+      [1.845, 1.14, 0.6, 0.25]
+    ],
+    "plan": [[0, 0], [0.56, 0.03], [0.873, 0.135], [1, 0.28]]
+  },
+  "cab": { "back": 0.66, "shoulder": 1.82, "tile": { "z": [0.66, 1.78], "y": [0.33, 1.85] } },
+  "arch": { "half": 0.3, "top": 0.727, "inner": 0.45 },
+  "bed": {
+    "tail": -1.9, "tailgate": -1.855, "head": [0.52, 0.583], "wall": 0.045,
+    "bottom": 0.58, "floor": 0.68, "solid": 0.98, "rail": 1.24, "beam": 0.36, "beamFront": -1.83
+  },
+  "headboard": { "solid": 1.3, "top": 1.9, "half": 0.66 },
+  "chassis": { "half": 0.4, "bottom": 0.38, "front": 0.65 },
+  "strip": [0.735, 0.89],
+  "spare": { "z": 0.855, "bottom": 1.915, "width": 0.145 }
+}
