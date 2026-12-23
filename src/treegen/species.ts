@@ -351,6 +351,57 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
     midScale: 1.7,
   },
 
+  // Bush: a shrub about 2 m tall and wider than it is tall. A stub of a base sends up a fan of thin stems that arch
+  // outward under their own weight; long leafy wands come off them and droop at the tips, so the outline is a soft,
+  // ragged mound with a few shoots sticking out. Simple toothed leaves in two rows along the shoots (leaf-bush).
+  bush: {
+    id: 'bush',
+    bark: 'broad',
+    barkSidesNear: [6, 5, 4, 3, 3],
+    barkSidesMid: [5, 4, 3, 3, 3],
+    midMinRadius: [0, 0, 0.012, 0.016, 0.02],
+    barkTile: 0.45,
+    broadleaf: {
+      trunk: { length: 0.14, r0: 0.08, steps: 3, bend: 0, lean: 0.05 },
+      leader: { count: 9, angle: [4, 32], lenAbs: [1.5, 2.1], radiusRatio: [0.42, 0.56] },
+      shapes: [
+        { steps: 3, bend: 0 },
+        // stems: start steep, lean out and arch over
+        { steps: 6, bend: 0.35, out: 0.22, up: -0.16, minDirY: -0.2, taper: 0.32 },
+        // wands: reach out, then droop
+        { steps: 4, bend: 0.45, up: -0.55, minDirY: -0.75, taper: 0.36 },
+        { steps: 2, bend: 0.45, up: -0.3, minDirY: -0.6, taper: 0.4 },
+      ],
+      spawns: [
+        // a few low stems off the stub, more splayed than the leaders
+        { count: [2, 3], tStart: 0.3, tEnd: 1.0, angle: [34, 58], lenAbs: [0.9, 1.3], radiusRatio: [0.36, 0.5], golden: true, radialBias: 0.3 },
+        { count: [6, 8], tStart: 0.25, tEnd: 0.98, angle: [30, 62], lenAbs: [0.45, 0.9], lengthTaper: [1.15, 0.6], radiusRatio: [0.5, 0.65], radialBias: 0.3 },
+        { count: [2, 4], tStart: 0.2, tEnd: 0.95, angle: [30, 56], lenRatio: [0.36, 0.56], radiusRatio: [0.55, 0.7], radialBias: 0.15 },
+      ],
+      anchorLevel: 2,
+      anchorSpacing: 0,
+      tipAnchors: [1, 2],
+      tipScatter: { xy: 0.12, yLow: -0.1, yHigh: 0.08 },
+      parentTipAnchors: 1,
+      shell: { count: 480, rMin: 0.4, rMax: 1.0, yMin: -0.55, yMax: 1.0 },
+    },
+    card: {
+      cells: [[CELL.leafBush, 1]],
+      size: [0.5, 0.68],
+      aspect: 1.0,
+      spacing: 0.22,
+      droop: 0.45,
+      bend: 0.14,
+      tipCurl: 0.14,
+      spray: { pitch: 0.75, rimDrop: 0.5, wrap: 0.2, yaw: 0.9, roll: 0.5, view: 'side' },
+      tint: [0.8, 0.86, 0.76],
+      tintVar: 0.16,
+    },
+    aoStrength: 0.09,
+    midCell: 1.2,
+    midScale: 1.7,
+  },
+
   // Tall, narrow, conical tree with a straight trunk and short branches that hang. The same
   // preset serves tall trees and the medium ones planted in road dividers: scale the instance.
   debdaru: {

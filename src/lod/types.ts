@@ -74,6 +74,7 @@ export interface LodConfig {
       debdaru: TreeSpeciesLod
       kathbadam: TreeSpeciesLod
       mehegani: TreeSpeciesLod
+      bush: TreeSpeciesLod
     }
   }
 }

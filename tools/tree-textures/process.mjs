@@ -29,7 +29,7 @@ for (const n of RAW_NAMES) {
 }
 
 // kathbadam has its own leaf texture (kathbadam-sources.py), not a cell here
-for (const n of ['mango', 'krishnachura', 'krishnachura-green', 'raintree', 'debdaru', 'mehegani']) {
+for (const n of ['mango', 'krishnachura', 'krishnachura-green', 'raintree', 'debdaru', 'mehegani', 'bush']) {
   present['branch-' + n] = 'data:image/png;base64,' + readFileSync(`Docs/Features/trees/textures-baked/branch-${n}.png`).toString('base64')
 }
 
@@ -243,7 +243,7 @@ const result = await page.evaluate(async ({ present, ATLAS_W, ATLAS_H }) => {
       return { t: +(t * T).toFixed(4), l: +(l / w).toFixed(4), r: +((r + 1) / w).toFixed(4) }
     })
   }
-  for (const [name, x, y, sz = 1024] of [['mango', 0, 0], ['krishnachura', 1024, 0], ['raintree', 0, 1024], ['debdaru', 1024, 1536], ['krishnachura-green', 0, 2048, 512], ['mehegani', 0, 2560]]) {
+  for (const [name, x, y, sz = 1024] of [['mango', 0, 0], ['krishnachura', 1024, 0], ['raintree', 0, 1024], ['debdaru', 1024, 1536], ['krishnachura-green', 0, 2048, 512], ['mehegani', 0, 2560], ['bush', 1024, 2560]]) {
     const img = await load(present['branch-' + name])
     const canvas = mk(sz, sz)
     canvas.getContext('2d').drawImage(img, 0, 0, sz, sz)

@@ -76,6 +76,7 @@ function getTreeSlots(root: string): Record<string, SlotDef> {
     raintree: { file: join(baked, 'branch-raintree.png'), key: true },
     debdaru: { file: join(baked, 'branch-debdaru.png'), key: true },
     mehegani: { file: join(baked, 'branch-mehegani.png'), key: true },
+    bush: { file: join(baked, 'branch-bush.png'), key: true },
     // kathbadam's own leaf texture, cut from one picture of a branch pad (background already removed)
     kathbadam: { file: resolve(root, 'Docs/Features/trees/refs/kathbadam-pad-card.png'), key: false, pack: 'tools/tree-textures/kathbadam-sources.py' },
     'bark-broadleaf': { file: join(raw, 'bark-broadleaf.png'), key: false },

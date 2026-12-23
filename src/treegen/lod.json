@@ -26,5 +26,9 @@
   "mehegani": {
     "near": 1100,
     "mid": 1200
+  },
+  "bush": {
+    "near": 500,
+    "mid": 1200
   }
 }
