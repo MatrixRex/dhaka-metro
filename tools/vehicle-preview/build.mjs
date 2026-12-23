@@ -27,8 +27,9 @@ mkdirSync(output, { recursive: true })
 const projected = {
   cng: {
     units: 10000,
-    atlas: [1024, 1024],
-    joints: { CNG: 'body', Wheel_F: 'front', Wheel_L: 'rear', Wheel_R: 'rear' },
+    atlas: [512, 256],
+    joints: { Body: 'body', Wheel_F: 'front', Fork: 'fork', Wheel_R: 'rear' },
+    skins: true,
   },
   'city-bus': {
     units: 4000,

@@ -22,15 +22,19 @@ export const tuning = {
   /** Where all turn signals are in their cycle, 0..1. Each vehicle adds its own phase. */
   blink: { value: 0 },
 }
+/** The CNG's own cabin light, in place of the bus's: one small bulb that most drivers leave off. */
+export const cngInterior = { interiorTint: { value: new T.Color() }, interiorLight: { value: new T.Vector3() } }
 let rate = defaults.signal.rate
 
-export function applyVehicleParams({ gloss, wear, interior, signal }: VehicleParams) {
+export function applyVehicleParams({ gloss, wear, interior, cngInterior: cng, signal }: VehicleParams) {
   tuning.wearLevel.value.set(wear.rust, wear.chips, wear.repaint, wear.dents)
   tuning.dustLevel.value.set(wear.dust, wear.dustSpread, wear.fadeLightness, wear.fadeSaturation)
   tuning.glossLevel.value.set(gloss.strength, gloss.curve, gloss.facing, gloss.grazing)
   tuning.glossSharp.value.set(gloss.sharpMatte, gloss.sharpGloss, gloss.sun)
   tuning.interiorTint.value.set(interior.tint)
   tuning.interiorLight.value.set(interior.strength, interior.variation, interior.shareLit)
+  cngInterior.interiorTint.value.set(cng.tint)
+  cngInterior.interiorLight.value.set(cng.strength, interior.variation, cng.shareLit)
   tuning.signalColour.value.set(signal.color).multiplyScalar(signal.strength)
   rate = signal.rate
 }
