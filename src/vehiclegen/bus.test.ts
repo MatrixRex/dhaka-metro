@@ -6,7 +6,8 @@ import { buildVehicle, Fleet, type FleetItem } from './index.ts'
 import { lampGlsl, PROJECTED, skinIndex } from './projected.ts'
 import { material } from './shader.ts'
 import { axles, SPECS } from './specs.ts'
-import { setBlink, tuning } from './tuning.ts'
+import params from './params.json' with { type: 'json' }
+import { applyVehicleParams, setBlink, tuning } from './tuning.ts'
 import { packSignals, type InteriorLight, type TurnSignal } from './types.ts'
 
 const { L, W, H } = SPECS['city-bus'].dims
@@ -67,7 +68,7 @@ test('Skins are stable per seed, evenly spread, and share one draw call', () => 
   assert.ok(count.every((n) => n > 997 / 3 * 0.8), String(count))
   const array = new DataArrayTexture(new Uint8Array(4 * skins.length), 1, 1, skins.length)
   const none = new Texture()
-  const mat = material(array, none, {}, new Vector3(), W, L, H, undefined, PROJECTED['city-bus'], array)
+  const mat = material(array, none, {}, new Vector3(), W, L, H, undefined, PROJECTED['city-bus'], { map: array, axles: [3, -2] })
   assert.equal(mat.defines.SKINS, skins.length)
   const fleet = new Fleet({ 'city-bus': mat }, 8, 1)
   const bus = (seed: number, skin?: number): FleetItem => ({
@@ -118,7 +119,7 @@ test('Brake, signals and cabin light share one float without touching each other
 test('The left signal lights the lenses on the left of the vehicle, for skins and footprints alike', () => {
   const none = new Texture()
   const array = new DataArrayTexture(new Uint8Array(4), 1, 1, 1)
-  const { vertexShader, fragmentShader } = material(array, none, {}, new Vector3(), W, L, H, undefined, PROJECTED['city-bus'], array)
+  const { vertexShader, fragmentShader } = material(array, none, {}, new Vector3(), W, L, H, undefined, PROJECTED['city-bus'], { map: array, axles: [3, -2] })
   assert.ok(vertexShader.includes('float flags=floor(motion.y*.5); brakeSignal=motion.y-2.*flags;'))
   assert.ok(vertexShader.includes('signals=vec3(mod(flags,2.),mod(floor(flags*.5),2.),floor(flags*.25));'))
   // +X is the left: Fleet turns the model about Y only, and the door side has the doorway.
@@ -140,8 +141,22 @@ test('Signals blink by the clock, not by the frame', () => {
 test('Every skin has a lossless surface map of its own', () => {
   for (const skin of PROJECTED['city-bus']!.skins!) {
     const file = readFileSync(new URL(`../../public/vehicles/city-bus-${skin}-surface.webp`, import.meta.url))
-    assert.equal(file.toString('latin1', 12, 16), 'VP8L', 'lossy WebP would mix the three masks')
+    assert.equal(file.toString('latin1', 12, 16), 'VP8L', 'lossy WebP would mix the masks')
     const bits = file.readUInt32LE(21)
     assert.deepEqual([(bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1], [256, 256])
+    assert.equal((bits >> 28) & 1, 1, 'alpha marks the paint that may wear')
   }
+})
+
+test('Wear is for vehicles with a surface map, and its sliders reach every one of them', () => {
+  const none = new Texture()
+  const array = new DataArrayTexture(new Uint8Array(4), 1, 1, 1)
+  const bus = material(array, none, {}, new Vector3(), W, L, H, undefined, PROJECTED['city-bus'], { map: array, axles: [3, -2] })
+  const cng = material(none, none, {}, new Vector3(), 1.4, 2.7, 1.8, undefined, PROJECTED.cng)
+  assert.ok(!('SKINS' in cng.defines) && !cng.uniforms.surfaceMap)
+  assert.deepEqual(bus.uniforms.axles.value.toArray(), [3, -2])
+  applyVehicleParams({ ...params, wear: { ...params.wear, rust: 0.1, dents: 0.4, dust: 0.3 } })
+  assert.deepEqual(bus.uniforms.wearLevel.value.toArray(), [0.1, params.wear.chips, params.wear.repaint, 0.4])
+  assert.equal(bus.uniforms.dustLevel.value.x, 0.3)
+  applyVehicleParams(params)
 })

@@ -38,8 +38,9 @@ export interface ProjectedModel {
   /** Skin names, one `<type>-<skin>` texture each, all one size and held in a texture array.
    * Without it the texture is `<type>-projected`.
    *
-   * Each skin also has a `<type>-<skin>-surface` map with the same UVs, not a colour but three
-   * masks: red gloss (inverse roughness), green cabin light, blue turn signal. */
+   * Each skin also has a `<type>-<skin>-surface` map with the same UVs, not a colour but four
+   * masks: red gloss (inverse roughness), green cabin light, blue turn signal and, in the upper
+   * half of alpha, painted metal that may rust and dent. */
   skins?: string[]
 }
 

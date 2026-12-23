@@ -38,7 +38,8 @@ void main(){
  signals=vec3(mod(flags,2.),mod(floor(flags*.5),2.),floor(flags*.25));
  #endif
  #ifdef SKINS
- tint=vec3(1.); skinLayer=skin;
+ // Where the point is at rest, so that wear stays put while the wheels turn. Wheels get none.
+ tint=position; skinLayer=skin; kind.y=step(1e-4,pivot.x);
  #else
  tint=pigment;
  #endif
@@ -59,6 +60,9 @@ void main(){
  // Buckle lower corners on the worst worn heavy vehicles only.
  float corner=smoothstep(.65,1.,abs(localPos.z)/bounds.y)*smoothstep(.55,1.,abs(localPos.x)/bounds.x);
  float crush=step(3.3,bounds.y)*corner*smoothstep(.68,1.,condition.y)*(1.-smoothstep(.62,1.44,localPos.y));
+ #ifdef SKINS
+ crush*=1.-kind.y;
+ #endif
  localPos.x-=sign(localPos.x)*crush*(.037+.044*sin(localPos.y*15.+condition.z));
  localPos.z-=sign(localPos.z)*crush*.024;
  // 3. Two-wheelers lean about the ground contact line along +Z (+motion.w = lean left toward +X).
@@ -88,7 +92,8 @@ uniform vec3 sun, sunColour, skyColour, groundColour;
 uniform float reflections, night, lamps, lampBoost, amber;
 #ifdef SKINS
 uniform sampler2DArray baseMap, surfaceMap;
-uniform vec4 glossLevel;
+uniform vec4 glossLevel, wearLevel, dustLevel;
+uniform vec2 bounds, axles;
 uniform vec3 glossSharp, interiorTint, interiorLight;
 uniform float roughnessView;
 flat varying float skinLayer;
@@ -124,17 +129,47 @@ vec3 reflection(vec3 r,float g,float sharp){
  vec3 soft=mix(vec3(.085,.077,.071),mix(vec3(.6,.68,.78),vec3(.36,.5,.68),max(0.,r.y)),up);
  return sharp>0.?mix(soft,reflection(r,g),sharp):soft;
 }
+/** Metres round the body at a height, from the middle of the left side by the nose to the right
+ * side and back by the tail. It runs on across the corners, so that wear does too, and gives the
+ * mirrored sides different wear. */
+float around(vec3 q){
+ vec2 a=abs(q.xz);
+ float side=smoothstep(.35,.75,a.x/bounds.x), end=smoothstep(.72,.85,a.y/bounds.y);
+ float u=bounds.y-(bounds.y-a.y)*side+max(0.,bounds.x-a.x)*end;
+ if(q.z<0.)u=-u;
+ return q.x<0.?2.*(bounds.x+bounds.y)-u:u;
+}
+/** A place on the body in metres with its screen derivatives, and the way round the body. */
+struct Spot{vec2 at,dx,dy;float loop;};
+Spot spot(vec3 q,bool top){
+ Spot s;
+ s.loop=4.*(bounds.x+bounds.y);
+ s.at=top?q.xz:vec2(around(q),q.y);
+ s.dx=dFdx(s.at); s.dy=dFdy(s.at);
+ // The count starts again at the back, which is no reason to blur there.
+ s.dx.x-=s.loop*floor(s.dx.x/s.loop+.5); s.dy.x-=s.loop*floor(s.dy.x/s.loop+.5);
+ return s;
+}
+/** Repeats a whole number of times on the way round, so that the ends meet. */
+vec4 worn(sampler2D map,Spot s,float scale,vec2 offset){
+ vec2 k=vec2(max(1.,floor(s.loop*scale+.5))/s.loop,scale);
+ return textureGrad(map,s.at*k+offset,s.dx*k,s.dy*k);
+}
 #endif
 void main(){
  int k=int(kind.x+.5);
  bool painted=k==0, glass=k==1, letter=k==7;
  #ifdef SKINS
  vec4 texel=texture(baseMap,vec3(texCoord,skinLayer));
- vec3 surf=texture(surfaceMap,vec3(texCoord,skinLayer)).rgb;
+ vec4 surf=texture(surfaceMap,vec3(texCoord,skinLayer));
  #else
  vec4 texel=texture2D(baseMap,texCoord);
  #endif
+ #ifdef SKINS
+ vec3 albedo=pow(texel.rgb,vec3(2.2));
+ #else
  vec3 albedo=tint*pow(texel.rgb,vec3(2.2));
+ #endif
  #ifndef SKINS
  if(painted){
   vec3 mask=texture2D(segmentMap,texCoord).rgb;
@@ -151,19 +186,81 @@ void main(){
  vec3 N=normalize(worldN);
  if(dot(N,V)<0.)N=-N;
  float wet=state.x, damage=state.y;
- #ifdef PROJECTED
+ #if defined(PROJECTED)&&!defined(SKINS)
  // The baked gates and opaque glass already include the trim and patina.
  wet*=.22;
  #endif
  float seed=state.z;
  vec3 axis=abs(localN);
  vec2 p=axis.y>.73?localPos.xz:vec2(axis.x>axis.z?localPos.z:localPos.x,localPos.y);
+ #ifdef SKINS
+ // Hashed, or seeds a few apart would wear alike.
+ vec2 offset=vec2(hash(vec2(seed*.713,23.)),hash(vec2(seed*.137,29.)));
+ #else
  vec2 offset=fract(vec2(seed*.713,seed*.137));
+ #endif
  vec2 uv1=p*.591+offset;
  float ground=1.-smoothstep(.05,min(1.4,height*.73),localPos.y);
+ #ifdef SKINS
+ float gloss=surf.r, wheel=kind.y;
+ float paint=clamp(surf.a*2.0079-1.0079,0.,1.);
+ Spot place=spot(tint,axis.y>.73);
+ vec3 film=mix(worn(filmMap,place,.591,offset).rgb,vec3(.45,.5,.1),wheel);
+ // 1. Fade. The same everywhere on one vehicle, so that the panels still match.
+ vec2 faded=vec2(hash(vec2(seed*.417,13.)),hash(vec2(seed*.623,17.)))*2.-1.;
+ float luma=dot(albedo,vec3(.2126,.7152,.0722));
+ albedo=mix(albedo,max(vec3(0.),mix(vec3(luma),albedo,1.+faded.x*dustLevel.w))*(1.+faded.y*dustLevel.z),paint);
+ // 2. Knocks: one mask each for the colour, the gloss and the dents.
+ vec3 Nd=N; // the dented normal, for reflections
+ float bent=0.;
+ if(damage>0.&&paint>0.&&wheel<.5){
+  vec3 wear=worn(wearMap,place,.501,offset).rgb;
+  float patches=worn(impactMap,place,.38,offset.yx).b;
+  // Dents and the areas they are in, without fine grain that would glitter in the sun.
+  Spot wide=place;
+  wide.dx.x+=wide.dx.x<0.?-.09:.09; wide.dy.y+=wide.dy.y<0.?-.09:.09;
+  vec2 impact=worn(impactMap,wide,.38,offset.yx).rg;
+  // Broad areas that have had a hard life: a few on most vehicles, nearly all of the worst ones.
+  float rough=smoothstep(.8-.65*damage,1.15-.65*damage,worn(filmMap,wide,.113,offset.yx).g*2.2);
+  float much=min(1.,damage*1.3)*paint;
+  float repaint=min(1.,patches*rough*much*wearLevel.z);
+  float rust=smoothstep(.66-.22*damage,.9-.22*damage,wear.r)*rough*much*(.45+.55*ground)*wearLevel.x;
+  float scrape=smoothstep(.2,.7,wear.g)*mix(.35,1.,rough)*much*(.6+.4*ground)*wearLevel.y;
+  float flake=smoothstep(.2,.7,wear.b)*rough*much*(.55+.45*ground)*wearLevel.y;
+  // House paint by brush: nearly the old colour, a little too dark or too pale, with its own even sheen.
+  albedo=mix(albedo,mix(vec3(dot(albedo,vec3(.33))),albedo,.72)*(faded.x>0.?.66:1.35),repaint);
+  gloss=mix(gloss,.5,repaint*.8);
+  // Primer, dull, where paint has flaked off.
+  albedo=mix(albedo,vec3(.12,.1,.088),flake);
+  gloss=mix(gloss,.09,flake);
+  albedo=mix(albedo,vec3(.19,.066,.026)*(.5+film.r),rust);
+  gloss=mix(gloss,.05,rust);
+  // Fresh scrapes show bare metal.
+  albedo=mix(albedo,vec3(.4,.385,.36),scrape*.8);
+  gloss=mix(gloss,.36,scrape);
+  vec3 tangent=normalize(cross(abs(N.y)>.95?vec3(0.,0.,1.):vec3(0.,1.,0.),N));
+  vec2 dent=(impact-vec2(.502))*damage*rough*wearLevel.w*paint;
+  vec3 bend=tangent*dent.x+cross(N,tangent)*dent.y;
+  Nd=normalize(N+bend); N=normalize(N+bend*.6);
+  bent=min(1.,length(bend)*2.5);
+ }
+ // 3. Dust: from fairly clean to very dusty by vehicle, most of it low down and behind the wheels.
+ vec2 past=axles-tint.z;
+ vec2 spray=smoothstep(vec2(-.1),vec2(.45),past)*(1.-smoothstep(vec2(.6),vec2(2.1),past));
+ float low=1.-smoothstep(.3,1.55,localPos.y);
+ float dirt=wet*(1.+(hash(vec2(seed*.271,19.))*2.-1.)*dustLevel.y)*dustLevel.x;
+ dirt*=film.r*(.35+ground*.75)+film.g*ground*.7+film.b*(1.-abs(N.y))*.3+.3*max(0.,N.y)
+  +max(spray.x,spray.y)*low*(.3+.9*film.g);
+ dirt=mix(dirt,.2*wet*dustLevel.x,wheel);
+ // Panes are wiped now and then, and the cabin is out of the weather.
+ dirt*=mix(1.,.45,(1.-paint)*smoothstep(.7,.9,surf.r))*mix(1.,.4,step(surf.r,.7)*smoothstep(.02,.1,surf.g));
+ #else
  vec3 film=texture2D(filmMap,uv1).rgb;
  float dirt=wet*(film.r*(.49+ground*.77)+.53*film.g*ground+film.b*(1.-abs(N.y))*.59+.14*max(0.,N.y));
+ #endif
+ #ifndef SKINS
  float gloss=glass?.61:k==3?.52:painted?.226:k==8?.095:.026;
+ #endif
  if(painted||letter){
   vec3 wear=texture2D(wearMap,p*.501+offset).rgb;
   vec3 impact=texture2D(impactMap,p*.657+offset).rgb;
@@ -180,24 +277,33 @@ void main(){
   gloss*=1.-min(.9,rust+repaint);
  }
  dirt=clamp(dirt*(glass?.28:k==6?.08:1.),0.,.91);
+ #ifdef SKINS
+ albedo=mix(albedo,vec3(.235,.183,.132)*(.45+.8*film.g),dirt);
+ #else
  albedo=mix(albedo,vec3(.182,.133,.091)*(.31+film.g),dirt);
+ #endif
  float hemi=clamp(.53+.47*N.y,0.,1.);
  vec3 ambient=mix(groundColour,skyColour,hemi);
  float shade=getShadowMask();
  float nl=max(0.,dot(sun,N));
  float ao=.54+.46*smoothstep(.02,.53,localPos.y);
  vec3 color=albedo*(ambient*.86+sunColour*shade*nl)*ao;
+ #ifdef SKINS
+ vec3 R=reflect(-V,Nd);
+ #else
  vec3 R=reflect(-V,N);
+ #endif
  float fresnel=pow(1.-max(0.,dot(N,V)),4.);
  #ifdef SKINS
  // Dust takes the shine off. What is left sets both how strong and how sharp a reflection is.
- gloss=surf.r*(1.-dirt*.7);
+ gloss*=1.-dirt*.85;
  float spec=glossLevel.x*pow(gloss,glossLevel.y);
  vec3 env=reflection(R,gloss,smoothstep(.45,.85,gloss))*reflections;
  color+=spec*env*(glossLevel.z+fresnel*glossLevel.w)*ao;
  float sunLevel=dot(sunColour,vec3(.2126,.7152,.0722))/.8;
- float sharpness=exp2(mix(glossSharp.x,glossSharp.y,gloss));
- color+=spec*shade*pow(max(dot(R,sun),0.),sharpness)*glossSharp.z*sunLevel;
+ float sharpness=exp2(mix(glossSharp.x,glossSharp.y,gloss*(1.-.45*bent)));
+ // A crumpled face spreads the sun over more of itself, so no part of it sparkles.
+ color+=spec*(1.-.8*bent)*shade*pow(max(dot(R,sun),0.),sharpness)*glossSharp.z*sunLevel;
  #else
  float spec=gloss*(1.-dirt*.9);
  vec3 env=reflection(R,glass?1.:.29)*reflections;
@@ -215,7 +321,7 @@ void main(){
   float top=max(texel.r,max(texel.g,texel.b));
   vec3 through=mix(vec3(1.),texel.rgb/max(top,.01),smoothstep(.1,.32,top));
   vec3 tube=interiorTint*mix(vec3(1.),vec3(1.12,1.,.8),own*interiorLight.y*2.);
-  color+=tube*through*surf.g*cabin*interiorLight.x*(1.-interiorLight.y*hash(vec2(seed*.213,11.)));
+  color+=tube*through*surf.g*(1.-.5*dirt)*cabin*interiorLight.x*(1.-interiorLight.y*hash(vec2(seed*.213,11.)));
  }
  #endif
  vec3 glow=vec3(0.);
@@ -299,8 +405,8 @@ export function material(
   light: VehicleLight = vehicleLight(),
   /** Set for a Blender model. */
   projected?: ProjectedModel,
-  /** Gloss, cabin light and turn signal masks of the skins. */
-  surface?: T.DataArrayTexture,
+  /** The masks of the skins, and where the axles are along the vehicle. */
+  surface?: { map: T.DataArrayTexture; axles: [front: number, rear: number] },
 ) {
   return new T.ShaderMaterial({
     lights: true,
@@ -308,7 +414,7 @@ export function material(
     side: projected ? T.FrontSide : T.DoubleSide,
     defines: {
       ...(projected && { PROJECTED: 1 }),
-      ...(surface && { SKINS: surface.image.depth }),
+      ...(surface && { SKINS: surface.map.image.depth }),
     },
     vertexShader,
     fragmentShader: fragmentShader.replace('// LAMP_MASKS', () => (projected ? lampGlsl(projected) : '')),
@@ -320,7 +426,11 @@ export function material(
       height: { value: height },
       bounds: { value: new T.Vector2(width / 2, length / 2) },
       ...(projected && tuning),
-      ...(surface && { surfaceMap: { value: surface }, roughnessView: { value: 0 } }),
+      ...(surface && {
+        surfaceMap: { value: surface.map },
+        axles: { value: new T.Vector2(...surface.axles) },
+        roughnessView: { value: 0 },
+      }),
       baseMap: { value: base },
       segmentMap: { value: mask },
       letters: { value: shared.letters },

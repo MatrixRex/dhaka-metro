@@ -5,7 +5,7 @@ import { closed } from './closed.ts'
 import { cycle, cng, motorcycle } from './open.ts'
 import { cngVariant, type CngVariant } from './cng.ts'
 import { decodeProjected, PROJECTED, skinIndex } from './projected.ts'
-import { SPECS } from './specs.ts'
+import { axles, SPECS } from './specs.ts'
 import { material, type VehicleLight } from './shader.ts'
 import { setBlink } from './tuning.ts'
 import { packSignals, VEHICLE_TYPES, type InstanceData, type Lod, type VehicleType } from './types.ts'
@@ -161,7 +161,8 @@ export async function loadVehicleMaterials(
       const array = (part: string) =>
         skinArray(projected!.skins!.map((s) => textures[`${model}-${s}${part}`] as T.Texture<HTMLImageElement>))
       const base = !projected ? textures[type] : projected.skins ? array('') : textures[model + '-projected']
-      const surface = projected?.skins && array('-surface')
+      const { frontZ, rearZ } = axles(SPECS[type])
+      const surface = projected?.skins && { map: array('-surface'), axles: [frontZ, rearZ] as [number, number] }
       const mask = projected ? base : textures[type + '-segments']
       return [model, material(base, mask, textures, sun, W, L, H, light, projected, surface)]
     }),

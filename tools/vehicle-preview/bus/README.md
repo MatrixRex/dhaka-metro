@@ -57,8 +57,11 @@ The map has the same UVs as the atlas. It is not a colour, so nothing converts i
 |Red|Gloss: 0 matte, 1 mirror|The material values in `GLOSS` (`skin.py`) for glass, lenses, frames and tyres. Paint is read off the matched picture: clean paint shines, faded or dusty paint less, rust and scratches hardly at all. The skirt and the roof are duller.|
 |Green|Cabin light through the glass|The `interior`, `cloth` and `windscreen` steps, `bays` and `door`: brightest at the top, with seats and bars dark|
 |Blue|Turn signal lenses|`turns`|
+|Alpha|Painted metal, which may rust and dent, in the upper half (128 to 255)|All bodywork except dark rubber and openings. Glass, lenses, plate, tyres and the doorway are out.|
 
 How strong all this looks is set in `src/vehiclegen/params.json` (Studio → Vehicles → Vehicle Surface & Lights), without baking again.
+
+Rust, chips, repaint, dents and dust are not baked. The shader adds them for each bus from its `seed`, `damage` and `weather`, on top of what the picture already shows, and changes colour and gloss with the same masks. Keep the baked wear moderate: every bus with the skin has it.
 
 ## Change the shell
 

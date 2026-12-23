@@ -387,7 +387,7 @@ export const adapter: StudioAdapter = {
       interiorBinding.hidden = roughnessBinding.hidden = tuning.folder.hidden = surfaced
       // The CNG has no signal lenses yet.
       turnBinding.hidden = surfaced
-      damage.hidden = state.mode === 'studio' && !painted
+      damage.hidden = state.mode === 'studio' && !painted && !PROJECTED[state.type]?.skins
     }
 
     modeBinding.on('change', () => {

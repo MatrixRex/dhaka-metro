@@ -8,6 +8,16 @@
     "facing": 0.1,
     "grazing": 1
   },
+  "wear": {
+    "rust": 0.85,
+    "chips": 0.8,
+    "repaint": 0.9,
+    "dents": 1.8,
+    "dust": 1.2,
+    "dustSpread": 0.75,
+    "fadeLightness": 0.07,
+    "fadeSaturation": 0.16
+  },
   "interior": {
     "strength": 0.29,
     "tint": "#d2e4ff",

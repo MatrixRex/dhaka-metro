@@ -11,6 +11,10 @@ export const tuning = {
   glossLevel: { value: new T.Vector4() },
   /** Highlight exponent as a power of two for matte and for mirror finish, and the sun's strength. */
   glossSharp: { value: new T.Vector3() },
+  /** Rust, chips and scrapes, repaint, dents: how much of each at full damage. */
+  wearLevel: { value: new T.Vector4() },
+  /** Dust and its spread between vehicles, then the spread of paint lightness and of saturation. */
+  dustLevel: { value: new T.Vector4() },
   interiorTint: { value: new T.Color() },
   /** Strength, variation between vehicles, and the share of vehicles that light up at all. */
   interiorLight: { value: new T.Vector3() },
@@ -20,7 +24,9 @@ export const tuning = {
 }
 let rate = defaults.signal.rate
 
-export function applyVehicleParams({ gloss, interior, signal }: VehicleParams) {
+export function applyVehicleParams({ gloss, wear, interior, signal }: VehicleParams) {
+  tuning.wearLevel.value.set(wear.rust, wear.chips, wear.repaint, wear.dents)
+  tuning.dustLevel.value.set(wear.dust, wear.dustSpread, wear.fadeLightness, wear.fadeSaturation)
   tuning.glossLevel.value.set(gloss.strength, gloss.curve, gloss.facing, gloss.grazing)
   tuning.glossSharp.value.set(gloss.sharpMatte, gloss.sharpGloss, gloss.sun)
   tuning.interiorTint.value.set(interior.tint)
