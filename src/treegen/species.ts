@@ -336,9 +336,9 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
     },
     card: {
       cells: [[CELL.leafMehegani, 1]],
-      size: [2.0, 2.6],
+      size: [1.35, 1.75],
       aspect: 1.0,
-      spacing: 1.05,
+      spacing: 0.88,
       droop: 0.3,
       bend: 0.05,
       tipCurl: 0.08,
