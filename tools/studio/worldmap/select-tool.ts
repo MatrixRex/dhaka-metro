@@ -2,7 +2,7 @@
 // drag a selected feature to move everything selected, drag a corner (or an edge middle, which adds a
 // corner) to reshape it. Dragging only changes previews; letting go commits one undoable step.
 // Coordinates are rounded to 0.1 m; corners snap to other features unless Alt is held.
-import { footbridgeSpan, junctionLandings, pick, ringsOf, roadLine, withRings } from '../../../src/worldmap/spatial.ts'
+import { footbridgeSpan, junctionLandings, pick, roadLine, shapesOf, withShapes } from '../../../src/worldmap/spatial.ts'
 import { moveBoundary } from '../../../src/worldmap/viaduct.ts'
 import type { Hit, Target } from '../../../src/worldmap/spatial.ts'
 import type { LayerName, Ring } from '../../../src/worldmap/types.ts'
@@ -24,7 +24,7 @@ const HANDLE_PX = 6
 /** Pointer travel before a press becomes a drag. */
 const DRAG_PX = 3
 const r1 = (v: number) => Math.round(v * 10) / 10
-const SNAP_LAYERS: LayerName[] = ['buildings', 'areas', 'zones']
+const SNAP_LAYERS: LayerName[] = ['buildings', 'areas', 'zones', 'walls']
 
 type Feature = { id: string } & Record<string, any>
 type Handle = { ring: number; vertex: number; mid?: boolean }
@@ -49,6 +49,14 @@ const KIND: Record<LayerName, string> = {
   zones: 'zone',
   footbridges: 'footbridge',
   viaductSections: 'viaduct section',
+  walls: 'wall',
+}
+
+/** Length of an open line, metres. */
+function lineLength(line: ArrayLike<number>): number {
+  let len = 0
+  for (let i = 2; i < line.length; i += 2) len += Math.hypot(line[i] - line[i - 2], line[i + 1] - line[i - 1])
+  return len
 }
 
 /** One line about a feature for the panel: id, kind, height, style. */
@@ -73,6 +81,8 @@ export function describe(store: MapStore, t: Target | null): string {
       return `${t.id} · road · ${[...new Set((f.spans as { type: string }[]).map((s) => s.type))].join('/')}${f.spans[0]?.name ? ' · ' + f.spans[0].name : ''}`
     case 'streets':
       return `${t.id} · street · rank ${f.rank} · ${f.width} m wide`
+    case 'walls':
+      return `${t.id} · ${f.type} wall · ${f.h} m · ${lineLength(f.line ?? []).toFixed(1)} m`
     default:
       return `${t.id} · ${KIND[t.layer]}`
   }
@@ -142,17 +152,17 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
 
   function removeVertex(t: Target, at: { ring: number; vertex: number }): boolean {
     const f = store.get(t.layer, t.id) as Feature | undefined
-    const rings = f ? ringsOf(t.layer, f) : []
+    const { rings, closed } = f ? shapesOf(t.layer, f) : { rings: [], closed: true }
     const ring = rings[at.ring]
     if (!f || !ring) return false
-    if (ring.length / 2 <= 3) {
-      env.say?.('A shape needs at least 3 corners.', true)
+    if (ring.length / 2 <= (closed ? 3 : 2)) {
+      env.say?.(closed ? 'A shape needs at least 3 corners.' : 'A wall needs at least 2 points.', true)
       return false
     }
     const next = ring.slice()
     next.splice(at.vertex * 2, 2)
     activeVertex = null
-    return store.commit(`Delete a corner of ${t.id}`, [{ layer: t.layer, id: t.id, after: withRings(t.layer, f, rings.map((r, k) => (k === at.ring ? next : r))) }])
+    return store.commit(`Delete a corner of ${t.id}`, [{ layer: t.layer, id: t.id, after: withShapes(t.layer, f, rings.map((r, k) => (k === at.ring ? next : r))) }])
   }
 
   function box(a: Point, b: Point) {
@@ -314,7 +324,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         return
       }
       const { target, orig, handle } = drag
-      const rings = ringsOf(target.layer, orig)
+      const { rings, closed } = shapesOf(target.layer, orig)
       let vertex = handle.vertex
       let source: Ring = rings[handle.ring]
       if (handle.mid) {
@@ -328,15 +338,16 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         source = grown
         vertex += 1
       }
+      // A closed ring squares to the two points before this one; an open line has no wrap, so no squaring.
+      const n = source.length / 2
+      const ortho = closed && n >= 3
+      const at2 = (k: number): [number, number] => [source[2 * ((k + n) % n)], source[2 * ((k + n) % n) + 1]]
       const s = snapAt(store, env.snap.on, view.cam.scale, at, ev, {
         vertex: true,
         edge: true,
-        ortho: source.length / 2 >= 3,
-        prev: source.length / 2 >= 3 ? ([source[2 * ((vertex - 1 + source.length / 2) % (source.length / 2))], source[2 * ((vertex - 1 + source.length / 2) % (source.length / 2)) + 1]] as [number, number]) : undefined,
-        prevPrev:
-          source.length / 2 >= 3
-            ? ([source[2 * ((vertex - 2 + source.length / 2) % (source.length / 2))], source[2 * ((vertex - 2 + source.length / 2) % (source.length / 2)) + 1]] as [number, number])
-            : undefined,
+        ortho,
+        prev: ortho ? at2(vertex - 1) : undefined,
+        prevPrev: ortho ? at2(vertex - 2) : undefined,
         layers: SNAP_LAYERS,
         exclude: target,
       })
@@ -344,7 +355,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       moved[vertex * 2] = s.x
       moved[vertex * 2 + 1] = s.z
       drag.snap = s
-      drag.preview = withRings(target.layer, orig, rings.map((r, k) => (k === handle.ring ? moved : r)))
+      drag.preview = withShapes(target.layer, orig, rings.map((r, k) => (k === handle.ring ? moved : r)))
       store.setPreviews([{ target, feature: drag.preview }])
       view.redraw()
     },
@@ -400,7 +411,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       'Drag a selection to move all of it (a viaduct section does not move: drag its end squares instead).',
       'Viaduct section: drag a white square at its start or end to move that boundary; a neighbour touching it moves too, in one step. Alt gives tenths of a metre.',
       'Drag a white square (corner) to reshape; drag a pale diamond (edge middle) to add a corner.',
-      'Ctrl-click a corner, or Delete on a clicked corner, removes it (never below 3 points).',
+      'Ctrl-click a corner, or Delete on a clicked corner, removes it (never below 3 points, 2 for a wall).',
       'Hold Alt to skip snapping for one drag.',
       'Ctrl+C / Ctrl+V / Ctrl+D copy, paste and duplicate; Ctrl+Z / Ctrl+Y undo and redo; Delete removes the selection.',
     ],
@@ -422,8 +433,14 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           const f = (store.previewOf(t.layer, t.id) ?? store.get(t.layer, t.id)) as Feature | undefined
           if (!f) return
           if (n === selection.length - 1) primary = f
-          const rings = ringsOf(t.layer, f)
-          if (rings.length) {
+          const { rings, closed } = shapesOf(t.layer, f)
+          if (rings.length && !closed) {
+            for (const ring of rings)
+              for (let i = 0; i < ring.length; i += 2) {
+                if (i) lines.lineTo(ring[i], ring[i + 1])
+                else lines.moveTo(ring[i], ring[i + 1])
+              }
+          } else if (rings.length) {
             for (const ring of rings) {
               for (let i = 0; i < ring.length; i += 2) {
                 if (i) shapes.lineTo(ring[i], ring[i + 1])
@@ -504,7 +521,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           const h = (HANDLE_PX * g.px) / 2
           ctx.lineWidth = g.px
           ctx.strokeStyle = PALETTE.handle.outline
-          ringsOf(s.layer, pf).forEach((ring, k) => {
+          const { rings: handleRings, closed: handleClosed } = shapesOf(s.layer, pf)
+          handleRings.forEach((ring, k) => {
             const n = ring.length / 2
             for (let i = 0; i < n; i++) {
               const x = ring[2 * i],
@@ -514,6 +532,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
               ctx.fillStyle = active ? accent : PALETTE.handle.vertex
               ctx.fillRect(x - h, z - h, h * 2, h * 2)
               ctx.strokeRect(x - h, z - h, h * 2, h * 2)
+              if (!handleClosed && i === n - 1) continue
               const j = (i + 1) % n
               const mx = (x + ring[2 * j]) / 2,
                 mz = (z + ring[2 * j + 1]) / 2

@@ -39,6 +39,7 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
       { mark: poly(PALETTE.zoneLot, true), name: 'Zone lots (preview)', text: 'the lots the bake will make inside a zone' },
       { mark: dots(PALETTE.scatteredTree), name: 'Scattered trees (preview)', text: 'trees the bake will scatter over an area with trees per hectare' },
       { mark: poly(PALETTE.footbridge), name: 'Footbridges', text: 'deck with stair marks across a road' },
+      { mark: line(PALETTE.wall.stroke, 3), name: 'Walls', text: 'boundary walls at their thickness, a gap at each gate' },
       {
         mark: `<g fill="${PALETTE.footbridge.fill}" stroke="${PALETTE.footbridge.stroke}" stroke-width="1.5"><path d="M5 3 L21 13 M21 3 L5 13" fill="none" stroke-width="3"/><rect x="2" y="1" width="5" height="5"/><rect x="19" y="1" width="5" height="5"/><rect x="2" y="10" width="5" height="5"/><rect x="19" y="10" width="5" height="5"/></g>`,
         name: 'Junction footbridges',

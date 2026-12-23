@@ -16,9 +16,10 @@ import {
   nearTrack,
 } from './layout.ts'
 import { clearance, crosses, inRange, makeSite, treeOnLine } from './site.ts'
-import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, JUNCTION_LIMITS, STAIRS, TREE_SPECIES, VIADUCT_TYPES } from './types.ts'
+import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, GATE_KINDS, JUNCTION_LIMITS, STAIRS, TREE_SPECIES, VIADUCT_TYPES, WALL_LIMITS, WALL_TYPES } from './types.ts'
 import type { Layers, LayerFile, LayerName, Ring } from './types.ts'
 import { BRIDGE_RANGE, EDGE, MIN_SECTION, runSpans, stationRanges } from './viaduct.ts'
+import { lineCrosses, lineLength, turnsDeg, vertexS } from './walls.ts'
 import { zoneLots } from './zones.ts'
 
 export { clearance, crosses, inRange, treeOnLine }
@@ -248,9 +249,78 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
           r.error(id, `a bridge is ${length.toFixed(1)} m long, not ${BRIDGE_RANGE[0]}-${BRIDGE_RANGE[1]} m`, x, z)
         break
       }
+      case 'walls':
+        wallChecks(f, r)
+        break
     }
   }
   return r.issues
+}
+
+/** Gate openings may not hold a corner sharper than this (degrees): the wall turns at a post there. */
+const GATE_CORNER = 20
+/** Gate openings keep this far (metres) from the wall ends: the post width of src/wallgen/params.json. */
+const GATE_END = 0.35
+
+/** The checks of one wall. */
+function wallChecks(f: any, r: Report) {
+  const id = f.id
+  const at = isRing(f.line) && f.line.length >= 2 ? [f.line[0], f.line[1]] : [NaN, NaN]
+  const [x, z] = at
+  if (!oneOf(WALL_TYPES, f.type)) r.error(id, `type ${JSON.stringify(f.type)} is not one of ${WALL_TYPES.join(', ')}`, x, z)
+  if (!finite(f.h) || f.h < WALL_LIMITS.h[0] || f.h > WALL_LIMITS.h[1]) r.error(id, `h ${f.h} is outside ${WALL_LIMITS.h[0]}-${WALL_LIMITS.h[1]} m`, x, z)
+  if (!finite(f.t) || f.t < WALL_LIMITS.t[0] || f.t > WALL_LIMITS.t[1]) r.error(id, `t ${f.t} is outside ${WALL_LIMITS.t[0]}-${WALL_LIMITS.t[1]} m`, x, z)
+  if (!Number.isInteger(f.seed)) r.error(id, `seed ${f.seed} is not a whole number`, x, z)
+  if (!finite(f.overlays) || f.overlays < 0 || f.overlays > 1) r.error(id, `overlays ${f.overlays} is outside 0-1`, x, z)
+  if (!isRing(f.line)) {
+    r.error(id, 'line: not a list of x, z pairs of finite numbers')
+    return
+  }
+  const n = f.line.length / 2
+  if (n < 2) {
+    r.error(id, 'line: fewer than 2 points', x, z)
+    return
+  }
+  for (let i = 0; i + 1 < n; i++) {
+    const d = Math.hypot(f.line[2 * i + 2] - f.line[2 * i], f.line[2 * i + 3] - f.line[2 * i + 1])
+    if (d < TOO_CLOSE) {
+      r.error(id, `line: points ${i} and ${i + 1} are ${d.toFixed(3)} m apart`, f.line[2 * i], f.line[2 * i + 1])
+      return
+    }
+  }
+  const len = lineLength(f.line)
+  if (len < 1) r.error(id, `${len.toFixed(2)} m long, under 1 m`, x, z)
+  const turns = turnsDeg(f.line)
+  turns.forEach((t, i) => {
+    if (Math.abs(t) > WALL_LIMITS.maxTurnDeg) r.error(id, `turns ${Math.abs(t).toFixed(0)} degrees at point ${i}, more than ${WALL_LIMITS.maxTurnDeg}`, f.line[2 * i], f.line[2 * i + 1])
+  })
+  if (lineCrosses(f.line)) r.warn(id, 'line crosses itself', x, z)
+  if (f.gates === undefined) return
+  if (!Array.isArray(f.gates)) {
+    r.error(id, 'gates is not a list', x, z)
+    return
+  }
+  const post = GATE_END
+  const vs = vertexS(f.line)
+  const spans: [number, number][] = []
+  f.gates.forEach((g: any, k: number) => {
+    const what = `gate ${k + 1}`
+    if (!oneOf(GATE_KINDS, g?.kind)) r.error(id, `${what}: kind ${JSON.stringify(g?.kind)} is not one of ${GATE_KINDS.join(', ')}`, x, z)
+    if (!finite(g?.at) || !finite(g?.width)) {
+      r.error(id, `${what}: at or width is not a finite number`, x, z)
+      return
+    }
+    if (g.width < WALL_LIMITS.gateWidth[0] || g.width > WALL_LIMITS.gateWidth[1]) r.error(id, `${what}: width ${g.width} is outside ${WALL_LIMITS.gateWidth[0]}-${WALL_LIMITS.gateWidth[1]} m`, x, z)
+    const a = g.at - g.width / 2,
+      b = g.at + g.width / 2
+    if (a < post - 1e-6 || b > len - post + 1e-6) r.error(id, `${what}: the opening ${a.toFixed(1)}-${b.toFixed(1)} m is not within ${post}-${(len - post).toFixed(1)} m of the wall`, x, z)
+    for (let i = 1; i < n - 1; i++)
+      if (vs[i] > a - post / 2 && vs[i] < b + post / 2 && Math.abs(turns[i]) > GATE_CORNER) r.error(id, `${what}: the opening holds a ${Math.abs(turns[i]).toFixed(0)} degree corner`, f.line[2 * i], f.line[2 * i + 1])
+    spans.push([a, b])
+  })
+  spans.sort((p, q) => p[0] - q[0])
+  for (let i = 0; i + 1 < spans.length; i++)
+    if (spans[i + 1][0] - spans[i][1] < 0.5) r.error(id, `gates overlap or are less than 0.5 m apart at ${spans[i][1].toFixed(1)} m`, x, z)
 }
 
 /** Where the middle of a viaduct section is on the map, for the marker of an issue. */
@@ -451,5 +521,45 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
     }
   }
   issues.push(...vs.issues)
+
+  // Walls: far off the track, or across a road.
+  const wl = new Report('walls')
+  const walls = state.walls?.features ?? []
+  if (walls.length) {
+    let site: ReturnType<typeof makeSite> | null | undefined
+    for (const f of walls) {
+      if (!mine(f) || !isRing(f.line) || f.line.length < 4) continue
+      const n = f.line.length / 2
+      let near = Infinity
+      for (let i = 0; i < n; i++) near = Math.min(near, nearTrack(f.line[2 * i], f.line[2 * i + 1]).d)
+      if (near > REACH) wl.warn(f.id, 'more than 300 m off the track', f.line[0], f.line[1])
+      if (site === undefined) {
+        try {
+          site = makeSite(state)
+        } catch (e) {
+          site = null
+          wl.warn('-', 'roads could not be checked: ' + (e as Error).message)
+        }
+      }
+      if (!site) continue
+      const len = lineLength(f.line)
+      const steps = Math.max(1, Math.ceil(len / 2))
+      const vs = vertexS(f.line)
+      for (let k = 0; k <= steps; k++) {
+        const s = (len * k) / steps
+        let i = 0
+        while (i < n - 2 && vs[i + 1] < s) i++
+        const seg = vs[i + 1] - vs[i] || 1
+        const u = Math.max(0, Math.min(1, (s - vs[i]) / seg))
+        const px = f.line[2 * i] + (f.line[2 * i + 2] - f.line[2 * i]) * u,
+          pz = f.line[2 * i + 1] + (f.line[2 * i + 3] - f.line[2 * i + 1]) * u
+        if (site.onRoad(px, pz, 0)) {
+          wl.warn(f.id, 'crosses a road', px, pz)
+          break
+        }
+      }
+    }
+  }
+  issues.push(...wl.issues)
   return issues
 }

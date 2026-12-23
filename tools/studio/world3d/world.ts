@@ -20,6 +20,7 @@ import { nearestChainage } from '../../../src/worldmap/goto.ts'
 import { footbridgeSites } from '../../../src/footbridges.data'
 import { landmarkSites } from '../../../src/landmarks.data'
 import { viaductSections } from '../../../src/viaduct.sections.data'
+import { wallSites } from '../../../src/walls.data'
 import type { StudioStage } from '../adapters/types'
 import { leaseKit, markShared } from './kit'
 import { createLayerApplier, isLayerShown } from './layers'
@@ -78,14 +79,16 @@ const lampBase = new WeakMap<T.MeshBasicMaterial, { base: T.Color; day: number; 
 /** The baked arrays the game modules already hold, refilled in place from a fresh read of the files. */
 async function rereadBaked() {
   const stamp = Date.now()
-  const [footbridges, landmarks, sections] = await Promise.all([
+  const [footbridges, landmarks, sections, walls] = await Promise.all([
     import(/* @vite-ignore */ '/src/footbridges.data.ts?t=' + stamp),
     import(/* @vite-ignore */ '/src/landmarks.data.ts?t=' + stamp),
     import(/* @vite-ignore */ '/src/viaduct.sections.data.ts?t=' + stamp),
+    import(/* @vite-ignore */ '/src/walls.data.ts?t=' + stamp),
   ])
   footbridgeSites.splice(0, footbridgeSites.length, ...footbridges.footbridgeSites)
   landmarkSites.splice(0, landmarkSites.length, ...landmarks.landmarkSites)
   viaductSections.splice(0, viaductSections.length, ...sections.viaductSections)
+  wallSites.splice(0, wallSites.length, ...walls.wallSites)
 }
 
 export async function createWorld3d(

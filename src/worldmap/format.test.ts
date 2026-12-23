@@ -53,6 +53,10 @@ test('every layer writes one feature per line and reads back to the same text', 
       ],
       3,
     ),
+    walls: file('walls', [
+      { id: 'w1', type: 'plastered-concrete', h: 2.4, t: 0.25, seed: 1, overlays: 0.4, line: [0, 0, 24.5, 0, 30, 8.2] },
+      { id: 'w2', type: 'plastered-concrete', h: 3, t: 0.3, seed: 2, overlays: 0, gates: [{ at: 12, width: 3.5, kind: 'opening' }], line: [0, 10, 24, 10] },
+    ]),
   }
   for (const [layer, data] of Object.entries(samples)) {
     const name = (layer === 'road-nodes' ? 'roadNodes' : layer === 'viaduct-sections' ? 'viaductSections' : layer) as keyof typeof import('./types.ts').LAYERS
@@ -169,4 +173,16 @@ test('a junction footbridge round trips, and a straight one is written without k
 test('a viaduct section is written as id, type, start, end at 0.1 m', () => {
   const text = formatLayer(file('viaduct-sections', [{ id: 'v1', type: 'heavy', start: 12.04, end: 99.96 }], 2))
   assert.ok(text.includes('{"id":"v1","type":"heavy","start":12,"end":100}'), text)
+})
+
+test('walls keep their decimals and write gates only when there are some', () => {
+  const text = formatLayer(
+    file('walls', [
+      { id: 'w1', type: 'plastered-concrete', h: 2.44, t: 0.254, seed: 3, overlays: 0.333, gates: [], line: [0.04, 1.26, 10, 0] },
+      { id: 'w2', type: 'plastered-concrete', h: 2, t: 0.2, seed: 4, overlays: 1, gates: [{ at: 4.06, width: 2.04, kind: 'opening' }], line: [0, 0, 10, 0] },
+    ]),
+  )
+  const lines = text.split('\n')
+  assert.equal(lines[1], '{"id":"w1","type":"plastered-concrete","h":2.4,"t":0.25,"seed":3,"overlays":0.33,"line":[0,1.3,10,0]},')
+  assert.equal(lines[2], '{"id":"w2","type":"plastered-concrete","h":2,"t":0.2,"seed":4,"overlays":1,"gates":[{"at":4.1,"width":2,"kind":"opening"}],"line":[0,0,10,0]}')
 })

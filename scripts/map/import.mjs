@@ -180,6 +180,7 @@ const state = {
   zones: layer('zones', [], 1),
   footbridges: layer('footbridges', [], 1),
   viaductSections: layer('viaductSections', [], 1),
+  walls: layer('walls', [], 1),
 }
 
 // ---- (f) write and validate -----------------------------------------------------------------------

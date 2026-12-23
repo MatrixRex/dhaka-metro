@@ -8,6 +8,8 @@ import reflectionsDefaults from '../reflections/params.json' with { type: 'json'
 import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
 import lodQualityDefaults from '../lod/quality.json' with { type: 'json' }
 import trafficDefaults from '../traffic/params.json' with { type: 'json' }
+import wallgenDefaults from '../wallgen/params.json' with { type: 'json' }
+import type { WallgenParams as WallgenConfig } from '../wallgen/types.ts'
 import type { TrafficParams } from '../traffic/types.ts'
 import type { LodConfig, LodQualityConfig, QualityName, SkipLod0Key } from '../lod/types.ts'
 import type { ConfigName, ConfigSchema, ParamSpec } from './types.ts'
@@ -143,6 +145,7 @@ export interface ReflectionsParams {
   lowFacesPerFrame: number
 }
 
+export type WallgenParams = WallgenConfig
 export type LodClassesParams = LodConfig
 export type LodQualityParams = LodQualityConfig
 
@@ -157,6 +160,7 @@ export interface ConfigMap {
   lodClasses: LodClassesParams
   lodQuality: LodQualityParams
   traffic: TrafficParams
+  wallgen: WallgenParams
 }
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
@@ -424,6 +428,55 @@ function trafficParams(): ParamSpec[] {
   ]
 }
 
+function wallgenParams(): ParamSpec[] {
+  const num = (path: string, label: string, folder: string, min: number, max: number, step: number, unit?: string): ParamSpec => ({
+    path,
+    label,
+    folder,
+    type: 'number',
+    min,
+    max,
+    step,
+    unit,
+  })
+  const color = (path: string, label: string, folder: string): ParamSpec => ({ path, label, folder, type: 'color' })
+  const t = 'types.plastered-concrete.'
+  const f = 'Plastered concrete'
+  return [
+    num(t + 'postSpacing', 'Post spacing', f, 1.5, 6, 0.1, 'm'),
+    num(t + 'postWidth', 'Post width', f, 0.2, 0.8, 0.01, 'm'),
+    num(t + 'postProud', 'Post proud', f, 0.05, 0.2, 0.005, 'm'),
+    num(t + 'postRise', 'Post rise', f, 0, 0.5, 0.01, 'm'),
+    num(t + 'capHeight', 'Cap height', f, 0.03, 0.2, 0.005, 'm'),
+    num(t + 'capOver', 'Cap overhang', f, 0, 0.1, 0.005, 'm'),
+    num(t + 'plinthHeight', 'Plinth height', f, 0.1, 1, 0.01, 'm'),
+    num(t + 'plinthProud', 'Plinth proud', f, 0, 0.04, 0.005, 'm'),
+    num(t + 'copingHeight', 'Coping height', f, 0.04, 0.25, 0.005, 'm'),
+    num(t + 'copingOver', 'Coping overhang', f, 0, 0.04, 0.005, 'm'),
+    num(t + 'bury', 'Buried depth', f, 0, 0.5, 0.01, 'm'),
+    num(t + 'cornerAngle', 'Corner post above', f, 5, 60, 1, 'deg'),
+    color(t + 'tintA', 'Plaster tint A', f),
+    color(t + 'tintB', 'Plaster tint B', f),
+    color(t + 'tintC', 'Plaster tint C', f),
+    color(t + 'plinthTint', 'Plinth tint', f),
+    color(t + 'copingTint', 'Coping tint', f),
+    num(t + 'tintVar', 'Tint variation', f, 0, 0.2, 0.005),
+    num('overlays.poster', 'Posters', 'Overlays', 0, 1, 0.01),
+    num('overlays.collage', 'Collages', 'Overlays', 0, 1, 0.01),
+    num('overlays.slogan', 'Slogans', 'Overlays', 0, 1, 0.01),
+    num('overlays.mural', 'Murals', 'Overlays', 0, 1, 0.01),
+    num('overlays.stain', 'Stains', 'Overlays', 0, 1, 0.01),
+    num('overlays.stencil', 'Stencil ads', 'Overlays', 0, 1, 0.01),
+    num('overlays.second', 'Second item', 'Overlays', 0, 2, 0.05),
+    num('overlays.fadeMin', 'Fade min', 'Overlays', 0, 1, 0.01),
+    num('overlays.fadeMax', 'Fade max', 'Overlays', 0, 1, 0.01),
+    num('overlays.tear', 'Torn paper', 'Overlays', 0, 1, 0.01),
+    num('shader.grimeHeight', 'Rising damp height', 'Shader', 0.3, 4, 0.05, 'm'),
+    num('shader.weatherScale', 'Weathering', 'Shader', 0, 2, 0.05),
+    num('maxPiece', 'Longest piece', 'Pieces', 30, 300, 10, 'm'),
+  ]
+}
+
 export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } = {
   glass: {
     name: 'glass',
@@ -612,6 +665,7 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       ...treeSpeciesParams('raintree', 'Trees: Raintree'),
       ...treeSpeciesParams('coconut', 'Trees: Coconut'),
       ...treeSpeciesParams('debdaru', 'Trees: Debdaru'),
+      ...treeSpeciesParams('kathbadam', 'Trees: Kathbadam'),
     ],
   },
   reflections: {
@@ -676,6 +730,14 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
     defaults: deepClone(trafficDefaults) as TrafficParams,
     params: trafficParams(),
   },
+  wallgen: {
+    name: 'wallgen',
+    label: 'Walls',
+    file: 'src/wallgen/params.json',
+    note: 'Wall shape and overlays rebuild the walls; shader values apply live.',
+    defaults: deepClone(wallgenDefaults) as WallgenParams,
+    params: wallgenParams(),
+  },
 }
 
 // Accept JSON config edits at this module boundary so saving a config in Studio
@@ -695,6 +757,7 @@ if (import.meta.hot) {
       '../lod/classes.json',
       '../lod/quality.json',
       '../traffic/params.json',
+      '../wallgen/params.json',
     ],
     () => {},
   )

@@ -1,5 +1,5 @@
 // Copy, paste and duplicate of the selected features. One transaction each, with fresh ids.
-import { ringsOf, withRings } from '../../../src/worldmap/spatial.ts'
+import { shapesOf, withShapes } from '../../../src/worldmap/spatial.ts'
 import type { Target } from '../../../src/worldmap/spatial.ts'
 import type { LayerName } from '../../../src/worldmap/types.ts'
 import type { MapStore } from './store'
@@ -10,16 +10,16 @@ type Feature = { id: string } & Record<string, any>
 const r1 = (v: number) => Math.round(v * 10) / 10
 
 /** Layers whose features can be selected, edited and deleted. Viaduct sections are not moved or copied: they have a place of their own along the line. */
-export const EDITABLE: ReadonlySet<LayerName> = new Set<LayerName>(['buildings', 'areas', 'trees', 'zones', 'footbridges', 'viaductSections'])
+export const EDITABLE: ReadonlySet<LayerName> = new Set<LayerName>(['buildings', 'areas', 'trees', 'zones', 'footbridges', 'viaductSections', 'walls'])
 
 /** A copy of the feature moved by (dx, dz), rounded to 0.1 m. */
 export function translate(layer: LayerName, f: Feature, dx: number, dz: number): Feature {
-  const rings = ringsOf(layer, f)
-  if (rings.length) return withRings(layer, f, rings.map((ring) => ring.map((v, i) => r1(v + (i % 2 ? dz : dx)))))
+  const { rings } = shapesOf(layer, f)
+  if (rings.length) return withShapes(layer, f, rings.map((ring) => ring.map((v, i) => r1(v + (i % 2 ? dz : dx)))))
   return { ...f, x: r1(f.x + dx), z: r1(f.z + dz) }
 }
 
-const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge' }
+const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', walls: 'wall' }
 
 export function createClipboard(store: MapStore, select: { selection: readonly Target[]; select(t: Target[]): void }, getCursor: () => Point | null, centre: () => Point) {
   let held: { layer: LayerName; feature: Feature }[] = []

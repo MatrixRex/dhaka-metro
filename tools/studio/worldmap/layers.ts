@@ -9,6 +9,7 @@ import { extent, simplify } from '../../../src/worldmap/outline.ts'
 import { SECTION_HALF, boxOf, key, ringsOf, roadLine } from '../../../src/worldmap/spatial.ts'
 import type { Box } from '../../../src/worldmap/spatial.ts'
 import type { LayerName } from '../../../src/worldmap/types.ts'
+import { openRuns, pointAt } from '../../../src/worldmap/walls.ts'
 import type { DrawContext, MapLayer, WorldMapView } from './view'
 import type { Change, MapStore } from './store'
 import { deckCorners, junctionShapes, stairMarks } from './footbridge-geom'
@@ -24,6 +25,7 @@ export const OUTLINE_IDS = [
   'scatter',
   'trees',
   'footbridges',
+  'walls',
   'landmarks',
   'viaductSections',
   'roadEdges',
@@ -46,6 +48,7 @@ export const OUTLINE_LABELS: Record<OutlineId, string> = {
   scatter: 'Scattered trees (preview)',
   trees: 'Trees (dots)',
   footbridges: 'Footbridges',
+  walls: 'Walls',
   landmarks: 'Landmarks',
   viaductSections: 'Viaduct sections',
   roadEdges: 'Road surfaces (last bake)',
@@ -67,6 +70,7 @@ export const OUTLINE_HINTS: Record<OutlineId, string> = {
   scatter: 'Trees the bake will scatter over areas that have trees per hectare. Shown from 0.3 px/m.',
   trees: 'One dot per tree planted by hand (the tree and line tools). Shown from 0.3 px/m.',
   footbridges: 'Pedestrian bridges over roads: the deck with stair marks.',
+  walls: 'Boundary walls of the map data, drawn at their thickness, with gaps at gates. Draw them with Line (L) when New is Wall.',
   landmarks: 'Boxes of the landmark buildings (read-only).',
   viaductSections: 'Stretches of the viaduct coloured by the support the planner uses there (pier, portal, heavy, bridge), with a tick at each boundary. Use the section tool (M) to mark them.',
   roadEdges: 'Road geometry produced by the last bake (kerb lines by road class), not the editable data. Use it to check the solver result.',
@@ -87,6 +91,7 @@ export const DEFAULT_OUTLINES: OutlineSettings = {
   scatter: true,
   trees: false,
   footbridges: true,
+  walls: true,
   landmarks: true,
   viaductSections: true,
   roadEdges: true,
@@ -206,6 +211,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     roadNodes: new Grid(store, 'roadNodes'),
     zones: new Grid(store, 'zones'),
     footbridges: new Grid(store, 'footbridges'),
+    walls: new Grid(store, 'walls'),
     landmarks: new Grid(store, 'landmarks'),
     viaductSections: new Grid(store, 'viaductSections'),
   }
@@ -307,6 +313,46 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
         ctx.lineWidth = g.px
         ctx.stroke(marks)
         ctx.lineWidth = 1.5 * g.px
+      }
+    },
+  }
+  /** Walls: each run between gates stroked at the wall's thickness (at least 1.5 px), one path per thickness. */
+  const walls: MapLayer = {
+    id: 'walls',
+    draw(g) {
+      if (!settings.walls) return
+      const { ctx } = g
+      ctx.lineJoin = 'miter'
+      ctx.miterLimit = 4
+      ctx.lineCap = 'butt'
+      for (const cell of grids.walls.visible(g, 4)) {
+        const widths = new Set<number>()
+        for (const id of cell.ids) {
+          const f = store.get('walls', id) as Feature | undefined
+          if (f) widths.add(f.t)
+        }
+        for (const t of widths) {
+          const path = grids.walls.path(cell, `w:${t}`, (p, f) => {
+            if (f.t !== t || !(f.line?.length >= 4)) return
+            for (const [a, b] of openRuns(f.line, f.gates)) {
+              const first = pointAt(f.line, a)
+              p.moveTo(first.x, first.z)
+              let s0 = 0
+              for (let i = 2; i < f.line.length; i += 2) {
+                s0 += Math.hypot(f.line[i] - f.line[i - 2], f.line[i + 1] - f.line[i - 1])
+                if (s0 > a && s0 < b) p.lineTo(f.line[i], f.line[i + 1])
+              }
+              const last = pointAt(f.line, b)
+              p.lineTo(last.x, last.z)
+            }
+          })
+          ctx.strokeStyle = 'rgba(10,12,15,0.8)'
+          ctx.lineWidth = Math.max(1.5 * g.px, t) + 2 * g.px
+          ctx.stroke(path)
+          ctx.strokeStyle = PALETTE.wall.stroke
+          ctx.lineWidth = Math.max(1.5 * g.px, t)
+          ctx.stroke(path)
+        }
       }
     },
   }
@@ -606,6 +652,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     trees,
     boxesLayer('footbridges', grids.footbridges, bridgeCorners, PALETTE.footbridge.fill, PALETTE.footbridge.stroke, undefined, bridgeStairs, (f) => !isJunction(f)),
     junctionBridges,
+    walls,
     boxesLayer('landmarks', grids.landmarks, landmarkCorners, PALETTE.landmark.fill, PALETTE.landmark.stroke, (f) => f.kind),
     roadEdges,
     streets,

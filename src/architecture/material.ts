@@ -669,7 +669,11 @@ float archWallY = vArchPos.y - uArchBaseY;
 ArchWeather archW = archEvalWeather(vArchPos, uOrigin, archWallY, archN, vArchAO, vArchUnder, vArchSeed, uArchWeatherScale, 0.0);
 float archDist = length(vViewPosition);
 float archFade = 1.0 - smoothstep(uArchFadeStart, max(uArchFadeEnd, uArchFadeStart + 1.0), archDist);
-diffuseColor.rgb = archApplyWeather(diffuseColor.rgb * archTexCol, archW, vArchAO);
+vec3 archBase = diffuseColor.rgb * archTexCol;
+#ifdef ARCH_OVERLAY
+archBase = archOverlay(archBase, archTexCol);
+#endif
+diffuseColor.rgb = archApplyWeather(archBase, archW, vArchAO);
 float archRough = archComputeRough(archLayerRough(archLayer), archW, archFade);`,
     )
     .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = archRough;')

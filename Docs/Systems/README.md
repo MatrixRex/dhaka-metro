@@ -8,6 +8,7 @@ Notes on each system, for the user and for future agents. Written against the co
 | Train, controls, scoring, autopilot, cameras | [train-and-driving.md](train-and-driving.md) |
 | City buildings and landmarks | [buildings.md](buildings.md) |
 | Trees | [trees.md](trees.md) |
+| Boundary walls (map layer, generator, overlays) | [walls.md](walls.md) |
 | Road vehicles and traffic | [vehicles-and-traffic.md](vehicles-and-traffic.md) |
 | Sun, sky, day and night, reflections | [sky-and-day-night.md](sky-and-day-night.md) |
 | Sun shadows | [shadows.md](shadows.md) |

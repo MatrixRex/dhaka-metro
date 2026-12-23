@@ -27,9 +27,10 @@ const WALL_REACH = 30
 
 type Segment = [number, number, number, number]
 
-/** The rings (or open lines, for streets) of a feature as lists of points and whether they close. */
+/** The rings (or open lines, for streets and walls) of a feature as lists of points and whether they close. */
 function linesOf(layer: LayerName, f: any): { line: Ring; closed: boolean }[] {
   if (layer === 'streets') return f?.line ? [{ line: f.line, closed: false }] : []
+  if (layer === 'walls') return f?.line ? [{ line: f.line, closed: false }] : []
   return ringsOf(layer, f).map((line) => ({ line, closed: true }))
 }
 

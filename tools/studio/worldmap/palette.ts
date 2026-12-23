@@ -18,6 +18,7 @@ export const PALETTE = {
   tree: 'rgba(95,211,107,0.9)',
   scatteredTree: 'rgba(140,240,150,0.8)',
   footbridge: { fill: 'rgba(255,230,90,0.25)', stroke: '#ffe45c' } as FillStroke,
+  wall: { fill: 'rgba(240,225,190,0.35)', stroke: '#f0dfb4' } as FillStroke,
   /** One filled band per viaduct section, by what holds the viaduct up there. */
   section: {
     pier: { fill: 'rgba(120,200,255,0.42)', stroke: '#78c8ff' },

@@ -92,6 +92,14 @@ so broad blotches never reveal tiling across 10–200 m facades.
   (granite, tactile/guide tiles, roof/deck sheeting, ceramic, baffle, paver, asphalt, louvre,
   grass), moving escalator/clock vertex animation (`move`), and interior `vSLit` / lamp / window
   / skylight lighting remain unchanged.
+- **Walls (`src/wallgen/material.ts`):** Boundary walls use the plaster layer for panels, plinth
+  and posts and the concrete layer for coping and post caps, through the same vertex attributes
+  as the buildings (`aArchLayer`, `aAO`, `aSeed`, `aUnder`, UVs in metres). The wall material
+  defines `ARCH_OVERLAY` and a function `archOverlay(base, texCol)`; the master shader calls it
+  after the plaster texture and before `archApplyWeather`, so posters, slogans, murals and stains
+  are weathered with the wall (rain streaks and grime fall over them). Without the define the
+  shader is unchanged. Shader order: wall block, then `compileArchitecture`, then `withBevel`.
+  See [walls.md](walls.md).
 - **Viaduct (`src/viaductgen/materials.ts`):** Left untouched. The viaduct already ships its own
   dedicated generated textures under `public/materials/viaduct/` (`girder`, `pier`, `parapet`,
   `deck`, `galv`, `rail`, `streaks`), and migrating it would discard that texture work.

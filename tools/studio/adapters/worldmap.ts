@@ -37,7 +37,7 @@ let cachedRoads: RoadNetwork | null = null
 let unbaked = false
 
 /** Layers that can be locked so that clicks and boxes pass over them. */
-const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges', 'viaductSections'] as const
+const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges', 'viaductSections', 'walls'] as const
 const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   buildings: 'Lock buildings',
   areas: 'Lock land cover and water',
@@ -45,6 +45,7 @@ const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   zones: 'Lock building zones',
   footbridges: 'Lock footbridges',
   viaductSections: 'Lock viaduct sections',
+  walls: 'Lock walls',
 }
 type Locks = Record<(typeof LOCKABLE)[number], boolean>
 
@@ -92,7 +93,7 @@ export const adapter: StudioAdapter = {
     const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean }>(SETTINGS_KEY)
     const outlines: OutlineSettings = { ...DEFAULT_OUTLINES, ...saved?.layers }
     const imagerySettings: ImagerySettings = { on: true, opacity: 0.85, maxZoom: 18, ...saved?.imagery }
-    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, viaductSections: false, ...saved?.locks }
+    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, viaductSections: false, walls: false, ...saved?.locks }
     const snap = { on: saved?.snap !== false }
     const persist = () => write(SETTINGS_KEY, { layers: outlines, imagery: imagerySettings, locks, snap: snap.on })
 
@@ -116,9 +117,11 @@ export const adapter: StudioAdapter = {
                   ? outlines.landmarks
                   : layer === 'viaductSections'
                     ? outlines.viaductSections
-                    : layer === 'streets'
-                      ? outlines.roads
-                      : outlines.roadLines
+                    : layer === 'walls'
+                      ? outlines.walls
+                      : layer === 'streets'
+                        ? outlines.roads
+                        : outlines.roadLines
     /** Shown and not locked: what clicks, boxes and snapping may find. */
     const pickable = (layer: LayerName) => visible(layer) && !(locks as Partial<Record<LayerName, boolean>>)[layer]
     /** Why the drawing tools cannot make this type now (its layer is locked); '' when they can. A hidden layer is shown instead. */
@@ -301,6 +304,7 @@ export const adapter: StudioAdapter = {
           landmarks?: { changed: boolean }
           footbridges?: { changed: boolean }
           viaductSections?: { changed: boolean }
+          walls?: { changed: boolean; walls?: number }
           marks?: { warnings: string[] }
         }
         if (!report.ok) {
@@ -312,7 +316,7 @@ export const adapter: StudioAdapter = {
           const changed = (c?: { changed: boolean }) => (c?.changed ? 'changed' : 'unchanged')
           const warnings = report.marks?.warnings ?? []
           say(
-            `Baked. Corridor ${changed(report.corridor)} (${report.corridor?.features} features), roads ${changed(report.roads)} (${report.roads?.edges} edges, ${report.roads?.junctions} junctions), landmarks ${changed(report.landmarks)}, footbridges ${changed(report.footbridges)}, viaduct sections ${changed(report.viaductSections)}.` +
+            `Baked. Corridor ${changed(report.corridor)} (${report.corridor?.features} features), roads ${changed(report.roads)} (${report.roads?.edges} edges, ${report.roads?.junctions} junctions), landmarks ${changed(report.landmarks)}, footbridges ${changed(report.footbridges)}, viaduct sections ${changed(report.viaductSections)}, walls ${changed(report.walls)}.` +
               (warnings.length ? `\n${warnings.join('\n')}` : ''),
           )
           if (report.roads?.changed) {

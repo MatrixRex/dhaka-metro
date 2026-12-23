@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { line6 } from '../route.ts'
 import { validateAll } from './validate.ts'
-import type { Building, LayerFile, Layers, ViaductSection } from './types.ts'
+import type { Building, LayerFile, Layers, ViaductSection, Wall } from './types.ts'
 import { runSpans, stationRanges } from './viaduct.ts'
 
 const file = <T>(layer: string, features: T[]): LayerFile<T> => ({ layer, version: 1, nextId: 1000, features })
@@ -17,6 +17,7 @@ const empty = (): Layers => ({
   zones: file('zones', []),
   footbridges: file('footbridges', []),
   viaductSections: file('viaduct-sections', []),
+  walls: file('walls', []),
 })
 
 /** A point this many metres right of the viaduct centre at chainage s. */
@@ -265,4 +266,56 @@ test('viaduct sections: overlap is an error unless neither feature changed; touc
   assert.equal(sectionIssues(two, new Set(['v2'])).filter((i) => i.level === 'error').length, 1)
   assert.equal(sectionIssues(two, new Set(['v9'])).filter((i) => i.level === 'error').length, 0)
   assert.deepEqual(sectionIssues([section('v1', 'pier', s, s + 40), section('v2', 'portal', s + 40, s + 70)]).filter((i) => i.level === 'error'), [])
+})
+
+const wall = (over: Partial<Wall> = {}): Wall => {
+  const [x, z] = beside(4000, 60)
+  return { id: 'w1', type: 'plastered-concrete', h: 2.4, t: 0.25, seed: 1, overlays: 0.4, line: [x, z, x + 20, z], ...over }
+}
+const wallErrors = (w: Wall) => {
+  const state = empty()
+  state.walls.features.push(w)
+  return validateAll(state).filter((i) => i.level === 'error' && i.layer === 'walls').map((i) => i.msg)
+}
+
+test('a plain wall beside the track is fine', () => {
+  assert.deepEqual(wallErrors(wall()), [])
+  assert.deepEqual(wallErrors(wall({ gates: [{ at: 10, width: 3.5, kind: 'opening' }] })), [])
+})
+
+test('wall numbers outside their limits are errors', () => {
+  assert.ok(wallErrors(wall({ h: 6 })).some((m) => m.startsWith('h 6')))
+  assert.ok(wallErrors(wall({ t: 0.05 })).some((m) => m.startsWith('t 0.05')))
+  assert.ok(wallErrors(wall({ seed: 1.5 })).some((m) => m.startsWith('seed')))
+  assert.ok(wallErrors(wall({ overlays: 1.2 })).some((m) => m.startsWith('overlays')))
+  assert.ok(wallErrors(wall({ type: 'brick' as any })).some((m) => m.startsWith('type')))
+})
+
+test('wall lines: too short, too few points, points too close, sharp turns', () => {
+  const [x, z] = wall().line
+  assert.ok(wallErrors(wall({ line: [x, z] })).some((m) => m.includes('fewer than 2')))
+  assert.ok(wallErrors(wall({ line: [x, z, x + 0.5, z] })).some((m) => m.includes('under 1 m')))
+  assert.ok(wallErrors(wall({ line: [x, z, x + 0.01, z, x + 5, z] })).some((m) => m.includes('apart')))
+  assert.ok(wallErrors(wall({ line: [x, z, x + 10, z, x + 1, z + 1] })).some((m) => m.includes('degrees')))
+  assert.deepEqual(wallErrors(wall({ line: [x, z, x + 10, z, x + 1, z + 10] })), [], 'a 132 degree turn is allowed')
+})
+
+test('wall gates: width, place, overlap and corners', () => {
+  const [x, z] = wall().line
+  assert.ok(wallErrors(wall({ gates: [{ at: 10, width: 9, kind: 'opening' }] })).some((m) => m.includes('width 9')))
+  assert.ok(wallErrors(wall({ gates: [{ at: 1, width: 2, kind: 'opening' }] })).some((m) => m.includes('not within')))
+  assert.ok(wallErrors(wall({ gates: [{ at: 8, width: 2, kind: 'opening' }, { at: 10, width: 2, kind: 'opening' }] })).some((m) => m.includes('overlap')))
+  assert.ok(wallErrors(wall({ gates: [{ at: 10, width: 2, kind: 'door' as any }] })).some((m) => m.includes('kind')))
+  assert.ok(wallErrors(wall({ line: [x, z, x + 10, z, x + 10, z + 10], gates: [{ at: 10, width: 2, kind: 'opening' }] })).some((m) => m.includes('corner')))
+})
+
+test('a wall crossing itself or far off the track is a warning', () => {
+  const [x, z] = wall().line
+  const state = empty()
+  state.walls.features.push(wall({ line: [x, z, x + 10, z, x + 10, z + 5, x + 5, z - 5] }))
+  const far = beside(4000, 900)
+  state.walls.features.push(wall({ id: 'w2', line: [far[0], far[1], far[0] + 10, far[1]] }))
+  const warnings = validateAll(state).filter((i) => i.layer === 'walls' && i.level === 'warning')
+  assert.ok(warnings.some((w) => w.id === 'w1' && w.msg.includes('crosses itself')))
+  assert.ok(warnings.some((w) => w.id === 'w2' && w.msg.includes('300 m')))
 })

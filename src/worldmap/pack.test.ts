@@ -3,7 +3,7 @@ import test from 'node:test'
 import { BUILDING, GREEN, ROAD, TREE, WATER, decodeCorridor } from '../corridor.ts'
 import { line6 } from '../route.ts'
 import { chunkOfBuilding, chunkOfTree } from './layout.ts'
-import { footbridgesModule, landmarksModule, packCorridor, viaductSectionsModule } from './pack.ts'
+import { footbridgesModule, landmarksModule, packCorridor, viaductSectionsModule, wallsModule } from './pack.ts'
 import type { CorridorLayers } from './pack.ts'
 import type { LayerFile } from './types.ts'
 
@@ -220,4 +220,30 @@ test('viaductSectionsModule writes the sections by start chainage', () => {
     ],
   )
   assert.equal(viaductSectionsModule([]).split('\n').filter((l) => l.startsWith('  {')).length, 0)
+})
+
+test('wallsModule writes the walls by chainage with their joints', () => {
+  const at = (s: number, off: number) => {
+    const f = line6.frame(s)
+    return [Math.round((f.x - f.dirZ * off) * 10) / 10, Math.round((f.z + f.dirX * off) * 10) / 10]
+  }
+  const a = at(4100, 40),
+    b = at(4130, 40),
+    c = at(4130, 60)
+  const far = [a[0] + 5000, a[1] + 5000, a[0] + 5010, a[1] + 5000]
+  const text = wallsModule([
+    { id: 'w2', type: 'plastered-concrete', h: 2.4, t: 0.25, seed: 2, overlays: 0.4, line: [...b, ...c] },
+    { id: 'w1', type: 'plastered-concrete', h: 3, t: 0.3, seed: 1, overlays: 0.4, gates: [{ at: 10, width: 3, kind: 'opening' }], line: [...a, ...b] },
+    { id: 'w3', type: 'plastered-concrete', h: 2.4, t: 0.25, seed: 3, overlays: 0.4, line: far },
+  ])
+  assert.match(text, /export const wallSites: WallSite\[\]/)
+  const rows = text.split('\n').filter((l) => l.startsWith('  {')).map((l) => JSON.parse(l.slice(0, -1)))
+  assert.deepEqual(rows.map((r) => r.id), ['w1', 'w2'], 'by s0, the wall beyond reach left out')
+  assert.ok(rows[0].s0 <= 4101 && rows[0].s1 >= 4129, `${rows[0].s0}-${rows[0].s1}`)
+  assert.deepEqual(rows[0].gates, [{ at: 10, width: 3, kind: 'opening' }])
+  assert.deepEqual(rows[1].gates, [])
+  // w1 and w2 share the point b: the taller w1 keeps the post, sized for both.
+  assert.deepEqual(rows[0].ends[1], { post: true, ext: 0, t: 0.3, h: 3 })
+  assert.deepEqual(rows[1].ends[0], { post: false, ext: 0, t: 0.3, h: 3 })
+  assert.equal(rows[0].ends[0].post, true)
 })

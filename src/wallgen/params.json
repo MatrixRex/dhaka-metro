@@ -1,0 +1,41 @@
+{
+  "types": {
+    "plastered-concrete": {
+      "postSpacing": 3.0,
+      "postWidth": 0.35,
+      "postProud": 0.06,
+      "postRise": 0.15,
+      "capHeight": 0.08,
+      "capOver": 0.04,
+      "plinthHeight": 0.45,
+      "plinthProud": 0.03,
+      "copingHeight": 0.1,
+      "copingOver": 0.04,
+      "bury": 0.15,
+      "cornerAngle": 20,
+      "tintA": "#e9e4d6",
+      "tintB": "#eadcbf",
+      "tintC": "#dde3d3",
+      "plinthTint": "#8e8a83",
+      "copingTint": "#a3a19c",
+      "tintVar": 0.06
+    }
+  },
+  "overlays": {
+    "poster": 0.35,
+    "collage": 0.2,
+    "slogan": 0.2,
+    "mural": 0.1,
+    "stain": 0.15,
+    "stencil": 0.12,
+    "second": 1.0,
+    "fadeMin": 0.1,
+    "fadeMax": 0.6,
+    "tear": 0.5
+  },
+  "shader": {
+    "grimeHeight": 1.4,
+    "weatherScale": 1.0
+  },
+  "maxPiece": 120
+}

@@ -1,4 +1,4 @@
-// The drawing tools of the World Map: polygon, oriented rectangle, point and polyline (tree rows).
+// The drawing tools of the World Map: polygon, oriented rectangle, point and polyline (tree rows, walls).
 // Each draws its rubber band, the snap marker and the length of the segment under the pointer in
 // `overlay`. A finished shape is checked, turned into features by the factory and committed as one step.
 import { area } from '../../../src/worldmap/layout.ts'
@@ -14,7 +14,7 @@ import type { EditorTool, SnapState } from './toolbox'
 import type { DrawContext, Point, WorldMapView } from './view'
 
 const SNAP_PX = 10
-const SNAP_LAYERS: LayerName[] = ['buildings', 'areas', 'zones']
+const SNAP_LAYERS: LayerName[] = ['buildings', 'areas', 'zones', 'walls']
 const MIN_BUILDING_AREA = 6
 const r1 = (v: number) => Math.round(v * 10) / 10
 
@@ -360,7 +360,7 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
     }
   }
 
-  // --- Polyline: a row of trees ---
+  // --- Polyline: a row of trees, or a wall ---
 
   function line(): EditorTool {
     let pts: number[] = []
@@ -371,9 +371,20 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
       hover = null
       view.redraw()
     }
+    const isWall = () => factory.type.id === 'wall'
     const finish = () => {
       if (pts.length < 4) return void env.say('Needs at least 2 points.', true)
       const type = factory.type
+      if (type.id === 'wall') {
+        let len = 0
+        for (let i = 2; i < pts.length; i += 2) len += Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1])
+        if (len < 1) return void env.say('A wall needs to be at least 1 m long.', true)
+        const made = factory.create(type.id, { line: pts })
+        if (!made.length) return void env.say('A wall needs at least 2 points.', true)
+        env.commit('Draw wall', made)
+        reset()
+        return
+      }
       const edits = factory.create(type.id, { line: pts })
       if (!edits.length) return void env.say('No trees fit on that line.', true)
       env.commit(`Draw tree row (${edits.length} ${edits.length === 1 ? 'tree' : 'trees'})`, edits)
@@ -408,15 +419,27 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
           const all = hover ? [...pts, hover.x, hover.z] : pts
           const path = new Path2D()
           for (let i = 0; i < all.length; i += 2) (i ? path.lineTo(all[i], all[i + 1]) : path.moveTo(all[i], all[i + 1]))
-          stroke(g, path)
-          ctx.fillStyle = 'rgba(95,211,107,0.8)'
-          ctx.strokeStyle = '#0a0c0f'
-          ctx.lineWidth = g.px
-          for (const [x, z] of rowPoints(all, factory.defaults.row.spacing)) {
-            ctx.beginPath()
-            ctx.arc(x, z, 2.5 * g.px, 0, Math.PI * 2)
-            ctx.fill()
-            ctx.stroke()
+          if (isWall()) {
+            // The wall at its thickness (at least 2 px).
+            ctx.lineJoin = 'miter'
+            ctx.lineCap = 'butt'
+            ctx.strokeStyle = 'rgba(10,12,15,0.85)'
+            ctx.lineWidth = Math.max(2 * g.px, factory.defaults.wall.t) + 2 * g.px
+            ctx.stroke(path)
+            ctx.strokeStyle = PALETTE.wall.stroke
+            ctx.lineWidth = Math.max(2 * g.px, factory.defaults.wall.t)
+            ctx.stroke(path)
+          } else {
+            stroke(g, path)
+            ctx.fillStyle = 'rgba(95,211,107,0.8)'
+            ctx.strokeStyle = '#0a0c0f'
+            ctx.lineWidth = g.px
+            for (const [x, z] of rowPoints(all, factory.defaults.row.spacing)) {
+              ctx.beginPath()
+              ctx.arc(x, z, 2.5 * g.px, 0, Math.PI * 2)
+              ctx.fill()
+              ctx.stroke()
+            }
           }
           dots(g, pts)
           const n = pts.length
@@ -436,7 +459,14 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
         } else return false
         return true
       },
-      hint: () => (pts.length ? `${pts.length / 2} points, a tree every ${factory.defaults.row.spacing} m, Enter finishes, Esc cancels` : 'Click to start a row of trees.'),
+      hint: () =>
+        isWall()
+          ? pts.length
+            ? `${pts.length / 2} points, ${factory.defaults.wall.h} m wall, Enter or double-click finishes, Backspace steps back, Esc cancels`
+            : 'Click to start a wall; each click adds a point.'
+          : pts.length
+            ? `${pts.length / 2} points, a tree every ${factory.defaults.row.spacing} m, Enter finishes, Esc cancels`
+            : 'Click to start a row of trees.',
     }
   }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { line6 } from '../route.ts'
-import { SECTION_HALF, SpatialHash, boxOf, buildHash, junctionLandings, key, pick, ringsOf, withRings } from './spatial.ts'
+import { SECTION_HALF, SpatialHash, boxOf, buildHash, junctionLandings, key, pick, ringsOf, shapesOf, withRings, withShapes } from './spatial.ts'
 import { LAYER_NAMES } from './types.ts'
 import type { Layers } from './types.ts'
 
@@ -195,4 +195,24 @@ test('a viaduct section has a box over its band and is picked by distance to the
   const h2 = buildHash(s)
   assert.deepEqual(pick(s, h2, mx, mz, 1), { layer: 'footbridges', id: 'f9' })
   assert.deepEqual(pick(s, h, mx, mz, 1, { visible: (l) => l !== 'viaductSections' }), { layer: 'areas', id: 'a9' })
+})
+
+test('a wall has a box padded by half its thickness, is picked by its line, and its open line has no wrap handle', () => {
+  const l = world()
+  const w = { id: 'w1', type: 'plastered-concrete' as const, h: 2.4, t: 0.4, seed: 1, overlays: 0.4, line: [500, 0, 520, 0, 520, 20] }
+  l.walls.features = [w]
+  assert.deepEqual(boxOf('walls', w), { x0: 499.8, z0: -0.2, x1: 520.2, z1: 20.2 })
+  const hash = buildHash(l)
+  assert.ok(hash.has(key('walls', 'w1')))
+  assert.deepEqual(pick(l, hash, 510, 0.5, 0.5), { layer: 'walls', id: 'w1' })
+  assert.equal(pick(l, hash, 510, 10, 0.5), null)
+  assert.equal(pick(l, hash, 510, 0.5, 0.5, { visible: (layer) => layer !== 'walls' }), null)
+  const sel = { layer: 'walls' as const, id: 'w1' }
+  assert.deepEqual(pick(l, hash, 520, 20, 1, { selected: sel }), { layer: 'walls', id: 'w1', handle: { ring: 0, vertex: 2 } })
+  assert.deepEqual(pick(l, hash, 520, 10, 1, { selected: sel }), { layer: 'walls', id: 'w1', handle: { ring: 0, vertex: 1, mid: true } })
+  // The middle between the last point and the first is no handle on an open line.
+  assert.deepEqual(pick(l, hash, 510, 10, 1, { selected: sel }), null)
+  assert.deepEqual(shapesOf('walls', w), { rings: [w.line], closed: false })
+  assert.deepEqual(withShapes('walls', w, [[0, 0, 5, 0]]).line, [0, 0, 5, 0])
+  assert.deepEqual(shapesOf('buildings', l.buildings.features[0]).closed, true)
 })

@@ -3,7 +3,7 @@
 The single source of the map: one JSON file per layer, one feature per line, so that a change to
 a feature is a change to one line in git. `npm run map:bake` packs these files into
 `public/route/corridor.bin.gz`, `public/route/roads.bin.gz`, `src/landmarks.data.ts`,
-`src/footbridges.data.ts` and `src/viaduct.sections.data.ts`;
+`src/footbridges.data.ts`, `src/viaduct.sections.data.ts` and `src/walls.data.ts`;
 `npm run map:check` says whether those are up to date. Nothing in `src/` imports these files.
 
 Derived from OpenStreetMap contributors, ODbL; frozen, never updated from the source (see public/licenses/openstreetmap.txt).
@@ -20,6 +20,7 @@ Derived from OpenStreetMap contributors, ODbL; frozen, never updated from the so
 | roads.json | a centreline from node `a` to node `b` with interior points `pts`, `spans` of road type and `sep` (gap to the paired carriageway) |
 | landmarks.json | a hand-built landmark site |
 | zones.json, footbridges.json | hand-drawn zones (expanded into buildings at bake) and footbridges (baked to src/footbridges.data.ts); empty until drawn |
+| walls.json | a boundary wall: `type` (`plastered-concrete`), height `h` 1-5 m, thickness `t` 0.1-0.6 m, `seed`, poster and paint density `overlays` 0-1, open `line` (at least 2 points, at least 1 m, no turn over 135 degrees) and optional `gates` (`at` metres along the line, `width` 0.8-8 m, `kind` `opening`). Drawn with Line (L) when New is Wall; baked to src/walls.data.ts with how each end joins the walls it touches. Empty until drawn. See Docs/Systems/walls.md |
 | viaduct-sections.json | a stretch of the viaduct in chainage metres, `start` to `end`, with the support `type` the planner uses there: `pier`, `portal`, `heavy` or `bridge` (a bridge is not built yet). Seeded from the planner by `node scripts/map/seed-viaduct.mjs`, then edited by hand; baked to src/viaduct.sections.data.ts. A stretch with no section keeps the planner's automatic supports; a support never stands on a road, whatever the type |
 
 ## Viaduct sections
@@ -48,5 +49,5 @@ Warnings never stop the save or the bake. The planner's notes are made in the St
 - `{"layer":..., "version":1, "nextId":N, "features":[` on the first line, then one feature per line, then `]}`.
 - Ids are a prefix and a number (`b12`, `t7`, `r3`, `n9`; landmarks `lm-<kind>`), never reused: `nextId` is the next free number.
 - Coordinates are metres east (x) and south (z) in the corridor frame. Rings are flat `x, z` pairs without a repeated closing point.
-- Decimals: buildings, areas, trees, streets, landmarks and viaduct sections to 0.1 m; road nodes, road points and `sep` to 0.001 m; landmark `yaw` to 0.001; `s` and `dist` whole numbers.
+- Decimals: buildings, areas, trees, streets, landmarks and viaduct sections to 0.1 m; walls: `h`, `line` and gate `at`, `width` to 0.1 m, `t` and `overlays` to 0.01; road nodes, road points and `sep` to 0.001 m; landmark `yaw` to 0.001; `s` and `dist` whole numbers.
 - The files are canonical text: `formatLayer(parseLayer(text)) === text`. Edit through the editor or run `npm run map:bake` to see what is wrong.

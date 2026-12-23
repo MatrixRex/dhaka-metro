@@ -1,6 +1,6 @@
 // What the editor can draw: the "New feature" types, their defaults (kept in localStorage) and the
 // features they make from the geometry a tool drew.
-import { AREA_KINDS, BUILDING_FAMILIES, TREE_SPECIES } from '../../../src/worldmap/types.ts'
+import { AREA_KINDS, BUILDING_FAMILIES, TREE_SPECIES, WALL_TYPES } from '../../../src/worldmap/types.ts'
 import type { LayerName } from '../../../src/worldmap/types.ts'
 import { rowPoints } from '../../../src/worldmap/convert.ts'
 import type { Edit, MapStore } from './store'
@@ -21,6 +21,7 @@ export const TYPES: readonly FeatureType[] = [
   { id: 'zone', label: 'Building zone', shape: 'polygon', layer: 'zones' },
   { id: 'tree', label: 'Tree', shape: 'point', layer: 'trees' },
   { id: 'tree-row', label: 'Tree row', shape: 'line', layer: 'trees' },
+  { id: 'wall', label: 'Wall', shape: 'line', layer: 'walls' },
 ]
 
 /** The footbridge tool's type, for the layer checks; it is not in the list of drawing types. */
@@ -37,6 +38,7 @@ export type Defaults = {
   zone: { floorsMin: number; floorsMax: number; density: number; lotW: number; lotD: number; gap: number; styles: string }
   tree: { park: boolean; species: string }
   row: { spacing: number }
+  wall: { type: string; h: number; t: number; overlays: number }
 }
 
 export const DEFAULT_VALUES: Defaults = {
@@ -47,11 +49,13 @@ export const DEFAULT_VALUES: Defaults = {
   zone: { floorsMin: 3, floorsMax: 6, density: 0.8, lotW: 12, lotD: 16, gap: 1.5, styles: '0,1,2,3' },
   tree: { park: false, species: 'auto' },
   row: { spacing: 8 },
+  wall: { type: 'plastered-concrete', h: 2.4, t: 0.25, overlays: 0.4 },
 }
 
 export const SPECIES_OPTIONS: Record<string, string> = { auto: 'auto', ...Object.fromEntries(TREE_SPECIES.map((s) => [s, s])) }
 export const FAMILY_OPTIONS: Record<string, string> = { auto: 'auto', ...Object.fromEntries(BUILDING_FAMILIES.map((s) => [s, s])) }
 export { AREA_KINDS }
+export const WALL_TYPE_OPTIONS: Record<string, string> = Object.fromEntries(WALL_TYPES.map((s) => [s, s]))
 
 const r1 = (v: number) => Math.round(v * 10) / 10
 
@@ -107,7 +111,7 @@ export function createFactory(store: MapStore) {
 
     /**
      * The edits that create what was drawn. ring is a closed polygon (clockwise, rounded), point a
-     * position, line a polyline for a tree row.
+     * position, line a polyline for a tree row or a wall.
      */
     create(typeId: string, geometry: { ring?: number[]; rings?: number[][]; point?: [number, number]; line?: number[] }): Edit[] {
       const type = typeOf(typeId)
@@ -146,6 +150,31 @@ export function createFactory(store: MapStore) {
           return [tree(geometry.point![0], geometry.point![1])]
         case 'tree-row':
           return rowPoints(geometry.line ?? [], d.row.spacing).map(([x, z]) => tree(x, z))
+        case 'wall': {
+          const id = store.newId('walls')
+          // 0.1 m points, none closer than 0.05 m to the one before.
+          const line: number[] = []
+          const src = geometry.line ?? []
+          for (let i = 0; i + 1 < src.length; i += 2) {
+            const x = r1(src[i]),
+              z = r1(src[i + 1])
+            const n = line.length
+            if (n && Math.hypot(x - line[n - 2], z - line[n - 1]) < 0.05) continue
+            line.push(x, z)
+          }
+          if (line.length < 4) return []
+          const w = d.wall
+          const f = {
+            id,
+            type: (WALL_TYPES as readonly string[]).includes(w.type) ? w.type : WALL_TYPES[0],
+            h: r1(w.h),
+            t: Math.round(w.t * 100) / 100,
+            seed: Number(/(\d+)$/.exec(id)?.[1]) || 1,
+            overlays: Math.round(w.overlays * 100) / 100,
+            line,
+          }
+          return [{ layer: 'walls', id, after: f }]
+        }
         default: {
           const id = store.newId('areas')
           const f: Record<string, unknown> = { id, kind: type.kind }
