@@ -6,6 +6,9 @@ The default `cng` is a low-poly Blender model with three instanced LODs and one 
 
 The reference sheet's overhangs do not match the 2 m wheelbase, so the body keeps the sheet's scale and only its tail is shortened round the rear axle. The nose of the fender ends 7 cm inside the traffic footprint.
 
+## Microbus in game
+`microbus` is a low-poly Blender van: 576 / 272 / 118 triangles, one 512 × 256 atlas and one draw call per LOD. Eight body colours come from `src/vehiclegen/microbus-paint.json` by weight and seed, white the most common. The palettes in `SPECS.microbus` no longer colour it. Pick a colour in Studio → Vehicles. To change the van, see `tools/vehicle-preview/microbus/README.md`. It carries no brand marks or lettering, and the reference sheet stays outside the repository.
+
 ## Local bus in game
 `city-bus` is one Blender shell with three instanced LODs and a 512 × 512 atlas per skin (`cream-red`, `lime-green`), picked by seed. The skins sit in one texture array, so mixed skins share a draw call. There is no palette tint, and lamp masks are in the atlas alpha. Choose a skin in Studio → Vehicles. To add a skin or change the shell, see `tools/vehicle-preview/bus/README.md`. Buses carry no lettering or logos, and reference sheets stay outside the repository.
 
@@ -36,8 +39,8 @@ The final 4.5-second sample averaged 103.5 FPS on the RTX 3060 Laptop GPU with 3
 |Vehicle|LOD 0|LOD 1|LOD 2|
 |---|---:|---:|---:|
 |City bus (Blender)|566|236|114|
-|Sedan|18154|7262|2176|
-|Microbus|22042|8534|2232|
+|Sedan (Blender)|554|250|118|
+|Microbus (Blender)|576|272|118|
 |CNG (Blender, default)|598|278|132|
 |CNG (classic)|16292|6204|1520|
 |Cycle rickshaw|16368|5976|1472|

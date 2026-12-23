@@ -34,6 +34,7 @@ New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behav
 - New traffic: when a junction stays stuck, the overseer turns every arm red, clears the vehicles inside, then hands it back. If it has already failed once there, it removes one vehicle at a time, only where the camera cannot see it (`Focus.hidden`).
 - New traffic: results must not depend on frame rate. Compare speeds and distances per second, not per step, and test at 60 steps a second as well as 30.
 - The default `cng` is a Blender model with skins, like the bus (`tools/vehicle-preview/cng/README.md`). Add `?cng=classic` to use the procedural version, or select **CNG variant** in Studio → Vehicles. Both use the same simulation type, dimensions and collision footprint. The game passes the selection to both the model worker and the material loader.
+- `microbus` is a Blender model with one atlas and a body colour per van, picked by seed from the weighted list in `src/vehiclegen/microbus-paint.json` (`BodyPaint` in `paint.ts`, `PAINT` in `shader.ts`). Its bull bar is cut out by the atlas alpha, in shadows too; `bars` in `projected.ts` keeps the bar from glowing as a lamp. See `tools/vehicle-preview/microbus/README.md`.
 - `city-bus` is a Blender model too, with several skins chosen by seed (`skinIndex` in `vehiclegen/projected.ts`). Its lamps are masked by the atlas alpha. Add skins with `tools/vehicle-preview/bus/README.md`.
 - Bus and CNG skins have a second texture, the surface map: gloss, cabin light, turn signal and paint masks (`skins` in `projected.ts`). Vehicles without one keep the old constant gloss. The cabin light comes on with `night.uLamps`, stays off on parked vehicles and on the share of vehicles set in `params.json`, and must stay under the bloom threshold. The CNG has its own dim, warm light that few drivers use (`cngInterior`).
 - `sedan` is a Blender model with one atlas and a body colour per car, picked by seed from the weighted list in `src/vehiclegen/sedan-paint.json` (`paint.ts`). The atlas is black where there is paint, and the shader adds `body colour x paint mask`, so edges stay clean at every mip level. Its surface map is as large as the atlas for this. `paint` in `projected.ts` switches it on for a model. See `tools/vehicle-preview/sedan/README.md`.
@@ -47,7 +48,7 @@ New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behav
 - No real lights: lamps glow with `night.uLamps` and beams are painted.
 
 ## Tune
-`src/vehiclegen/params.json` (gloss, cabin light, turn signals; live in Studio → Vehicles and the in-game panel), `src/vehiclegen/sedan-paint.json` (car colours, same places), `src/traffic/params.json`, `src/traffic/map.json` and `src/lod/classes.json`; old modes: constants and `TRAITS` in `traffic.ts`; models in `vehiclegen`.
+`src/vehiclegen/params.json` (gloss, cabin light, turn signals; live in Studio → Vehicles and the in-game panel), `src/vehiclegen/sedan-paint.json` and `microbus-paint.json` (body colours, same places), `src/traffic/params.json`, `src/traffic/map.json` and `src/lod/classes.json`; old modes: constants and `TRAITS` in `traffic.ts`; models in `vehiclegen`.
 
 ## Verify
 `node tools/vehicle-preview/build.mjs` then `check.mjs`. In game, watch a junction and a long road.

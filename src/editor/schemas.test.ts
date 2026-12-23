@@ -22,6 +22,7 @@ const ALL_CONFIGS: ConfigName[] = [
   'lodClasses',
   'lodQuality',
   'traffic',
+  'microbus',
   'vehicles',
   'sedan',
 ]

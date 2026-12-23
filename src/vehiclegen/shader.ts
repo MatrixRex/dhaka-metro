@@ -191,7 +191,13 @@ void main(){
  }else if(texel.a<.26)discard;
  vec3 V=normalize(cameraPosition-worldPos);
  vec3 N=normalize(worldN);
+ #ifdef PAINT
+ // Only front faces are drawn. On a rounded edge seen from across, a smooth normal may still look
+ // away; turning it round would light that edge from below.
+ N=normalize(N-min(0.,dot(N,V))*V);
+ #else
  if(dot(N,V)<0.)N=-N;
+ #endif
  float wet=state.x, damage=state.y;
  #if defined(PROJECTED)&&!defined(SKINS)
  // The baked gates and opaque glass already include the trim and patina.

@@ -345,6 +345,8 @@ export const adapter: StudioAdapter = {
     const sedanColours = buildConfigFolder(folder, 'sedan', { expanded: false })
     // Fleet reads the list on its next update.
     const stopColours = subscribe('sedan', () => (dirty = true))
+    const microbusColours = buildConfigFolder(folder, 'microbus', { expanded: false })
+    const stopMicrobus = subscribe('microbus', () => (dirty = true))
 
     const viewFolder = folder.addFolder({ title: 'View & Traffic', expanded: true })
     viewFolder.addBinding(state, 'lod', {
@@ -395,6 +397,7 @@ export const adapter: StudioAdapter = {
       cngBinding.hidden = state.type !== 'cng' && state.mode !== 'street'
       colourBinding.hidden = !PROJECTED[state.type]?.paint
       sedanColours.folder.hidden = !still && state.type !== 'sedan'
+      microbusColours.folder.hidden = !still && state.type !== 'microbus'
       // Blender models carry their own full-colour paint.
       const painted = state.type === 'cng' ? state.cng === 'classic' : !PROJECTED[state.type]
       for (const control of paint) control.hidden = !painted
@@ -550,6 +553,8 @@ export const adapter: StudioAdapter = {
         tuning.dispose()
         sedanColours.dispose()
         stopColours()
+        microbusColours.dispose()
+        stopMicrobus()
         folder.dispose()
         fleet.dispose()
         for (const wire of wires.values()) wire.dispose()

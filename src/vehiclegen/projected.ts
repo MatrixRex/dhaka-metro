@@ -7,6 +7,8 @@ import cngMesh from './cng-mesh.json' with { type: 'json' }
 import cngSkins from './cng-skins.json' with { type: 'json' }
 import sedanMesh from './sedan-mesh.json' with { type: 'json' }
 import { sedanPaint, type BodyPaint } from './paint.ts'
+import microbusMesh from './microbus-mesh.json' with { type: 'json' }
+import { microbusPaint } from './microbus-paint.ts'
 import { axles, SPECS } from './specs.ts'
 import { cngInterior } from './tuning.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
@@ -51,12 +53,16 @@ export interface ProjectedModel {
   /** One body colour per vehicle, by its seed. The atlas then leaves the paint black, and the alpha
    * of the surface map is the paint's shade as well as its place. */
   paint?: BodyPaint
+  /** The atlas alpha cuts out a bull bar, and shadows are cut in the same places. Its soft edges are
+   * no lamps: those are only higher than `under` and further than `within` from the middle, in metres. */
+  bars?: { under: number; within: number }
 }
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   'city-bus': { mesh: busMesh, skins: busSkins },
   cng: { mesh: cngMesh, skins: cngSkins, interior: cngInterior },
   sedan: { mesh: sedanMesh, skins: ['base'], paint: sedanPaint },
+  microbus: { mesh: microbusMesh, skins: ['base'], paint: microbusPaint, bars: { under: 0.77, within: 1.7 } },
 }
 
 /** A stable pick from `count` skins for a vehicle's seed. */
@@ -72,9 +78,14 @@ const fade = ([full, none]: [number, number], value: string) =>
   `(1.-smoothstep(${float(full)},${float(none)},${value}))`
 
 /** GLSL that sets `lamp`, `coverage` and `turn`, from the lens footprints or a skin's masks. */
-export function lampGlsl({ lamps = [], skins }: ProjectedModel) {
+export function lampGlsl({ lamps = [], skins, bars }: ProjectedModel) {
   // Alpha runs from 1, unlit, to .5, fully lit. The nose holds headlamps and the tail rear lamps.
-  if (skins) return 'coverage=clamp(2.-2.*texel.a,0.,1.);lamp=coverage<.02?0.:localPos.z>0.?1.:2.;turn=surf.b;'
+  if (skins)
+    return (
+      'coverage=clamp(2.-2.*texel.a,0.,1.);' +
+      (bars ? `if(localPos.y<${float(bars.under)}||abs(localPos.z)<${float(bars.within)})coverage=0.;` : '') +
+      'lamp=coverage<.02?0.:localPos.z>0.?1.:2.;turn=surf.b;'
+    )
   const lines = lamps.map(({ kind, z, at, radius, size }) => {
     const d = `xy-vec2(${at.map(float)})`
     const mask = radius

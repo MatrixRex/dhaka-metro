@@ -94,6 +94,22 @@ async function lettering(source: LetteringFont) {
   return tex
 }
 
+/** Lets light through the openings that a skin's alpha cuts, in the same places as the colour pass. */
+function openShadow(depth: T.Material, { uniforms }: T.ShaderMaterial) {
+  const plain = depth.onBeforeCompile
+  depth.onBeforeCompile = (shader, renderer) => {
+    plain.call(depth, shader, renderer)
+    shader.uniforms.baseMap = uniforms.baseMap
+    shader.vertexShader =
+      'attribute float skin;\nvarying vec3 cut;\n' +
+      shader.vertexShader.replace('#include <project_vertex>', 'cut=vec3(uv,skin);\n#include <project_vertex>')
+    shader.fragmentShader =
+      'uniform sampler2DArray baseMap;\nvarying vec3 cut;\n' +
+      shader.fragmentShader.replace('#include <alphatest_fragment>', 'if(texture(baseMap,cut).a<.26)discard;')
+  }
+  depth.customProgramCacheKey = () => 'vehicle-openings'
+}
+
 /** The skins of one type as layers of one texture, so that they share a draw call. */
 function skinArray(skins: T.Texture<HTMLImageElement>[]) {
   const { width, height } = skins[0].image
@@ -260,6 +276,7 @@ export class Fleet extends T.Group {
           '#include <project_vertex>\n if(surface.x==7.)gl_Position=vec4(2.,2.,2.,1.);',
         )
     }
+    if (g.attributes.skin && PROJECTED[type]?.bars) openShadow(batch.customDepthMaterial, mat)
     batch.frustumCulled = false
     batch.userData.distances = []
     if (batch.castShadow) cullCasters(batch, batch.userData.distances, () => this.warming)

@@ -1,0 +1,15 @@
+{
+  "colours": [
+    { "name": "White", "colour": "#dcddda", "weight": 38 },
+    { "name": "Pearl white", "colour": "#d6d1c3", "weight": 20 },
+    { "name": "Silver", "colour": "#9da2a5", "weight": 16 },
+    { "name": "Champagne", "colour": "#aa9b7e", "weight": 8 },
+    { "name": "Charcoal", "colour": "#383c40", "weight": 6 },
+    { "name": "Black", "colour": "#17181b", "weight": 5 },
+    { "name": "Navy", "colour": "#131f36", "weight": 4 },
+    { "name": "Maroon", "colour": "#48111b", "weight": 3 }
+  ],
+  "lightness": 0.06,
+  "cabinLit": 0.05,
+  "shine": 0.04
+}
