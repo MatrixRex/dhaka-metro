@@ -233,11 +233,12 @@ def painted(green, hub):
     edge = np.clip(np.minimum(b, 1 - b) * 9, .6, 1)
     out['tread'] = rgb(72, 68, 64) * ((.74 + .16 * ribs + .12 * lugs) * edge)[..., None]
     a, b = coords('guard')
-    tube = np.maximum(1 - ramp(np.abs(b - .1), .1, .16), 1 - ramp(np.abs(b - .9), .1, .16))
+    tube = np.maximum(1 - ramp(np.abs(b - .1), .13, .2), 1 - ramp(np.abs(b - .9), .13, .2))
     post = 1 - ramp(np.abs((a * 7 + .5) % 1 - .5), .035, .06)
     m = np.maximum(tube, .85 * post)[..., None]
     lit = 1.08 - .35 * np.where(b < .5, ramp(b, .05, .2), ramp(b, .85, 1))
-    out['guard'] = green * lit[..., None] * m + rgb(20, 26, 23) * (1 - m)
+    # The gaps are not black: the open rails of the near model let light through.
+    out['guard'] = green * lit[..., None] * m + rgb(27, 58, 42) * (1 - m)
     a, b = coords('mirror')
     out['mirror'] = rgb(44, 44, 47) * (1.15 - .4 * b + .15 * ramp(a, .5, .9))[..., None]
     a, b = coords('dark')
