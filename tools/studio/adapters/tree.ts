@@ -62,6 +62,7 @@ const FOREST_SEEDS: Record<SpeciesId, number> = {
   kathbadam: 606,
   mehegani: 707,
   bush: 808,
+  tallbush: 909,
 }
 
 const DROP_SLOTS: ReadonlyArray<{ id: string; label: string }> = [
@@ -117,6 +118,12 @@ const PROMPT_DEFAULTS: Record<SpeciesId, { size: string; leaves: string; extras:
     bark: 'grey-brown thin woody twigs, lightly fissured',
   },
   bush: {
+    size: '45 cm',
+    leaves: 'simple ovate leaves 4-7 cm with finely toothed edges and a pointed tip, alternate in two rows along thin arching shoots, mid green with fresh lime-green young leaves at the tips',
+    extras: 'no flowers, no fruit',
+    bark: 'thin green-brown young shoots turning grey-brown and woody lower down',
+  },
+  tallbush: {
     size: '45 cm',
     leaves: 'simple ovate leaves 4-7 cm with finely toothed edges and a pointed tip, alternate in two rows along thin arching shoots, mid green with fresh lime-green young leaves at the tips',
     extras: 'no flowers, no fruit',

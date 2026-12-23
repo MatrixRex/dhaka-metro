@@ -138,6 +138,10 @@
       "bush": {
         "near": 500,
         "mid": 40
+      },
+      "tallbush": {
+        "near": 600,
+        "mid": 40
       }
     }
   }

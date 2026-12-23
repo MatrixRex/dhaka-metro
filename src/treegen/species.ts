@@ -383,7 +383,59 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
       tipAnchors: [1, 2],
       tipScatter: { xy: 0.12, yLow: -0.1, yHigh: 0.08 },
       parentTipAnchors: 1,
+      heightVar: [0.75, 1.2],
       shell: { count: 480, rMin: 0.4, rMax: 1.0, yMin: -0.55, yMax: 1.0 },
+    },
+    card: {
+      cells: [[CELL.leafBush, 1]],
+      size: [0.5, 0.68],
+      aspect: 1.0,
+      spacing: 0.22,
+      droop: 0.45,
+      bend: 0.14,
+      tipCurl: 0.14,
+      spray: { pitch: 0.75, rimDrop: 0.5, wrap: 0.2, yaw: 0.9, roll: 0.5, view: 'side' },
+      tint: [0.8, 0.86, 0.76],
+      tintVar: 0.16,
+    },
+    aoStrength: 0.09,
+    midCell: 1.2,
+    midScale: 1.7,
+  },
+
+  // Tall bush: the same shrub grown up instead of out, about 3-3.5 m. Longer, steeper stems that only bend over
+  // near the top give a vase / tall oval outline with leaves down to the ground. Same leaf card (leaf-bush).
+  tallbush: {
+    id: 'tallbush',
+    bark: 'broad',
+    barkSidesNear: [6, 5, 4, 3, 3],
+    barkSidesMid: [5, 4, 3, 3, 3],
+    midMinRadius: [0, 0, 0.012, 0.016, 0.02],
+    barkTile: 0.45,
+    broadleaf: {
+      trunk: { length: 0.14, r0: 0.08, steps: 3, bend: 0, lean: 0.05 },
+      leader: { count: 9, angle: [3, 17], lenAbs: [2.7, 3.3], radiusRatio: [0.46, 0.6] },
+      shapes: [
+        { steps: 3, bend: 0 },
+        // stems: start steep, lean out and arch over
+        { steps: 7, bend: 0.24, out: 0.04, up: -0.03, minDirY: 0.35, taper: 0.3 },
+        // wands: reach out, then droop
+        { steps: 4, bend: 0.45, up: -0.4, minDirY: -0.6, taper: 0.36 },
+        { steps: 2, bend: 0.45, up: -0.3, minDirY: -0.6, taper: 0.4 },
+      ],
+      spawns: [
+        // a few low stems off the stub, more splayed than the leaders
+        { count: [3, 4], tStart: 0.1, tEnd: 1.0, angle: [30, 46], lenAbs: [1.0, 1.4], radiusRatio: [0.34, 0.46], golden: true, radialBias: 0.15 },
+        { count: [8, 10], tStart: 0.05, tEnd: 0.98, angle: [28, 50], lenAbs: [0.35, 0.65], lengthTaper: [1.0, 0.65], radiusRatio: [0.5, 0.65], radialBias: 0.1 },
+        { count: [2, 4], tStart: 0.2, tEnd: 0.95, angle: [30, 56], lenRatio: [0.36, 0.56], radiusRatio: [0.55, 0.7], radialBias: 0.15 },
+      ],
+      anchorLevel: 2,
+      anchorSpacing: 0,
+      tipAnchors: [1, 2],
+      tipScatter: { xy: 0.12, yLow: -0.1, yHigh: 0.08 },
+      parentTipAnchors: 1,
+      heightVar: [0.85, 1.2],
+      shell: { count: 520, rMin: 0.4, rMax: 1.0, yMin: -0.9, yMax: 1.0 },
     },
     card: {
       cells: [[CELL.leafBush, 1]],

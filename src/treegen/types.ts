@@ -1,8 +1,8 @@
 // Shared types for the procedural tree generator.
 
-export type SpeciesId = 'mango' | 'krishnachura' | 'raintree' | 'coconut' | 'debdaru' | 'kathbadam' | 'mehegani' | 'bush'
+export type SpeciesId = 'mango' | 'krishnachura' | 'raintree' | 'coconut' | 'debdaru' | 'kathbadam' | 'mehegani' | 'bush' | 'tallbush'
 
-export const SPECIES_IDS: SpeciesId[] = ['mango', 'krishnachura', 'raintree', 'coconut', 'debdaru', 'kathbadam', 'mehegani', 'bush']
+export const SPECIES_IDS: SpeciesId[] = ['mango', 'krishnachura', 'raintree', 'coconut', 'debdaru', 'kathbadam', 'mehegani', 'bush', 'tallbush']
 
 export const SPECIES_LABEL: Record<SpeciesId, string> = {
   mango: 'Mango',
@@ -13,6 +13,7 @@ export const SPECIES_LABEL: Record<SpeciesId, string> = {
   kathbadam: 'Kathbadam (Tropical almond)',
   mehegani: 'Mehegani (Mahogany)',
   bush: 'Bush (shrub)',
+  tallbush: 'Tall bush (shrub)',
 }
 
 /** One packed cell of public/trees/foliage-atlas.webp, written by tools/tree-textures/process.mjs. */
