@@ -17,9 +17,9 @@
     "steps": [0, 488, 80, 24],
     "mirror": [80, 488, 48, 24],
     "dark": [128, 488, 48, 24],
-    "under": [176, 488, 112, 24]
+    "text": [176, 488, 112, 24]
   },
-  "common": ["wheelFront", "wheelRear", "tread", "doorSide", "steps", "mirror", "dark", "under"],
+  "common": ["wheelFront", "wheelRear", "tread", "doorSide", "steps", "mirror", "dark"],
   "axles": { "front": 3.25, "rear": -2.08 },
   "wheel": { "radius": 0.475, "outer": 1.21, "frontWidth": 0.27, "rearWidth": 0.52 },
   "arch": { "half": 0.54, "top": 1.05, "inner": 0.64 },
@@ -42,5 +42,6 @@
     [[0, 1.88, -5.23], [0.5, 1.88, -5.23], [0.95, 1.88, -5.18], [1.17, 1.88, -5.06], [1.25, 1.88, -4.93]],
     [[0, 3.0, -5.07], [0.46, 3.0, -5.07], [0.84, 3.0, -5.04], [1.03, 3.0, -4.97], [1.1, 3.0, -4.84]]
   ],
-  "lip": 3.25
+  "lip": 3.25,
+  "text": { "y": [2.105, 2.315], "column": 2 }
 }

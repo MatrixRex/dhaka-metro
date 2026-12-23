@@ -21,8 +21,9 @@ python tools/vehicle-preview/cng/skin.py <skin id> --sheets E:\path\to\sheets
 This writes `public/vehicles/cng-<skin id>.webp` and `-surface.webp`, and lists the skin in `src/vehiclegen/cng-skins.json`. All skins share one texture array for each.
 
 - The two sides are one tile, and the front, back and canopy are half tiles, all mirrored. The front and back tiles take their corners from the side view.
-- `before` steps run ahead of the paint matching: `gate`, `bars`, `glass` and `window` replace the drawing's white background with a dark cabin, `tone` takes off broad light, and `shade`, `plain` and `clone` cover leftovers. Nothing carries lettering.
+- `before` steps run ahead of the paint matching: `gate`, `bars`, `glass` and `window` replace the drawing's white background with a dark cabin, `tone` takes off broad light, and `shade`, `plain` and `clone` cover leftovers. The sheet itself has no lettering.
 - The gate mesh is drawn coarser and softer than on the sheet, so that it does not shimmer, and thin and greyish over a near-black cabin, so that the gates do not look painted over from afar. Keep it that way.
+- `text` is painted on the canvas flap above the rear window by [the lettering tool](../lettering/README.md). `width` is a share of the flap's half width, `down` the top and bottom as shares of its height. The rear tile is mirrored, so the flap has two tiles of its own, `textLeft` and `textRight`, at a higher resolution. LOD2 keeps the flap in the rear tile, which holds the average tone of the text there.
 - `lamps` go into the atlas alpha: 255 is unlit, 128 fully lit.
 
 ## Surface map

@@ -19,6 +19,7 @@ SKINS = json.loads((HERE / 'skins.json').read_text(encoding='utf8'))
 spec = importlib.util.spec_from_file_location('bus_skin', HERE.parent / 'bus' / 'skin.py')
 bus = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bus)
+letter = bus.letter
 FINE = bus.FINE
 K = bus.K = 4        # working pixels per sheet pixel: the atlas takes under two samples from each
 # Gloss (inverse roughness) of what is not paint. The bus baker's GLOSS has the rest.
@@ -254,8 +255,8 @@ def front_tile(v):
     return [('front', *on_end(v['front'].cfg, x, y), 1 - w), ('side', *on_side(v['side'].cfg, y, z + .012), w)]
 
 
-def rear_tile(v):
-    x, y, z, k = net(REAR, REAR_U, REAR_V, *coords('rear'))
+def rear_tile(v, a=None, b=None):
+    x, y, z, k = net(REAR, REAR_U, REAR_V, *(coords('rear') if a is None else (a, b)))
     w = ramp(k, 2.1, 2.8) * ramp(y, .47, .5)
     return [('rear', *on_end(v['rear'].cfg, x, y), 1 - w), ('side', *on_side(v['side'].cfg, y, z), w)]
 
@@ -326,9 +327,7 @@ def painted(green, hub):
     out['dark'] = rgb(32, 30, 28) * (1.1 - .85 * b)[..., None]
     a, b = coords('fork')
     out['fork'] = rgb(48, 48, 48) * (.65 + .55 * (.5 + .5 * np.sin(b * 2 * np.pi * 9)))[..., None]
-    a, b = coords('under')
-    out['under'] = rgb(26, 25, 23) * (.8 + .4 * bus.noise(a.shape, 10, 6))[..., None]
-    for tile, gloss in (('tread', GLOSS['rubber']), ('mirror', .45), ('dark', .1), ('fork', .3), ('under', GLOSS['rubber'])):
+    for tile, gloss in (('tread', GLOSS['rubber']), ('mirror', .45), ('dark', .1), ('fork', .3)):
         made[tile] = gloss, 0
     return {t: (img, pack(img.shape[:2], *made[t])) for t, img in out.items()}
 
@@ -337,6 +336,29 @@ def pack(shape, gloss, paint=0):
     out = np.zeros((*shape, 4), np.float32)
     out[..., 0], out[..., 3] = gloss, paint
     return out
+
+
+def lettering(views, cfg):
+    """The canvas flap above the rear window, drawn whole with its text and cut into its two tiles.
+    Gives (tile, picture, surface) for both, and what the text adds to the rear tile on average."""
+    _, _, w, h = [n * FINE * SCALE for n in S['tiles']['textLeft']]
+    k = S['inset'] * FINE * SCALE
+    wide, tall = w - 2 * k, h - 2 * k
+    across = (np.arange(w + round(wide)) + .5 - k) / wide - 1       # -1 to 1 over the flap
+    down_ = (np.arange(h) + .5 - k) / tall
+    a, b = np.meshgrid(np.abs(across) * REAR_U[1], REAR_V[3] + down_ * (REAR_V[2] - REAR_V[3]))
+    layers = rear_tile(views, a, b)
+    bare, faces = [sum(views[n].sample(x, y, getattr(views[n], what)) * q[..., None] for n, x, y, q in layers) for what in ('img', 'surface')]
+    x0, x1 = [k + wide * (1 + s * cfg['width'] / 2) for s in (-1, 1)]
+    y0, y1 = [k + tall * v for v in cfg['down']]
+    done = letter(bare, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], cfg['text'], cfg['colour'],
+                  wear=cfg['wear'], seed=cfg['seed'], texel=FINE * SCALE, primer=cfg['primer'])
+    cut = lambda img: (img[:, :w], img[:, round(wide):])
+    a, b = coords('rear')
+    u, t = a / REAR_U[1] / (cfg['width'] / 2), (b - REAR_V[3]) / (REAR_V[2] - REAR_V[3])
+    rows = (done - bare)[:, int(x0):int(x1)].mean(1)
+    average = np.stack([np.interp(t, down_, rows[:, c], 0, 0) for c in range(3)], -1) * (1 - ramp(u, .9, 1.04))[..., None]
+    return [*zip(('textLeft', 'textRight'), cut(done), cut(faces))], average
 
 
 def down(img):
@@ -401,6 +423,11 @@ def bake(skin, sheets):
             inner = np.where((r < RAD)[..., None], hub(z - RZ, np.minimum(y, 2 * RAD)), rgb(17, 17, 16))
             img = img * (1 - hollow[..., None]) + inner * hollow[..., None]
             made = made * (1 - hollow[..., None]) + pack(r.shape, rubber(r / RAD)) * hollow[..., None]
+        if tile == 'rear':
+            halves, average = lettering(views, cfg['text'])
+            for name, *both in halves:
+                place(name, *both)
+            img = img + average         # only the far model shows this part of the tile
         place(tile, img, made, lamp)
         report[tile] = mix(lambda v: v.raw), img, mix(lambda v: v.member)
     a, b = coords('wheel')

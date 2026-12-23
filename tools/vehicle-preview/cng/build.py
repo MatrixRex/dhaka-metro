@@ -9,7 +9,7 @@ from mathutils import Vector
 HERE = Path(__file__).parent
 ROOT = HERE.parents[2]
 sys.path[:0] = [str(HERE), str(HERE.parent)]
-from meshkit import Part, check, export
+from meshkit import Part, check, export, save
 from layout import (S, FZ, RZ, FRONT, FRONT_U, FRONT_V, REAR, REAR_U, REAR_V, RING, ROOF_V, SECTIONS, at, between, rail, run)
 
 args = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
@@ -47,12 +47,11 @@ def steer_side(p):
     return uv('steer', (z1 - (p[2] - FZ)) / (z1 - z0), (y1 - p[1]) / (y1 - y0))
 
 
-def under(p):
-    return uv('under', (.7 - p[2]) / 1.95, abs(p[0]) / .58)
-
-
 def dark(deep):
     return lambda p: uv('dark', .5, deep)
+
+
+under = dark(.34)
 
 
 def wheel_face(z0):
@@ -126,8 +125,33 @@ def shell(lod):
         strip(p, q, round_, round_, (.2, 1, 0),
               lambda i, k, p=p, q=q: uv('roof', roof_u((p, q)[i][0][2]), between(ROOF_V, k)))
     rear_uv = lambda *rs: lambda i, k: uv('rear', between(REAR_U, k), REAR_V[rs[i]])
+    # The flap above the rear window carries the lettering, between tail rows 1 and 2 and out to
+    # column 1. A tile for each half, as the mirrored rear tile would turn one round.
+    text = lambda s, k, down: uv('textLeft', 1 - k, down) if s > 0 else uv('textRight', k, down)
     for i in range(len(tail) - 1):
-        strip(tail[i], tail[i + 1], round_, round_, (.1, .3, -1), rear_uv(4 - drops[i], 4 - drops[i + 1]))
+        m, first = rear_uv(4 - drops[i], 4 - drops[i + 1]), 0
+        if lod == 0 and i == 1:
+            first = 1
+            for s in (1, -1):
+                pts = [(tail[1][0], 0, 0), (tail[1][1], 1, 0), (tail[2][1], 1, 1), (tail[2][0], 0, 1)]
+                b.face([flip(s)(p) for p, _, _ in pts], (0, .3, -1), coords=[text(s, k, d) for _, k, d in pts])
+        if lod == 1:
+            # Both rows of the flap are one here, so the lettering is cut out of the middle.
+            first = 1
+            mix = lambda p, q, t: tuple(a + (c - a) * t for a, c in zip(p, q))
+            t, w = (REAR_V[4] - REAR_V[3]) / (REAR_V[4] - REAR_V[2]), REAR_U[1] / between(REAR_U, round_[1])
+            top, low, end = [mix(p[0], p[1], w) for p in tail[:2]] + [round_[1]]
+            for s in (1, -1):
+                put = lambda pts, coords: b.face([flip(s)(p) for p in pts], (0, .3, -1), coords=coords)
+                if i == 0:
+                    inner, outer = mix(tail[0][0], tail[1][0], t), mix(top, low, t)
+                    at_v = lambda k: uv('rear', between(REAR_U, k), REAR_V[3])
+                    put([inner, outer, low, tail[1][0]], [text(s, 0, 0), text(s, 1, 0), text(s, 1, 1), text(s, 0, 1)])
+                    put([tail[0][0], tail[0][1], tail[1][1], low, outer, inner],
+                        [m(0, 0), m(0, end), m(1, end), m(1, 1), at_v(1), at_v(0)])
+                else:
+                    put([tail[1][0], low, tail[1][1], tail[2][1], tail[2][0]], [m(0, 0), m(0, 1), m(0, end), m(1, end), m(1, 0)])
+        strip(tail[i][first:], tail[i + 1][first:], round_[first:], round_[first:], (.1, .3, -1), m)
 
     # ---- sides ----
     inset = .013 if step else 0
@@ -432,5 +456,4 @@ out = ROOT / '.cache' / 'cng'
 out.mkdir(parents=True, exist_ok=True)
 (out / 'report.json').write_text(json.dumps(report, indent=1))
 (out / 'uvs.json').write_text(json.dumps(uvs))
-image.pack()
-bpy.ops.wm.save_as_mainfile(filepath=str(HERE / 'cng.blend'))
+save(HERE / 'cng.blend')

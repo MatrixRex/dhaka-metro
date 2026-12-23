@@ -2,7 +2,7 @@
 _Last updated 2026-12-23_
 
 ## CNG in game
-The default `cng` is a low-poly Blender model with three instanced LODs and one 512 × 256 atlas (skin `green`), built like the local bus. It has no palette tint, and lamp masks are in the atlas alpha. A surface map adds gloss, a cabin light that few drivers use, turn signals (never used by the traffic) and wear per vehicle. The front wheel, fork and fender steer together. Use `?cng=classic` for the procedural version. Open `/tools/studio/index.html?adapter=vehicle&vehicle=cng` to compare variants, move the wheels, test lamps or force a detail level. To add a skin or change the shell, see `tools/vehicle-preview/cng/README.md`.
+The default `cng` is a low-poly Blender model with three instanced LODs and one 512 × 256 atlas (skin `green`), built like the local bus. It has no palette tint, and lamp masks are in the atlas alpha. A surface map adds gloss, a cabin light that few drivers use, turn signals (never used by the traffic) and wear per vehicle. The front wheel, fork and fender steer together. Use `?cng=classic` for the procedural version. Open `/tools/studio/index.html?adapter=vehicle&vehicle=cng` to compare variants, move the wheels, test lamps or force a detail level. The canvas above the rear window reads ভাড়ায় চালিত. To add a skin or change the shell, see `tools/vehicle-preview/cng/README.md`.
 
 The reference sheet's overhangs do not match the 2 m wheelbase, so the body keeps the sheet's scale and only its tail is shortened round the rear axle. The nose of the fender ends 7 cm inside the traffic footprint.
 
@@ -10,7 +10,7 @@ The reference sheet's overhangs do not match the 2 m wheelbase, so the body keep
 `microbus` is a low-poly Blender van: 576 / 272 / 118 triangles, one 512 × 256 atlas and one draw call per LOD. Eight body colours come from `src/vehiclegen/microbus-paint.json` by weight and seed, white the most common. The palettes in `SPECS.microbus` no longer colour it. Pick a colour in Studio → Vehicles. To change the van, see `tools/vehicle-preview/microbus/README.md`. It carries no brand marks or lettering, and the reference sheet stays outside the repository.
 
 ## Local bus in game
-`city-bus` is one Blender shell with three instanced LODs and a 512 × 512 atlas per skin (`cream-red`, `lime-green`), picked by seed. The skins sit in one texture array, so mixed skins share a draw call. There is no palette tint, and lamp masks are in the atlas alpha. Choose a skin in Studio → Vehicles. To add a skin or change the shell, see `tools/vehicle-preview/bus/README.md`. Buses carry no lettering or logos, and reference sheets stay outside the repository.
+`city-bus` is one Blender shell with three instanced LODs and a 512 × 512 atlas per skin (`cream-red`, `lime-green`), picked by seed. The skins sit in one texture array, so mixed skins share a draw call. There is no palette tint, and lamp masks are in the atlas alpha. Choose a skin in Studio → Vehicles. To add a skin or change the shell, see `tools/vehicle-preview/bus/README.md`. The back carries one generic phrase, and no logos, routes or numbers. Reference sheets stay outside the repository.
 
 ## Sedan in game
 `sedan` is a low-poly Blender car: 554 / 250 / 118 triangles, one 512 × 256 atlas and one draw call per LOD. Eleven body colours come from `src/vehiclegen/sedan-paint.json` by weight and seed, white and silver the most common. The palettes in `SPECS.sedan` no longer colour it. Pick a colour in Studio → Vehicles. To change the car, see `tools/vehicle-preview/sedan/README.md`. It carries no brand marks or lettering, and the reference sheet stays outside the repository.
@@ -53,10 +53,10 @@ The final 4.5-second sample averaged 103.5 FPS on the RTX 3060 Laptop GPU with 3
 
 |Vehicle|LOD 0|LOD 1|LOD 2|
 |---|---:|---:|---:|
-|City bus (Blender)|566|236|114|
+|City bus (Blender)|578|244|122|
 |Sedan (Blender)|554|250|118|
 |Microbus (Blender)|576|272|118|
-|CNG (Blender, default)|598|278|132|
+|CNG (Blender, default)|598|288|132|
 |CNG (classic)|16292|6204|1520|
 |Cycle rickshaw (Blender)|694|300|128|
 |Cycle van (Blender)|512|214|90|

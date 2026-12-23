@@ -11,7 +11,7 @@ import { applyVehicleParams, setBlink, tuning } from './tuning.ts'
 import { packSignals, type InteriorLight, type TurnSignal } from './types.ts'
 
 const { L, W, H } = SPECS['city-bus'].dims
-const TRIANGLES = [566, 236, 114]
+const TRIANGLES = [578, 244, 122]
 
 test('The local bus fills its traffic footprint at every LOD, on budget', () => {
   for (const lod of [0, 1, 2] as const) {
@@ -86,6 +86,24 @@ test('Skins are stable per seed, evenly spread, and share one draw call', () => 
   assert.deepEqual([0, 1, 2, 3].map((i) => layer.getX(i)), [...[1, 2, 3].map((s) => skinIndex(s, skins.length)), skins.length - 1])
   fleet.dispose()
   mat.dispose()
+})
+
+test('The lettering on the back is not mirrored at any LOD', () => {
+  for (const lod of [0, 1, 2] as const) {
+    const g = buildVehicle('city-bus', lod)
+    const { position, uv } = g.attributes
+    let left = 0
+    for (let i = 0; i < position.count; i++) {
+      const [u, v] = [uv.getX(i) * 512, uv.getY(i) * 512]
+      if (u < 176 || u > 288 || v < 488) continue
+      // Seen from behind, the text runs from the left (+X) to the centreline.
+      const x = position.getX(i)
+      assert.ok(position.getZ(i) < -4.9 && x >= 0 && x < 1)
+      assert.equal(u > 285, x < 0.001)
+      left++
+    }
+    assert.ok(left >= 4)
+  }
 })
 
 test('Every other model keeps its own shader path', () => {

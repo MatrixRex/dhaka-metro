@@ -24,7 +24,8 @@ Needs NumPy, Pillow, `npm ci` and installed Chrome. Chrome does the shaping (Har
 
 - Only the texts in `ALLOWED` can be painted. No company names, phone numbers, routes or plates. Use them sparingly.
 - To add a text, add it to `ALLOWED`, run `letter.py --proof <folder outside the repository>` and read every letter and conjunct at full size.
-- Never mirror a tile that has text. Give both sides of a vehicle the tile the right way round.
+- Never mirror a tile that has text. Give both sides of a vehicle the tile the right way round, or, across a mirrored panel, give one half a tile of its own ([bus](../bus/README.md#lettering), [CNG](../cng/README.md)).
+- Only the pickup, the bus and the CNG carry text.
 - Judge the result on the model from about 10 m. If it does not read there, make it bigger or leave it out.
 
 ## Fonts

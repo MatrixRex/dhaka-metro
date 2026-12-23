@@ -9,7 +9,7 @@ from mathutils import Vector
 HERE = Path(__file__).parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))
-from meshkit import Part, check, export
+from meshkit import Part, check, export, save
 S = json.loads((HERE / 'shell.json').read_text(encoding='utf8'))
 skins = json.loads((HERE / 'skins.json').read_text(encoding='utf8'))
 args = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
@@ -83,11 +83,16 @@ def door_back(p, bottom=DY0, top=DY1):
 def end(tile):
     """Half of the front or back panel, mirrored on the centreline: across by arc length
     round the corner, down by contour row. Gives the uv of contour column `col`."""
+    arc, heights = end_columns(tile), end_heights(tile)
+    return lambda row, col: uv(tile, arc[abs(col)], 1 - heights[row])
+
+
+def end_columns(tile):
+    """Column positions in the tile by arc length, centre 0 to flank 1."""
     arc = [0]
     for p, q in zip(S[tile][0], S[tile][0][1:]):
         arc.append(arc[-1] + math.dist((p[0], p[2]), (q[0], q[2])))
-    heights = end_heights(tile)
-    return lambda row, col: uv(tile, arc[abs(col)] / arc[-1], 1 - heights[row])
+    return [v / arc[-1] for v in arc]
 
 
 def end_heights(tile):
@@ -125,20 +130,60 @@ def shell(lod):
     def panel(tile, rows, cols, out):
         f = end(tile)
         n = len(cols)
-        if tile == 'rear' and lod:
-            # One tall row; the side walls still need the corner's point at the sill.
-            for k in range(1 - n, n - 1):
-                a, c = k, k + 1
-                pts = [(a, 0), (c, 0), *([(c, 1)] if c == n - 1 else []), (c, 2), (a, 2), *([(a, 1)] if a == 1 - n else [])]
-                b.face([ring(rows[r], j) for j, r in pts], out, coords=[f(r, cols[abs(j)]) for j, r in pts])
-            return
         for r in range(2):
             for k in range(1 - n, n - 1):
                 a, c = k, k + 1
                 b.face([ring(rows[r], a), ring(rows[r], c), ring(rows[r + 1], c), ring(rows[r + 1], a)], out,
                        coords=[f(r, cols[abs(a)]), f(r, cols[abs(c)]), f(r + 1, cols[abs(c)]), f(r + 1, cols[abs(a)])])
+
+    def rear_panel(rows, cols):
+        """The back. Its two halves share the rear tile, which would mirror the lettering, so on the
+        left half the lettering has a tile of its own. Points are (column, height in the tile)."""
+        arc, high = end_columns('rear'), end_heights('rear')
+        levels = [0, 1, 2] if lod == 0 else [0, 2]
+        edge = S['text']['column']
+        lo, hi = [high[1] + (high[2] - high[1]) * (y - SILL) / (CANT - SILL) for y in S['text']['y']]
+
+        def across(row, c):
+            if abs(c) in cols:
+                p = row[cols.index(abs(c))]
+            else:       # LOD2 has no such column
+                p = Vector(row[0]).lerp(Vector(row[1]), arc[abs(c)] / arc[cols[1]])
+            return tuple(p) if c >= 0 else mirror(p)
+
+        def point(c, t):
+            if t == high[1]:
+                return across(rows[1], c)
+            r0, r1 = next(p for p in zip(levels, levels[1:]) if t <= high[p[1]])
+            p, q = (Vector(across(rows[r], c)) for r in (r0, r1))
+            return tuple(p.lerp(q, (t - high[r0]) / (high[r1] - high[r0])))
+        plain = lambda c, t: uv('rear', arc[abs(c)], 1 - t)
+        text = lambda c, t: uv('text', 1 - arc[c] / arc[edge], (hi - t) / (hi - lo))
+
+        def face(pts, mapping=plain):
+            b.face([point(*p) for p in pts], (0, 0, -1), coords=[mapping(*p) for p in pts])
+        signed = [-c for c in cols[:0:-1]] + cols
+        for r0, r1 in zip(levels, levels[1:]):
+            bottom, top, lettered = high[r0], high[r1], r1 == 2
+
+            def between(c):
+                """What neighbours need on this column's edge: the lettering, or the corner's point at the sill."""
+                if lettered and 0 <= c <= edge:
+                    return [lo, hi]
+                return [high[1]] if lod and abs(c) == cols[-1] else []
+            for a, c in zip(signed, signed[1:]):
+                if lettered and a >= 0 and c <= edge:
+                    for y0, y1, mapping in ((bottom, lo, plain), (lo, hi, text), (hi, top, plain)):
+                        face([(a, y0), (c, y0), (c, y1), (a, y1)], mapping)
+                    continue
+                notch = []
+                if lettered and a == 0:     # LOD2: the lettering ends inside the panel
+                    face([(0, lo), (edge, lo), (edge, hi), (0, hi)], text)
+                    notch = [(edge, hi), (edge, lo)]
+                inner = [(a, t) for t in between(a)[::-1]]
+                face([(a, bottom), (c, bottom), *[(c, t) for t in between(c)], (c, top), (a, top), *inner[:1], *notch, *inner[1:]])
     panel('front', front, pick, (0, 0, 1))
-    panel('rear', rear, back, (0, 0, -1))
+    rear_panel(rear, back)
     F0, F1, F2 = (r[-1] for r in front)
     B0, B1, B2 = (r[-1] for r in rear)
     rear_uv = end('rear')
@@ -293,7 +338,7 @@ def shell(lod):
 
 def finish_floor(b, lod, front, rear, cuts, at):
     """Wheel wells and the underside, which keeps the shell closed for its shadow."""
-    under = lambda p: uv('under', (p[2] + 5.25) / 10.5, (p[0] + 1.25) / 2.5)
+    under = lambda p: uv('dark', .5, .42)
     down = (0, -1, 0)
     # The centre column is only a texture edge above, but the floor has to share its points.
     loop = lambda row: row[::-1] + [mirror(p) for p in row[1:]]      # vehicle's left to right
@@ -473,5 +518,4 @@ out = ROOT / '.cache' / 'bus'
 out.mkdir(parents=True, exist_ok=True)
 (out / 'report.json').write_text(json.dumps(report, indent=1))
 (out / 'uvs.json').write_text(json.dumps(uvs))
-image.pack()
-bpy.ops.wm.save_as_mainfile(filepath=str(HERE / 'city-bus.blend'))
+save(HERE / 'city-bus.blend')

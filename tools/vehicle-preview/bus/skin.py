@@ -5,12 +5,14 @@ python tools/vehicle-preview/bus/skin.py <skin id> --sheets <folder>     (or set
 The sheet is <folder>/<skin id>-sheet.png or .jpg. Sheets are never committed.
 Needs NumPy and Pillow. See README.md for the config in skins.json.
 """
-import argparse, json, os
+import argparse, json, os, sys
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 HERE = Path(__file__).parent
+sys.path.append(str(HERE.parent / 'lettering'))
+from letter import letter  # noqa: E402
 ROOT = HERE.parents[2]
 S = json.loads((HERE / 'shell.json').read_text(encoding='utf8'))
 SKINS = json.loads((HERE / 'skins.json').read_text(encoding='utf8'))
@@ -487,13 +489,13 @@ def windscreen(u, v):
 
 
 # ---- tiles: each returns linear arrays (h, w, 3) and a lamp level ----
-def coords(tile, sx, sy):
+def coords(tile, sx, sy, clamp=True):
     """a, b in 0..1 at each sample. Outside the inset they clamp, which bleeds the edges."""
     _, _, w, h = S['tiles'][tile]
     k = S['inset']
-    x = (np.arange(round(w * sx) * FINE) + .5) / FINE / sx
-    y = (np.arange(round(h * sy) * FINE) + .5) / FINE / sy
-    return np.meshgrid(np.clip((x - k) / (w - 2 * k), 0, 1), np.clip((y - k) / (h - 2 * k), 0, 1))
+    x = ((np.arange(round(w * sx) * FINE) + .5) / FINE / sx - k) / (w - 2 * k)
+    y = ((np.arange(round(h * sy) * FINE) + .5) / FINE / sy - k) / (h - 2 * k)
+    return np.meshgrid(*[np.clip(v, 0, 1) if clamp else v for v in (x, y)])
 
 
 def flank(view, a, b):
@@ -572,6 +574,38 @@ def end(tile):
         y = pick(Y, i) * (1 - f_) + pick(Y, i + 1) * f_
         return view.sample(x, y), view.sample(x, y, view.lamp)
     return f
+
+
+def lettering(view, cfg):
+    """Paints the text on the whole back, below the window. Returns what it changes, as a function
+    of the place in the rear tile with `a` below 0 on the left half, and the part of the tile that
+    has a tile of its own on the left half (a, top b, bottom b)."""
+    arc = np.cumsum([0, *[np.hypot(p[0] - q[0], p[2] - q[2]) for p, q in zip(S['rear'][0], S['rear'][0][1:])]])
+    tall = np.cumsum([0, *[np.hypot(p[1] - q[1], p[2] - q[2]) for p, q in
+                           zip([r[0] for r in S['rear']], [r[0] for r in S['rear'][1:]] + [[0, S['lip'], -5.2]])]])
+    y = lambda v: 1 - np.interp(v, [S['sill'], S['cant']], tall[1:3]) / tall[-1]
+    k = 360                                         # samples per metre
+    wide, high = arc[S['text']['column']] / arc[-1], [y(v) for v in S['text']['y'][::-1]]
+    top = high[0] - .12 / tall[-1]                  # room for the damage to read the paint around
+    w, h = round(2 * wide * arc[-1] * k), round((high[1] - high[0] + .24 / tall[-1]) * tall[-1] * k)
+    a, b = np.meshgrid(((np.arange(w) + .5) / k - w / k / 2) / arc[-1], top + (np.arange(h) + .5) / k / tall[-1])
+    if not cfg:
+        return lambda a, b: 0, (wide, *high)
+    bare = end('rear')(view, np.abs(a), b)[0]
+    half, (y0, y1) = cfg['width'] / 2 * k, [(y(v) - top) * tall[-1] * k for v in cfg['y'][::-1]]
+    quad = [(w / 2 - half, y0), (w / 2 + half, y0), (w / 2 + half, y1), (w / 2 - half, y1)]
+    more = {n: cfg[n] for n in ('style', 'outline', 'shadow', 'stretch', 'clean') if n in cfg}
+    change = np.pad(letter(bare, quad, cfg['text'], cfg['colour'], wear=cfg['wear'], seed=cfg['seed'],
+                           texel=k * tall[-1] / (S['tiles']['rear'][3] - 2 * S['inset']), **more) - bare, ((1, 1), (1, 1), (0, 0)))
+
+    def at(a, b):
+        x = np.clip(a * arc[-1] * k + w / 2 + .5, 0, w + .999)
+        y = np.clip((b - top) * tall[-1] * k + .5, 0, h + .999)
+        i, j = x.astype(int), y.astype(int)
+        fx, fy = (x - i)[..., None], (y - j)[..., None]
+        return ((change[j, i] * (1 - fx) + change[j, i + 1] * fx) * (1 - fy)
+                + (change[j + 1, i] * (1 - fx) + change[j + 1, i + 1] * fx) * fy)
+    return at, (wide, *high)
 
 
 def cab(view, a, b):
@@ -691,8 +725,6 @@ def common(sheet, scale, wheels, sx, sy):
     out['mirror'] = np.where(glass, np.array([104, 116, 126], np.float32) * (1.1 - .5 * b)[..., None], np.array([30, 30, 32], np.float32))
     a, b = coords('dark', sx, sy)
     out['dark'] = np.array([34, 30, 27], np.float32) * (1.15 - 1.0 * b)[..., None]
-    a, b = coords('under', sx, sy)
-    out['under'] = np.array([25, 23, 21], np.float32) * (.8 + .4 * noise(a.shape, 10, 6))[..., None]
     return out
 
 
@@ -753,6 +785,13 @@ def tell(paints, report):
             print(f'{paint:8}{label:14}{"".join(cells)}')
 
 
+def surface_of(view, make, a, b):
+    img, view.img = view.img, view.surface
+    out = make(view, a, b)[0]
+    view.img = img
+    return out
+
+
 def bake(skin, sheets, sx=1, sy=1):
     """The colour atlas, and the surface map at half the shipped atlas size."""
     cfg = resolve(skin)
@@ -810,10 +849,17 @@ def bake(skin, sheets, sx=1, sy=1):
                                ('front', view('front'), end('front')), ('rear', view('rear'), end('rear'))):
         a, b = coords(tile, sx, sy)
         img, lamp = make(source, a, b)
-        after, source.img = source.img, source.surface
-        place(tile, img, lamp, make(source, a, b)[0])
-        source.img = after
+        place(tile, img, lamp, surface_of(source, make, a, b))
+        if tile == 'rear':
+            # The tile keeps the right half of the text. The left half has its own, as a mirror would turn it round.
+            change, (wide, high, low) = lettering(source, cfg.get('text'))
+            place(tile, img + change(*coords(tile, sx, sy, False)))
+            c, d = coords('text', sx, sy, False)
+            c, d = wide * (c - 1), high + d * (low - high)
+            here, glow = make(source, np.abs(c), d)
+            place('text', here + change(c, d), glow, surface_of(source, make, np.abs(c), d))
         if paints:
+            after = source.img
             source.img = source.raw
             report[tile] = [make(source, a, b)[0], img]
             source.img = source.member

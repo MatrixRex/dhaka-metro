@@ -25,7 +25,7 @@ test('CNG worker geometry keeps the footprint, budget and axle pivots at every L
     const buffers: ArrayBuffer[] = []
     const packed = pack(buildVehicle('cng', lod), buffers)
     const g = unpack(structuredClone(packed, { transfer: buffers }))
-    assert.equal(g.index!.count / 3, [598, 278, 132][lod])
+    assert.equal(g.index!.count / 3, [598, 288, 132][lod])
     const { min, max } = g.boundingBox!
     // Inside the traffic footprint and close to filling it, so that no level jumps in size.
     assert.ok(max.z < L / 2 && max.z > L / 2 - .07)
@@ -56,6 +56,23 @@ test('CNG worker geometry keeps the footprint, budget and axle pivots at every L
     }
     // The far model's wheels stand still.
     assert.deepEqual([...parts].sort(), lod === 2 ? ['fork'] : ['fork', 'front wheel', 'left', 'right'])
+  }
+})
+
+test('The lettering above the rear window reads the right way round', () => {
+  for (const lod of [0, 1] as const) {
+    const { position, uv } = buildVehicle('cng', lod).attributes
+    let seen = 0
+    for (let i = 0; i < position.count; i++) {
+      const [u, v] = [uv.getX(i) * 512 - 448, uv.getY(i) * 256 - 168]
+      if (u < 0 || v < 0 || v > 56) continue
+      // The upper tile is the left half, which ends at the centreline; the lower one starts there.
+      const x = position.getX(i)
+      assert.ok(position.getZ(i) < -1.1 && (v < 28 ? x >= 0 : x <= 0))
+      assert.equal(v < 28 ? u > 60 : u < 4, Math.abs(x) < 0.001)
+      seen++
+    }
+    assert.equal(seen, 8)
   }
 })
 
