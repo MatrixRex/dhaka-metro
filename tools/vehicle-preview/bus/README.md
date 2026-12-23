@@ -26,12 +26,14 @@ You can set `BUS_SHEETS` instead of passing `--sheets`. The command writes `publ
 
 ## Config
 
-- `views` holds the landmarks of the side, top, front and rear drawings. `keep` marks spans that must not stretch, such as a hatch.
-- `paint` removes lettering, badges and leftovers by filling them with the surrounding paint. The steps are `fill`, `patch`, `line`, `strip`, `plate`, `cloth`, `interior` and `windscreen`. Buses carry no text or logos.
+- `views` holds the landmarks of the side, top, front and rear drawings. `keep` marks spans that must not stretch, such as a hatch. The flank can come from either side view: with `tail` to the right of `nose` it is mirrored, which white-green uses because its other side carries lettering.
+- `paint` removes lettering, badges and leftovers by filling them with the surrounding paint. The steps are `fill`, `patch`, `clone`, `line`, `strip`, `plate`, `cloth`, `interior` and `windscreen`. Buses carry no text or logos.
+  - `clone` copies a clean piece of the same panel over a mark, with its scratches. `from` is how far away that piece lies, as `[dx, dy]`. Give two, `[[dx, dy], [dx, dy]]`, for the left and the right end when a line in the paint has to stay continuous.
+  - `plate` is green unless it has a `colour`.
 - `paints` names the skin's main paints with their colour on the side view. See "Matching paint" below.
-- `lamps` are rectangles with a brightness. They go into the atlas alpha: 255 is unlit, 128 fully lit. Headlamps are at the nose, rear lamps at the tail.
+- `lamps` are rectangles, or a centre and a radius (`[[x, y], r, 1]`), with a brightness. They go into the atlas alpha: 255 is unlit, 128 fully lit. Headlamps are at the nose, rear lamps at the tail.
 - `bays` and `door` are the window colours, curtains and doorway.
-- `turns` are the turn signal lenses, as polygons. They go into the surface map. Cream-red has painted amber lenses at the front, the rear and beside the front wheel. Lime-green has none, so it uses the empty corner lens beside the headlamps and the top half of the rear lens.
+- `turns` are the turn signal lenses, as polygons. They go into the surface map. Cream-red has painted amber lenses at the front, the rear and beside the front wheel. Lime-green has none, so it uses the empty corner lens beside the headlamps and the top half of the rear lens. Yellow-blue has no amber lens at the rear, so its clear one blinks.
 - `gloss` sets the gloss of an area by hand, as `[polygon, 0..1]`.
 - `like` never inherits `paint`, `lamps`, `turns`, `gloss`, `paints`, `protect` or `within`.
 - `wheels` belongs to one skin only, now `cream-red`. Baking it also rewrites `common.png`, so bake the other skins again afterwards.
@@ -46,7 +48,7 @@ A view can add:
 - `within`: the areas a paint can be in. Use it when one paint in shade looks like another, or rust looks like red.
 - `protect`: areas to leave alone, such as painted decoration, bare metal and window rubber. Lamps, tyres, glass, cloth and the plate are left alone already.
 
-A `paint` step can use a paint's name as its `colour`. Areas are polygons, or two opposite corners.
+A `paint` step can use a paint's name as its `colour`. Areas are polygons, two opposite corners, or a centre and a radius (`[[x, y], r]`).
 
 ## Surface map
 

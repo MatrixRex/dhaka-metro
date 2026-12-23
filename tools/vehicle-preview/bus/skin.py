@@ -174,15 +174,25 @@ class View:
 
     def put(self, pts, colour, soft=2, gloss=None, light=0, paint=0):
         m = self.mask(pts, soft)
-        self.img = self.img * (1 - m) + np.asarray(colour, np.float32) * m
+        self.blend(m, np.asarray(colour, np.float32))
         self.cover(m, gloss, light, paint)
+
+    def blend(self, m, colour):
+        """Lay a colour, or a picture as large as the view, over the drawing through a mask."""
+        here = extent(m)
+        new = self.img[here] * (1 - m[here]) + (colour[here] if colour.ndim == 3 else colour) * m[here]
+        self.img = self.img.astype(new.dtype, copy=False)
+        self.img[here] = new
 
     def cover(self, m, gloss=None, light=0, paint=0):
         """What a paint step does to the surface. Without a gloss it is paint like any other."""
+        here = extent(m)
+        light = light[here] if np.ndim(light) else light
+        m = m[here]
         there = np.zeros((*m.shape[:2], 3), np.float32)
         there[..., 0], there[..., 1], there[..., 2] = gloss or 0, light, paint
-        self.surface[..., [0, 1, 3]] = self.surface[..., [0, 1, 3]] * (1 - m) + there * m
-        self.given = self.given * (1 - m[..., 0]) + (gloss is not None) * m[..., 0]
+        self.surface[here][..., [0, 1, 3]] = self.surface[here][..., [0, 1, 3]] * (1 - m) + there * m
+        self.given[here] = self.given[here] * (1 - m[..., 0]) + (gloss is not None) * m[..., 0]
 
     def grid(self, pts):
         """Unit coordinates inside the polygon's box, for the painted patterns."""
@@ -210,7 +220,7 @@ class View:
                 m = Image.new('L', self.img.shape[1::-1])
                 ImageDraw.Draw(m).line(self.px(pts), fill=255, width=round(op['width'] * K), joint='curve')
                 m = np.asarray(m.filter(ImageFilter.GaussianBlur(1.5)), np.float32)[..., None] / 255
-                self.img = self.img * (1 - m) + np.asarray(op['colour'], np.float32) * m
+                self.blend(m, np.asarray(op['colour'], np.float32))
                 self.cover(m, .3)
             elif kind == 'fill':
                 self.put(rect, op['colour'])
@@ -232,9 +242,11 @@ class View:
             elif kind == 'plate':
                 self.put(rect, (20, 58, 44), gloss=.4)
                 (ax, ay), (bx, by) = rect[0], rect[2]
-                self.put([(ax + .9, ay + .9), (bx - .9, ay + .9), (bx - .9, by - .9), (ax + .9, by - .9)], (26, 126, 92), gloss=.4)
+                self.put([(ax + .9, ay + .9), (bx - .9, ay + .9), (bx - .9, by - .9), (ax + .9, by - .9)], op.get('colour', (26, 126, 92)), gloss=.4)
             elif kind == 'patch':
                 self.patch(rect)
+            elif kind == 'clone':
+                self.clone(rect, op['from'])
             else:
                 raise SystemExit('Unknown paint step ' + kind)
         for (a, b), level in ((l[:2], l[2]) for l in self.cfg.get('lamps', [])):
@@ -361,6 +373,19 @@ class View:
         self.img[y0:y1, x0:x1] = base + grain * .4
         self.cover(self.mask(rect))
 
+    def clone(self, rect, shift):
+        """Cover a mark with a clean piece of the same panel, which keeps its scratches and edges.
+        `shift` is how far away that piece lies, or one shift for the left end and one for the right."""
+        ends = np.array(shift, float).reshape(-1, 2)
+        m = self.mask(rect, 5)
+        here = extent(m)
+        y, x = np.ogrid[here]
+        x, y = x / K + self.x0, y / K + self.y0
+        t = np.clip((x - min(p[0] for p in rect)) / np.ptp([p[0] for p in rect]), 0, 1)
+        dx, dy = [ends[0, i] * (1 - t) + ends[-1, i] * t for i in (0, 1)]
+        self.img[here] = self.img[here] * (1 - m[here]) + self.sample(x + dx + 0 * y, y + dy) * m[here]
+        self.cover(m)
+
     def sample(self, x, y, img=None):
         img = self.img if img is None else img
         h, w = img.shape[:2]
@@ -374,8 +399,18 @@ class View:
                 + img[j + 1, i] * (1 - fx) * fy + img[j + 1, i + 1] * fx * fy)
 
 
+def extent(m):
+    """The part of a mask that is not empty, as slices. Most steps touch little of the drawing."""
+    rows, cols = [np.flatnonzero(m.any(k)) for k in ((1, 2), (0, 2))]
+    return np.s_[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1] if len(rows) else np.s_[:0, :0]
+
+
 def box(pts):
-    """A polygon, which two opposite corners stand for when it is a rectangle."""
+    """A polygon, which two opposite corners stand for when it is a rectangle, and a centre and
+    a radius when it is round."""
+    if len(pts) == 2 and np.isscalar(pts[1]):
+        (x, y), r = pts
+        return [[x + r * np.cos(k), y + r * np.sin(k)] for k in np.linspace(0, 2 * np.pi, 24, endpoint=False)]
     return pts if len(pts) > 2 else [pts[0], [pts[1][0], pts[0][1]], pts[1], [pts[0][0], pts[1][1]]]
 
 

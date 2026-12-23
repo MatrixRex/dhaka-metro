@@ -60,12 +60,15 @@ test('Only the left side has a doorway', () => {
 
 test('Skins are stable per seed, evenly spread, and share one draw call', () => {
   const skins = PROJECTED['city-bus']!.skins!
-  const count = [0, 0, 0]
-  for (let seed = 0; seed < 997; seed++) {
-    assert.equal(skinIndex(seed, 3), skinIndex(seed, 3))
-    count[skinIndex(seed, 3)]++
+  assert.deepEqual(skins, ['cream-red', 'lime-green', 'maroon-green', 'yellow-blue', 'white-green'])
+  for (const kinds of [3, skins.length]) {
+    const count = new Array(kinds).fill(0)
+    for (let seed = 0; seed < 997; seed++) {
+      assert.equal(skinIndex(seed, kinds), skinIndex(seed, kinds))
+      count[skinIndex(seed, kinds)]++
+    }
+    assert.ok(count.every((n) => n > 997 / kinds * 0.8 && n < 997 / kinds * 1.2), String(count))
   }
-  assert.ok(count.every((n) => n > 997 / 3 * 0.8), String(count))
   const array = new DataArrayTexture(new Uint8Array(4 * skins.length), 1, 1, skins.length)
   const none = new Texture()
   const mat = material(array, none, {}, new Vector3(), W, L, H, undefined, PROJECTED['city-bus'], { map: array, axles: [3, -2] })
