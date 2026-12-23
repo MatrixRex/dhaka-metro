@@ -1,4 +1,4 @@
-// Vehicles whose cloth changes colour. The atlas holds such a part as neutral folds and wear round
+// Vehicles whose cloth changes colour and wears. The atlas holds such a part as neutral folds and wear round
 // mid grey, a mask texture says which region each texel is in, and the seed picks one colour per
 // region from a curated list. Everything else keeps the atlas colour.
 import * as T from 'three'
@@ -9,7 +9,7 @@ import defaults from './rickshaw-colours.json' with { type: 'json' }
 export type RickshawColours = typeof defaults
 
 /** In the order of the shader's lists. */
-export const REGIONS = ['seat', 'hoodTop', 'hoodSide', 'hoodBack'] as const
+export const REGIONS = ['seat', 'hoodTop', 'hoodSide', 'hoodBack', 'shirt', 'lungi'] as const
 /** The longest list the shader can hold. */
 const MOST = 12
 
@@ -21,6 +21,8 @@ const uniforms = {
   regionColour: { value: Array.from({ length: REGIONS.length * MOST }, () => new T.Color()) },
   /** How much one vehicle's cloth is lighter or darker than another's. */
   regionFade: { value: 0 },
+  /** Sun bleaching, then cracks and scuffs, on the oldest hood and seat. */
+  clothWear: { value: new T.Vector2() },
 }
 
 function oklab(hex: string) {
@@ -39,6 +41,7 @@ export function applyRickshawColours(next: RickshawColours) {
     next[region].forEach((hex, i) => uniforms.regionColour.value[r * MOST + i].set(hex))
   })
   uniforms.regionFade.value = next.fade
+  uniforms.clothWear.value.set(next.bleach, next.scuffs)
 }
 applyRickshawColours(defaults)
 registerLiveHandler('rickshaw', applyRickshawColours)
@@ -59,52 +62,85 @@ export const hoodContrast = (top: number, side: number) =>
 
 /** The colour of each region for a seed, as indices into its list. The sides step on to the next
  * colour when they come out nearly the same as the top. */
-export function regionPicks(seed: number): [seat: number, top: number, side: number, back: number] {
-  const [seat, top, first, back] = REGIONS.map((region, salt) => pick(seed, salt, colours[region].length))
+export function regionPicks(
+  seed: number,
+): [seat: number, top: number, side: number, back: number, shirt: number, lungi: number] {
+  const [seat, top, first, back, shirt, lungi] = REGIONS.map((region, salt) => pick(seed, salt, colours[region].length))
   const n = colours.hoodSide.length
   let side = first
   for (let i = 1; i < n && hoodContrast(top, side) < colours.minContrast; i++) side = (first + i) % n
-  return [seat, top, side, back]
+  return [seat, top, side, back, shirt, lungi]
 }
 
 /** What a material needs besides its atlas and mask. */
 export const regionUniforms = uniforms
 
-/** Vertex shader, after the palette is copied: `body` and `stripe.x` hold the picks. */
-export const regionVertex = /* glsl */ `
- #ifdef REGIONS
- {
-  float light=1.+regionFade*(2.*fract(sin(condition.z*12.9898)*43758.5453)-1.);
-  bodyPaint=regionColour[int(body.x+.5)]*light;
-  stripePaint=regionColour[${MOST}+int(body.y+.5)]*light;
-  trimPaint=regionColour[${2 * MOST}+int(body.z+.5)]*light;
-  tint=regionColour[${3 * MOST}+int(stripe.x+.5)]*light;
- }
- #endif
-`
-export const regionVertexPars = /* glsl */ `
+/** Fragment shader, outside main. The instance attributes `body` and `stripe` hold the picks. */
+export const regionPars = /* glsl */ `
 #ifdef REGIONS
 uniform vec3 regionColour[${REGIONS.length * MOST}];
 uniform float regionFade;
+uniform vec2 clothWear;
+vec3 regionPick(int region,float index){return regionColour[region*${MOST}+int(index+.5)];}
 #endif
 `
 
 /** Fragment shader, once \`texel\` is known. Red is the seat, green the top of the hood, blue its
- * sides, yellow its back and cyan the painted body, which keeps its own colours for now. */
+ * sides, yellow its back, magenta the shirt, white the lungi, and cyan the painted body, which
+ * keeps its own colours for now. */
 export const regionFragment = /* glsl */ `
  #ifdef REGIONS
+ // How much of this is the cloth of the hood or the seat, which wears in its own way.
+ float cloth;
  {
   vec3 m=texture2D(segmentMap,texCoord).rgb;
-  float back=min(m.r,m.g), painting=min(m.g,m.b);
-  vec4 region=clamp(vec4(m.r-back,m.g-back-painting,m.b-painting,back),0.,1.);
+  float lungi=min(m.r,min(m.g,m.b)); m-=lungi;
+  float back=min(m.r,m.g), painting=min(m.g,m.b), shirt=min(m.r,m.b);
+  vec4 region=clamp(vec4(m.r-back-shirt,m.g-back-painting,m.b-painting-shirt,back),0.,1.);
+  cloth=min(1.,dot(region,vec4(1.)));
   vec3 plain=pow(texel.rgb,vec3(2.2));
-  vec3 cloth=bodyPaint*region.x+stripePaint*region.y+trimPaint*region.z+tint*region.w;
+  vec3 dye=regionPick(0,bodyPaint.x)*region.x+regionPick(1,bodyPaint.y)*region.y+regionPick(2,bodyPaint.z)*region.z
+   +regionPick(3,stripePaint.x)*region.w+regionPick(4,stripePaint.y)*shirt+regionPick(5,stripePaint.z)*lungi;
   // Mid grey in the atlas leaves the colour as it is in the list.
-  albedo=plain*(1.-clamp(dot(region,vec4(1.)),0.,1.))+plain*2.*cloth;
+  albedo=plain*(1.-clamp(cloth+shirt+lungi,0.,1.))
+   +plain*2.*dye*(1.+regionFade*(2.*fract(sin(state.z*12.9898)*43758.5453)-1.));
  }
  // One texel wide edges for alpha to coverage, and a plain cut where there is no multisampling.
  float cut=clamp((texel.a-.5)/max(fwidth(texel.a),.02)+.5,0.,1.);
  if(cut<=0.)discard;
+ #endif
+`
+
+/** Fragment shader, once `place` is known. The wear patterns suit a bus. On a body a metre wide there
+ * would be one patch or none, so they are finer here, and hard use shows sooner. */
+export const regionScale = /* glsl */ `
+ #ifdef REGIONS
+ // The body is narrower and shorter than the footprint, and the way round it is measured by that.
+ place=spot(tint*vec3(1.4,1.,1.25),axis.y>.73);
+ place.at*=2.2; place.dx*=2.2; place.dy*=2.2; place.loop*=2.2;
+ damage=min(1.,damage*1.5);
+ #endif
+`
+
+/** Fragment shader, after the wear of painted metal and with its maps: what sun and use do to the
+ * cloth. Each mask changes the colour and the gloss together. */
+export const regionWear = /* glsl */ `
+ #if defined(REGIONS)&&defined(SURFACE)
+ if(cloth>0.){
+  // Some hoods are new, some are years old. A battered rickshaw rarely has a new one.
+  float age=clamp(hash(vec2(seed*.347,31.))*.65+damage*.4,0.,1.);
+  float broad=worn(filmMap,place,.14,offset.yx).g;
+  vec3 use=worn(wearMap,place,.35,offset.yx).rgb;
+  float grey=dot(albedo,vec3(.2126,.7152,.0722));
+  // Sun takes out colour and shine, most of it from above.
+  float bleach=cloth*clothWear.x*age*(.4+.6*max(0.,N.y))*smoothstep(.0,.55,broad+.25*age);
+  albedo=mix(albedo,mix(vec3(grey),albedo,.6)*1.12+vec3(.035,.032,.028),bleach);
+  gloss=mix(gloss,.12,bleach);
+  // Cracks and scuffs show the pale backing of the vinyl.
+  float scuff=cloth*clothWear.y*age*smoothstep(.2,.7,max(use.g,use.b*.55));
+  albedo=mix(albedo,mix(albedo,vec3(.36,.33,.29),.65),scuff);
+  gloss=mix(gloss,.07,scuff);
+ }
  #endif
 `
 /** Last in the fragment shader. */

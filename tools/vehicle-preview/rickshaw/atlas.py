@@ -18,7 +18,13 @@ SS = 4                      # everything is drawn this much larger
 CLEAR = 26                  # alpha of a hole: not 0, or a canvas would lose the colour under it
 # Mask colours. Mixtures with black (fixed paint) still decode to the same region.
 REGION = {'seat': (255, 0, 0), 'hoodTop': (0, 255, 0), 'hoodSide': (0, 0, 255),
-          'hoodBack': (255, 255, 0), 'body': (0, 255, 255)}
+          'hoodBack': (255, 255, 0), 'body': (0, 255, 255), 'shirt': (255, 0, 255), 'lungi': (255, 255, 255)}
+# Gloss, 0 matte to 1 mirror, of each tile's main material, and whether it is painted metal, which may
+# rust and dent. Colours below find the other materials in a tile.
+GLOSS = {'wheel': .07, 'back': .5, 'liningBack': .14, 'hoodTop': .56, 'hoodSide': .56, 'lining': .14, 'fringe': .12, 'drum': .6, 'under': .45,
+         'side': .6, 'riser': .5, 'lip': .5, 'ribs': .2, 'tread': .07, 'seat': .6, 'frame': .5, 'fork': .5, 'floor': .16, 'fender': .38,
+         'chain': .3, 'paint': .5, 'rust': .12, 'steel': .78, 'rubber': .1, 'shirt': .07, 'lungi': .07, 'skin': .2, 'hair': .1, 'face': .17, 'sleeve': .1}
+PAINTED = {'drum', 'under', 'side', 'riser', 'lip', 'frame', 'fork', 'fender', 'paint'}
 TRIM = (143, 122, 96)
 WOOD = (104, 78, 57)
 RUST = (92, 66, 52)
@@ -33,6 +39,7 @@ rng = np.random.default_rng(7)
 
 colour = Image.new('RGB', (AW * SS, AH * SS), (90, 80, 70))
 alpha = Image.new('L', (AW * SS, AH * SS), 255)
+surface = Image.new('RGBA', (AW * SS, AH * SS), (30, 0, 0, 128))
 mask = Image.new('RGB', (AW * SS, AH * SS), (0, 0, 0))
 
 
@@ -106,6 +113,40 @@ class Tile:
     def blur(self, r):
         self.im = self.im.filter(ImageFilter.GaussianBlur(r * SS))
 
+    def surface(self):
+        """Gloss in red, painted metal in the upper half of alpha. Read from the finished colours, which
+        run on into the holes, so that these do too."""
+        rgb = np.asarray(self.im, dtype=np.float32)
+        y = rgb @ np.array([.3, .59, .11], np.float32)
+        gloss = np.full(y.shape, GLOSS[self.name], np.float32)
+        paint = np.full(y.shape, float(self.name in PAINTED), np.float32)
+        broad = np.asarray(Image.fromarray(np.clip(y, 0, 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(5 * SS)), dtype=np.float32) + 4
+        if self.name in ('back', 'hoodTop', 'hoodSide', 'seat'):
+            # Folds rub dull in the creases. The trim and the frills are matte cotton.
+            gloss *= np.clip(1 + .9 * (y / broad - 1), .6, 1.25)
+            trim = 1 - np.asarray(self.mk, dtype=np.float32).max(-1) / 255
+            gloss += (.12 - gloss) * trim
+        elif self.name in PAINTED:
+            # Grime and worn spots in the picture are darker than the paint round them.
+            gloss *= np.clip(.55 + .5 * y / broad, .5, 1.1)
+            # Bare rust and steel among the tubes.
+            if self.name in ('frame', 'fork'):
+                rust = level(rgb[..., 0] - rgb[..., 2], 14, 30)
+                steel = level(y, 80, 105) * (1 - rust)
+                gloss += (.14 - gloss) * rust + (.75 - gloss) * steel
+                paint *= 1 - np.maximum(rust, steel)
+        elif self.name == 'wheel':
+            h, w = y.shape
+            r = np.hypot(np.linspace(-1, 1, w)[None], np.linspace(-1, 1, h)[:, None])
+            gloss += (.42 - gloss) * level(.9 - r, 0, .02)
+            gloss += (.6 - gloss) * level(.8 - r, 0, .02)       # spokes
+        elif self.name in ('face', 'sleeve') or self.name == 'floor':
+            gloss *= np.clip(y / broad, .6, 1.3)
+        out = np.zeros((*y.shape, 4), np.uint8)
+        out[..., 0] = np.clip(gloss, 0, 1) * 255
+        out[..., 3] = 128 + 127 * paint
+        return Image.fromarray(out, 'RGBA')
+
     def done(self):
         """Spreads the colour into the holes, so that no mip level mixes in anything else."""
         im, al = np.asarray(self.im, dtype=np.float32), np.asarray(self.al, dtype=np.float32) / 255
@@ -121,9 +162,15 @@ class Tile:
                 weight += fill
             self.im = Image.fromarray(np.clip(out / np.maximum(weight, 1e-3)[..., None], 0, 255).astype(np.uint8))
         at = (self.x * SS, self.y * SS)
+        surface.paste(self.surface(), at)
         colour.paste(self.im, at)
         alpha.paste(self.al, at)
         mask.paste(self.mk, at)
+
+
+def level(v, a, b):
+    t = np.clip((v - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
 
 
 def warp(quad, w, h, flip=False):
@@ -195,7 +242,7 @@ def back(t, cloth, flap, regions, trim=True):
         t.im.paste(d, (0, 0))
     m = t.metre()
     # Flap, then the hole below it.
-    t.poly([t.proj(x, y) for x, y in ((-.1, 1.72), (.1, 1.72), (.1, 1.26), (-.1, 1.26))], flap, regions[1])
+    t.poly([t.proj(x, y) for x, y in ((-.116, 1.72), (.116, 1.72), (.116, 1.26), (-.116, 1.26))], flap, regions[1])
     for d, f in ((ImageDraw.Draw(t.al), 0), (ImageDraw.Draw(t.mk), (0, 0, 0))):
         d.polygon([t.proj(x, y) for x, y in ((-.1, 1.26), (.1, 1.26), (.1, .8), (-.1, .8))], fill=f)
     ImageDraw.Draw(t.al).rectangle((0, t.proj(0, .905)[1], t.W, t.H), fill=0)
@@ -417,20 +464,22 @@ for i in range(28):
 t.line([(0, t.H * .5), (t.W, t.H * .5)], t.H * .1, (62, 59, 55))
 t.done()
 for name, base, amount in (('paint', (37, 35, 35), .16), ('rust', RUST, .2), ('steel', (134, 130, 125), .12), ('rubber', (40, 38, 37), .1),
-                           ('shirt', (126, 146, 158), .1), ('lungi', (70, 82, 104), .06), ('skin', (112, 78, 58), .06), ('hair', (30, 27, 26), .1)):
-    t = Tile(name, base)
+                           ('shirt', GREY, .1), ('lungi', GREY, .06), ('skin', (112, 78, 58), .06), ('hair', (30, 27, 26), .1)):
+    t = Tile(name, base, name if name in REGION else None)
     if name == 'lungi':
         for i in range(4):
             p = (i + .5) * t.W / 4
-            t.line([(p, 0), (p, t.H)], t.W / 16, (122, 74, 78))
-            t.line([(0, p), (t.W, p)], t.W / 20, (112, 120, 132))
+            t.line([(p, 0), (p, t.H)], t.W / 16, grey(.7), name)
+            t.line([(0, p), (t.W, p)], t.W / 20, grey(1.22), name)
         t.blur(.4)
     t.grain(amount, len(name))
     t.done()
 
-for name, share, over, under in (('face', .3, (30, 27, 26), (112, 78, 58)), ('sleeve', .45, (126, 146, 158), (112, 78, 58))):
+for name, share, over, under in (('face', .3, (30, 27, 26), (112, 78, 58)), ('sleeve', .45, GREY, (112, 78, 58))):
     t = Tile(name, under)
     ImageDraw.Draw(t.im).rectangle((0, 0, t.W, t.H * share), fill=over)
+    if name == 'sleeve':
+        ImageDraw.Draw(t.mk).rectangle((0, 0, t.W, t.H * share), fill=REGION['shirt'])
     t.grain(.06, 3)
     t.done()
 
@@ -482,6 +531,8 @@ out = ROOT / 'public' / 'vehicles'
 image = Image.fromarray(rgba, 'RGBA')
 image.save(out / 'cycle-rickshaw-projected.webp', quality=92, method=6, exact=True)
 mask.resize(size, Image.BOX).save(out / 'cycle-rickshaw-segments.webp', lossless=True, method=6)
+# Half the size: gloss changes slowly. Lossless, or the masks would mix.
+surface.resize((AW // 2, AH // 2), Image.BOX).save(out / 'cycle-rickshaw-projected-surface.webp', lossless=True, quality=100, method=6, exact=True)
 cache = ROOT / '.cache' / 'rickshaw'
 cache.mkdir(parents=True, exist_ok=True)
 image.save(cache / 'atlas.png')

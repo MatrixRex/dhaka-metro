@@ -45,6 +45,8 @@ export interface ProjectedModel {
    * masks: red gloss (inverse roughness), green cabin light, blue turn signal and, in the upper
    * half of alpha, painted metal that may rust and dent. */
   skins?: string[]
+  /** For a model without skins: it has a `<type>-projected-surface` map, with only the red and alpha masks. */
+  surface?: boolean
   /** Cloth in colours picked by the seed (regions.ts), with a `<type>-segments` mask. The atlas is
    * then cut out by its alpha, and these are its cut-out tiles: x, y, width and height in texels. */
   cutouts?: number[][]
@@ -54,7 +56,7 @@ export interface ProjectedModel {
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   'city-bus': { mesh: busMesh, skins: busSkins },
-  'cycle-rickshaw': { mesh: rickshawMesh, cutouts: rickshawCutouts, steerZ: 0.64 },
+  'cycle-rickshaw': { mesh: rickshawMesh, cutouts: rickshawCutouts, surface: true, steerZ: 0.64 },
   cng: {
     mesh: cngMesh,
     lamps: [

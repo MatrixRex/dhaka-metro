@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { Texture, Vector3 } from 'three'
+import { DataArrayTexture, Texture, Vector3 } from 'three'
 import { buildVehicle, Fleet, type FleetItem } from './index.ts'
 import { PROJECTED } from './projected.ts'
 import { applyRickshawColours, cutoutMips, hoodContrast, regionPicks, REGIONS } from './regions.ts'
@@ -95,7 +96,8 @@ test('All colours share one draw call within 16 vertex attributes', () => {
   fleet.update([item(1), item(2), item(3)])
   assert.equal(fleet.batches.size, 1)
   const { attributes } = fleet.batch('cycle-rickshaw', 0).geometry
-  const [seat, top, side, back] = regionPicks(2)
+  const [seat, top, side, back, shirt, lungi] = regionPicks(2)
+  assert.deepEqual([attributes.stripe.getY(1), attributes.stripe.getZ(1)], [shirt, lungi])
   assert.deepEqual([attributes.body.getX(1), attributes.body.getY(1), attributes.body.getZ(1), attributes.stripe.getX(1)], [seat, top, side, back])
   assert.ok(Object.keys(attributes).length + 4 <= 16) // the instance matrix takes four
   fleet.dispose()
@@ -119,4 +121,26 @@ test('Cut-outs keep their area in the first mip levels, inside their own tile', 
       }
     assert.ok(open > 0)
   }
+})
+
+test('The surface map is lossless, marks painted metal and nothing else, and has no lights in it', () => {
+  const file = readFileSync(new URL('../../public/vehicles/cycle-rickshaw-projected-surface.webp', import.meta.url))
+  assert.equal(file.toString('latin1', 12, 16), 'VP8L', 'lossy WebP would mix the masks')
+  const bits = file.readUInt32LE(21)
+  assert.deepEqual([(bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1, (bits >> 28) & 1], [256, 128, 1])
+  assert.ok(model.surface && !model.skins && !model.lamps)
+})
+
+test('It wears like the bus, from one atlas instead of an array of skins', () => {
+  const none = new Texture()
+  const array = new DataArrayTexture(new Uint8Array(4), 1, 1, 1)
+  const make = (surface?: Texture, projected = model) =>
+    material(none, none, {}, new Vector3(), W, L, H, undefined, projected, surface && { map: surface, axles: [frontZ, rearZ] })
+  const { defines, uniforms } = make(none)
+  assert.deepEqual(defines, { PROJECTED: 1, SURFACE: 1, REGIONS: 1 })
+  assert.ok(uniforms.surfaceMap && uniforms.wearLevel && uniforms.dustLevel)
+  assert.deepEqual(make(array, PROJECTED['city-bus']).defines, { PROJECTED: 1, SURFACE: 1, SKINS: 1 })
+  applyRickshawColours({ ...colours, bleach: 0.2, scuffs: 0.3 })
+  assert.deepEqual(uniforms.clothWear.value.toArray(), [0.2, 0.3])
+  applyRickshawColours(colours)
 })

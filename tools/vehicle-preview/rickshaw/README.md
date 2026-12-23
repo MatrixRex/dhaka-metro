@@ -25,10 +25,16 @@ Bake first: Blender reads the atlas from `.cache/rickshaw`. The Blender step sto
 
 ## Colours
 
-- Four regions change: the seat, the top of the hood, its sides (with the flap at the back) and its back. In the atlas they are neutral folds round mid grey (sRGB 186), which leaves a list colour as it is.
-- The mask is red for the seat, green for the top, blue for the sides, yellow for the back and cyan for the painted body. Black is fixed paint. Keep regions that touch apart with trim: a mixture of two colours would decode as a third.
+- Six regions change: the seat, the top of the hood, its sides (with the flap at the back), its back, and the puller's shirt and lungi. In the atlas they are neutral folds round mid grey (sRGB 186), which leaves a list colour as it is.
+- The mask is red for the seat, green for the top, blue for the sides, yellow for the back, magenta for the shirt, white for the lungi and cyan for the painted body. Black is fixed paint. Keep regions that touch apart with trim: a mixture of two colours would decode as a third.
 - The body has its own mask colour but one design. Variants could become more atlases, picked by seed as the bus skins are.
 - A list holds up to 12 colours. One listed twice is twice as common. If the two hood tones come out closer than `minContrast` (OKLab), the sides take the next colour.
+
+## Gloss and wear
+
+- `atlas.py` also writes `cycle-rickshaw-projected-surface.webp`, half the size and lossless, with the same UVs. Red is gloss (0 matte, 1 mirror) from `GLOSS`, varied by the folds and grime in the picture. The upper half of alpha marks painted metal, which may rust, chip and dent: the body, fenders and frame. Green and blue are empty, as a rickshaw has no cabin light or signals.
+- The shader wears that metal as it does the bus, with finer patterns (`regionScale` in `regions.ts`). The hood and seat wear in their own way (`regionWear`): sun takes out colour and shine, and cracks show the pale backing. Every mask changes colour and gloss together, after the random colour is in.
+- `bleach` and `scuffs` in `rickshaw-colours.json` set how strong that is. Studio: Vehicles → Rickshaw Colours → Cloth Wear. **Show roughness** shows the gloss with the wear on it.
 
 ## Cut-outs
 

@@ -246,10 +246,11 @@ export const adapter: StudioAdapter = {
           const id = state.seed + items.length
           const color =
             type === state.type && !variants && (!street || i % 3 === 0) ? selected : toVec3Palette(samplePalette(spec, id))
-          const wear = street
+          // Variants and traffic are each worn differently, as far as the sliders allow.
+          const wear = street || variants
             ? Math.min(1, spec.defaultWeather * (0.45 + rng()) * (state.weather / 52))
             : state.weather * 0.01
-          const damage = street
+          const damage = street || variants
             ? spec.maxDamage * Math.min(1, (rng() ** 1.45 * state.damage) / 31)
             : spec.maxDamage * state.damage * 0.01
           z += spec.dims.L / 2
@@ -396,11 +397,13 @@ export const adapter: StudioAdapter = {
       const painted = state.type === 'cng' ? state.cng === 'classic' : !PROJECTED[state.type]
       for (const control of paint) control.hidden = !painted
       // Skins come with a surface map. In the street they are on the other vehicles too.
-      const surfaced = !still && !PROJECTED[state.type]?.skins
-      interiorBinding.hidden = roughnessBinding.hidden = tuning.folder.hidden = surfaced
+      const { skins, surface } = PROJECTED[state.type] ?? {}
+      const surfaced = !still && !skins
+      interiorBinding.hidden = surfaced
+      roughnessBinding.hidden = tuning.folder.hidden = surfaced && !surface
       // The CNG has no signal lenses yet.
       turnBinding.hidden = surfaced
-      damage.hidden = state.mode === 'studio' && !painted && !PROJECTED[state.type]?.skins
+      damage.hidden = state.mode === 'studio' && !painted && !skins && !surface
     }
 
     modeBinding.on('change', () => {

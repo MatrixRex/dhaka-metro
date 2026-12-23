@@ -146,7 +146,7 @@ export async function loadVehicleMaterials(
     const projected = model === 'cng-classic' ? undefined : PROJECTED[model]
     if (projected?.cutouts) names.push(model + '-segments')
     if (projected?.skins) for (const s of projected.skins) names.push(`${model}-${s}`, `${model}-${s}-surface`)
-    else if (projected) names.push(model + '-projected')
+    else if (projected) names.push(model + '-projected', ...(projected.surface ? [model + '-projected-surface'] : []))
     else {
       const name = model === 'cng-classic' ? 'cng' : model
       names.push(name, name + '-segments')
@@ -173,7 +173,8 @@ export async function loadVehicleMaterials(
           ? cutoutAtlas(textures[model + '-projected'] as T.Texture<HTMLImageElement>, projected.cutouts)
           : textures[model + '-projected']
       const { frontZ, rearZ } = axles(SPECS[type])
-      const surface = projected?.skins && { map: array('-surface'), axles: [frontZ, rearZ] as [number, number] }
+      const surfaceMap = projected?.skins ? array('-surface') : projected?.surface && textures[model + '-projected-surface']
+      const surface = surfaceMap ? { map: surfaceMap, axles: [frontZ, rearZ] as [number, number] } : undefined
       const mask = projected && !projected.cutouts ? base : textures[type + '-segments']
       return [model, material(base, mask, textures, sun, W, L, H, light, projected, surface)]
     }),
@@ -307,9 +308,9 @@ export class Fleet extends T.Group {
       batch.userData.distances[k] = v.distance ?? 0
       this.contacts.geometry.attributes.casts.setX(i, +batch.castShadow)
       if (PROJECTED[v.type]?.cutouts) {
-        const [seat, top, side, back] = regionPicks(v.seed)
+        const [seat, top, side, back, shirt, lungi] = regionPicks(v.seed)
         g.attributes.body.setXYZ(k, seat, top, side)
-        g.attributes.stripe.setXYZ(k, back, 0, 0)
+        g.attributes.stripe.setXYZ(k, back, shirt, lungi)
       } else {
         g.attributes.body.setXYZ(k, ...v.body)
         g.attributes.stripe.setXYZ(k, ...v.stripe)

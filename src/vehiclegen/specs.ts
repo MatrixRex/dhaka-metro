@@ -75,7 +75,7 @@ export const SPECS: Record<VehicleType, VehicleSpec> = {
     frontWheel: 'wire',
     rearWheel: 'wire',
     dualRear: false,
-    maxDamage: 0.45,
+    maxDamage: 0.75,
     defaultWeather: 0.38,
     palettes: [
       { body: '#B12526', stripe: '#C6223E', trim: '#FFD349' },
