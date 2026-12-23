@@ -19,6 +19,50 @@
       "plinthTint": "#8e8a83",
       "copingTint": "#a3a19c",
       "tintVar": 0.06
+    },
+    "brick-railing": {
+      "postSpacing": 3.2,
+      "postWidth": 0.36,
+      "postProud": 0.02,
+      "postRise": 0.0,
+      "capHeight": 0.08,
+      "capOver": 0.0,
+      "plinthHeight": 0.3,
+      "plinthProud": 0.03,
+      "copingHeight": 0.1,
+      "copingOver": 0.035,
+      "bury": 0.15,
+      "cornerAngle": 20,
+      "tintA": "#b86a5a",
+      "tintB": "#ab5f50",
+      "tintC": "#c07563",
+      "plinthTint": "#9a968f",
+      "copingTint": "#a9a6a0",
+      "tintVar": 0.05,
+      "overlayDensity": 0.5,
+      "paperWeight": 0.4
+    },
+    "chainlink-fence": {
+      "postSpacing": 2.6,
+      "postWidth": 0.06,
+      "postProud": 0,
+      "postRise": 0.05,
+      "capHeight": 0.025,
+      "capOver": 0.008,
+      "plinthHeight": 0.15,
+      "plinthProud": 0,
+      "copingHeight": 0.1,
+      "copingOver": 0,
+      "bury": 0.1,
+      "cornerAngle": 8,
+      "tintA": "#a8665a",
+      "tintB": "#9c5f55",
+      "tintC": "#b07462",
+      "plinthTint": "#a8665a",
+      "copingTint": "#a8665a",
+      "tintVar": 0.06,
+      "overlayDensity": 0,
+      "paperWeight": 0
     }
   },
   "overlays": {
@@ -32,6 +76,33 @@
     "fadeMin": 0.1,
     "fadeMax": 0.6,
     "tear": 0.5
+  },
+  "railings": {
+    "iron-loop": {
+      "height": 1.15,
+      "barSpacing": 0.11,
+      "barRadius": 0.008,
+      "loops": true,
+      "railRadius": 0.012,
+      "bottomRail": 0.12,
+      "topRailDrop": 0.07,
+      "postSize": 0.05,
+      "postRise": 0.06,
+      "tint": "#eeeee8"
+    }
+  },
+  "fences": {
+    "chainlink": {
+      "frameRadius": 0.017,
+      "frameGap": 0.04,
+      "bottomGap": 0.05,
+      "diamond": 0.05,
+      "wire": 0.0016,
+      "tint": "#a7aaab",
+      "meshTint": "#a2a6a7",
+      "kerbChamfer": 0.015,
+      "kerbEnd": 0.08
+    }
   },
   "shader": {
     "grimeHeight": 1.4,

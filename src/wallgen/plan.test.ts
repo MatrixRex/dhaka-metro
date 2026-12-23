@@ -89,3 +89,35 @@ test('the post stands proud of every wall face', () => {
   assert.ok(plan.proud >= Math.max(p.plinthProud, p.copingOver) + 0.01 - 1e-9)
   for (const q of plan.posts) assert.ok(q.across / 2 >= 0.125 + Math.max(p.plinthProud, p.copingOver) + 0.01 - 1e-9)
 })
+
+test('brick piers: barely proud, under the coping, as deep as the wall plus twice the proud', () => {
+  const b = params.types['brick-railing'] as WallTypeParams
+  const plan = planWall(wall([0, 0, 12, 0, 12, 8], { type: 'brick-railing', gates: [{ at: 4, width: 3, kind: 'opening' }] }), b)
+  assert.ok(plan.piered)
+  assert.ok(plan.proud > 0 && plan.proud < b.copingOver, `proud ${plan.proud}`)
+  assert.ok(Math.abs(plan.proud - b.plinthProud) >= 0.005 - 1e-9, 'clear of the plinth face')
+  const ch = Math.min(b.copingHeight, 2.4 * 0.25)
+  for (const q of plan.posts) {
+    assert.ok(near(q.across, 0.25 + 2 * plan.proud), `across ${q.across}`)
+    assert.ok(q.top < 2.4 && q.top > 2.4 - ch, `top ${q.top} inside the coping`)
+  }
+  assert.ok(plan.posts.some((q) => q.kind === 'gate') && plan.posts.some((q) => q.kind === 'corner'))
+})
+
+test('fence: round posts no further apart than postSpacing, a post at bends over the corner angle and at gates', () => {
+  const f = params.types['chainlink-fence'] as WallTypeParams
+  const plan = planWall(wall([0, 0, 20, 0, 20 + 10 * Math.cos(0.2), 10 * Math.sin(0.2)], { type: 'chainlink-fence', h: 1.4, t: 0.22, gates: [{ at: 8, width: 3, kind: 'opening' }], ends: [{ ...free, h: 1.4, t: 0.22 }, { ...free, h: 1.4, t: 0.22 }] }), f)
+  assert.equal(plan.construction, 'fence')
+  const s = [...plan.posts].sort((a, b) => a.s - b.s)
+  for (let i = 0; i + 1 < s.length; i++) {
+    if (s[i].kind === 'gate' && s[i + 1].kind === 'gate') continue // across the opening
+    assert.ok(s[i + 1].s - s[i].s <= f.postSpacing + 1e-6, `gap ${s[i + 1].s - s[i].s}`)
+  }
+  for (const q of plan.posts) {
+    assert.ok(near(q.along, f.postWidth) && near(q.across, f.postWidth), 'round post, postWidth across')
+    assert.ok(near(q.top, 1.4 + f.postRise), `top ${q.top}`)
+  }
+  // An 11.5 degree bend is over the fence's 8 degrees.
+  assert.ok(plan.posts.some((q) => q.kind === 'corner' && near(q.s, 20)))
+  assert.equal(plan.posts.filter((q) => q.kind === 'gate').length, 2)
+})

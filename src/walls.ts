@@ -87,7 +87,8 @@ export function createWalls(scene: T.Object3D, groundAt?: (x: number, z: number)
   function drop(m: Built) {
     for (const u of m.unregister) u()
     root.remove(m.group)
-    for (const piece of m.pieces) for (const mesh of piece.levels) mesh.geometry.dispose()
+    // With a fence's mesh panels, which hang under each level.
+    for (const piece of m.pieces) for (const mesh of piece.levels) mesh.traverse((o) => (o as T.Mesh).geometry?.dispose())
     made.delete(m.site.id)
   }
 

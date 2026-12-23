@@ -122,7 +122,7 @@ const ADAPTERS: AdapterEntry[] = [
     id: 'wall',
     group: 'World & Infra',
     label: 'Walls',
-    summary: 'Plastered boundary walls with posts, posters and paint',
+    summary: 'Boundary walls (plastered, brick with railing) and chain-link fences, with posts, posters and paint',
     cameraMode: 'orbit',
     loader: () => import('./adapters/wall.ts'),
   },

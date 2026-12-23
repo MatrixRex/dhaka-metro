@@ -6,7 +6,7 @@ import { registerLiveHandler } from '../../../src/editor/live'
 import { buildConfigFolder } from '../../../src/editor/panel'
 import { getConfig } from '../../../src/editor/store'
 import { LodController } from '../../../src/lod/index.ts'
-import { makeWallGroup, type WallgenParams, type WallSpec, type WallGroupPiece } from '../../../src/wallgen/index'
+import { makeWallGroup, WALL_TYPE_DEFS, type WallgenParams, type WallSpec, type WallGroupPiece } from '../../../src/wallgen/index'
 import { createWallMaterial, setOverlayDebug } from '../../../src/wallgen/material'
 import { getOverlayAtlas } from '../../../src/wallgen/overlay-atlas'
 import { WALL_TYPES, type WallType } from '../../../src/worldmap/types'
@@ -27,7 +27,7 @@ export const adapter: StudioAdapter = {
   id: 'wall',
   label: 'Walls',
   group: 'World & Infra',
-  summary: 'Plastered boundary walls with posts, posters and paint',
+  summary: 'Boundary walls (plastered, brick with railing) and chain-link fences, with posts, posters and paint',
   cameraMode: 'orbit',
   async mount(stage, panel) {
     stage.setShadowRange(60)
@@ -35,10 +35,13 @@ export const adapter: StudioAdapter = {
     const material = createWallMaterial({ baseY: 0, atlas })
     await (material.userData.ready as Promise<unknown>)
 
+    // ?wallType=brick-railing opens on another type (screenshots).
+    const asked = new URLSearchParams(location.search).get('wallType') as WallType | null
+    const type = (asked && WALL_TYPES.includes(asked) ? asked : 'plastered-concrete') as WallType
     const state = {
-      type: 'plastered-concrete' as WallType,
-      h: 2.4,
-      t: 0.25,
+      type,
+      h: WALL_TYPE_DEFS[type].defaults?.h ?? 2.4,
+      t: WALL_TYPE_DEFS[type].defaults?.t ?? 0.25,
       seed: 7,
       overlays: 0.55,
       lod: 'auto' as LodMode,
@@ -56,7 +59,7 @@ export const adapter: StudioAdapter = {
     const controller = new LodController()
     let pieces: WallGroupPiece[] = []
     let unregister: (() => void)[] = []
-    let summary = { tris: [0, 0, 0], pieces: 0, posts: 0, items: 0 }
+    let summary = { tris: [0, 0, 0], rail: [0, 0, 0], mesh: [0, 0, 0], pieces: 0, posts: 0, items: 0 }
 
     const clear = () => {
       for (const u of unregister) u()
@@ -71,7 +74,7 @@ export const adapter: StudioAdapter = {
       const lines = sampleLines(state.t)
       const walls: WallLine[] = lines.map((l) => ({ id: l.id, h: l.h ?? state.h, t: state.t, line: l.line }))
       const joints = planJoints(walls)
-      summary = { tris: [0, 0, 0], pieces: 0, posts: 0, items: 0 }
+      summary = { tris: [0, 0, 0], rail: [0, 0, 0], mesh: [0, 0, 0], pieces: 0, posts: 0, items: 0 }
       lines.forEach((l, i) => {
         const spec: WallSpec = {
           id: l.id,
@@ -89,6 +92,10 @@ export const adapter: StudioAdapter = {
         made.pieces.forEach((piece, k) => {
           pieces.push(piece)
           summary.tris = summary.tris.map((v, j) => v + piece.tris[j])
+          const rail = made.built.pieces[k].railTris
+          if (rail) summary.rail = summary.rail.map((v, j) => v + rail[j])
+          const mesh = made.built.pieces[k].meshTris
+          if (mesh) summary.mesh = summary.mesh.map((v, j) => v + mesh[j])
           unregister.push(
             controller.register({
               id: `${l.id}-${k}`,
@@ -120,7 +127,15 @@ export const adapter: StudioAdapter = {
     }
 
     const folder = panel.addFolder({ title: 'Walls', expanded: true })
-    folder.addBinding(state, 'type', { label: 'Type', options: Object.fromEntries(WALL_TYPES.map((t) => [t, t])) })
+    folder
+      .addBinding(state, 'type', { label: 'Type', options: Object.fromEntries(WALL_TYPES.map((t) => [WALL_TYPE_DEFS[t].label, t])) })
+      .on('change', () => {
+        // Each type comes with its own height and thickness (a fence is lower than a wall).
+        const d = WALL_TYPE_DEFS[state.type].defaults ?? { h: 2.4, t: 0.25 }
+        state.h = d.h
+        state.t = d.t
+        folder.refresh()
+      })
     folder.addBinding(state, 'h', { label: 'Height (m)', min: 1, max: 5, step: 0.1 })
     folder.addBinding(state, 't', { label: 'Thickness (m)', min: 0.1, max: 0.6, step: 0.01 })
     folder.addBinding(state, 'seed', { label: 'Seed', min: 0, max: 9999, step: 1 })
@@ -158,7 +173,11 @@ export const adapter: StudioAdapter = {
       stats() {
         const s = controller.stats()
         const [a, b, c] = summary.tris
-        return `LOD0 ${a.toLocaleString()} · LOD1 ${b.toLocaleString()} · LOD2 ${c.toLocaleString()} tris · ${summary.pieces} pieces (1 draw each) · shown ${s.byLevel.join('/')} · ${summary.posts} posts · ${summary.items} overlays`
+        const [ra, rb] = summary.rail
+        const rail = ra ? ` (railing ${ra.toLocaleString()} / ${rb.toLocaleString()} / 0 + bar cards ${summary.mesh[0].toLocaleString()} each level)` : ''
+        const fence = summary.mesh[0] > 0
+        const mesh = fence && !ra ? ` (mesh panels ${summary.mesh[0].toLocaleString()} each level)` : ''
+        return `LOD0 ${a.toLocaleString()} · LOD1 ${b.toLocaleString()} · LOD2 ${c.toLocaleString()} tris${rail}${mesh} · ${summary.pieces} pieces (${fence ? '2 draws' : '1 draw'} each) · shown ${s.byLevel.join('/')} · ${summary.posts} posts · ${summary.items} overlays`
       },
       dispose() {
         unlive()

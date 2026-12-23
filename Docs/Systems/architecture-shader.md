@@ -95,8 +95,9 @@ so broad blotches never reveal tiling across 10–200 m facades.
 - **Walls (`src/wallgen/material.ts`):** Boundary walls use the plaster layer for panels, plinth
   and posts and the concrete layer for coping and post caps, through the same vertex attributes
   as the buildings (`aArchLayer`, `aAO`, `aSeed`, `aUnder`, UVs in metres). The wall material
-  defines `ARCH_OVERLAY` and a function `archOverlay(base, texCol)`; the master shader calls it
-  after the plaster texture and before `archApplyWeather`, so posters, slogans, murals and stains
+  defines `ARCH_OVERLAY` and a function `archOverlay(base, texCol, uv, layer)` (uv: the tiled
+  texture UV, layer: the layer index; the walls use them for per-brick variation and painted
+  metal); the master shader calls it after the plaster texture and before `archApplyWeather`, so posters, slogans, murals and stains
   are weathered with the wall (rain streaks and grime fall over them). Without the define the
   shader is unchanged. Shader order: wall block, then `compileArchitecture`, then `withBevel`.
   See [walls.md](walls.md).

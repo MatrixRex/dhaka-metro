@@ -442,6 +442,14 @@ function wallgenParams(): ParamSpec[] {
   const color = (path: string, label: string, folder: string): ParamSpec => ({ path, label, folder, type: 'color' })
   const t = 'types.plastered-concrete.'
   const f = 'Plastered concrete'
+  const b = 'types.brick-railing.'
+  const g = 'Brick with railing'
+  const r = 'railings.iron-loop.'
+  const h = 'Railing: iron loop'
+  const c = 'types.chainlink-fence.'
+  const cf = 'Chain-link fence'
+  const k = 'fences.chainlink.'
+  const kf = 'Fence: chain-link'
   return [
     num(t + 'postSpacing', 'Post spacing', f, 1.5, 6, 0.1, 'm'),
     num(t + 'postWidth', 'Post width', f, 0.2, 0.8, 0.01, 'm'),
@@ -461,6 +469,54 @@ function wallgenParams(): ParamSpec[] {
     color(t + 'plinthTint', 'Plinth tint', f),
     color(t + 'copingTint', 'Coping tint', f),
     num(t + 'tintVar', 'Tint variation', f, 0, 0.2, 0.005),
+    num(b + 'postSpacing', 'Pier spacing', g, 1.5, 6, 0.1, 'm'),
+    num(b + 'postWidth', 'Pier width', g, 0.2, 0.8, 0.01, 'm'),
+    num(b + 'postProud', 'Pier proud', g, 0, 0.05, 0.005, 'm'),
+    num(b + 'plinthHeight', 'Plinth height', g, 0.1, 1, 0.01, 'm'),
+    num(b + 'plinthProud', 'Plinth proud', g, 0, 0.06, 0.005, 'm'),
+    num(b + 'copingHeight', 'Coping height', g, 0.04, 0.25, 0.005, 'm'),
+    num(b + 'copingOver', 'Coping overhang', g, 0, 0.08, 0.005, 'm'),
+    num(b + 'bury', 'Buried depth', g, 0, 0.5, 0.01, 'm'),
+    num(b + 'cornerAngle', 'Corner pier above', g, 5, 60, 1, 'deg'),
+    color(b + 'tintA', 'Brick tint A', g),
+    color(b + 'tintB', 'Brick tint B', g),
+    color(b + 'tintC', 'Brick tint C', g),
+    color(b + 'plinthTint', 'Plinth tint', g),
+    color(b + 'copingTint', 'Coping tint', g),
+    num(b + 'tintVar', 'Tint variation', g, 0, 0.2, 0.005),
+    num(b + 'overlayDensity', 'Overlay density', g, 0, 2, 0.05),
+    num(b + 'paperWeight', 'Paper share', g, 0, 2, 0.05),
+    num(r + 'height', 'Height', h, 0.5, 2, 0.01, 'm'),
+    num(r + 'barSpacing', 'Bar spacing', h, 0.06, 0.25, 0.005, 'm'),
+    num(r + 'barRadius', 'Bar radius', h, 0.004, 0.02, 0.001, 'm'),
+    { path: r + 'loops', label: 'Looped tops', folder: h, type: 'boolean' },
+    num(r + 'railRadius', 'Rail radius', h, 0.005, 0.03, 0.001, 'm'),
+    num(r + 'bottomRail', 'Bottom rail', h, 0.03, 0.4, 0.01, 'm'),
+    num(r + 'topRailDrop', 'Top rail drop', h, 0, 0.3, 0.01, 'm'),
+    num(r + 'postSize', 'Post size', h, 0.02, 0.12, 0.005, 'm'),
+    num(r + 'postRise', 'Post rise', h, 0, 0.2, 0.01, 'm'),
+    color(r + 'tint', 'Paint', h),
+    num(c + 'postSpacing', 'Post spacing', cf, 1.5, 4, 0.1, 'm'),
+    num(c + 'postWidth', 'Post diameter', cf, 0.03, 0.12, 0.005, 'm'),
+    num(c + 'postRise', 'Post rise', cf, 0, 0.2, 0.01, 'm'),
+    num(c + 'capHeight', 'Cap height', cf, 0.005, 0.08, 0.005, 'm'),
+    num(c + 'capOver', 'Cap overhang', cf, 0, 0.03, 0.001, 'm'),
+    num(c + 'plinthHeight', 'Kerb height', cf, 0.05, 0.4, 0.01, 'm'),
+    num(c + 'bury', 'Buried depth', cf, 0, 0.5, 0.01, 'm'),
+    num(c + 'cornerAngle', 'Corner post above', cf, 2, 45, 1, 'deg'),
+    color(c + 'tintA', 'Kerb brick A', cf),
+    color(c + 'tintB', 'Kerb brick B', cf),
+    color(c + 'tintC', 'Kerb brick C', cf),
+    num(c + 'tintVar', 'Tint variation', cf, 0, 0.2, 0.005),
+    num(k + 'frameRadius', 'Frame tube radius', kf, 0.008, 0.04, 0.001, 'm'),
+    num(k + 'frameGap', 'Frame gap to post', kf, 0, 0.15, 0.005, 'm'),
+    num(k + 'bottomGap', 'Gap over kerb', kf, 0, 0.3, 0.01, 'm'),
+    num(k + 'diamond', 'Mesh pitch', kf, 0.02, 0.12, 0.005, 'm'),
+    num(k + 'wire', 'Wire radius', kf, 0.0005, 0.005, 0.0001, 'm'),
+    color(k + 'tint', 'Frame and posts', kf),
+    color(k + 'meshTint', 'Mesh', kf),
+    num(k + 'kerbChamfer', 'Kerb chamfer', kf, 0, 0.05, 0.005, 'm'),
+    num(k + 'kerbEnd', 'Kerb past end post', kf, 0, 0.3, 0.01, 'm'),
     num('overlays.poster', 'Posters', 'Overlays', 0, 1, 0.01),
     num('overlays.collage', 'Collages', 'Overlays', 0, 1, 0.01),
     num('overlays.slogan', 'Slogans', 'Overlays', 0, 1, 0.01),

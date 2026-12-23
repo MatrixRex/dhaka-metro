@@ -10,5 +10,7 @@ test('every wall type of the map data has a definition and params', () => {
     assert.equal(WALL_TYPE_DEFS[id].id, id)
     assert.ok(id in params.types, id + ' has no params')
     assert.deepEqual(Object.keys(WALL_TYPE_DEFS[id].layers).sort(), Object.keys(PART).sort())
+    const railing = WALL_TYPE_DEFS[id].railing
+    if (railing) assert.ok(railing in params.railings, `${id}: no railing params ${railing}`)
   }
 })

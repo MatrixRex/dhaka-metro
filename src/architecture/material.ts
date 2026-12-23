@@ -671,7 +671,7 @@ float archDist = length(vViewPosition);
 float archFade = 1.0 - smoothstep(uArchFadeStart, max(uArchFadeEnd, uArchFadeStart + 1.0), archDist);
 vec3 archBase = diffuseColor.rgb * archTexCol;
 #ifdef ARCH_OVERLAY
-archBase = archOverlay(archBase, archTexCol);
+archBase = archOverlay(archBase, archTexCol, archUv, archLayer);
 #endif
 diffuseColor.rgb = archApplyWeather(archBase, archW, vArchAO);
 float archRough = archComputeRough(archLayerRough(archLayer), archW, archFade);`,

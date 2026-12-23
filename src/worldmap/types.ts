@@ -159,7 +159,7 @@ export type ViaductType = (typeof VIADUCT_TYPES)[number]
 export type ViaductSection = { id: Id; type: ViaductType; start: number; end: number }
 
 /** Ids of WALL_TYPE_DEFS in src/wallgen/types.ts. */
-export const WALL_TYPES = ['plastered-concrete'] as const
+export const WALL_TYPES = ['plastered-concrete', 'brick-railing', 'chainlink-fence'] as const
 export type WallType = (typeof WALL_TYPES)[number]
 /** What fills a gate: for now only an opening (the leaves come later). */
 export const GATE_KINDS = ['opening'] as const

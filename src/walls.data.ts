@@ -4,7 +4,7 @@ export type WallGateSite = { at: number; width: number; kind: 'opening' }
 export type WallEndSite = { post: boolean; ext: number; t: number; h: number }
 export type WallSite = {
   id: string
-  type: 'plastered-concrete'
+  type: 'plastered-concrete' | 'brick-railing' | 'chainlink-fence'
   h: number
   t: number
   seed: number

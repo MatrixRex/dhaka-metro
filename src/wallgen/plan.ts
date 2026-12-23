@@ -2,7 +2,7 @@
 // (broken at corner posts), the posts, the panels between posts and the pieces the wall is cut into.
 // Everything is in s, metres along the wall's line (a sweep may run on past either end at a T join).
 import { openRuns, turnsDeg, vertexS } from '../worldmap/walls.ts'
-import type { WallSpec, WallTypeParams } from './types.ts'
+import { WALL_TYPE_DEFS, type WallConstruction, type WallSpec, type WallTypeParams } from './types.ts'
 
 export type PostKind = 'end' | 'gate' | 'corner' | 'mid'
 export type PostPlan = {
@@ -36,8 +36,14 @@ export type WallPlan = {
   posts: PostPlan[]
   panels: PanelPlan[]
   pieces: PiecePlan[]
-  /** postProud as used: at least max(plinthProud, copingOver) + 0.01, so post faces never sit in a wall face's plane. */
+  /**
+   * postProud as used. Pilastered: at least max(plinthProud, copingOver) + 0.01, so post faces never sit
+   * in a wall face's plane. Piered: under copingOver (the coping covers the pier's top) and 5 mm clear of plinthProud.
+   */
   proud: number
+  /** Piers under the coping instead of posts standing above the wall. */
+  piered: boolean
+  construction: WallConstruction
 }
 
 const EPS = 1e-6
@@ -70,23 +76,40 @@ export function postSize(p: WallTypeParams, proud: number, t: number): number {
   return Math.max(p.postWidth, t + 2 * proud)
 }
 
+/** How far a brick pier stands out: below the coping's overhang, never in the plinth's plane. */
+export function pierProud(p: WallTypeParams): number {
+  const hi = Math.max(0.005, p.copingOver - 0.005)
+  let proud = Math.min(hi, Math.max(0.005, p.postProud))
+  if (Math.abs(proud - p.plinthProud) < 0.004) proud = p.plinthProud - 0.005 >= 0.005 ? p.plinthProud - 0.005 : Math.min(hi, p.plinthProud + 0.005)
+  return proud
+}
+
 export function planWall(spec: WallSpec, p: WallTypeParams, maxPiece = 120): WallPlan {
   const line = spec.line
   const vs = vertexS(line)
   const len = vs[vs.length - 1]
   const turns = turnsDeg(line)
-  const proud = Math.max(p.postProud, Math.max(p.plinthProud, p.copingOver) + 0.01)
+  const construction = (WALL_TYPE_DEFS[spec.type] ?? WALL_TYPE_DEFS['plastered-concrete']).construction
+  const piered = construction === 'piered'
+  const fence = construction === 'fence'
+  const proud = fence ? 0 : piered ? pierProud(p) : Math.max(p.postProud, Math.max(p.plinthProud, p.copingOver) + 0.01)
   const runs = openRuns(line, spec.gates)
-  const own = postSize(p, proud, spec.t)
+  /** A post's size along the wall and across it for a wall t thick, and its top for a wall h high. */
+  // A fence's posts are round tubes postWidth across, standing postRise over the frames.
+  const sizeFor = (t: number) => (fence || piered ? p.postWidth : postSize(p, proud, t))
+  const acrossFor = (t: number) => (fence ? p.postWidth : piered ? t + 2 * proud : postSize(p, proud, t))
+  const topFor = (h: number) => (piered ? h - Math.min(p.copingHeight, h * 0.25) + 0.01 : h + p.postRise)
+  const own = sizeFor(spec.t)
+  const ownAcross = acrossFor(spec.t)
   const spans: SpanPlan[] = []
   const posts: PostPlan[] = []
   const panels: PanelPlan[] = []
 
-  const makePost = (s: number, kind: PostKind, size: number, top: number, dir?: [number, number]): PostPlan => {
+  const makePost = (s: number, kind: PostKind, size: number, top: number, dir?: [number, number], across = size): PostPlan => {
     const i = segAt(vs, s)
     const [x, z] = onSeg(line, vs, i, s)
     const [dirX, dirZ] = dir ?? segDir(line, i)
-    return { s, x, z, dirX, dirZ, along: size, across: size, top, kind }
+    return { s, x, z, dirX, dirZ, along: size, across, top, kind }
   }
 
   for (const [a, b] of runs) {
@@ -98,9 +121,9 @@ export function planWall(spec: WallSpec, p: WallTypeParams, maxPiece = 120): Wal
     type Station = { s: number; post: PostPlan | null }
     const fixed: Station[] = []
     if (atStart) {
-      if (e0.post) fixed.push({ s: 0, post: makePost(0, 'end', postSize(p, proud, Math.max(spec.t, e0.t)), Math.max(spec.h, e0.h) + p.postRise) })
+      if (e0.post) fixed.push({ s: 0, post: makePost(0, 'end', sizeFor(Math.max(spec.t, e0.t)), topFor(Math.max(spec.h, e0.h)), undefined, acrossFor(Math.max(spec.t, e0.t))) })
       else fixed.push({ s: -e0.ext, post: null })
-    } else fixed.push({ s: a + own / 2, post: makePost(a + own / 2, 'gate', own, spec.h + p.postRise) })
+    } else fixed.push({ s: a + own / 2, post: makePost(a + own / 2, 'gate', own, topFor(spec.h), undefined, ownAcross) })
     for (let i = 1; i < vs.length - 1; i++) {
       if (Math.abs(turns[i]) <= p.cornerAngle || vs[i] <= fixed[0].s + EPS || vs[i] >= b - EPS) continue
       const [ax, az] = segDir(line, i - 1),
@@ -114,12 +137,12 @@ export function planWall(spec: WallSpec, p: WallTypeParams, maxPiece = 120): Wal
         const m = Math.hypot(mx, mz) || 1
         dir = [mx / m, mz / m]
       }
-      fixed.push({ s: vs[i], post: makePost(vs[i], 'corner', own, spec.h + p.postRise, dir) })
+      fixed.push({ s: vs[i], post: makePost(vs[i], 'corner', own, topFor(spec.h), dir, ownAcross) })
     }
     if (atEnd) {
-      if (e1.post) fixed.push({ s: len, post: makePost(len, 'end', postSize(p, proud, Math.max(spec.t, e1.t)), Math.max(spec.h, e1.h) + p.postRise) })
+      if (e1.post) fixed.push({ s: len, post: makePost(len, 'end', sizeFor(Math.max(spec.t, e1.t)), topFor(Math.max(spec.h, e1.h)), undefined, acrossFor(Math.max(spec.t, e1.t))) })
       else fixed.push({ s: len + e1.ext, post: null })
-    } else fixed.push({ s: b - own / 2, post: makePost(b - own / 2, 'gate', own, spec.h + p.postRise) })
+    } else fixed.push({ s: b - own / 2, post: makePost(b - own / 2, 'gate', own, topFor(spec.h), undefined, ownAcross) })
     // Too short a run for its own posts: merge any that would touch.
     for (let i = 0; i + 1 < fixed.length; i++) {
       const u = fixed[i],
@@ -159,7 +182,7 @@ export function planWall(spec: WallSpec, p: WallTypeParams, maxPiece = 120): Wal
       const n = Math.max(1, Math.ceil((s1 - s0) / p.postSpacing - 1e-6))
       for (let m = 1; m < n; m++) {
         const s = s0 + ((s1 - s0) * m) / n
-        all.push({ s, post: makePost(s, 'mid', own, spec.h + p.postRise) })
+        all.push({ s, post: makePost(s, 'mid', own, topFor(spec.h), undefined, ownAcross) })
       }
       all.push(fixed[k + 1])
     }
@@ -195,5 +218,5 @@ export function planWall(spec: WallSpec, p: WallTypeParams, maxPiece = 120): Wal
   }
   posts.forEach((q, i) => pieces[pieceOf(q.s)].posts.push(i))
   panels.forEach((q, i) => pieces[pieceOf((q.s0 + q.s1) / 2)].panels.push(i))
-  return { spec, p, len, vs, turns, runs, spans, posts, panels, pieces, proud }
+  return { spec, p, len, vs, turns, runs, spans, posts, panels, pieces, proud, piered, construction }
 }

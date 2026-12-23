@@ -13,7 +13,7 @@ import { moveBoundary } from '../../../src/worldmap/viaduct.ts'
 import { planJoints } from '../../../src/worldmap/walls.ts'
 import { planWall } from '../../../src/wallgen/plan.ts'
 import wallParams from '../../../src/wallgen/params.json'
-import type { WallSpec, WallTypeParams } from '../../../src/wallgen/types.ts'
+import { WALL_TYPE_DEFS, type WallSpec, type WallTypeParams } from '../../../src/wallgen/types.ts'
 import { FAMILY_OPTIONS, SPECIES_OPTIONS, TYPES, WALL_TYPE_OPTIONS, parseStyles } from './factory'
 import type { FeatureType } from './factory'
 import type { Factory } from './factory'
@@ -502,7 +502,13 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       const list = defaultFields(factory.type.id)
       for (const d of list) {
         const group = (factory.defaults as unknown as Record<string, Record<string, unknown>>)[d.group]
-        folder.addBinding(group, d.key, d.params).on('change', (ev: { last?: boolean }) => {
+        folder.addBinding(group, d.key, d.params).on('change', (ev: { last?: boolean; value: unknown }) => {
+          // A new wall takes the height and thickness its type comes with (a fence is lower than a wall).
+          if (d.group === 'wall' && d.key === 'type') {
+            const def = WALL_TYPE_DEFS[ev.value as keyof typeof WALL_TYPE_DEFS]
+            Object.assign(group, def?.defaults ?? { h: 2.4, t: 0.25 })
+            folder.refresh()
+          }
           if (ev.last !== false) factory.save()
         })
       }

@@ -5,7 +5,7 @@
 import { CLIP, CHUNK, START, chunkLayout, chunkOfArea, chunkOfBuilding, chunkOfStreet, chunkOfTree, nearTrack } from './layout.ts'
 import { scatterTrees } from './scatter.ts'
 import { makeSite } from './site.ts'
-import { COVER, BUILDING_FAMILIES, TREE_SPECIES } from './types.ts'
+import { COVER, BUILDING_FAMILIES, TREE_SPECIES, WALL_TYPES } from './types.ts'
 import type { Area, Building, Footbridge, Landmark, LayerFile, Layers, Ring, Road, RoadNode, Street, Tree, ViaductSection, Wall, Zone } from './types.ts'
 import { planJoints } from './walls.ts'
 import { zoneLots } from './zones.ts'
@@ -346,7 +346,7 @@ export function wallsModule(list: Wall[]): string {
     'export type WallEndSite = { post: boolean; ext: number; t: number; h: number }',
     'export type WallSite = {',
     '  id: string',
-    "  type: 'plastered-concrete'",
+    '  type: ' + WALL_TYPES.map((t) => `'${t}'`).join(' | '),
     '  h: number',
     '  t: number',
     '  seed: number',

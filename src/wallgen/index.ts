@@ -17,7 +17,10 @@ export type WallGroupPiece = { levels: [T.Mesh, T.Mesh, T.Mesh]; bounds: T.Box3;
 
 /**
  * A wall as meshes: one group, each piece three meshes Wall_<id>_LOD0..2 placed at the piece's
- * origin (only LOD0 visible; a LodController switches them). baseY lifts the whole wall.
+ * origin (only LOD0 visible; a LodController switches them). baseY lifts the whole wall. See-through
+ * cards (a fence's mesh panels, a railing's bars) are a child of each level (<name>_Mesh), drawn with
+ * material.userData.cardMaterial(piece.meshStyle) (from createWallMaterial) and its customDepthMaterial,
+ * so the controller switches and shadows them along.
  */
 export function makeWallGroup(
   spec: WallSpec,
@@ -37,6 +40,18 @@ export function makeWallGroup(
       mesh.castShadow = l < 2
       mesh.receiveShadow = true
       mesh.visible = l === 0
+      const panels = piece.mesh?.[l]
+      if (panels && panels.getAttribute('position').count > 0) {
+        const cards = material.userData.cardMaterial as ((style: string) => T.Material) | undefined
+        const fence = (cards && piece.meshStyle && cards(piece.meshStyle)) || material
+        const child = new T.Mesh(panels, fence)
+        child.name = mesh.name + '_Mesh'
+        child.castShadow = l < 2
+        child.receiveShadow = true
+        const depth = fence.userData.depth as T.Material | undefined
+        if (depth) child.customDepthMaterial = depth
+        mesh.add(child)
+      }
       group.add(mesh)
       return mesh
     }) as [T.Mesh, T.Mesh, T.Mesh]

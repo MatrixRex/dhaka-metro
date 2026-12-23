@@ -87,13 +87,16 @@ function pickKind(r: number, w: WallgenParams['overlays']): OverlayKind {
 
 /**
  * Up to two items per panel face, the same for the same wall every time. Item A comes with
- * probability = the wall's overlay density d, item B with d * d * second.
+ * probability = the wall's overlay density d (times the type's overlayDensity), item B with d * d * second.
  */
 export function layoutOverlays(plan: WallPlan, spec: WallSpec, ov: WallgenParams['overlays']): Map<number, OverlayItem[]> {
   const out = new Map<number, OverlayItem[]>()
-  const d = Math.max(0, Math.min(1, spec.overlays))
-  if (d <= 0) return out
   const p = plan.p
+  const d = Math.max(0, Math.min(1, spec.overlays * (p.overlayDensity ?? 1)))
+  if (d <= 0) return out
+  // Some wall types take less pasted paper (posters are rarer on brick).
+  const paper = p.paperWeight ?? 1
+  const weights = paper === 1 ? ov : { ...ov, poster: ov.poster * paper, collage: ov.collage * paper }
   const vLo = p.plinthHeight + 0.1,
     vHi = spec.h - p.copingHeight - 0.1
   if (vHi - vLo < 0.25) return out
@@ -110,7 +113,7 @@ export function layoutOverlays(plan: WallPlan, spec: WallSpec, ov: WallgenParams
         // Draw every number whether or not the item comes, so item B does not depend on item A.
         const [rHave, rKind, rCell, rSize, rU, rV, rSeed, rH] = [rnd(), rnd(), rnd(), rnd(), rnd(), rnd(), rnd(), rnd()]
         if (rHave >= chances[k]) continue
-        const kind = pickKind(rKind, ov)
+        const kind = pickKind(rKind, weights)
         const cells = cellsOf(kind)
         const c = cells[Math.min(cells.length - 1, Math.floor(rCell * cells.length))]
         const [w0, w1] = SIZE[kind]
