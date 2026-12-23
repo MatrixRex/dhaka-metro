@@ -116,6 +116,7 @@ const PROMPT_DEFAULTS: Record<SpeciesId, { size: string; leaves: string; extras:
 
 const PRESETS_LIST: CameraPreset[] = [
   { label: 'Single Hero', eye: [11, 7.5, 19], target: [0, 5.8, 0], fov: 42 },
+  { label: 'Wide Crown', eye: [22, 9, 44], target: [0, 8, 0], fov: 42 },
   { label: 'Crown Close', eye: [6.5, 11, 8.5], target: [0, 8.2, 0], fov: 40 },
   { label: 'Trunk & Bark', eye: [3.2, 2.2, 4.6], target: [0, 2.4, 0], fov: 40 },
   { label: 'Forest Edge', eye: [18, 8.5, 50], target: [0, 6.5, 6], fov: 44 },
