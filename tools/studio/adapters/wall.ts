@@ -99,7 +99,7 @@ export const adapter: StudioAdapter = {
           unregister.push(
             controller.register({
               id: `${l.id}-${k}`,
-              lodClass: 'medium',
+              lodClass: WALL_TYPE_DEFS[spec.type].lodClass,
               levels: piece.levels,
               bounds: piece.bounds,
               manageShadows: true,

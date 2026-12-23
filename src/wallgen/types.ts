@@ -19,6 +19,8 @@ export type WallTypeDef = {
   id: WallType
   label: string
   construction: WallConstruction
+  /** LOD class in src/lod/classes.json: solid walls are large (never culled), see-through fences medium. */
+  lodClass: 'large' | 'medium'
   /** A railing on top of the coping: its key in params.json `railings`. */
   railing?: string
   /** Construction fence: its key in params.json `fences`. */
@@ -34,12 +36,14 @@ export const WALL_TYPE_DEFS: Record<WallType, WallTypeDef> = {
     id: 'plastered-concrete',
     label: 'Plastered concrete',
     construction: 'pilastered',
+    lodClass: 'large',
     layers: { panel: 'plaster', plinth: 'plaster', coping: 'concrete', post: 'plaster', cap: 'concrete', railing: 'metal' },
   },
   'brick-railing': {
     id: 'brick-railing',
     label: 'Brick with iron railing',
     construction: 'piered',
+    lodClass: 'large',
     railing: 'iron-loop',
     layers: { panel: 'brick', plinth: 'plaster', coping: 'concrete', post: 'brick', cap: 'concrete', railing: 'metal' },
   },
@@ -47,6 +51,7 @@ export const WALL_TYPE_DEFS: Record<WallType, WallTypeDef> = {
     id: 'chainlink-fence',
     label: 'Chain-link fence on a brick kerb',
     construction: 'fence',
+    lodClass: 'medium',
     fence: 'chainlink',
     defaults: { h: 1.4, t: 0.22 },
     // plinth: the kerb; post and cap: the round posts; railing: the panel frames.

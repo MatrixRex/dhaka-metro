@@ -6,7 +6,7 @@ import { registerLiveObject } from './editor/live'
 import { LodController } from './lod/index.ts'
 import { KERB } from './roads/mesh'
 import type { Ground } from './roads/section'
-import { WALLGEN_DEFAULTS, makeWallGroup, type WallGroupPiece, type WallgenParams } from './wallgen/index'
+import { WALLGEN_DEFAULTS, WALL_TYPE_DEFS, makeWallGroup, type WallGroupPiece, type WallgenParams } from './wallgen/index'
 import { createWallMaterial } from './wallgen/material'
 import { getOverlayAtlas } from './wallgen/overlay-atlas'
 import { wallSites, type WallSite } from './walls.data'
@@ -72,7 +72,7 @@ export function createWalls(scene: T.Object3D, groundAt?: (x: number, z: number)
     const unregister = pieces.map((piece, k) =>
       controller.register({
         id: `${site.id}:${k}`,
-        lodClass: 'medium',
+        lodClass: (WALL_TYPE_DEFS[site.type] ?? WALL_TYPE_DEFS['plastered-concrete']).lodClass,
         levels: piece.levels,
         bounds: piece.bounds,
         manageShadows: true,

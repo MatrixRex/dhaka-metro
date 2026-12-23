@@ -15,7 +15,7 @@ Plastered boundary walls drawn as lines on the World Map. Each is built from a c
 - Studio: the **Walls** page (`tools/studio/adapters/wall.ts`) and the wall tool of the World Map; see [studio-editor.md](studio-editor.md).
 
 ## Data flow
-`mapdata/walls.json` → validate (`wallChecks`) → bake: `planJoints` over all walls, chainage range from the track → `src/walls.data.ts` → `createWalls` builds a wall when its chainage range comes within 1500 m of the train (one per update) and drops it beyond 2000 m → `makeWallGroup` → one group per wall, pieces of up to 120 m, three meshes per piece (`Wall_<id>[_k]_LOD0..2`) → `LodController` with the `medium` class (switch at 60 and 200 m, cull at 500 m).
+`mapdata/walls.json` → validate (`wallChecks`) → bake: `planJoints` over all walls, chainage range from the track → `src/walls.data.ts` → `createWalls` builds a wall when its chainage range comes within 1500 m of the train (one per update) and drops it beyond 2000 m → `makeWallGroup` → one group per wall, pieces of up to 120 m, three meshes per piece (`Wall_<id>[_k]_LOD0..2`) → `LodController` with the type's `lodClass`: solid walls (plastered, brick) use `large` (switch at 150 and 500 m, never culled, so long boundary walls stay visible from the viaduct); see-through fences use `medium` (switch at 60 and 200 m, cull at 500 m).
 
 A wall where at least half of the points sampled every 2 m along its line stand on a footpath (`groundAt`) sits on the kerb: base `GROUND + KERB`, buried `bury + KERB`. Otherwise its base is `GROUND`, buried `bury` (0.15 m) so it never floats on uneven ground.
 
@@ -71,7 +71,7 @@ Before the overlays the same hook shades two layers:
 - Shader order: wall block, then `compileArchitecture`, then `withBevel`. 13 of 16 vertex attributes are used: add no more.
 - A `Buf` with explicit normals (railing, posts, frames) takes only `quadN`, `quadFlat` and `triFlat`; `tri` and `quad` there would put its normals out of step (it throws).
 - Card materials are per style (`meshStyle`); a new style needs a key in `fences` or `railings` and, for a new pattern, its own branch in `createCardMaterial`. The railing card's bar layout (`RAIL_GLSL`) and `railBars` must stay the same formula.
-- LOD distances stay in `src/lod/classes.json` (`medium`).
+- LOD distances stay in `src/lod/classes.json`; each type picks its class with `lodClass` in `WALL_TYPE_DEFS` (`large` for solid walls, `medium` for fences).
 - In dev, a change to the Walls config drops every built wall; `update` rebuilds them one at a time.
 - Gates exist in the data and the generator (an opening with a post each side) but have no editor tool yet, and no gate leaves.
 
