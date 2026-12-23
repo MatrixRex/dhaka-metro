@@ -25,7 +25,7 @@ Hex values are sRGB. Each row lists variable segments. Keep rubber #202124, smok
 |microbus|White #F0F0E9, silver #BBC1C4 or dark #303740 body, matching or #35383A bumpers, optional #757F8D belt|Usually blank, optional সংরক্ষিত / RESERVED on windscreen card|Mostly undamaged, dusty rear hatch, light wear at sliding rail|
 |cng|Green #06834B or #007344 shell and gates, #151919 canopy, fine #F2D784 piping|ভাড়ায় চালিত on side, CNG on rear|Rubbed nose, chipped fender edges, faded hood and rusty gate|
 |cycle-rickshaw|Frame #B12526 or #146856, hood #C6223E or #1465A1, #FFD349 and #39AD83 floral inserts|চাঁদপাখি ২৭ / CHANDPAKHI 27 on rear board border|Worn grips and seat, polished rails, patched fabric, chipped painted tin|
-|cycle-van|Frame #17564A or #87382C, planks #9A714A or #756047, rails #42484B|Usually blank, optional মালবাহী / GOODS on rear rail|Heavy abrasion, exposed pale wood, rusty fasteners and dusty spokes|
+|cycle-van|Weathered grey-brown planks; dark green, dark red, black or rusty frame; lists in `rickshaw-colours.json`|Blank|Heavy abrasion, exposed pale wood, rusty fasteners and dusty spokes|
 |truck|Worn yellow cab and bumper, bare rusty steel body with green marks on the tailgate and yellow ones on the lower rail|None, plain green plates|Scrapes and chips on the cab, scratches, dents and rust on the steel|
 |motorcycle|Tank and side cowls #A92324, #244C89 or #202328, optional #CBCED1 flash|Usually none, occasional ঢাকা মেট্রো plate and small 125 on side|Light road film, scratched exhaust guard, dulled seat|
 |pickup|Cab and bed #F0F0E8, #B4BBC1 or #285887, bumper #393C40 or matching|Usually blank, optional নিজস্ব / PRIVATE on doors|Mostly sound, scraped bed lip, dented tailgate on work examples|

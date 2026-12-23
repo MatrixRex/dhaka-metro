@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { lampGlsl, type ProjectedModel } from './projected.ts'
 import { tuning } from './tuning.ts'
+import { regionCoverage, regionFragment, regionPars, regionScale, regionUniforms, regionWear, boarded } from './regions.ts'
 
 const varying = /* glsl */ `
 varying vec3 localPos, worldPos, worldN, localN, tint;
@@ -22,7 +23,8 @@ attribute vec3 body, stripe, trim;
 // In place of pigment, which is always white here, to stay within 16 vertex attributes.
 attribute float skin;
 flat varying float skinLayer;
-#else
+#endif
+#ifndef SURFACE
 attribute vec3 pigment;
 #endif
 attribute vec2 surface;
@@ -37,11 +39,14 @@ void main(){
  #ifdef PROJECTED
  signals=vec3(mod(flags,2.),mod(floor(flags*.5),2.),floor(flags*.25));
  #endif
- #ifdef SKINS
+ #ifdef SURFACE
  // Where the point is at rest, so that wear stays put while the wheels turn. Wheels get none.
- tint=position; skinLayer=skin; kind.y=step(1e-4,pivot.x);
+ tint=position; kind.y=step(1e-4,pivot.x);
  #else
  tint=pigment;
+ #endif
+ #ifdef SKINS
+ skinLayer=skin;
  #endif
  localPos=position; localN=normal;
  // 1. Wheels roll about their own axle; pivot.x is rolling radius, pivot.y is axle Z.
@@ -50,9 +55,10 @@ void main(){
   localPos.yz=pivot.xy+roll*(position.yz-pivot.xy); localN.yz=roll*normal.yz;
  }
  // 2. Front wheels, forks and handlebars yaw about (pivot.z, pivot.y) when pivot.w > 0.5.
+ // Whatever pivot.w has over 1 is how far behind the axle they turn.
  if(pivot.w>.5&&abs(motion.z)>1e-4){
   float cs=cos(motion.z), ss=sin(motion.z);
-  vec2 sp=vec2(pivot.z,pivot.y);
+  vec2 sp=vec2(pivot.z,pivot.y+1.-pivot.w);
   vec2 d=localPos.xz-sp;
   localPos.xz=sp+vec2(d.x*cs+d.y*ss,-d.x*ss+d.y*cs);
   localN.xz=vec2(localN.x*cs+localN.z*ss,-localN.x*ss+localN.z*cs);
@@ -60,7 +66,7 @@ void main(){
  // Buckle lower corners on the worst worn heavy vehicles only: the bus and the 5.9 m truck.
  float corner=smoothstep(.65,1.,abs(localPos.z)/bounds.y)*smoothstep(.55,1.,abs(localPos.x)/bounds.x);
  float crush=step(2.9,bounds.y)*corner*smoothstep(.68,1.,condition.y)*(1.-smoothstep(.62,1.44,localPos.y));
- #ifdef SKINS
+ #ifdef SURFACE
  crush*=1.-kind.y;
  #endif
  localPos.x-=sign(localPos.x)*crush*(.037+.044*sin(localPos.y*15.+condition.z));
@@ -90,8 +96,17 @@ uniform bool receiveShadow;
 #include <fog_pars_fragment>
 uniform vec3 sun, sunColour, skyColour, groundColour;
 uniform float reflections, night, lamps, lampBoost, amber;
+// SURFACE is a model with a surface map, SKINS one with several atlases in an array.
 #ifdef SKINS
 uniform sampler2DArray baseMap, surfaceMap;
+flat varying float skinLayer;
+#else
+uniform sampler2D baseMap, segmentMap;
+#ifdef SURFACE
+uniform sampler2D surfaceMap;
+#endif
+#endif
+#ifdef SURFACE
 uniform vec4 glossLevel, wearLevel, dustLevel;
 uniform vec2 bounds, axles;
 uniform vec3 glossSharp, interiorTint, interiorLight;
@@ -99,10 +114,8 @@ uniform float roughnessView;
 #ifdef PAINT
 uniform float cabinLit, shine;
 #endif
-flat varying float skinLayer;
-#else
-uniform sampler2D baseMap, segmentMap;
 #endif
+${regionPars}
 uniform sampler2D filmMap, wearMap, impactMap, letters;
 uniform float height;
 #ifdef PROJECTED
@@ -125,7 +138,7 @@ vec3 reflection(vec3 r,float crisp){
  cloud+=.16*smoothstep(.54,.99,sin(az*6.+r.y*13.)*.35+sin(az*3.-r.y*8.)*.6);
  return mix(ground,cloud,sky);
 }
-#ifdef SKINS
+#ifdef SURFACE
 // The same surroundings for any finish: past semi-gloss only pavement below and sky above are left.
 vec3 reflection(vec3 r,float g,float sharp){
  float up=smoothstep(-.75+.55*g,.75-.45*g,r.y);
@@ -167,8 +180,11 @@ void main(){
  vec4 surf=texture(surfaceMap,vec3(texCoord,skinLayer));
  #else
  vec4 texel=texture2D(baseMap,texCoord);
+ #ifdef SURFACE
+ vec4 surf=texture2D(surfaceMap,texCoord);
  #endif
- #ifdef SKINS
+ #endif
+ #ifdef SURFACE
  vec3 albedo=pow(texel.rgb,vec3(2.2));
  #ifdef PAINT
  // The atlas is black where there is paint, so that the sum has no halo at any mip level.
@@ -177,7 +193,7 @@ void main(){
  #else
  vec3 albedo=tint*pow(texel.rgb,vec3(2.2));
  #endif
- #ifndef SKINS
+ #ifndef SURFACE
  if(painted){
   vec3 mask=texture2D(segmentMap,texCoord).rgb;
   vec3 palette=bodyPaint*mask.r+stripePaint*mask.g+trimPaint*mask.b;
@@ -189,6 +205,7 @@ void main(){
   if(glyph.a<.32)discard;
   albedo=pow(glyph.rgb,vec3(2.2));
  }else if(texel.a<.26)discard;
+ ${regionFragment}
  vec3 V=normalize(cameraPosition-worldPos);
  vec3 N=normalize(worldN);
  #ifdef PAINT
@@ -199,14 +216,14 @@ void main(){
  if(dot(N,V)<0.)N=-N;
  #endif
  float wet=state.x, damage=state.y;
- #if defined(PROJECTED)&&!defined(SKINS)
+ #if defined(PROJECTED)&&!defined(SURFACE)
  // The baked gates and opaque glass already include the trim and patina.
  wet*=.22;
  #endif
  float seed=state.z;
  vec3 axis=abs(localN);
  vec2 p=axis.y>.73?localPos.xz:vec2(axis.x>axis.z?localPos.z:localPos.x,localPos.y);
- #ifdef SKINS
+ #ifdef SURFACE
  // Hashed, or seeds a few apart would wear alike.
  vec2 offset=vec2(hash(vec2(seed*.713,23.)),hash(vec2(seed*.137,29.)));
  #else
@@ -214,10 +231,11 @@ void main(){
  #endif
  vec2 uv1=p*.591+offset;
  float ground=1.-smoothstep(.05,min(1.4,height*.73),localPos.y);
- #ifdef SKINS
+ #ifdef SURFACE
  float gloss=surf.r, wheel=kind.y;
  float paint=clamp(surf.a*2.0079-1.0079,0.,1.);
  Spot place=spot(tint,axis.y>.73);
+ ${regionScale}
  vec3 film=mix(worn(filmMap,place,.591,offset).rgb,vec3(.45,.5,.1),wheel);
  // 1. Fade. The same everywhere on one vehicle, so that the panels still match.
  vec2 faded=vec2(hash(vec2(seed*.417,13.)),hash(vec2(seed*.623,17.)))*2.-1.;
@@ -262,10 +280,15 @@ void main(){
   Nd=normalize(N+bend); N=normalize(N+bend*.6);
   bent=min(1.,length(bend)*2.5);
  }
+ ${regionWear}
  // 3. Dust: from fairly clean to very dusty by vehicle, most of it low down and behind the wheels.
  vec2 past=axles-tint.z;
  vec2 spray=smoothstep(vec2(-.1),vec2(.45),past)*(1.-smoothstep(vec2(.6),vec2(2.1),past));
+ #ifdef REGIONS
+ float low=1.-smoothstep(.3,min(1.55,height*.5),localPos.y);
+ #else
  float low=1.-smoothstep(.3,1.55,localPos.y);
+ #endif
  float dirt=wet*(1.+(hash(vec2(seed*.271,19.))*2.-1.)*dustLevel.y)*dustLevel.x;
  dirt*=film.r*(.35+ground*.75)+film.g*ground*.7+film.b*(1.-abs(N.y))*.3+.3*max(0.,N.y)
   +max(spray.x,spray.y)*low*(.3+.9*film.g);
@@ -279,7 +302,7 @@ void main(){
  vec3 film=texture2D(filmMap,uv1).rgb;
  float dirt=wet*(film.r*(.49+ground*.77)+.53*film.g*ground+film.b*(1.-abs(N.y))*.59+.14*max(0.,N.y));
  #endif
- #ifndef SKINS
+ #ifndef SURFACE
  float gloss=glass?.61:k==3?.52:painted?.226:k==8?.095:.026;
  #endif
  if(painted||letter){
@@ -298,7 +321,7 @@ void main(){
   gloss*=1.-min(.9,rust+repaint);
  }
  dirt=clamp(dirt*(glass?.28:k==6?.08:1.),0.,.91);
- #ifdef SKINS
+ #ifdef SURFACE
  albedo=mix(albedo,vec3(.235,.183,.132)*(.45+.8*film.g),dirt);
  #else
  albedo=mix(albedo,vec3(.182,.133,.091)*(.31+film.g),dirt);
@@ -309,13 +332,13 @@ void main(){
  float nl=max(0.,dot(sun,N));
  float ao=.54+.46*smoothstep(.02,.53,localPos.y);
  vec3 color=albedo*(ambient*.86+sunColour*shade*nl)*ao;
- #ifdef SKINS
+ #ifdef SURFACE
  vec3 R=reflect(-V,Nd);
  #else
  vec3 R=reflect(-V,N);
  #endif
  float fresnel=pow(1.-max(0.,dot(N,V)),4.);
- #ifdef SKINS
+ #ifdef SURFACE
  // Dust takes the shine off. What is left sets both how strong and how sharp a reflection is.
  gloss*=1.-dirt*.85;
  float spec=glossLevel.x*pow(gloss,glossLevel.y);
@@ -340,7 +363,7 @@ void main(){
  float sunLevel=dot(sunColour,vec3(.2126,.7152,.0722))/.8;
  color+=spec*shade*pow(max(dot(R,sun),0.),glass?255.:89.)*2.65*sunLevel;
  #endif
- #ifdef SKINS
+ #ifdef SURFACE
  // The cabin behind the glass. Kept under the bloom threshold: tubes seen through dusty panes.
  float pick=hash(vec2(seed*.317,7.));
  #ifdef PAINT
@@ -386,12 +409,13 @@ void main(){
  // Compress highlights on pale roofs without reducing shadow contrast.
  color=min(color,vec3(.74))+.26*(1.-exp(-max(vec3(0.),color-.74)*3.85));
  gl_FragColor=vec4(color+glow*lampBoost,1.);
- #ifdef SKINS
+ #ifdef SURFACE
  if(roughnessView>.5)gl_FragColor.rgb=vec3(pow(1.-gloss,2.2)*1.6);
  #endif
  #include <tonemapping_fragment>
  #include <colorspace_fragment>
  #include <fog_fragment>
+ ${regionCoverage}
 }
 `
 /** Light on the vehicles. A host shares these objects and updates their values. */
@@ -439,16 +463,20 @@ export function material(
   light: VehicleLight = vehicleLight(),
   /** Set for a Blender model. */
   projected?: ProjectedModel,
-  /** The masks of the skins, and where the axles are along the vehicle. */
-  surface?: { map: T.DataArrayTexture; axles: [front: number, rear: number] },
+  /** The surface map, an array when there are skins, and where the axles are along the vehicle. */
+  surface?: { map: T.Texture | T.DataArrayTexture; axles: [front: number, rear: number] },
 ) {
-  return new T.ShaderMaterial({
+  const cutout = !!projected?.regions
+  const mat = new T.ShaderMaterial({
     lights: true,
     fog: true,
     side: projected ? T.FrontSide : T.DoubleSide,
     defines: {
       ...(projected && { PROJECTED: 1 }),
-      ...(surface && { SKINS: surface.map.image.depth }),
+      ...(surface && { SURFACE: 1 }),
+      ...(surface?.map instanceof T.DataArrayTexture && { SKINS: surface.map.image.depth }),
+      ...(cutout && { REGIONS: 1 }),
+      ...(boarded(projected?.regions) && { BOARDS: 1 }),
       ...(projected?.paint && { PAINT: 1 }),
     },
     vertexShader,
@@ -467,6 +495,7 @@ export function material(
         roughnessView: { value: 0 },
       }),
       ...(projected?.paint && { cabinLit: projected.paint.cabinLit, shine: projected.paint.shine }),
+      ...(projected?.regions && regionUniforms(projected.regions)),
       baseMap: { value: base },
       segmentMap: { value: mask },
       letters: { value: shared.letters },
@@ -475,4 +504,10 @@ export function material(
       impactMap: { value: shared.impact },
     },
   })
+  if (cutout) {
+    mat.alphaToCoverage = true
+    // Read by the shadow pass, which cuts out the same holes.
+    Object.assign(mat, { map: base })
+  }
+  return mat
 }

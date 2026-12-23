@@ -12,6 +12,7 @@ export type ConfigName =
   | 'microbus'
   | 'vehicles'
   | 'sedan'
+  | 'rickshaw'
 
 interface BaseParam {
   path: string

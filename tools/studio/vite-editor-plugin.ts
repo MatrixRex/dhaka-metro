@@ -47,6 +47,7 @@ const CONFIG_FILES: Record<string, string> = {
   microbus: 'src/vehiclegen/microbus-paint.json',
   vehicles: 'src/vehiclegen/params.json',
   sedan: 'src/vehiclegen/sedan-paint.json',
+  rickshaw: 'src/vehiclegen/rickshaw-colours.json',
   // Free-form, edited by the Traffic adapter rather than by a config schema.
   trafficMap: 'src/traffic/map.json',
 }

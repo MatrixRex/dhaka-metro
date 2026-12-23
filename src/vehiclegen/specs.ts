@@ -71,11 +71,11 @@ export const SPECS: Record<VehicleType, VehicleSpec> = {
   'cycle-rickshaw': {
     type: 'cycle-rickshaw',
     label: 'Cycle rickshaw',
-    dims: { L: 2.5, W: 1.12, H: 1.83, wb: 1.61, F: 0.36, wheelD: 0.71, wheelW: 0.044, rimD: 0.69 },
+    dims: { L: 2.5, W: 1.12, H: 1.83, wb: 1.75, F: 0.36, wheelD: 0.71, wheelW: 0.044, rimD: 0.69 },
     frontWheel: 'wire',
     rearWheel: 'wire',
     dualRear: false,
-    maxDamage: 0.45,
+    maxDamage: 0.75,
     defaultWeather: 0.38,
     palettes: [
       { body: '#B12526', stripe: '#C6223E', trim: '#FFD349' },

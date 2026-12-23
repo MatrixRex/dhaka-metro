@@ -11,6 +11,11 @@ import microbusMesh from './microbus-mesh.json' with { type: 'json' }
 import { microbusPaint } from './microbus-paint.ts'
 import truckMesh from './truck-mesh.json' with { type: 'json' }
 import truckSkins from './truck-skins.json' with { type: 'json' }
+import vanCutouts from './cycle-van-cutouts.json' with { type: 'json' }
+import vanMesh from './cycle-van-mesh.json' with { type: 'json' }
+import rickshawCutouts from './cycle-rickshaw-cutouts.json' with { type: 'json' }
+import rickshawMesh from './cycle-rickshaw-mesh.json' with { type: 'json' }
+import { RICKSHAW, VAN, type Regions } from './regions.ts'
 import { axles, SPECS } from './specs.ts'
 import { cngInterior, truckInterior, type tuning } from './tuning.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
@@ -20,7 +25,8 @@ export interface ProjectedMesh {
   units: number
   /** Kingpin distance from the centreline in metres, for `frontLeft` and `frontRight`. */
   steerX?: number
-  levels: { vertices: string; indices: string }[]
+  /** `rider` is the first index of a rider, who comes last, so that a parked vehicle can be drawn without him. */
+  levels: { vertices: string; indices: string; rider?: number }[]
 }
 
 /**
@@ -58,6 +64,15 @@ export interface ProjectedModel {
   /** The atlas alpha cuts out a bull bar, and shadows are cut in the same places. Its soft edges are
    * no lamps: those are only higher than `under` and further than `within` from the middle, in metres. */
   bars?: { under: number; within: number }
+  /** For a model without skins: it has a `<type>-projected-surface` map, with only the red and alpha masks. */
+  surface?: boolean
+  /** Parts in colours picked by the seed (regions.ts), with a `<type>-segments` mask. The atlas is
+   * then cut out by its alpha. */
+  regions?: Regions
+  /** Its cut-out tiles: x, y, width and height in texels. */
+  cutouts?: number[][]
+  /** Where the steering axis stands, for a head tube well behind the front axle. */
+  steerZ?: number
 }
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
@@ -66,6 +81,8 @@ export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   sedan: { mesh: sedanMesh, skins: ['base'], paint: sedanPaint },
   microbus: { mesh: microbusMesh, skins: ['base'], paint: microbusPaint, bars: { under: 0.77, within: 1.7 } },
   truck: { mesh: truckMesh, skins: truckSkins, interior: truckInterior },
+  'cycle-rickshaw': { mesh: rickshawMesh, regions: RICKSHAW, cutouts: rickshawCutouts, surface: true, steerZ: 0.64 },
+  'cycle-van': { mesh: vanMesh, regions: VAN, cutouts: vanCutouts, surface: true, steerZ: 0.785 },
 }
 
 /** A stable pick from `count` skins for a vehicle's seed. */
@@ -109,6 +126,8 @@ function decode(encoded: string) {
  * per-instance skeleton. */
 export function decodeProjected(type: VehicleType, lod: Lod, { units, steerX = 0, levels }: ProjectedMesh) {
   const { frontZ, rearZ, wheelR } = axles(SPECS[type])
+  // 1 steers about the axle itself; more moves the steering axis back by the rest.
+  const steers = 1 + frontZ - (PROJECTED[type]?.steerZ ?? frontZ)
   const level = levels[lod]
   const src = new Int16Array(decode(level.vertices))
   const count = src.length / 9
@@ -127,9 +146,9 @@ export function decodeProjected(type: VehicleType, lod: Lod, { units, steerX = 0
     const joint = src[k + 8]
     if (joint === JOINT.rear) pivot.setXYZW(i, wheelR, rearZ, 0, 0)
     // A single front wheel, and the fork and fender that turn with it but do not roll.
-    else if (joint === JOINT.front || joint === JOINT.fork) pivot.setXYZW(i, joint === JOINT.front ? wheelR : 0, frontZ, 0, 1)
+    else if (joint === JOINT.front || joint === JOINT.fork) pivot.setXYZW(i, joint === JOINT.front ? wheelR : 0, frontZ, 0, steers)
     // +X is the vehicle's left.
-    else if (joint) pivot.setXYZW(i, wheelR, frontZ, joint === JOINT.frontLeft ? steerX : -steerX, 1)
+    else if (joint) pivot.setXYZW(i, wheelR, frontZ, joint === JOINT.frontLeft ? steerX : -steerX, steers)
   }
   const g = new BufferGeometry()
   g.name = type + '_LOD' + lod

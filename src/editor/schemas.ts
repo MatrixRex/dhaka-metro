@@ -11,6 +11,7 @@ import trafficDefaults from '../traffic/params.json' with { type: 'json' }
 import microbusDefaults from '../vehiclegen/microbus-paint.json' with { type: 'json' }
 import vehicleDefaults from '../vehiclegen/params.json' with { type: 'json' }
 import sedanDefaults from '../vehiclegen/sedan-paint.json' with { type: 'json' }
+import rickshawDefaults from '../vehiclegen/rickshaw-colours.json' with { type: 'json' }
 import type { TrafficParams } from '../traffic/types.ts'
 import type { LodConfig, LodQualityConfig, QualityName, SkipLod0Key } from '../lod/types.ts'
 import type { ConfigName, ConfigSchema, ParamSpec } from './types.ts'
@@ -167,6 +168,7 @@ export interface ConfigMap {
   microbus: MicrobusParams
   vehicles: VehicleParams
   sedan: SedanParams
+  rickshaw: typeof rickshawDefaults
 }
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
@@ -750,6 +752,25 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'cabinLit', label: 'Cabin light on', folder: 'Per Car', type: 'number', min: 0, max: 1, step: 0.01 },
     ],
   },
+  rickshaw: {
+    name: 'rickshaw',
+    label: 'Rickshaw & Van Colours',
+    file: 'src/vehiclegen/rickshaw-colours.json',
+    note: 'Each rickshaw and cycle van takes one colour per part, by its seed. A colour listed twice is twice as common.',
+    defaults: deepClone(rickshawDefaults),
+    params: [
+      ...([['seat', 'Seat'], ['hoodTop', 'Hood Top'], ['hoodSide', 'Hood Sides'], ['hoodBack', 'Hood Back'], ['shirt', 'Shirt'], ['lungi', 'Lungi'], ['wood', 'Van Boards'], ['frame', 'Van Frame']] as const).flatMap(
+        ([key, folder]) =>
+          rickshawDefaults[key].map((_, i): ParamSpec => ({ path: `${key}.${i}`, label: `Colour ${i + 1}`, folder, type: 'color' })),
+      ),
+      { path: 'minContrast', label: 'Least hood contrast', folder: 'Mix', type: 'number', min: 0, max: 0.4, step: 0.01 },
+      { path: 'fade', label: 'Lightness spread', folder: 'Mix', type: 'number', min: 0, max: 0.4, step: 0.01 },
+      { path: 'bleach', label: 'Sun bleaching', folder: 'Cloth Wear', type: 'number', min: 0, max: 1, step: 0.01 },
+      { path: 'scuffs', label: 'Cracks & scuffs', folder: 'Cloth Wear', type: 'number', min: 0, max: 1, step: 0.01 },
+      { path: 'silver', label: 'Silvering', folder: 'Board Wear', type: 'number', min: 0, max: 1, step: 0.01 },
+      { path: 'stains', label: 'Stains & scrapes', folder: 'Board Wear', type: 'number', min: 0, max: 1, step: 0.01 },
+    ],
+  },
 }
 
 // Accept JSON config edits at this module boundary so saving a config in Studio
@@ -772,6 +793,7 @@ if (import.meta.hot) {
       '../vehiclegen/microbus-paint.json',
       '../vehiclegen/params.json',
       '../vehiclegen/sedan-paint.json',
+      '../vehiclegen/rickshaw-colours.json',
     ],
     () => {},
   )
