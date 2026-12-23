@@ -9,6 +9,9 @@ The reference sheet's overhangs do not match the 2 m wheelbase, so the body keep
 ## Local bus in game
 `city-bus` is one Blender shell with three instanced LODs and a 512 × 512 atlas per skin (`cream-red`, `lime-green`), picked by seed. The skins sit in one texture array, so mixed skins share a draw call. There is no palette tint, and lamp masks are in the atlas alpha. Choose a skin in Studio → Vehicles. To add a skin or change the shell, see `tools/vehicle-preview/bus/README.md`. Buses carry no lettering or logos, and reference sheets stay outside the repository.
 
+## Sedan in game
+`sedan` is a low-poly Blender car: 554 / 250 / 118 triangles, one 512 × 256 atlas and one draw call per LOD. Eleven body colours come from `src/vehiclegen/sedan-paint.json` by weight and seed, white and silver the most common. The palettes in `SPECS.sedan` no longer colour it. Pick a colour in Studio → Vehicles. To change the car, see `tools/vehicle-preview/sedan/README.md`. It carries no brand marks or lettering, and the reference sheet stays outside the repository.
+
 ## Goal and visual direction
 The original procedural generator and offline quality preview follow BRIEF.md and use SPEC.md for wheel placement, proportions and colours. The following notes and measurements describe that preview.
 

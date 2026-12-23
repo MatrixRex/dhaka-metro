@@ -23,6 +23,7 @@ const savedState: { [K in ConfigName]: ConfigMap[K] } = {
   lodQuality: deepClone(CONFIG_SCHEMAS.lodQuality.defaults),
   traffic: deepClone(CONFIG_SCHEMAS.traffic.defaults),
   vehicles: deepClone(CONFIG_SCHEMAS.vehicles.defaults),
+  sedan: deepClone(CONFIG_SCHEMAS.sedan.defaults),
 }
 
 const currentState: { [K in ConfigName]: ConfigMap[K] } = {
@@ -37,6 +38,7 @@ const currentState: { [K in ConfigName]: ConfigMap[K] } = {
   lodQuality: deepClone(CONFIG_SCHEMAS.lodQuality.defaults),
   traffic: deepClone(CONFIG_SCHEMAS.traffic.defaults),
   vehicles: deepClone(CONFIG_SCHEMAS.vehicles.defaults),
+  sedan: deepClone(CONFIG_SCHEMAS.sedan.defaults),
 }
 
 const subscribers = new Map<ConfigName, Set<(data: any) => void>>()

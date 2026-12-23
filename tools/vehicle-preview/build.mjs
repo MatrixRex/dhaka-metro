@@ -37,6 +37,12 @@ const projected = {
     joints: { Body: 'body', Wheel_FL: 'frontLeft', Wheel_FR: 'frontRight', Wheel_R: 'rear' },
     skins: true,
   },
+  sedan: {
+    units: 9000,
+    atlas: [512, 256],
+    joints: { Body: 'body', Wheel_FL: 'frontLeft', Wheel_FR: 'frontRight', Wheel_R: 'rear' },
+    skins: true,
+  },
 }
 {
   const browser = await chromium.launch({ channel: 'chrome', headless: true })

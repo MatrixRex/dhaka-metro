@@ -9,6 +9,7 @@ import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
 import lodQualityDefaults from '../lod/quality.json' with { type: 'json' }
 import trafficDefaults from '../traffic/params.json' with { type: 'json' }
 import vehicleDefaults from '../vehiclegen/params.json' with { type: 'json' }
+import sedanDefaults from '../vehiclegen/sedan-paint.json' with { type: 'json' }
 import type { TrafficParams } from '../traffic/types.ts'
 import type { LodConfig, LodQualityConfig, QualityName, SkipLod0Key } from '../lod/types.ts'
 import type { ConfigName, ConfigSchema, ParamSpec } from './types.ts'
@@ -99,6 +100,7 @@ export interface BevelParams {
 }
 
 export type VehicleParams = typeof vehicleDefaults
+export type SedanParams = typeof sedanDefaults
 
 export interface EnvParams {
   cloudCover: number
@@ -161,6 +163,7 @@ export interface ConfigMap {
   lodQuality: LodQualityParams
   traffic: TrafficParams
   vehicles: VehicleParams
+  sedan: SedanParams
 }
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
@@ -713,6 +716,20 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'signal.rate', label: 'Blinks per second', folder: 'Turn Signal', type: 'number', min: 0.5, max: 3, step: 0.05 },
     ],
   },
+  sedan: {
+    name: 'sedan',
+    label: 'Sedan Colours',
+    file: 'src/vehiclegen/sedan-paint.json',
+    note: 'Each car takes one colour by its seed. A weight of 20 is twice as common as one of 10.',
+    defaults: deepClone(sedanDefaults) as SedanParams,
+    params: [
+      ...sedanDefaults.colours.map(({ name }, i): ParamSpec => ({ path: `colours.${i}.colour`, label: name, folder: 'Paint', type: 'color' })),
+      ...sedanDefaults.colours.map(({ name }, i): ParamSpec => ({ path: `colours.${i}.weight`, label: name, folder: 'How Common', type: 'number', min: 0, max: 50, step: 0.5 })),
+      { path: 'lightness', label: 'Lightness spread', folder: 'Per Car', type: 'number', min: 0, max: 0.3, step: 0.01 },
+      { path: 'shine', label: 'Lacquer shine', folder: 'Per Car', type: 'number', min: 0, max: 0.5, step: 0.01 },
+      { path: 'cabinLit', label: 'Cabin light on', folder: 'Per Car', type: 'number', min: 0, max: 1, step: 0.01 },
+    ],
+  },
 }
 
 // Accept JSON config edits at this module boundary so saving a config in Studio
@@ -733,6 +750,7 @@ if (import.meta.hot) {
       '../lod/quality.json',
       '../traffic/params.json',
       '../vehiclegen/params.json',
+      '../vehiclegen/sedan-paint.json',
     ],
     () => {},
   )

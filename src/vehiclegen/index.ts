@@ -176,6 +176,8 @@ export type FleetItem = InstanceData & {
   distance?: number
   /** Index into the type's skins. Chosen by the seed when left out. */
   skin?: number
+  /** Index into the colours of a type with body paint. Chosen by the seed when left out. */
+  colour?: number
 }
 const contactMaterial = () =>
   new T.ShaderMaterial({
@@ -295,7 +297,9 @@ export class Fleet extends T.Group {
       batch.setMatrixAt(k, m)
       batch.userData.distances[k] = v.distance ?? 0
       this.contacts.geometry.attributes.casts.setX(i, +batch.castShadow)
-      g.attributes.body.setXYZ(k, ...v.body)
+      const paint = PROJECTED[v.type]?.paint
+      if (paint) paint.write(g.attributes.body, k, v.seed, v.colour)
+      else g.attributes.body.setXYZ(k, ...v.body)
       g.attributes.stripe.setXYZ(k, ...v.stripe)
       g.attributes.trim.setXYZ(k, ...v.trim)
       g.attributes.condition.setXYZW(k, v.weather, v.damage, v.seed, v.lights)
