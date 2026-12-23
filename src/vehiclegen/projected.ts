@@ -48,11 +48,13 @@ export interface ProjectedModel {
    * leave a margin under the lowest one for the mipmaps, alpha holds no lamps.
    * Shadows are cut in the same places. */
   openAbove?: number
+  /** Share of the vehicles that light their cabin by night, in place of the one in params.json. */
+  cabinShare?: number
 }
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   'city-bus': { mesh: busMesh, skins: busSkins },
-  pickup: { mesh: pickupMesh, skins: pickupSkins, openAbove: 0.9 },
+  pickup: { mesh: pickupMesh, skins: pickupSkins, openAbove: 0.9, cabinShare: 0.15 },
   cng: {
     mesh: cngMesh,
     lamps: [

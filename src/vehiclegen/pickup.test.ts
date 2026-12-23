@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { DataArrayTexture, type MeshDepthMaterial, Texture, Vector3 } from 'three'
 import { buildVehicle, Fleet, type FleetItem } from './index.ts'
@@ -100,7 +101,7 @@ test('Openings cut the shadow too, and never count as lamps', () => {
   const skins = (type: 'pickup' | 'city-bus') => {
     const n = PROJECTED[type]!.skins!.length
     const array = new DataArrayTexture(new Uint8Array(4 * n), 1, 1, n)
-    return material(array, none, {}, new Vector3(), 1, 1, 1, undefined, PROJECTED[type])
+    return material(array, none, {}, new Vector3(), 1, 1, 1, undefined, PROJECTED[type], { map: array, axles: [1, -1] })
   }
   const fleet = new Fleet({ pickup: skins('pickup'), 'city-bus': skins('city-bus') }, 8, 1)
   const item = (type: 'pickup' | 'city-bus', skin: number): FleetItem => ({
@@ -114,4 +115,27 @@ test('Openings cut the shadow too, and never count as lamps', () => {
   assert.equal(key('pickup'), 'vehicle-openings')
   assert.notEqual(key('city-bus'), 'vehicle-openings')
   fleet.dispose()
+})
+
+test('Every skin has a lossless surface map of its own', () => {
+  for (const skin of PROJECTED.pickup!.skins!) {
+    const file = readFileSync(new URL(`../../public/vehicles/pickup-${skin}-surface.webp`, import.meta.url))
+    assert.equal(file.toString('latin1', 12, 16), 'VP8L', 'lossy WebP would mix the masks')
+    const bits = file.readUInt32LE(21)
+    assert.deepEqual([(bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1], [256, 128])
+    assert.equal((bits >> 28) & 1, 1, 'alpha marks the paint that may wear')
+  }
+})
+
+test('Few pickups light their cabin, and buses keep their own share', () => {
+  const none = new Texture()
+  const array = new DataArrayTexture(new Uint8Array(4), 1, 1, 1)
+  const glsl = (type: 'pickup' | 'city-bus') =>
+    material(array, none, {}, new Vector3(), 1, 1, 1, undefined, PROJECTED[type], { map: array, axles: [1, -1] }).fragmentShader
+  assert.ok(glsl('pickup').includes('night*step(pick,0.15);') && glsl('pickup').includes('turn=surf.b;'))
+  assert.ok(glsl('city-bus').includes('night*step(pick,interiorLight.z);'))
+  // Wear across the headboard is laid out flat. The bus has no such wall and keeps its own code.
+  const defines = (type: 'pickup' | 'city-bus') =>
+    material(array, none, {}, new Vector3(), 1, 1, 1, undefined, PROJECTED[type], { map: array, axles: [1, -1] }).defines
+  assert.ok('CROSSWALLS' in defines('pickup') && !('CROSSWALLS' in defines('city-bus')))
 })

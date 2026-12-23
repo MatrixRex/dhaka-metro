@@ -205,6 +205,10 @@ void main(){
  float gloss=surf.r, wheel=kind.y;
  float paint=clamp(surf.a*2.0079-1.0079,0.,1.);
  Spot place=spot(tint,axis.y>.73);
+ #ifdef CROSSWALLS
+ // The way round the body does not pass a wall across its middle.
+ if(axis.z>.73&&abs(tint.z)<bounds.y*.72){place.at=tint.xy; place.dx=dFdx(tint.xy); place.dy=dFdy(tint.xy);}
+ #endif
  vec3 film=mix(worn(filmMap,place,.591,offset).rgb,vec3(.45,.5,.1),wheel);
  // 1. Fade. The same everywhere on one vehicle, so that the panels still match.
  vec2 faded=vec2(hash(vec2(seed*.417,13.)),hash(vec2(seed*.623,17.)))*2.-1.;
@@ -314,7 +318,7 @@ void main(){
  #ifdef SKINS
  // The cabin behind the glass. Kept under the bloom threshold: tubes seen through dusty panes.
  float pick=hash(vec2(seed*.317,7.));
- float cabin=signals.z>1.5?0.:signals.z>.5?1.:night*step(pick,interiorLight.z);
+ float cabin=signals.z>1.5?0.:signals.z>.5?1.:night*step(pick,CABIN_SHARE);
  if(cabin>0.&&surf.g>.003){
   float own=hash(vec2(seed*.731,3.));
   // Cloth and wood glow in their own colour, the dark glass in the light's.
@@ -415,9 +419,12 @@ export function material(
     defines: {
       ...(projected && { PROJECTED: 1 }),
       ...(surface && { SKINS: surface.map.image.depth }),
+      ...(surface && projected?.openAbove !== undefined && { CROSSWALLS: 1 }),
     },
     vertexShader,
-    fragmentShader: fragmentShader.replace('// LAMP_MASKS', () => (projected ? lampGlsl(projected) : '')),
+    fragmentShader: fragmentShader
+      .replace('CABIN_SHARE', String(projected?.cabinShare ?? 'interiorLight.z'))
+      .replace('// LAMP_MASKS', () => (projected ? lampGlsl(projected) : '')),
     uniforms: {
       ...T.UniformsUtils.clone(T.UniformsLib.lights),
       ...T.UniformsUtils.clone(T.UniformsLib.fog),

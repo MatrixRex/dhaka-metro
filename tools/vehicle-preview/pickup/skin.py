@@ -1,11 +1,11 @@
-"""Bake the pickup's atlas from a reference sheet.
+"""Bake the pickup's atlas and surface map from a reference sheet.
 
 python tools/vehicle-preview/pickup/skin.py <skin id> --sheets <folder>     (or set PICKUP_SHEETS)
 
 The paint matching and the painted patterns come from the bus's skin.py, the text from ../lettering.
 Sheets are never committed. See README.md for the config in skins.json.
 """
-import argparse, hashlib, json, os, pickle, sys
+import argparse, copy, hashlib, json, os, pickle, sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
@@ -20,7 +20,7 @@ from letter import letter  # noqa: E402
 S = json.loads((HERE / 'shell.json').read_text(encoding='utf8'))
 SKINS = json.loads((HERE / 'skins.json').read_text(encoding='utf8'))
 kit.S = S       # its tile coordinates come from the shell
-FINE, K = kit.FINE, kit.K
+FINE, K, GLOSS = kit.FINE, kit.K, kit.GLOSS
 BED, HEAD, CAB = S['bed'], S['headboard'], S['cab']
 W = .75
 IN = W - BED['wall']
@@ -44,14 +44,36 @@ def ramp(x, a, b):
 
 
 class View(kit.View):
-    """The bus's view, with lamps of any outline."""
+    """The bus's view, with lamps of any outline, and glass that the paint steps drew by hand."""
     def paint(self):
         lamps = self.cfg.get('lamps', [])
         self.cfg = {**self.cfg, 'lamps': []}
         super().paint()
         for *pts, level in lamps:
             self.lamp = np.maximum(self.lamp, self.mask(pts, 4)[..., 0] * level)
+            self.cover(self.mask(pts, 2), GLOSS['lens'])
+        for pane in self.cfg.get('glass', []):
+            u, v, _ = self.grid(pane['area'])
+            light = pane['light'] * (kit.windscreen_light(u, v) / .34 if pane.get('windscreen') else .35 + .65 * np.clip(1 - v, 0, 1) ** 1.2)
+            for pts in pane.get('dark', []):
+                light = light * (1 - .85 * self.mask(pts)[..., 0])
+            self.cover(self.mask(pane['area'], 2), GLOSS['glass'], light)
         return self
+
+
+def surfaces(views):
+    """The same views with their surface (gloss, cabin light, turn signal, painted metal) in place of
+    the picture, so that every tile is cut from both alike."""
+    out = {'masks': True, 'clean': {k: (GLOSS['sound'] * .8, 0, 0, 1) for k in views['clean']}}
+    for name in ('side', 'top', 'front', 'rear'):
+        out[name] = copy.copy(views[name])
+        out[name].img = views[name].surface
+    return out
+
+
+def shaded(v, img, light):
+    """Painted-in shade darkens the picture and leaves the surface alone."""
+    return img if 'masks' in v else img * light[..., None]
 
 
 def noise(a, cell, seed):
@@ -114,7 +136,7 @@ def inner(v, a, b):
     u = np.abs((a * 1.9) % 2 - 1)
     board = rear.sample(612 + u * 148, 276 + t * 58)
     fold = np.exp(-((t - .33) / .035) ** 2) * .35 + np.exp(-((t - .7) / .035) ** 2) * .3
-    board = board * (1 - fold - .42 * ramp(t, .72, 1))[..., None]
+    board = shaded(v, board, 1 - fold - .42 * ramp(t, .72, 1))
     solid = ramp(BED['solid'] - y, -.004, .004)[..., None]
     return rail * (1 - solid) + board * solid, np.maximum(metal, solid[..., 0])
 
@@ -176,8 +198,7 @@ def headboard(v, a, b):
     pale = view.sample(px, py, view.open_)
     seen = (ramp(metal, .4, .9) * (1 - np.clip(pale * 2, 0, 1)))[..., None]
     img = img * seen + bar * (1 - seen)
-    foot = 1 - .4 * ramp(b, .8, 1)[..., None]
-    return img * foot, metal
+    return shaded(v, img, 1 - .4 * ramp(b, .8, 1)), metal
 
 
 def floor(v, a, b):
@@ -190,7 +211,7 @@ def floor(v, a, b):
     img = view.sample(x, y) * (1 - boxed)[..., None] + view.sample(x - 158, y) * boxed[..., None]
     # Shade where the floor meets the walls, which the open sky does not reach.
     shade = 1 - .4 * ramp(b, .9, 1) - .3 * ramp(a, .955, 1) - .25 * (1 - ramp(a, 0, .04))
-    return img * shade[..., None], None
+    return shaded(v, img, shade), None
 
 
 def roof(v, a, b):
@@ -200,8 +221,9 @@ def roof(v, a, b):
     x, y = 1362 - a * (1362 - 1196), view.cfg['centre'] - b * (view.cfg['centre'] - 232)
     seen = view.sample(x, y)
     section = np.mean([view.sample(np.full_like(x, k), y) for k in np.arange(1226, 1241, 1.5)], 0)
-    grain = kit.blur(seen, 9)
     clear = (1 - ramp(x, 1236, 1243)) + ramp(x, 1236, 1243) * (1 - ramp(y, 262, 268))
+    if 'masks' in v:
+        return seen * clear[..., None] + section * (1 - clear)[..., None], None
     # Keep the paint's grain from the clear strip near the gutter.
     speck = view.sample(x, 240 + (y * .37) % 26)
     speck = speck / (kit.blur(speck, 9) + 1)
@@ -220,7 +242,8 @@ def strip(v, a, b, cfg, tile, repaint):
     else:
         px, py = rear_at(v, np.abs(.5 - a) * 2 * W, y1 - b * (y1 - y0))
         img = v['rear'].sample(px, py)
-    img = repaint(img)
+    if repaint:
+        img = repaint(img)
     if not cfg:
         return img, img, (0, 1)
     if tile == 'sideText':
@@ -304,6 +327,26 @@ def plain(clean):
     return out
 
 
+def plain_surface(tile):
+    """The surface of the tiles that no drawing shows, by what they are made of."""
+    a, b = coords(tile)
+    gloss, light, metal = np.full(a.shape, GLOSS['rubber']), np.zeros(a.shape), np.zeros(a.shape)
+    if tile == 'wheel':
+        gloss = gloss + .22 * (1 - ramp(np.hypot(a - .5, b - .5) * 2, .66, .72))
+    elif tile in ('bar', 'post', 'railTop', 'rack', 'cabBack'):
+        gloss, metal = gloss * 0 + .36, metal + 1
+    elif tile == 'chassis':
+        gloss = gloss * 0 + .16
+    elif tile == 'mirror':
+        gloss = np.where((np.abs(a - .25) < .2) & (np.abs(b - .5) < .4), GLOSS['mirror'], .35)
+    if tile == 'cabBack':
+        y = 1.85 - b * 1.52
+        d = np.hypot(np.maximum(np.abs(a * W) - .22, 0), np.maximum(np.abs(y - 1.47) - .06, 0))
+        glass = 1 - ramp(d, .07, .08)
+        gloss, metal, light = gloss * (1 - glass) + GLOSS['glass'] * glass, metal * ramp(d, .1, .115), .2 * glass
+    return np.stack([gloss, light, 0 * gloss, metal], -1)
+
+
 # ---- recolouring: a skin made from another's tiles, by areas of paint ----
 def metres(tile, a, b):
     """Where each sample of a tile is on the vehicle: (z, height) on the sides, (distance from the
@@ -352,7 +395,7 @@ def recolour(tile, img, lamp, rules, colours, clean):
     `to` with `from` turns one paint into another and keeps the shading, rust and scratches. `from`
     is "blue" or "yellow", what the tile was painted, or "all" to take only the light and shade.
     `to` alone lays on fresh paint and hides what was there, such as a badge or a lamp.
-    `lamp` is how strongly the area is lit at night."""
+    `lamp` is how strongly the area is lit at night. For the surface, see resurface()."""
     a, b = coords(tile)
     x, y = metres(tile, a, b)
     named = lambda c: np.array(colours.get(c, c) if isinstance(c, str) else c, np.float32)
@@ -388,6 +431,21 @@ def recolour(tile, img, lamp, rules, colours, clean):
         if 'from' not in rule or 'lamp' in rule:
             lamp = lamp * (1 - m) + rule.get('lamp', 0) * m
     return img, lamp
+
+
+def resurface(tile, made, rules):
+    """What the rules that lay on something new do to the surface. A changed paint keeps its gloss."""
+    x, y = metres(tile, *coords(tile))
+    for rule in rules:
+        if 'from' in rule:
+            continue
+        area = rule.get('area')
+        areas = [area] if area is None or 'disc' in area or not isinstance(area[0][0], list) else area
+        m = np.max([covers(p, x, y) for p in areas], 0)[..., None]
+        lens = 'lamp' in rule or 'turn' in rule
+        new = (rule.get('gloss', GLOSS['lens'] if lens else .5), 0, rule.get('turn', 0), rule.get('metal', not lens))
+        made = made * (1 - m) + np.array(new, np.float32) * m
+    return made
 
 
 def resolve(skin):
@@ -445,6 +503,12 @@ def bake(skin, sheets):
     AW, AH = S['atlas']
     atlas = np.zeros((AH, AW, 4), np.float32)
     atlas[..., 3] = 255
+    surface = np.zeros_like(atlas)
+    masks = surfaces(views)
+
+    def cover(tile, made):
+        x, y, w, h = S['tiles'][tile]
+        surface[y:y + h, x:x + w] = kit.down(resurface(tile, made, cfg.get('recolour', {}).get(tile, [])), 1)
 
     rules, colours, rail = cfg.get('recolour', {}), cfg.get('colours', {}), cfg.get('rail', True)
 
@@ -495,23 +559,30 @@ def bake(skin, sheets):
     under = ramp(a, left, left + .02) * (1 - ramp(a, right - .02, right)) * (y > S['strip'][0]) * (y < S['strip'][1])
     img = img * (1 + (ratio - 1) * under[..., None])
     rail_rows = y > BED['solid']
+    cover('bedSide', bed_side(masks, *coords('bedSide'))[0])
     place('bedSide', img, metal=np.where(rail_rows, np.minimum(metal, .99), 1))
-    img, metal = inner(views, *coords('inner'))
-    place('inner', img, metal=metal)
-    img, metal = headboard(views, *coords('headboard'))
-    place('headboard', img, metal=metal)
+    for tile, make in (('inner', inner), ('headboard', headboard)):
+        img, metal = make(views, *coords(tile))
+        place(tile, img, metal=metal)
+        cover(tile, make(masks, *coords(tile))[0])
     for tile, make in (('cabSide', cab_side), ('front', front), ('rear', rear), ('floor', floor), ('roof', roof)):
         img, lamp = make(views, *coords(tile))
         place(tile, img, lamp)
+        cover(tile, make(masks, *coords(tile))[0])
     rules = {k: r for k, r in rules.items() if k not in text}       # done, under the lettering
     for tile, (img, *_) in text.items():
         place(tile, img)
-    place('wheel', wheel(sheet, scale))
-    for tile, img in plain(views['clean']).items():
+        cover(tile, strip(masks, *coords(tile), None, tile, None)[0])
+    for tile, img in {'wheel': wheel(sheet, scale), **plain(views['clean'])}.items():
         place(tile, img)
+        cover(tile, plain_surface(tile))
     used = sum(w * h for _, _, w, h in S['tiles'].values()) / (AW * AH)
     print(f'tiles cover {used:.1%} of the atlas')
-    return Image.fromarray(np.clip(atlas + .5, 0, 255).astype(np.uint8), 'RGBA')
+    # Half the atlas size, and paint in the upper half of alpha, as on the bus.
+    half = surface.reshape(AH // 2, 2, AW // 2, 2, 4).mean((1, 3))
+    half[..., 3] = (128 + 127 * np.clip(half[..., 3], 0, 1)) / 255
+    return (Image.fromarray(np.clip(atlas + .5, 0, 255).astype(np.uint8), 'RGBA'),
+            Image.fromarray(np.clip(half * 255 + .5, 0, 255).astype(np.uint8), 'RGBA'))
 
 
 if __name__ == '__main__':
@@ -522,10 +593,13 @@ if __name__ == '__main__':
     o = p.parse_args()
     if not o.sheets or not Path(o.sheets).is_dir():
         raise SystemExit('Reference sheets are not in the repository. Pass --sheets <folder> or set PICKUP_SHEETS')
-    atlas = bake(o.skin, Path(o.sheets))
+    atlas, surface = bake(o.skin, Path(o.sheets))
     out = o.out or ROOT / 'public' / 'vehicles' / f'pickup-{o.skin}.webp'
     atlas.save(out, quality=92, method=6, exact=True)
-    print(out, atlas.size, f'{out.stat().st_size / 1024:.0f} KB')
+    masks = out.with_name(out.stem + '-surface.webp')
+    surface.save(masks, lossless=True, quality=100, method=6, exact=True)       # lossy WebP mixes the masks
+    for path, image in ((out, atlas), (masks, surface)):
+        print(path, image.size, f'{path.stat().st_size / 1024:.0f} KB')
     if not o.out:
         listing = ROOT / 'src' / 'vehiclegen' / 'pickup-skins.json'
         have = json.loads(listing.read_text(encoding='utf8')) if listing.exists() else []
