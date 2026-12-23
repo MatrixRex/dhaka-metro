@@ -15,6 +15,9 @@ The reference sheet's overhangs do not match the 2 m wheelbase, so the body keep
 ## Sedan in game
 `sedan` is a low-poly Blender car: 554 / 250 / 118 triangles, one 512 × 256 atlas and one draw call per LOD. Eleven body colours come from `src/vehiclegen/sedan-paint.json` by weight and seed, white and silver the most common. The palettes in `SPECS.sedan` no longer colour it. Pick a colour in Studio → Vehicles. To change the car, see `tools/vehicle-preview/sedan/README.md`. It carries no brand marks or lettering, and the reference sheet stays outside the repository.
 
+## Truck in game
+`truck` is a small tipper: one Blender shell with three instanced LODs, a 512 × 256 atlas and a surface map, like the bus. It has one skin, `yellow`, and no palette tint. The steel body is really open, because the camera looks down into it. Its cabin light is dimmer than the bus's and on in few trucks (`truckInterior` in `params.json`). See `tools/vehicle-preview/truck/README.md`. The older notes below on the truck's tailgate hardware describe the procedural model it replaced.
+
 ## Goal and visual direction
 The original procedural generator and offline quality preview follow BRIEF.md and use SPEC.md for wheel placement, proportions and colours. The following notes and measurements describe that preview.
 
@@ -45,7 +48,7 @@ The final 4.5-second sample averaged 103.5 FPS on the RTX 3060 Laptop GPU with 3
 |CNG (classic)|16292|6204|1520|
 |Cycle rickshaw|16368|5976|1472|
 |Cycle van|9480|2822|1076|
-|Truck|28250|9408|2646|
+|Truck (Blender)|655|311|144|
 |Motorcycle|9308|3040|1024|
 |Pickup|20818|7992|2218|
 

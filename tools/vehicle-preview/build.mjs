@@ -49,6 +49,12 @@ const projected = {
     joints: { Body: 'body', Wheel_FL: 'frontLeft', Wheel_FR: 'frontRight', Wheel_R: 'rear' },
     skins: true,
   },
+  truck: {
+    units: 7000,
+    atlas: [512, 256],
+    joints: { Body: 'body', Wheel_FL: 'frontLeft', Wheel_FR: 'frontRight', Wheel_R: 'rear' },
+    skins: true,
+  },
 }
 // `--only=<type>` converts one model's geometry and stops.
 const only = process.argv.find((a) => a.startsWith('--only='))?.slice(7)

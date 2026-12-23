@@ -9,8 +9,10 @@ import sedanMesh from './sedan-mesh.json' with { type: 'json' }
 import { sedanPaint, type BodyPaint } from './paint.ts'
 import microbusMesh from './microbus-mesh.json' with { type: 'json' }
 import { microbusPaint } from './microbus-paint.ts'
+import truckMesh from './truck-mesh.json' with { type: 'json' }
+import truckSkins from './truck-skins.json' with { type: 'json' }
 import { axles, SPECS } from './specs.ts'
-import { cngInterior } from './tuning.ts'
+import { cngInterior, truckInterior, type tuning } from './tuning.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
 
 export interface ProjectedMesh {
@@ -46,10 +48,10 @@ export interface ProjectedModel {
    *
    * Each skin also has a `<type>-<skin>-surface` map with the same UVs, not a colour but four
    * masks: red gloss (inverse roughness), green cabin light, blue turn signal and, in the upper
-   * half of alpha, painted metal that may rust and dent. */
+   * half of alpha, painted metal that may rust and dent. The truck's bare steel is at 70%. */
   skins?: string[]
   /** Cabin light uniforms, when they are not the bus's. */
-  interior?: typeof cngInterior
+  interior?: Pick<typeof tuning, 'interiorTint' | 'interiorLight'>
   /** One body colour per vehicle, by its seed. The atlas then leaves the paint black, and the alpha
    * of the surface map is the paint's shade as well as its place. */
   paint?: BodyPaint
@@ -63,6 +65,7 @@ export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   cng: { mesh: cngMesh, skins: cngSkins, interior: cngInterior },
   sedan: { mesh: sedanMesh, skins: ['base'], paint: sedanPaint },
   microbus: { mesh: microbusMesh, skins: ['base'], paint: microbusPaint, bars: { under: 0.77, within: 1.7 } },
+  truck: { mesh: truckMesh, skins: truckSkins, interior: truckInterior },
 }
 
 /** A stable pick from `count` skins for a vehicle's seed. */

@@ -99,7 +99,7 @@ export const SPECS: Record<VehicleType, VehicleSpec> = {
   truck: {
     type: 'truck',
     label: 'Truck',
-    dims: { L: 7.15, W: 2.28, H: 2.91, wb: 3.8, F: 1.27, wheelD: 0.91, wheelW: 0.235, rimD: 0.508 },
+    dims: { L: 5.88, W: 2.1, H: 2.65, wb: 3.24, F: 1.19, wheelD: 0.84, wheelW: 0.22, rimD: 0.4445 },
     frontWheel: 'heavy',
     rearWheel: 'heavy',
     dualRear: true,

@@ -24,9 +24,11 @@ export const tuning = {
 }
 /** The CNG's own cabin light, in place of the bus's: one small bulb that most drivers leave off. */
 export const cngInterior = { interiorTint: { value: new T.Color() }, interiorLight: { value: new T.Vector3() } }
+/** The truck's own cabin light, in place of the bus's: a dim roof lamp that few drivers leave on. */
+export const truckInterior = { interiorTint: { value: new T.Color() }, interiorLight: { value: new T.Vector3() } }
 let rate = defaults.signal.rate
 
-export function applyVehicleParams({ gloss, wear, interior, cngInterior: cng, signal }: VehicleParams) {
+export function applyVehicleParams({ gloss, wear, interior, cngInterior: cng, truckInterior: truck, signal }: VehicleParams) {
   tuning.wearLevel.value.set(wear.rust, wear.chips, wear.repaint, wear.dents)
   tuning.dustLevel.value.set(wear.dust, wear.dustSpread, wear.fadeLightness, wear.fadeSaturation)
   tuning.glossLevel.value.set(gloss.strength, gloss.curve, gloss.facing, gloss.grazing)
@@ -35,6 +37,8 @@ export function applyVehicleParams({ gloss, wear, interior, cngInterior: cng, si
   tuning.interiorLight.value.set(interior.strength, interior.variation, interior.shareLit)
   cngInterior.interiorTint.value.set(cng.tint)
   cngInterior.interiorLight.value.set(cng.strength, interior.variation, cng.shareLit)
+  truckInterior.interiorTint.value.set(truck.tint)
+  truckInterior.interiorLight.value.set(truck.strength, interior.variation, truck.shareLit)
   tuning.signalColour.value.set(signal.color).multiplyScalar(signal.strength)
   rate = signal.rate
 }
