@@ -8,6 +8,7 @@ import reflectionsDefaults from '../reflections/params.json' with { type: 'json'
 import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
 import lodQualityDefaults from '../lod/quality.json' with { type: 'json' }
 import trafficDefaults from '../traffic/params.json' with { type: 'json' }
+import microbusDefaults from '../vehiclegen/microbus-paint.json' with { type: 'json' }
 import vehicleDefaults from '../vehiclegen/params.json' with { type: 'json' }
 import type { TrafficParams } from '../traffic/types.ts'
 import type { LodConfig, LodQualityConfig, QualityName, SkipLod0Key } from '../lod/types.ts'
@@ -98,6 +99,7 @@ export interface BevelParams {
   minPixels: number
 }
 
+export type MicrobusParams = typeof microbusDefaults
 export type VehicleParams = typeof vehicleDefaults
 
 export interface EnvParams {
@@ -160,6 +162,7 @@ export interface ConfigMap {
   lodClasses: LodClassesParams
   lodQuality: LodQualityParams
   traffic: TrafficParams
+  microbus: MicrobusParams
   vehicles: VehicleParams
 }
 
@@ -680,6 +683,20 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
     defaults: deepClone(trafficDefaults) as TrafficParams,
     params: trafficParams(),
   },
+  microbus: {
+    name: 'microbus',
+    label: 'Microbus Colours',
+    file: 'src/vehiclegen/microbus-paint.json',
+    note: 'Each microbus takes one colour by its seed. A weight of 20 is twice as common as one of 10.',
+    defaults: deepClone(microbusDefaults) as MicrobusParams,
+    params: [
+      ...microbusDefaults.colours.map(({ name }, i): ParamSpec => ({ path: `colours.${i}.colour`, label: name, folder: 'Paint', type: 'color' })),
+      ...microbusDefaults.colours.map(({ name }, i): ParamSpec => ({ path: `colours.${i}.weight`, label: name, folder: 'How Common', type: 'number', min: 0, max: 50, step: 0.5 })),
+      { path: 'lightness', label: 'Lightness spread', folder: 'Per Vehicle', type: 'number', min: 0, max: 0.3, step: 0.01 },
+      { path: 'shine', label: 'Lacquer shine', folder: 'Per Vehicle', type: 'number', min: 0, max: 0.5, step: 0.01 },
+      { path: 'cabinLit', label: 'Cabin light on', folder: 'Per Vehicle', type: 'number', min: 0, max: 1, step: 0.01 },
+    ],
+  },
   vehicles: {
     name: 'vehicles',
     label: 'Vehicle Surface & Lights',
@@ -729,6 +746,7 @@ if (import.meta.hot) {
       '../lod/classes.json',
       '../lod/quality.json',
       '../traffic/params.json',
+      '../vehiclegen/microbus-paint.json',
       '../vehiclegen/params.json',
     ],
     () => {},

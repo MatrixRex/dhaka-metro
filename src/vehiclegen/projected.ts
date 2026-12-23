@@ -4,6 +4,9 @@ import { BufferAttribute, BufferGeometry } from 'three'
 import busMesh from './city-bus-mesh.json' with { type: 'json' }
 import busSkins from './bus-skins.json' with { type: 'json' }
 import cngMesh from './cng-mesh.json' with { type: 'json' }
+import microbusMesh from './microbus-mesh.json' with { type: 'json' }
+import { microbusPaint } from './microbus-paint.ts'
+import type { BodyPaint } from './paint.ts'
 import { axles, SPECS } from './specs.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
 
@@ -42,6 +45,12 @@ export interface ProjectedModel {
    * masks: red gloss (inverse roughness), green cabin light, blue turn signal and, in the upper
    * half of alpha, painted metal that may rust and dent. */
   skins?: string[]
+  /** One body colour per vehicle, by its seed. The atlas then leaves the paint black, and the alpha
+   * of the surface map is the paint's shade as well as its place. */
+  paint?: BodyPaint
+  /** The atlas alpha cuts out a bull bar, and shadows are cut in the same places. Its soft edges are
+   * no lamps: those are only higher than `under` and further than `within` from the middle, in metres. */
+  bars?: { under: number; within: number }
 }
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
@@ -53,6 +62,7 @@ export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
       { kind: 'tail', z: -1.14, at: [0.435, 0.676], size: [[0.031, 0.048], [0.079, 0.106]] },
     ],
   },
+  microbus: { mesh: microbusMesh, skins: ['base'], paint: microbusPaint, bars: { under: 0.77, within: 1.7 } },
 }
 
 /** A stable pick from `count` skins for a vehicle's seed. */
@@ -68,9 +78,14 @@ const fade = ([full, none]: [number, number], value: string) =>
   `(1.-smoothstep(${float(full)},${float(none)},${value}))`
 
 /** GLSL that sets `lamp`, `coverage` and `turn`, from the lens footprints or a skin's masks. */
-export function lampGlsl({ lamps = [], skins }: ProjectedModel) {
+export function lampGlsl({ lamps = [], skins, bars }: ProjectedModel) {
   // Alpha runs from 1, unlit, to .5, fully lit. The nose holds headlamps and the tail rear lamps.
-  if (skins) return 'coverage=clamp(2.-2.*texel.a,0.,1.);lamp=coverage<.02?0.:localPos.z>0.?1.:2.;turn=surf.b;'
+  if (skins)
+    return (
+      'coverage=clamp(2.-2.*texel.a,0.,1.);' +
+      (bars ? `if(localPos.y<${float(bars.under)}||abs(localPos.z)<${float(bars.within)})coverage=0.;` : '') +
+      'lamp=coverage<.02?0.:localPos.z>0.?1.:2.;turn=surf.b;'
+    )
   const lines = lamps.map(({ kind, z, at, radius, size }) => {
     const d = `xy-vec2(${at.map(float)})`
     const mask = radius

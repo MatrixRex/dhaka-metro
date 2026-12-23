@@ -33,6 +33,7 @@ New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behav
 - New traffic: there are about 7,800 pier islands. Look them up by cell (`islandGrid` in `graph.ts`); a scan of the whole list froze the game for up to a second.
 - New traffic: when a junction stays stuck, the overseer turns every arm red, clears the vehicles inside, then hands it back. If it has already failed once there, it removes one vehicle at a time, only where the camera cannot see it (`Focus.hidden`).
 - New traffic: results must not depend on frame rate. Compare speeds and distances per second, not per step, and test at 60 steps a second as well as 30.
+- `microbus` is a Blender model with one atlas and a body colour per van, picked by seed from the weighted list in `src/vehiclegen/microbus-paint.json` (`BodyPaint` in `paint.ts`, `PAINT` in `shader.ts`). Its bull bar is cut out by the atlas alpha, in shadows too; `bars` in `projected.ts` keeps the bar from glowing as a lamp. See `tools/vehicle-preview/microbus/README.md`.
 - The default `cng` uses the projected green Blender model. Add `?cng=classic` to use the procedural version, or select **CNG variant** in Studio → Vehicles. Both use the same simulation type, dimensions and collision footprint. The game passes the selection to both the model worker and the material loader.
 - `city-bus` is a Blender model too, with several skins chosen by seed (`skinIndex` in `vehiclegen/projected.ts`). Its lamps are masked by the atlas alpha. Add skins with `tools/vehicle-preview/bus/README.md`.
 - Bus skins have a second texture, the surface map: gloss, cabin light, turn signal and paint masks (`skins` in `projected.ts`). Vehicles without one keep the old constant gloss. The cabin light comes on with `night.uLamps`, stays off on parked vehicles and on the share of buses set in `params.json`, and must stay under the bloom threshold.
@@ -46,7 +47,7 @@ New traffic: `src/traffic/params.json` (pool 300, 150 on Low; mix, police, behav
 - No real lights: lamps glow with `night.uLamps` and beams are painted.
 
 ## Tune
-`src/vehiclegen/params.json` (gloss, cabin light, turn signals; live in Studio → Vehicles and the in-game panel), `src/traffic/params.json`, `src/traffic/map.json` and `src/lod/classes.json`; old modes: constants and `TRAITS` in `traffic.ts`; models in `vehiclegen`.
+`src/vehiclegen/params.json` (gloss, cabin light, turn signals; live in Studio → Vehicles and the in-game panel), `src/traffic/params.json`, `src/traffic/map.json` and `src/lod/classes.json`; microbus colours: `src/vehiclegen/microbus-paint.json`; old modes: constants and `TRAITS` in `traffic.ts`; models in `vehiclegen`.
 
 ## Verify
 `node tools/vehicle-preview/build.mjs` then `check.mjs`. In game, watch a junction and a long road.

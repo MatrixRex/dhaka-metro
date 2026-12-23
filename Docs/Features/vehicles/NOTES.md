@@ -6,6 +6,9 @@ The default `cng` shares a 1024 × 1024 full-colour atlas across three instanced
 
 After exporting `public/vehicles/cng_LOD{0,1,2}.glb`, run `node tools/vehicle-preview/build.mjs --reuse-atlases`. The converter writes `src/vehiclegen/cng-mesh.json` and `public/vehicles/cng-projected.webp`. It maps the three rigid wheel joints to axle IDs. Fleet centres the rear-axle origin using the specification and draws one batch per occupied LOD. The game needs no live skeleton. Run `node --experimental-strip-types --test src/vehiclegen/cng.test.ts` for focused checks.
 
+## Microbus in game
+`microbus` is a low-poly Blender van: 576 / 272 / 118 triangles, one 512 × 256 atlas and one draw call per LOD. Eight body colours come from `src/vehiclegen/microbus-paint.json` by weight and seed, white the most common. The palettes in `SPECS.microbus` no longer colour it. Pick a colour in Studio → Vehicles. To change the van, see `tools/vehicle-preview/microbus/README.md`. It carries no brand marks or lettering, and the reference sheet stays outside the repository.
+
 ## Local bus in game
 `city-bus` is one Blender shell with three instanced LODs and a 512 × 512 atlas per skin (`cream-red`, `lime-green`), picked by seed. The skins sit in one texture array, so mixed skins share a draw call. There is no palette tint, and lamp masks are in the atlas alpha. Choose a skin in Studio → Vehicles. To add a skin or change the shell, see `tools/vehicle-preview/bus/README.md`. Buses carry no lettering or logos, and reference sheets stay outside the repository.
 
@@ -34,7 +37,7 @@ The final 4.5-second sample averaged 103.5 FPS on the RTX 3060 Laptop GPU with 3
 |---|---:|---:|---:|
 |City bus (Blender)|566|236|114|
 |Sedan|18154|7262|2176|
-|Microbus|22042|8534|2232|
+|Microbus (Blender)|576|272|118|
 |CNG (projected, default)|1200|474|198|
 |CNG (classic)|16292|6204|1520|
 |Cycle rickshaw|16368|5976|1472|

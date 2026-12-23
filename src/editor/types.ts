@@ -9,6 +9,7 @@ export type ConfigName =
   | 'lodClasses'
   | 'lodQuality'
   | 'traffic'
+  | 'microbus'
   | 'vehicles'
 
 interface BaseParam {
