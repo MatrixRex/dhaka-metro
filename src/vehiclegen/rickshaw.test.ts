@@ -4,7 +4,7 @@ import test from 'node:test'
 import { DataArrayTexture, Texture, Vector3 } from 'three'
 import { buildVehicle, Fleet, type FleetItem } from './index.ts'
 import { PROJECTED } from './projected.ts'
-import { applyRickshawColours, cutoutMips, hoodContrast, regionPicks, REGIONS } from './regions.ts'
+import { applyRickshawColours, cutoutMips, hoodContrast, regionPicks, RICKSHAW as REGIONS } from './regions.ts'
 import colours from './rickshaw-colours.json' with { type: 'json' }
 import { material } from './shader.ts'
 import { axles, SPECS } from './specs.ts'
@@ -71,13 +71,13 @@ test('Colours are stable per seed, independent, and never leave the hood in one 
     const picks = regionPicks(seed)
     assert.deepEqual(picks, regionPicks(seed))
     picks.forEach((p, r) => {
-      assert.ok(p < colours[REGIONS[r]].length)
+      assert.ok(p < colours[REGIONS[r]!].length)
       seen[r].add(p)
     })
     assert.ok(hoodContrast(picks[1], picks[2]) >= colours.minContrast)
     pairs.add(picks[0] + ',' + picks[3])
   }
-  REGIONS.forEach((region, r) => assert.equal(seen[r].size, colours[region].length))
+  REGIONS.forEach((region, r) => assert.equal(seen[r].size, colours[region!].length))
   assert.equal(pairs.size, colours.seat.length * colours.hoodBack.length)
   assert.throws(() => applyRickshawColours({ ...colours, seat: Array(13).fill('#000000') }), RangeError)
   applyRickshawColours(colours)

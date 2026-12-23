@@ -140,22 +140,21 @@ export class Parts extends Builder {
   }
   wheels() {
     const { type, dims, dualRear } = this.spec
-    const cycle = type.startsWith('cycle'),
-      moto = type === 'motorcycle'
+    const moto = type === 'motorcycle'
     for (const front of [true, false]) {
-      const single = moto || (front && (cycle || type === 'cng'))
+      const single = moto || (front && type === 'cng')
       const z = front ? this.front : this.rear,
         r = moto && front ? 0.3005 : this.R
       const w = moto ? (front ? 0.08 : 0.1) : dims.wheelW
-      const offset = single ? 0 : this.W - w / 2 - (cycle ? 0.012 : 0.037)
-      if (!single) this.line(iron, cycle ? 0.02 : 0.065, [-offset, r, z], [offset, r, z])
+      const offset = single ? 0 : this.W - w / 2 - 0.037
+      if (!single) this.line(iron, 0.065, [-offset, r, z], [offset, r, z])
       this.axle = [r, z]
       for (const s of single ? [1] : sides) {
         for (let j = 0; j < (!front && dualRear && this.detail ? 2 : 1); j++) {
           const x = s * (offset - j * (w + 0.021)),
             seg = this.n(40, 20, 10)
           this.steerPivot = front ? [x, z, 1] : [0, 0, 0]
-          const rr = cycle ? r - 0.04 : moto ? 0.216 : dims.rimD / 2
+          const rr = moto ? 0.216 : dims.rimD / 2
           const profile = this.near
             ? [
                 [rr, 0.33],
@@ -173,7 +172,7 @@ export class Parts extends Builder {
                 [r, -0.46],
                 [rr, -0.46],
               ]
-          for (let k = 0; k < profile.length - (cycle || moto ? 0 : 1); k++) {
+          for (let k = 0; k < profile.length - (moto ? 0 : 1); k++) {
             const at = (i: number, a: number): Vec3 => {
               const [radius, dx] = profile[i % profile.length]
               return [x + w * dx, r + radius * cos(a), z + radius * sin(a)]
@@ -184,34 +183,27 @@ export class Parts extends Builder {
               this.quad(k === profile.length - 1 ? steel : rubber, at(k, a), at(k, b), at(k + 1, b), at(k + 1, a))
             }
           }
-          if (cycle && this.detail) {
-            this.line(steel, 0.034, [x - 0.055, r, z], [x + 0.055, r, z])
-            for (let i = 0; i < (this.near ? 36 : 16); i++) {
-              const a = (2 * PI * i) / (this.near ? 36 : 16)
-              this.line(steel, 0.0023, [x + (i % 2 ? -0.031 : 0.031), r, z], [x, r + rr * cos(a), z + rr * sin(a)])
-            }
-          } else
-            for (const dir of single ? sides : [s, -s]) {
-              const outer = dir === s || single
-              addDisc(this, [x + dir * w * (outer ? 0.515 : 0.35), r, z], [dir, 0, 0], outer ? r * 0.972 : rr, {
-                segs: seg,
-                cls: outer ? 8 : 2,
-                col: outer ? [1, 1, 1] : hexToLinear(iron),
-                uv: outer ? wheelDiscUV(this.layout, 0.486) : () => this.uvFlat('flatWhite'),
-              })
-              if (this.near && outer && !moto && !j) {
-                this.line(iron, rr * 0.28, [x + dir * w * 0.49, r, z], [x + dir * w * 0.59, r, z])
-                for (let l = 0; l < 6; l++) {
-                  const a = (PI * l) / 3
-                  this.line(
-                    steel,
-                    0.012,
-                    [x + dir * w * 0.51, r + rr * 0.36 * cos(a), z + rr * 0.36 * sin(a)],
-                    [x + dir * w * 0.56, r + rr * 0.36 * cos(a), z + rr * 0.36 * sin(a)],
-                  )
-                }
+          for (const dir of single ? sides : [s, -s]) {
+            const outer = dir === s || single
+            addDisc(this, [x + dir * w * (outer ? 0.515 : 0.35), r, z], [dir, 0, 0], outer ? r * 0.972 : rr, {
+              segs: seg,
+              cls: outer ? 8 : 2,
+              col: outer ? [1, 1, 1] : hexToLinear(iron),
+              uv: outer ? wheelDiscUV(this.layout, 0.486) : () => this.uvFlat('flatWhite'),
+            })
+            if (this.near && outer && !moto && !j) {
+              this.line(iron, rr * 0.28, [x + dir * w * 0.49, r, z], [x + dir * w * 0.59, r, z])
+              for (let l = 0; l < 6; l++) {
+                const a = (PI * l) / 3
+                this.line(
+                  steel,
+                  0.012,
+                  [x + dir * w * 0.51, r + rr * 0.36 * cos(a), z + rr * 0.36 * sin(a)],
+                  [x + dir * w * 0.56, r + rr * 0.36 * cos(a), z + rr * 0.36 * sin(a)],
+                )
               }
             }
+          }
         }
       }
       this.axle = [0, 0]

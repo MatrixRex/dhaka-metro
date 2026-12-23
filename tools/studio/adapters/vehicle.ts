@@ -392,7 +392,7 @@ export const adapter: StudioAdapter = {
       steerBinding.disabled = state.autoSteer
       cngBinding.hidden = state.type !== 'cng' && state.mode !== 'street'
       skinBinding.hidden = !PROJECTED[state.type]?.skins
-      colours.folder.hidden = !PROJECTED[state.type]?.cutouts
+      colours.folder.hidden = !PROJECTED[state.type]?.regions
       // Blender models carry their own full-colour paint.
       const painted = state.type === 'cng' ? state.cng === 'classic' : !PROJECTED[state.type]
       for (const control of paint) control.hidden = !painted

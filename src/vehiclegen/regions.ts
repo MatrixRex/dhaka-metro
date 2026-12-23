@@ -1,4 +1,4 @@
-// Vehicles whose cloth changes colour and wears. The atlas holds such a part as neutral folds and wear round
+// Vehicles whose parts change colour one by one, and whose cloth and boards wear. The atlas holds such a part as neutral folds and wear round
 // mid grey, a mask texture says which region each texel is in, and the seed picks one colour per
 // region from a curated list. Everything else keeps the atlas colour.
 import * as T from 'three'
@@ -8,8 +8,14 @@ import defaults from './rickshaw-colours.json' with { type: 'json' }
 
 export type RickshawColours = typeof defaults
 
-/** In the order of the shader's lists. */
-export const REGIONS = ['seat', 'hoodTop', 'hoodSide', 'hoodBack', 'shirt', 'lungi'] as const
+/** The lists a colour can come from. */
+type Region = 'seat' | 'hoodTop' | 'hoodSide' | 'hoodBack' | 'shirt' | 'lungi' | 'wood' | 'frame'
+/** What the mask's red, green, blue, yellow, magenta and white mean on one type. */
+export type Regions = readonly [Region | null, Region | null, Region | null, Region | null, Region | null, Region | null]
+export const RICKSHAW: Regions = ['seat', 'hoodTop', 'hoodSide', 'hoodBack', 'shirt', 'lungi']
+export const VAN: Regions = ['seat', 'wood', 'frame', null, 'shirt', 'lungi']
+/** Van decks, whose green is boards instead of cloth. */
+export const boarded = (regions?: Regions) => !!regions?.includes('wood')
 /** The longest list the shader can hold. */
 const MOST = 12
 
@@ -17,12 +23,15 @@ let colours: RickshawColours = defaults
 /** OKLab, to compare the two tones of the hood. */
 let labs: Record<'hoodTop' | 'hoodSide', number[][]>
 
+const colourList = () => ({ value: Array.from({ length: RICKSHAW.length * MOST }, () => new T.Color()) })
+const colourLists = new Map([RICKSHAW, VAN].map((regions) => [regions, colourList()]))
 const uniforms = {
-  regionColour: { value: Array.from({ length: REGIONS.length * MOST }, () => new T.Color()) },
   /** How much one vehicle's cloth is lighter or darker than another's. */
   regionFade: { value: 0 },
   /** Sun bleaching, then cracks and scuffs, on the oldest hood and seat. */
   clothWear: { value: new T.Vector2() },
+  /** Silvering by sun and rain, then stains, on the oldest boards. */
+  boardWear: { value: new T.Vector2() },
 }
 
 function oklab(hex: string) {
@@ -36,12 +45,15 @@ function oklab(hex: string) {
 export function applyRickshawColours(next: RickshawColours) {
   colours = next
   labs = { hoodTop: next.hoodTop.map(oklab), hoodSide: next.hoodSide.map(oklab) }
-  REGIONS.forEach((region, r) => {
-    if (next[region].length > MOST) throw new RangeError(`At most ${MOST} colours for ${region}`)
-    next[region].forEach((hex, i) => uniforms.regionColour.value[r * MOST + i].set(hex))
-  })
+  for (const [regions, { value }] of colourLists)
+    regions.forEach((region, r) => {
+      if (!region) return
+      if (next[region].length > MOST) throw new RangeError(`At most ${MOST} colours for ${region}`)
+      next[region].forEach((hex, i) => value[r * MOST + i].set(hex))
+    })
   uniforms.regionFade.value = next.fade
   uniforms.clothWear.value.set(next.bleach, next.scuffs)
+  uniforms.boardWear.value.set(next.silver, next.stains)
 }
 applyRickshawColours(defaults)
 registerLiveHandler('rickshaw', applyRickshawColours)
@@ -60,12 +72,11 @@ function pick(seed: number, salt: number, count: number) {
 export const hoodContrast = (top: number, side: number) =>
   Math.hypot(...labs.hoodTop[top].map((v, k) => v - labs.hoodSide[side][k]))
 
-/** The colour of each region for a seed, as indices into its list. The sides step on to the next
- * colour when they come out nearly the same as the top. */
-export function regionPicks(
-  seed: number,
-): [seat: number, top: number, side: number, back: number, shirt: number, lungi: number] {
-  const [seat, top, first, back, shirt, lungi] = REGIONS.map((region, salt) => pick(seed, salt, colours[region].length))
+/** The colour of each region for a seed, as indices into its list. The sides of a hood step on to the
+ * next colour when they come out nearly the same as the top. */
+export function regionPicks(seed: number, regions = RICKSHAW): [number, number, number, number, number, number] {
+  const [seat, top, first, back, shirt, lungi] = regions.map((region, salt) => (region ? pick(seed, salt, colours[region].length) : 0))
+  if (regions !== RICKSHAW) return [seat, top, first, back, shirt, lungi]
   const n = colours.hoodSide.length
   let side = first
   for (let i = 1; i < n && hoodContrast(top, side) < colours.minContrast; i++) side = (first + i) % n
@@ -73,25 +84,31 @@ export function regionPicks(
 }
 
 /** What a material needs besides its atlas and mask. */
-export const regionUniforms = uniforms
+export const regionUniforms = (regions: Regions) => ({ ...uniforms, regionColour: colourLists.get(regions)! })
 
 /** Fragment shader, outside main. The instance attributes `body` and `stripe` hold the picks. */
 export const regionPars = /* glsl */ `
 #ifdef REGIONS
-uniform vec3 regionColour[${REGIONS.length * MOST}];
+uniform vec3 regionColour[${RICKSHAW.length * MOST}];
 uniform float regionFade;
 uniform vec2 clothWear;
+#ifdef BOARDS
+uniform vec2 boardWear;
+#endif
 vec3 regionPick(int region,float index){return regionColour[region*${MOST}+int(index+.5)];}
 #endif
 `
 
 /** Fragment shader, once \`texel\` is known. Red is the seat, green the top of the hood, blue its
  * sides, yellow its back, magenta the shirt, white the lungi, and cyan the painted body, which
- * keeps its own colours for now. */
+ * keeps its own colours for now. With BOARDS green is the deck and blue the frame. */
 export const regionFragment = /* glsl */ `
  #ifdef REGIONS
  // How much of this is the cloth of the hood or the seat, which wears in its own way.
  float cloth;
+ #ifdef BOARDS
+ float board;
+ #endif
  {
   vec3 m=texture2D(segmentMap,texCoord).rgb;
   float lungi=min(m.r,min(m.g,m.b)); m-=lungi;
@@ -104,6 +121,9 @@ export const regionFragment = /* glsl */ `
   // Mid grey in the atlas leaves the colour as it is in the list.
   albedo=plain*(1.-clamp(cloth+shirt+lungi,0.,1.))
    +plain*2.*dye*(1.+regionFade*(2.*fract(sin(state.z*12.9898)*43758.5453)-1.));
+  #ifdef BOARDS
+  cloth=region.x; board=region.y;
+  #endif
  }
  // One texel wide edges for alpha to coverage, and a plain cut where there is no multisampling.
  float cut=clamp((texel.a-.5)/max(fwidth(texel.a),.02)+.5,0.,1.);
@@ -116,7 +136,11 @@ export const regionFragment = /* glsl */ `
 export const regionScale = /* glsl */ `
  #ifdef REGIONS
  // The body is narrower and shorter than the footprint, and the way round it is measured by that.
+ #ifdef BOARDS
+ place=spot(tint*vec3(1.15,1.,1.),axis.y>.73);
+ #else
  place=spot(tint*vec3(1.4,1.,1.25),axis.y>.73);
+ #endif
  place.at*=2.2; place.dx*=2.2; place.dy*=2.2; place.loop*=2.2;
  damage=min(1.,damage*1.5);
  #endif
@@ -141,6 +165,24 @@ export const regionWear = /* glsl */ `
   albedo=mix(albedo,mix(albedo,vec3(.36,.33,.29),.65),scuff);
   gloss=mix(gloss,.07,scuff);
  }
+ #ifdef BOARDS
+ if(board>0.){
+  float age=clamp(hash(vec2(seed*.347,37.))*.75+damage*.35,0.,1.);
+  vec3 broad=worn(filmMap,place,.17,offset.yx).rgb;
+  // Sun and rain turn bare wood grey and quite dull, most of it on top.
+  float grey=dot(albedo,vec3(.2126,.7152,.0722));
+  float silver=board*boardWear.x*age*(.35+.65*max(0.,N.y))*smoothstep(.05,.5,broad.g+.2*age);
+  albedo=mix(albedo,vec3(grey)*vec3(1.2,1.19,1.16)+.012,silver);
+  gloss=mix(gloss,.05,silver);
+  // Loads leave dark stains, a little greasy.
+  float stain=board*boardWear.y*smoothstep(.42,.72,broad.r+.25*age*hash(vec2(seed*.193,41.)));
+  albedo*=1.-.55*stain;
+  gloss=mix(gloss,.24,stain);
+  // Where they were dragged the wood is fresh and pale.
+  float drag=board*boardWear.y*age*smoothstep(.35,.8,worn(wearMap,place,.3,offset).g);
+  albedo=mix(albedo,albedo*1.5+vec3(.03,.022,.014),drag*.7);
+ }
+ #endif
  #endif
 `
 /** Last in the fragment shader. */

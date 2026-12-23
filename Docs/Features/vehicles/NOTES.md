@@ -12,6 +12,9 @@ After exporting `public/vehicles/cng_LOD{0,1,2}.glb`, run `node tools/vehicle-pr
 ## Cycle rickshaw in game
 `cycle-rickshaw` is an open Blender model with a puller, three instanced LODs and a 512 × 256 atlas. The seed picks the seat, the two hood tones and the back of the hood from the lists in `src/vehiclegen/rickshaw-colours.json`. Studio → Vehicles edits the lists live, and **Mode: Variants · 48** shows 48 seeds side by side. The wheelbase is 1.75 m. To change the model or the atlas, see `tools/vehicle-preview/rickshaw/README.md`.
 
+## Cycle van in game
+`cycle-van` is the flatbed of the same family: the rickshaw's bicycle, wheels and puller from `tools/vehicle-preview/pedal`, with its own 512 × 256 atlas. The seed picks the saddle, the tone of the boards, the frame colour and the puller's clothes. It carries no cargo yet. See `tools/vehicle-preview/van/README.md`.
+
 ## Goal and visual direction
 The original procedural generator and offline quality preview follow BRIEF.md and use SPEC.md for wheel placement, proportions and colours. The following notes and measurements describe that preview.
 
@@ -41,7 +44,7 @@ The final 4.5-second sample averaged 103.5 FPS on the RTX 3060 Laptop GPU with 3
 |CNG (projected, default)|1200|474|198|
 |CNG (classic)|16292|6204|1520|
 |Cycle rickshaw (Blender)|694|300|128|
-|Cycle van|9480|2822|1076|
+|Cycle van (Blender)|512|214|90|
 |Truck|28250|9408|2646|
 |Motorcycle|9308|3040|1024|
 |Pickup|20818|7992|2218|

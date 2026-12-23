@@ -4,8 +4,11 @@ import { BufferAttribute, BufferGeometry } from 'three'
 import busMesh from './city-bus-mesh.json' with { type: 'json' }
 import busSkins from './bus-skins.json' with { type: 'json' }
 import cngMesh from './cng-mesh.json' with { type: 'json' }
+import vanCutouts from './cycle-van-cutouts.json' with { type: 'json' }
+import vanMesh from './cycle-van-mesh.json' with { type: 'json' }
 import rickshawCutouts from './cycle-rickshaw-cutouts.json' with { type: 'json' }
 import rickshawMesh from './cycle-rickshaw-mesh.json' with { type: 'json' }
+import { RICKSHAW, VAN, type Regions } from './regions.ts'
 import { axles, SPECS } from './specs.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
 
@@ -47,8 +50,10 @@ export interface ProjectedModel {
   skins?: string[]
   /** For a model without skins: it has a `<type>-projected-surface` map, with only the red and alpha masks. */
   surface?: boolean
-  /** Cloth in colours picked by the seed (regions.ts), with a `<type>-segments` mask. The atlas is
-   * then cut out by its alpha, and these are its cut-out tiles: x, y, width and height in texels. */
+  /** Parts in colours picked by the seed (regions.ts), with a `<type>-segments` mask. The atlas is
+   * then cut out by its alpha. */
+  regions?: Regions
+  /** Its cut-out tiles: x, y, width and height in texels. */
   cutouts?: number[][]
   /** Where the steering axis stands, for a head tube well behind the front axle. */
   steerZ?: number
@@ -56,7 +61,8 @@ export interface ProjectedModel {
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   'city-bus': { mesh: busMesh, skins: busSkins },
-  'cycle-rickshaw': { mesh: rickshawMesh, cutouts: rickshawCutouts, surface: true, steerZ: 0.64 },
+  'cycle-rickshaw': { mesh: rickshawMesh, regions: RICKSHAW, cutouts: rickshawCutouts, surface: true, steerZ: 0.64 },
+  'cycle-van': { mesh: vanMesh, regions: VAN, cutouts: vanCutouts, surface: true, steerZ: 0.785 },
   cng: {
     mesh: cngMesh,
     lamps: [

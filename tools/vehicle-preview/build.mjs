@@ -24,6 +24,15 @@ mkdirSync(output, { recursive: true })
 // Blender models: the compact geometry comes from the three self-contained exports,
 // including when reusing procedural atlases. `skins` keeps a model's atlases out of the
 // conversion, because its own script writes them.
+const pedal = {
+  units: 10000,
+  atlas: [512, 256],
+  joints: {
+    Body: 'body', Wheel_R: 'rear', Wheel_F: 'frontLeft', Fork: 'fork', Rider: 'body', Rider_Hands: 'fork',
+  },
+  rider: ['Rider', 'Rider_Hands'],
+  skins: true,
+}
 const projected = {
   cng: {
     units: 10000,
@@ -36,15 +45,8 @@ const projected = {
     joints: { Body: 'body', Wheel_FL: 'frontLeft', Wheel_FR: 'frontRight', Wheel_R: 'rear' },
     skins: true,
   },
-  'cycle-rickshaw': {
-    units: 10000,
-    atlas: [512, 256],
-    joints: {
-      Body: 'body', Wheel_R: 'rear', Wheel_F: 'frontLeft', Fork: 'fork', Rider: 'body', Rider_Hands: 'fork',
-    },
-    rider: ['Rider', 'Rider_Hands'],
-    skins: true,
-  },
+  'cycle-rickshaw': pedal,
+  'cycle-van': pedal,
 }
 // `--only=<type>` converts one model's geometry and stops.
 const only = process.argv.find((a) => a.startsWith('--only='))?.slice(7)

@@ -6,8 +6,9 @@ One low-poly rickshaw with its puller, in colours picked by each vehicle's seed.
 |---|---|
 |`layout.json`|Dimensions in metres, contours and the atlas layout|
 |`atlas.py`|Bakes the atlas, the region mask and the cut-out list. Some tiles come from the reference sheet, the rest are drawn|
+|`../pedal/`|What it shares with the cycle van: the bicycle, wheels and puller (`mesh.py`), and the tiles and tools of the atlas (`paint.py`). Rebuild both vehicles after a change|
 |`build.py`|Builds and checks the three LODs, writes the GLBs and `cycle-rickshaw.blend`|
-|`src/vehiclegen/rickshaw-colours.json`|The colour lists. Edit them live in Studio → Vehicles → Rickshaw Colours|
+|`src/vehiclegen/rickshaw-colours.json`|The colour lists. Edit them live in Studio → Vehicles → Rickshaw & Van Colours|
 |`src/vehiclegen/regions.ts`|Picks the colours, and holds the shader chunk and the mip levels of the cut-outs|
 
 ## Rebuild
@@ -34,7 +35,11 @@ Bake first: Blender reads the atlas from `.cache/rickshaw`. The Blender step sto
 
 - `atlas.py` also writes `cycle-rickshaw-projected-surface.webp`, half the size and lossless, with the same UVs. Red is gloss (0 matte, 1 mirror) from `GLOSS`, varied by the folds and grime in the picture. The upper half of alpha marks painted metal, which may rust, chip and dent: the body, fenders and frame. Green and blue are empty, as a rickshaw has no cabin light or signals.
 - The shader wears that metal as it does the bus, with finer patterns (`regionScale` in `regions.ts`). The hood and seat wear in their own way (`regionWear`): sun takes out colour and shine, and cracks show the pale backing. Every mask changes colour and gloss together, after the random colour is in.
-- `bleach` and `scuffs` in `rickshaw-colours.json` set how strong that is. Studio: Vehicles → Rickshaw Colours → Cloth Wear. **Show roughness** shows the gloss with the wear on it.
+- `bleach` and `scuffs` in `rickshaw-colours.json` set how strong that is. Studio: Vehicles → Rickshaw & Van Colours → Cloth Wear. **Show roughness** shows the gloss with the wear on it.
+
+## Tyres
+
+The tread is painted, matte, and has no triangles of its own. A block and its groove are 8 texels long, so the third mip level is one even tone, and the pattern fades with distance instead of shimmering. It repeats seven times round the wheel at LOD0 and eight at LOD1. The tile carries the pattern on for 8 texels past both ends, so no seam shows.
 
 ## Cut-outs
 

@@ -714,12 +714,12 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
   },
   rickshaw: {
     name: 'rickshaw',
-    label: 'Rickshaw Colours',
+    label: 'Rickshaw & Van Colours',
     file: 'src/vehiclegen/rickshaw-colours.json',
-    note: 'Each rickshaw takes one colour per part, by its seed. A colour listed twice is twice as common.',
+    note: 'Each rickshaw and cycle van takes one colour per part, by its seed. A colour listed twice is twice as common.',
     defaults: deepClone(rickshawDefaults),
     params: [
-      ...([['seat', 'Seat'], ['hoodTop', 'Hood Top'], ['hoodSide', 'Hood Sides'], ['hoodBack', 'Hood Back'], ['shirt', 'Shirt'], ['lungi', 'Lungi']] as const).flatMap(
+      ...([['seat', 'Seat'], ['hoodTop', 'Hood Top'], ['hoodSide', 'Hood Sides'], ['hoodBack', 'Hood Back'], ['shirt', 'Shirt'], ['lungi', 'Lungi'], ['wood', 'Van Boards'], ['frame', 'Van Frame']] as const).flatMap(
         ([key, folder]) =>
           rickshawDefaults[key].map((_, i): ParamSpec => ({ path: `${key}.${i}`, label: `Colour ${i + 1}`, folder, type: 'color' })),
       ),
@@ -727,6 +727,8 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'fade', label: 'Lightness spread', folder: 'Mix', type: 'number', min: 0, max: 0.4, step: 0.01 },
       { path: 'bleach', label: 'Sun bleaching', folder: 'Cloth Wear', type: 'number', min: 0, max: 1, step: 0.01 },
       { path: 'scuffs', label: 'Cracks & scuffs', folder: 'Cloth Wear', type: 'number', min: 0, max: 1, step: 0.01 },
+      { path: 'silver', label: 'Silvering', folder: 'Board Wear', type: 'number', min: 0, max: 1, step: 0.01 },
+      { path: 'stains', label: 'Stains & scrapes', folder: 'Board Wear', type: 'number', min: 0, max: 1, step: 0.01 },
     ],
   },
 }

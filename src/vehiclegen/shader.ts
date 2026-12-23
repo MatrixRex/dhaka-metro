@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { lampGlsl, type ProjectedModel } from './projected.ts'
 import { tuning } from './tuning.ts'
-import { regionCoverage, regionFragment, regionPars, regionScale, regionUniforms, regionWear } from './regions.ts'
+import { regionCoverage, regionFragment, regionPars, regionScale, regionUniforms, regionWear, boarded } from './regions.ts'
 
 const varying = /* glsl */ `
 varying vec3 localPos, worldPos, worldN, localN, tint;
@@ -428,7 +428,7 @@ export function material(
   /** The surface map, an array when there are skins, and where the axles are along the vehicle. */
   surface?: { map: T.Texture | T.DataArrayTexture; axles: [front: number, rear: number] },
 ) {
-  const cutout = !!projected?.cutouts
+  const cutout = !!projected?.regions
   const mat = new T.ShaderMaterial({
     lights: true,
     fog: true,
@@ -438,6 +438,7 @@ export function material(
       ...(surface && { SURFACE: 1 }),
       ...(surface?.map instanceof T.DataArrayTexture && { SKINS: surface.map.image.depth }),
       ...(cutout && { REGIONS: 1 }),
+      ...(boarded(projected?.regions) && { BOARDS: 1 }),
     },
     vertexShader,
     fragmentShader: fragmentShader.replace('// LAMP_MASKS', () => (projected ? lampGlsl(projected) : '')),
@@ -454,7 +455,7 @@ export function material(
         axles: { value: new T.Vector2(...surface.axles) },
         roughnessView: { value: 0 },
       }),
-      ...(cutout && regionUniforms),
+      ...(projected?.regions && regionUniforms(projected.regions)),
       baseMap: { value: base },
       segmentMap: { value: mask },
       letters: { value: shared.letters },

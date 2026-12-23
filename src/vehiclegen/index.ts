@@ -2,7 +2,7 @@ import * as T from 'three'
 import { Parts } from './parts.ts'
 import { cullCasters } from '../casters.ts'
 import { closed } from './closed.ts'
-import { cycle, cng, motorcycle } from './open.ts'
+import { cng, motorcycle } from './open.ts'
 import { cngVariant, type CngVariant } from './cng.ts'
 import { decodeProjected, PROJECTED, skinIndex } from './projected.ts'
 import { cutoutTexture, regionPicks } from './regions.ts'
@@ -16,8 +16,7 @@ export function buildVehicle(type: VehicleType, lod: Lod, variant: CngVariant = 
   if (model && !(type === 'cng' && variant === 'classic')) return decodeProjected(type, lod, model.mesh)
   const b = new Parts(SPECS[type], lod)
   b.wheels()
-  if (type === 'cycle-van') cycle(b)
-  else if (type === 'cng') cng(b)
+  if (type === 'cng') cng(b)
   else if (type === 'motorcycle') motorcycle(b)
   else closed(b)
   const data = b.finalize(52),
@@ -307,10 +306,11 @@ export class Fleet extends T.Group {
       batch.setMatrixAt(k, m)
       batch.userData.distances[k] = v.distance ?? 0
       this.contacts.geometry.attributes.casts.setX(i, +batch.castShadow)
-      if (PROJECTED[v.type]?.cutouts) {
-        const [seat, top, side, back, shirt, lungi] = regionPicks(v.seed)
-        g.attributes.body.setXYZ(k, seat, top, side)
-        g.attributes.stripe.setXYZ(k, back, shirt, lungi)
+      const regions = PROJECTED[v.type]?.regions
+      if (regions) {
+        const picks = regionPicks(v.seed, regions)
+        g.attributes.body.setXYZ(k, picks[0], picks[1], picks[2])
+        g.attributes.stripe.setXYZ(k, picks[3], picks[4], picks[5])
       } else {
         g.attributes.body.setXYZ(k, ...v.body)
         g.attributes.stripe.setXYZ(k, ...v.stripe)
