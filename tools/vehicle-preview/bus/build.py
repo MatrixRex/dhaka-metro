@@ -2,13 +2,14 @@
 
 blender --background --factory-startup --python-exit-code 1 --python tools/vehicle-preview/bus/build.py -- [skin]
 """
-import bpy, bmesh, functools, json, math, sys
+import bpy, json, math, sys
 from pathlib import Path
-from mathutils import Matrix, Vector
-from mathutils.bvhtree import BVHTree
+from mathutils import Vector
 
 HERE = Path(__file__).parent
 ROOT = HERE.parents[2]
+sys.path.insert(0, str(HERE.parent))
+from meshkit import Part, check, export
 S = json.loads((HERE / 'shell.json').read_text(encoding='utf8'))
 skins = json.loads((HERE / 'skins.json').read_text(encoding='utf8'))
 args = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
@@ -26,7 +27,6 @@ SHOULDER, SPAN = S['roof']['shoulder'], S['roof']['span']
 R1 = -4.66                      # where the roof turns up into the rear lip
 CZ = S['cowl'][1][2]            # rear face of the cowl
 TAIL = S['flank'][0]
-CREASE = math.radians(35)
 WIND = -1                       # winding of the mirror arm on the left side
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -98,88 +98,6 @@ def end_heights(tile):
     for a, b in zip(rows, rows[1:]):
         d.append(d[-1] + (b - a).length)
     return [v / d[-1] for v in d]
-
-
-def triangulate(pts):
-    """The best-shaped triangles for a polygon. Points in the middle of a straight edge are
-    kept, because a neighbouring panel uses them, but never make a flat triangle."""
-    pts = [Vector(p) for p in pts]
-    n = len(pts)
-    normal = Vector()
-    for a, b in zip(pts, pts[1:] + pts[:1]):
-        normal += a.cross(b)
-    normal.normalize()
-
-    @functools.cache
-    def cost(i, j, k):
-        a, b, c = pts[i], pts[j], pts[k]
-        area = (b - a).cross(c - a).dot(normal)
-        longest = max((b - a).length_squared, (c - b).length_squared, (a - c).length_squared)
-        return longest / area if area > 1e-4 * longest and area > 4e-5 else math.inf
-
-    # All triangles face the same way as the polygon, so together they cover it exactly once.
-    @functools.cache
-    def best(i, k):
-        if k - i < 2:
-            return 0, ()
-        return min(((best(i, j)[0] + best(j, k)[0] + cost(i, j, k), best(i, j)[1] + best(j, k)[1] + ((i, j, k),))
-                    for j in range(i + 1, k)), key=lambda r: r[0])
-    total, tris = best(0, n - 1)
-    if total == math.inf:
-        raise SystemExit(f'No triangulation for {[tuple(round(c, 3) for c in p) for p in pts]}')
-    return tris
-
-
-class Part:
-    def __init__(self, name):
-        self.name = name
-        self.bm = bmesh.new()
-        self.layer = self.bm.loops.layers.uv.new('UVMap')
-        self.points = {}
-
-    def vert(self, p):
-        key = tuple(round(v, 4) for v in p)
-        if key not in self.points:
-            # The game is y up and +Z forward; the GLB origin is under the rear axle.
-            self.points[key] = self.bm.verts.new((p[0], -(p[2] - RZ), p[1]))
-        return self.points[key]
-
-    def face(self, pts, out, mapping=None, coords=None):
-        """`out` is a direction the face must look towards; the winding follows from it."""
-        coords = coords or [mapping(p) for p in pts]
-        n = Vector()
-        for a, b in zip(pts, pts[1:] + pts[:1]):
-            n += Vector(a).cross(Vector(b))
-        if out is not None and n.dot(Vector(out)) < 0:
-            pts, coords = pts[::-1], coords[::-1]
-        for tri in triangulate(pts):
-            f = self.bm.faces.new([self.vert(pts[i]) for i in tri])
-            for loop, i in zip(f.loops, tri):
-                loop[self.layer].uv = coords[i]
-
-    def finish(self, joint):
-        bm = self.bm
-        bm.normal_update()
-        bad = [e for e in bm.edges if not e.is_manifold or not e.is_contiguous]
-        if bad:
-            raise SystemExit(f'{self.name}: {len(bad)} open or flipped edges, first ' +
-                             str([tuple(round(c, 3) for c in (v.co.x, v.co.z, RZ - v.co.y)) for v in bad[0].verts]))
-        thin = [f for f in bm.faces if f.calc_area() < 2e-5]
-        if thin:
-            raise SystemExit(self.name + ': degenerate triangle ' +
-                             str([[tuple(round(c, 3) for c in (v.co.x, v.co.z, RZ - v.co.y)) for v in f.verts] for f in thin]))
-        if bm.calc_volume(signed=True) <= 0:
-            raise SystemExit(self.name + ': inside out')
-        for f in bm.faces:
-            f.smooth = True
-        for e in bm.edges:
-            e.smooth = e.calc_face_angle() < CREASE
-        me = bpy.data.meshes.new(self.name)
-        bm.to_mesh(me)
-        obj = bpy.data.objects.new(self.name, me)
-        obj['joint'] = joint
-        obj.data.materials.append(material)
-        return obj
 
 
 def mirror(p):
@@ -507,6 +425,12 @@ bsdf = next(n for n in nodes if n.type == 'BSDF_PRINCIPLED')
 material.node_tree.links.new(texture.outputs['Color'], bsdf.inputs['Base Color'])
 bsdf.inputs['Roughness'].default_value = .65
 material.use_backface_culling = True
+Part.origin, Part.material = RZ, material
+KINGPIN = S['wheel']['outer'] - S['wheel']['frontWidth'] / 2
+# Blender -Y is forward; the origin is under the rear axle.
+BONES = {'Wheel_FL': (KINGPIN, RZ - FZ, RAD), 'Wheel_FR': (-KINGPIN, RZ - FZ, RAD), 'Wheel_R': (0, 0, RAD)}
+POSES = [{'Wheel_FL': (steer, roll), 'Wheel_FR': (steer, roll), 'Wheel_R': (0, roll)}
+         for steer in (0, -.6, .6) for roll in (0, .13, .26)]
 
 
 def build(lod):
@@ -526,73 +450,8 @@ def build(lod):
         obj = part.finish(joint)
         collection.objects.link(obj)
         objects.append(obj)
-    check(objects, lod)
+    check(objects, BONES, POSES)
     return objects
-
-
-def check(objects, lod):
-    """No part may cut another, with the wheels rolled and the front pair at full lock."""
-    def tree(obj, m=Matrix()):
-        return BVHTree.FromPolygons([m @ v.co for v in obj.data.vertices], [p.vertices for p in obj.data.polygons])
-    # Blender -Y is forward; the origin is under the rear axle.
-    hits = 0
-    for steer in (0, -.6, .6):
-        for roll in (0, .13, .26):
-            trees = []
-            for o in objects:
-                m = Matrix()
-                j = o['joint']
-                if j != 'Body':
-                    y = 0 if j == 'Wheel_R' else -(FZ - RZ)
-                    x = 0 if j == 'Wheel_R' else (1 if j == 'Wheel_FL' else -1) * (S['wheel']['outer'] - S['wheel']['frontWidth'] / 2)
-                    c = Matrix.Translation((x, y, RAD))
-                    m = c @ Matrix.Rotation(0 if j == 'Wheel_R' else steer, 4, 'Z') @ Matrix.Rotation(roll, 4, 'X') @ c.inverted()
-                trees.append((o.name, tree(o, m)))
-            for i, (na, a) in enumerate(trees):
-                for nb, c in trees[i + 1:]:
-                    n = len(a.overlap(c))
-                    if n:
-                        print(f'CUT {na} x {nb} steer {steer} roll {roll}: {n}')
-                        hits += n
-    if hits:
-        raise SystemExit('Parts intersect')
-
-
-def export(objects, lod):
-    rig = bpy.data.objects.new('Bus_Rig', bpy.data.armatures.new('Bus_Rig'))
-    scene.collection.objects.link(rig)
-    bpy.context.view_layer.objects.active = rig
-    bpy.ops.object.mode_set(mode='EDIT')
-    for name in ['Body', *sorted({o['joint'] for o in objects} - {'Body'})]:
-        bone = rig.data.edit_bones.new(name)
-        y = -(FZ - RZ) if name.startswith('Wheel_F') else 0
-        x = {'Wheel_FL': 1, 'Wheel_FR': -1}.get(name, 0) * (S['wheel']['outer'] - S['wheel']['frontWidth'] / 2)
-        bone.head = (x, y, RAD if name != 'Body' else 0)
-        bone.tail = bone.head + Vector((0, 0, .2))
-    bpy.ops.object.mode_set(mode='OBJECT')
-    copies = []
-    for src in objects:
-        o = src.copy()
-        o.data = src.data.copy()
-        scene.collection.objects.link(o)
-        g = o.vertex_groups.new(name=src['joint'])
-        g.add(range(len(o.data.vertices)), 1, 'REPLACE')
-        copies.append(o)
-    bpy.ops.object.select_all(action='DESELECT')
-    for o in copies:
-        o.select_set(True)
-    bpy.context.view_layer.objects.active = copies[0]
-    if len(copies) > 1:
-        bpy.ops.object.join()
-    obj = copies[0]
-    obj.name = obj.data.name = f'city-bus_LOD{lod}'
-    obj.parent = rig
-    obj.modifiers.new('Rig', 'ARMATURE').object = rig
-    rig.select_set(True)
-    bpy.ops.export_scene.gltf(filepath=str(ROOT / 'public' / 'vehicles' / f'city-bus_LOD{lod}.glb'), export_format='GLB',
-                              use_selection=True, export_yup=True, export_animations=False, export_def_bones=False)
-    bpy.data.objects.remove(obj, do_unlink=True)
-    bpy.data.objects.remove(rig, do_unlink=True)
 
 
 report, uvs = {}, {}
@@ -604,7 +463,7 @@ for lod in (0, 1, 2):
     span = lambda ps: [round(max(p[k] for p in ps) - min(p[k] for p in ps), 3) for k in range(3)]
     report[f'LOD{lod}'] = {'triangles': sum(tris.values()), 'parts': tris, 'body W H L': span(body), 'all W H L': span(points)}
     uvs[lod] = [[[round(c, 5) for c in o.data.uv_layers[0].data[i].uv] for i in p.loop_indices] for o in objects for p in o.data.polygons]
-    export(objects, lod)
+    export(objects, BONES, f'city-bus_LOD{lod}', ROOT / 'public' / 'vehicles' / f'city-bus_LOD{lod}.glb', 'Bus_Rig')
     if lod:
         # Shown one at a time; all three share the origin.
         bpy.data.collections[f'city-bus_LOD{lod}'].hide_viewport = True
