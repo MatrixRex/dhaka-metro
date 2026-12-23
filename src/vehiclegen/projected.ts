@@ -4,6 +4,8 @@ import { BufferAttribute, BufferGeometry } from 'three'
 import busMesh from './city-bus-mesh.json' with { type: 'json' }
 import busSkins from './bus-skins.json' with { type: 'json' }
 import cngMesh from './cng-mesh.json' with { type: 'json' }
+import rickshawCutouts from './cycle-rickshaw-cutouts.json' with { type: 'json' }
+import rickshawMesh from './cycle-rickshaw-mesh.json' with { type: 'json' }
 import { axles, SPECS } from './specs.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
 
@@ -12,7 +14,8 @@ export interface ProjectedMesh {
   units: number
   /** Kingpin distance from the centreline in metres, for `frontLeft` and `frontRight`. */
   steerX?: number
-  levels: { vertices: string; indices: string }[]
+  /** `rider` is the first index of a rider, who comes last, so that a parked vehicle can be drawn without him. */
+  levels: { vertices: string; indices: string; rider?: number }[]
 }
 
 /**
@@ -42,10 +45,16 @@ export interface ProjectedModel {
    * masks: red gloss (inverse roughness), green cabin light, blue turn signal and, in the upper
    * half of alpha, painted metal that may rust and dent. */
   skins?: string[]
+  /** Cloth in colours picked by the seed (regions.ts), with a `<type>-segments` mask. The atlas is
+   * then cut out by its alpha, and these are its cut-out tiles: x, y, width and height in texels. */
+  cutouts?: number[][]
+  /** Where the steering axis stands, for a head tube well behind the front axle. */
+  steerZ?: number
 }
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   'city-bus': { mesh: busMesh, skins: busSkins },
+  'cycle-rickshaw': { mesh: rickshawMesh, cutouts: rickshawCutouts, steerZ: 0.64 },
   cng: {
     mesh: cngMesh,
     lamps: [
@@ -91,6 +100,8 @@ function decode(encoded: string) {
  * per-instance skeleton. */
 export function decodeProjected(type: VehicleType, lod: Lod, { units, steerX = 0, levels }: ProjectedMesh) {
   const { frontZ, rearZ, wheelR } = axles(SPECS[type])
+  // 1 steers about the axle itself; more moves the steering axis back by the rest.
+  const steers = 1 + frontZ - (PROJECTED[type]?.steerZ ?? frontZ)
   const level = levels[lod]
   const src = new Int16Array(decode(level.vertices))
   const count = src.length / 9
@@ -109,8 +120,10 @@ export function decodeProjected(type: VehicleType, lod: Lod, { units, steerX = 0
     const joint = src[k + 8]
     if (joint === JOINT.rear) pivot.setXYZW(i, wheelR, rearZ, 0, 0)
     else if (joint === JOINT.front) pivot.setXYZW(i, wheelR, frontZ, 0, 0)
+    // Turns with the front wheel, but does not roll.
+    else if (joint === JOINT.fork) pivot.setXYZW(i, 0, frontZ, 0, steers)
     // +X is the vehicle's left.
-    else if (joint) pivot.setXYZW(i, wheelR, frontZ, joint === JOINT.frontLeft ? steerX : -steerX, 1)
+    else if (joint) pivot.setXYZW(i, wheelR, frontZ, joint === JOINT.frontLeft ? steerX : -steerX, steers)
   }
   const g = new BufferGeometry()
   g.name = type + '_LOD' + lod

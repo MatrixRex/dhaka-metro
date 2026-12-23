@@ -5,6 +5,7 @@ import { closed } from './closed.ts'
 import { cycle, cng, motorcycle } from './open.ts'
 import { cngVariant, type CngVariant } from './cng.ts'
 import { decodeProjected, PROJECTED, skinIndex } from './projected.ts'
+import { cutoutTexture, regionPicks } from './regions.ts'
 import { axles, SPECS } from './specs.ts'
 import { material, type VehicleLight } from './shader.ts'
 import { setBlink } from './tuning.ts'
@@ -15,7 +16,7 @@ export function buildVehicle(type: VehicleType, lod: Lod, variant: CngVariant = 
   if (model && !(type === 'cng' && variant === 'classic')) return decodeProjected(type, lod, model.mesh)
   const b = new Parts(SPECS[type], lod)
   b.wheels()
-  if (type.startsWith('cycle')) cycle(b)
+  if (type === 'cycle-van') cycle(b)
   else if (type === 'cng') cng(b)
   else if (type === 'motorcycle') motorcycle(b)
   else closed(b)
@@ -118,6 +119,13 @@ function skinArray(skins: T.Texture<HTMLImageElement>[]) {
   return array
 }
 
+function cutoutAtlas(source: T.Texture<HTMLImageElement>, cutouts: number[][]) {
+  const texture = cutoutTexture(source.image, cutouts)
+  texture.anisotropy = 4
+  source.dispose()
+  return texture
+}
+
 type VehicleModel = VehicleType | 'cng-classic'
 type VehicleMaterials = Partial<Record<VehicleModel, T.ShaderMaterial>>
 
@@ -136,6 +144,7 @@ export async function loadVehicleMaterials(
   const names = ['film', 'wear', 'impact']
   for (const model of models) {
     const projected = model === 'cng-classic' ? undefined : PROJECTED[model]
+    if (projected?.cutouts) names.push(model + '-segments')
     if (projected?.skins) for (const s of projected.skins) names.push(`${model}-${s}`, `${model}-${s}-surface`)
     else if (projected) names.push(model + '-projected')
     else {
@@ -160,10 +169,12 @@ export async function loadVehicleMaterials(
       const projected = model === 'cng-classic' ? undefined : PROJECTED[model]
       const array = (part: string) =>
         skinArray(projected!.skins!.map((s) => textures[`${model}-${s}${part}`] as T.Texture<HTMLImageElement>))
-      const base = !projected ? textures[type] : projected.skins ? array('') : textures[model + '-projected']
+      const base = !projected ? textures[type] : projected.skins ? array('') : projected.cutouts
+          ? cutoutAtlas(textures[model + '-projected'] as T.Texture<HTMLImageElement>, projected.cutouts)
+          : textures[model + '-projected']
       const { frontZ, rearZ } = axles(SPECS[type])
       const surface = projected?.skins && { map: array('-surface'), axles: [frontZ, rearZ] as [number, number] }
-      const mask = projected ? base : textures[type + '-segments']
+      const mask = projected && !projected.cutouts ? base : textures[type + '-segments']
       return [model, material(base, mask, textures, sun, W, L, H, light, projected, surface)]
     }),
   ) as VehicleMaterials
@@ -295,8 +306,14 @@ export class Fleet extends T.Group {
       batch.setMatrixAt(k, m)
       batch.userData.distances[k] = v.distance ?? 0
       this.contacts.geometry.attributes.casts.setX(i, +batch.castShadow)
-      g.attributes.body.setXYZ(k, ...v.body)
-      g.attributes.stripe.setXYZ(k, ...v.stripe)
+      if (PROJECTED[v.type]?.cutouts) {
+        const [seat, top, side, back] = regionPicks(v.seed)
+        g.attributes.body.setXYZ(k, seat, top, side)
+        g.attributes.stripe.setXYZ(k, back, 0, 0)
+      } else {
+        g.attributes.body.setXYZ(k, ...v.body)
+        g.attributes.stripe.setXYZ(k, ...v.stripe)
+      }
       g.attributes.trim.setXYZ(k, ...v.trim)
       g.attributes.condition.setXYZW(k, v.weather, v.damage, v.seed, v.lights)
       g.attributes.motion.setXYZW(k, v.travel ?? 0, packSignals(v.braking, v.turn, v.interior), v.steer ?? 0, v.lean ?? 0)

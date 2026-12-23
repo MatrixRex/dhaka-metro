@@ -59,49 +59,9 @@ function fender(b: Parts, x: number, z: number, r: number, w: number, m: string)
   }
   if (b.detail) for (const s of sides) b.line(steel, 0.004, ...ring.map((t) => shell(s, 0.16 + t * 0.68)))
 }
-function hood(b: Parts) {
-  const { rear } = b
-  const at = (t: number, v: number): Vec3 => {
-    const angle = t * PI
-    const x = -cos(angle) * (0.461 + 0.025 * sin(PI * v))
-    const arc = sin(angle)
-    return [x, 1.233 + arc * (0.504 + 0.09 * v) + 0.028 * sin(PI * v * 5), -0.489 - 0.731 * v - 0.051 * arc]
-  }
-  const ring = rows(b.n(24, 12, 8)),
-    ribs = rows(b.n(10, 5, 2))
-  for (let i = 1; i < ring.length; i++) {
-    const a = ring[i - 1],
-      c = ring[i]
-    for (let k = 1; k < ribs.length; k++) {
-      const l = ribs[k - 1],
-        r = ribs[k]
-      b.quad('stripe', at(a, l), at(c, l), at(c, r), at(a, r), 'fabric', 0, [a, r, c, l])
-    }
-    b.quad('stripe', at(a, 1), at(c, 1), [at(c, 1)[0], 1.12, -1.16], [at(a, 1)[0], 1.12, -1.16])
-  }
-  for (const v of [0, 0.4, 0.8, 1]) b.line('trim', 0.012, ...ring.map((t) => at(t, v)))
-  for (const s of sides) {
-    const pivot: Vec3 = [s * 0.472, 0.997, rear]
-    for (const v of ribs) {
-      const edge = at(s > 0 ? 1 : 0, v)
-      b.line(steel, 0.008, pivot, edge)
-      b.quad('stripe', pivot, edge, at(s > 0 ? 1 : 0, Math.min(1, v + 0.145)), pivot)
-    }
-    b.line('trim', 0.021, pivot, [s * 0.468, 1.205, -0.492], [s * 0.452, 1.104, -0.36], [s * 0.45, 0.936, -0.416])
-    b.ball(pivot, [0.029, 0.048, 0.048], 'trim')
-  }
-  if (b.detail)
-    for (const t of rows(b.near ? 18 : 9)) {
-      const [x, y, z] = at(t, 0)
-      b.ball([x, y, z + 0.013], [0.056, 0.061, 0.016], 'trim')
-      b.ball([x, y, z + 0.029], [0.037, 0.038, 0.012], '#259880')
-      b.ball([x, y, z + 0.041], [0.018, 0.02, 0.007], red)
-      b.line('trim', 0.004, [x, y - 0.04, z], [x, y - 0.105, z])
-    }
-}
+/** The cycle van. The rickshaw is a Blender model. */
 export function cycle(b: Parts) {
-  const van = b.spec.type === 'cycle-van',
-    { front, rear, W, Z, R } = b
+  const { front, rear, W, Z, R } = b
   const seat = front - 0.751,
     stem = front - 0.126,
     crank = seat + 0.16
@@ -149,59 +109,31 @@ export function cycle(b: Parts) {
   fender(b, 0, front, R, 0.038, 'body')
   b.steerPivot = [0, 0, 0]
   rider(b, hip, seat, grip, 'pedal')
-  if (van) {
-    const start = seat - 0.142,
-      len = Z + start
-    for (const s of sides) {
-      b.box([s * 0.298, 0.68, start - len / 2], [0.063, 0.101, len], 'trim')
-      b.line('body', 0.022, [s * 0.28, R, rear], [s * 0.28, 0.674, start - 0.124])
-      b.box([s * 0.51, 0.69, -Z], [0.104, 0.056, 0.02], red, 0.009)
-    }
-    for (let i = 0; i < 7; i++) {
-      const x = (W * (i - 3)) / 3.5,
-        w = (2 * W) / 7 - 0.007
-      b.box([x, 0.741, start - len / 2], [w, 0.057, len], 'stripe', 0.009)
-      b.quad(
-        'stripe',
-        [x - w / 2, 0.77, start],
-        [x + w / 2, 0.77, start],
-        [x + w / 2, 0.77, -Z],
-        [x - w / 2, 0.77, -Z],
-        'wood',
-        0,
-        [0, i / 7, 1, (i + 1) / 7],
-      )
-      if (b.near) for (const z of [start - 0.053, -Z + 0.056]) b.ball([x, 0.772, z], [0.009, 0.004, 0.009], iron)
-    }
-    b.box([0, 0.681, -Z + 0.029], [1.14, 0.093, 0.057], 'trim')
-    b.text(8, [0, 0.684, -Z - 0.004], 0.64, 0.079, -1)
-  } else {
-    for (const s of sides) {
-      fender(b, s * (W - 0.034), rear, R, 0.041, steel)
-      b.line(
-        'body',
-        0.022,
-        [s * 0.33, R, rear],
-        [s * 0.35, 0.86, -1.11],
-        [s * 0.38, 0.865, -0.42],
-        [s * 0.294, 0.456, -0.196],
-        [s * 0.28, 0.385, rear],
-      )
-      b.box([s * 0.44, 0.654, -1.157], [0.07, 0.071, 0.046], red, 0.015)
-    }
-    b.box([0, 0.462, -0.342], [0.764, 0.056, 0.432], 'body', 0.023)
-    b.box([0, 0.742, -0.799], [0.836, 0.244, 0.715], 'body', 0.061)
-    for (const s of sides) {
-      b.panel([s * 0.42, 0.763, -0.795], 0.604, 0.121, s * 2, '#ffcb60', 'art')
-      for (const y of [0.678, 0.841]) b.line('trim', 0.009, [s * 0.421, y, -1.071], [s * 0.421, y, -0.506])
-    }
-    b.box([0, 0.915, -0.779], [0.866, 0.143, 0.672], 'stripe', 0.064)
-    b.box([0, 1.135, -1.084], [0.857, 0.429, 0.113], 'stripe', 0.055)
-    b.box([0, 0.675, -1.164], [0.833, 0.524, 0.066], 'trim', 0.029)
-    b.panel([0, 0.726, -1.201], 0.78, 0.36, -1, '#ffce6b', 'art')
-    b.text(7, [0, 0.485, -1.202], 0.745, 0.087, -1)
-    hood(b)
+  const start = seat - 0.142,
+    len = Z + start
+  for (const s of sides) {
+    b.box([s * 0.298, 0.68, start - len / 2], [0.063, 0.101, len], 'trim')
+    b.line('body', 0.022, [s * 0.28, R, rear], [s * 0.28, 0.674, start - 0.124])
+    b.box([s * 0.51, 0.69, -Z], [0.104, 0.056, 0.02], red, 0.009)
   }
+  for (let i = 0; i < 7; i++) {
+    const x = (W * (i - 3)) / 3.5,
+      w = (2 * W) / 7 - 0.007
+    b.box([x, 0.741, start - len / 2], [w, 0.057, len], 'stripe', 0.009)
+    b.quad(
+      'stripe',
+      [x - w / 2, 0.77, start],
+      [x + w / 2, 0.77, start],
+      [x + w / 2, 0.77, -Z],
+      [x - w / 2, 0.77, -Z],
+      'wood',
+      0,
+      [0, i / 7, 1, (i + 1) / 7],
+    )
+    if (b.near) for (const z of [start - 0.053, -Z + 0.056]) b.ball([x, 0.772, z], [0.009, 0.004, 0.009], iron)
+  }
+  b.box([0, 0.681, -Z + 0.029], [1.14, 0.093, 0.057], 'trim')
+  b.text(8, [0, 0.684, -Z - 0.004], 0.64, 0.079, -1)
 }
 
 export function cng(b: Parts) {

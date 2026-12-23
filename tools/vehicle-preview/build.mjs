@@ -36,13 +36,25 @@ const projected = {
     joints: { Body: 'body', Wheel_FL: 'frontLeft', Wheel_FR: 'frontRight', Wheel_R: 'rear' },
     skins: true,
   },
+  'cycle-rickshaw': {
+    units: 10000,
+    atlas: [512, 256],
+    joints: {
+      Body: 'body', Wheel_R: 'rear', Wheel_F: 'frontLeft', Fork: 'fork', Rider: 'body', Rider_Hands: 'fork',
+    },
+    rider: ['Rider', 'Rider_Hands'],
+    skins: true,
+  },
 }
+// `--only=<type>` converts one model's geometry and stops.
+const only = process.argv.find((a) => a.startsWith('--only='))?.slice(7)
 {
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
   try {
     const page = await browser.newPage()
     await page.addScriptTag({ content: await bundle('convert') })
     for (const [type, { skins, ...options }] of Object.entries(projected)) {
+      if (only && type !== only) continue
       const urls = [0, 1, 2].map((lod) => data(output + '/' + type + '_LOD' + lod + '.glb', 'model/gltf-binary'))
       const { mesh, atlas } = await page.evaluate(
         ([urls, options]) => window.VehiclePreview.convert(urls, options),
@@ -55,6 +67,7 @@ const projected = {
     await browser.close()
   }
 }
+if (only) process.exit()
 if (!process.argv.includes('--reuse-atlases')) {
   const files = {}
   for (const dir of ['elements', 'masks']) {

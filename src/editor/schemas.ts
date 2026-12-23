@@ -9,6 +9,7 @@ import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
 import lodQualityDefaults from '../lod/quality.json' with { type: 'json' }
 import trafficDefaults from '../traffic/params.json' with { type: 'json' }
 import vehicleDefaults from '../vehiclegen/params.json' with { type: 'json' }
+import rickshawDefaults from '../vehiclegen/rickshaw-colours.json' with { type: 'json' }
 import type { TrafficParams } from '../traffic/types.ts'
 import type { LodConfig, LodQualityConfig, QualityName, SkipLod0Key } from '../lod/types.ts'
 import type { ConfigName, ConfigSchema, ParamSpec } from './types.ts'
@@ -161,6 +162,7 @@ export interface ConfigMap {
   lodQuality: LodQualityParams
   traffic: TrafficParams
   vehicles: VehicleParams
+  rickshaw: typeof rickshawDefaults
 }
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
@@ -710,6 +712,21 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'signal.rate', label: 'Blinks per second', folder: 'Turn Signal', type: 'number', min: 0.5, max: 3, step: 0.05 },
     ],
   },
+  rickshaw: {
+    name: 'rickshaw',
+    label: 'Rickshaw Colours',
+    file: 'src/vehiclegen/rickshaw-colours.json',
+    note: 'Each rickshaw takes one colour per part, by its seed. A colour listed twice is twice as common.',
+    defaults: deepClone(rickshawDefaults),
+    params: [
+      ...([['seat', 'Seat'], ['hoodTop', 'Hood Top'], ['hoodSide', 'Hood Sides'], ['hoodBack', 'Hood Back']] as const).flatMap(
+        ([key, folder]) =>
+          rickshawDefaults[key].map((_, i): ParamSpec => ({ path: `${key}.${i}`, label: `Colour ${i + 1}`, folder, type: 'color' })),
+      ),
+      { path: 'minContrast', label: 'Least hood contrast', folder: 'Mix', type: 'number', min: 0, max: 0.4, step: 0.01 },
+      { path: 'fade', label: 'Lightness spread', folder: 'Mix', type: 'number', min: 0, max: 0.4, step: 0.01 },
+    ],
+  },
 }
 
 // Accept JSON config edits at this module boundary so saving a config in Studio
@@ -730,6 +747,7 @@ if (import.meta.hot) {
       '../lod/quality.json',
       '../traffic/params.json',
       '../vehiclegen/params.json',
+      '../vehiclegen/rickshaw-colours.json',
     ],
     () => {},
   )

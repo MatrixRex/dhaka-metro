@@ -17,7 +17,7 @@ export const VEHICLE_TYPES: VehicleType[] = [
 export type Lod = 0 | 1 | 2
 
 /** Joint IDs in the ninth value of each packed vertex of a Blender model. */
-export const JOINT = { body: 0, front: 1, rear: 2, frontLeft: 3, frontRight: 4 } as const
+export const JOINT = { body: 0, front: 1, rear: 2, frontLeft: 3, frontRight: 4, fork: 5 } as const
 export type WheelElem = 'heavy' | 'alloy' | 'steel' | 'wire' | 'moto'
 
 export interface Dims {

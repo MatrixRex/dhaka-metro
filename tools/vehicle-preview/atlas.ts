@@ -141,7 +141,8 @@ export async function generate(urls: Record<string, string>) {
   )
   const output: Record<string, string> = {}
   for (const spec of Object.values(SPECS)) {
-    if (spec.type === 'city-bus') continue // tools/vehicle-preview/bus bakes its skins
+    // tools/vehicle-preview/bus and rickshaw bake their own.
+    if (spec.type === 'city-bus' || spec.type === 'cycle-rickshaw') continue
     const { base, segments } = paint(spec)
     output[spec.type] = base
     output[spec.type + '-segments'] = segments

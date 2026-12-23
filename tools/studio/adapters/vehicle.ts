@@ -11,7 +11,11 @@ import { VEHICLE_TYPES, type Lod, type InteriorLight, type Palette, type TurnSig
 import { buildConfigFolder } from '../../../src/editor/panel.ts'
 import type { CameraPreset, StudioAdapter } from './types'
 
-type Mode = 'studio' | 'street'
+type Mode = 'studio' | 'street' | 'variants'
+
+/** Vehicles in the grid of variants, and how many stand in a row. */
+const VARIANTS = 48
+const PER_ROW = 8
 
 /** The sharpest wheel angle in traffic, in radians (junction turns in src/traffic/sim.ts). */
 const STEER_MAX = 0.5
@@ -216,8 +220,9 @@ export const adapter: StudioAdapter = {
 
     const rebuildFleet = () => {
       const street = state.mode === 'street'
+      const variants = state.mode === 'variants'
       fleet.cng = state.cng
-      stage.setShadowRange(street ? 38 : Math.max(6, SPECS[state.type].dims.L * 0.9))
+      stage.setShadowRange(street || variants ? 38 : Math.max(6, SPECS[state.type].dims.L * 0.9))
       groundMat.color.set(street ? '#626566' : '#b7baba')
       road.visible = street
       marker.visible = state.person
@@ -235,12 +240,12 @@ export const adapter: StudioAdapter = {
       for (let lane = 0; lane < (street ? 6 : 1); lane++) {
         let z = 0
         const start = items.length
-        for (let i = 0; i < (street ? 50 : 1); i++) {
+        for (let i = 0; i < (street ? 50 : variants ? VARIANTS : 1); i++) {
           const type = street ? VEHICLE_TYPES[Math.floor(rng() * VEHICLE_TYPES.length)] : state.type
           const spec = SPECS[type]
           const id = state.seed + items.length
           const color =
-            type === state.type && (!street || i % 3 === 0) ? selected : toVec3Palette(samplePalette(spec, id))
+            type === state.type && !variants && (!street || i % 3 === 0) ? selected : toVec3Palette(samplePalette(spec, id))
           const wear = street
             ? Math.min(1, spec.defaultWeather * (0.45 + rng()) * (state.weather / 52))
             : state.weather * 0.01
@@ -251,9 +256,13 @@ export const adapter: StudioAdapter = {
           items.push({
             type,
             lod: 0,
-            x: street ? (lane - 2.5) * 3.36 + Math.sign(lane - 2.5) * 0.55 : 0,
+            x: street
+              ? (lane - 2.5) * 3.36 + Math.sign(lane - 2.5) * 0.55
+              : variants
+                ? ((PER_ROW - 1) / 2 - (i % PER_ROW)) * (spec.dims.W + 0.9)
+                : 0,
             y: 0,
-            z: street ? z : 0,
+            z: street ? z : variants ? -Math.floor(i / PER_ROW) * (spec.dims.L + 1.2) : 0,
             heading: street && lane < 3 ? Math.PI : 0,
             ...color,
             seed: id,
@@ -289,6 +298,7 @@ export const adapter: StudioAdapter = {
       options: [
         { text: 'Studio', value: 'studio' },
         { text: 'Street · 300', value: 'street' },
+        { text: `Variants · ${VARIANTS}`, value: 'variants' },
       ],
     })
     const typeBinding = folder.addBinding(state, 'type', {
@@ -330,6 +340,8 @@ export const adapter: StudioAdapter = {
     })
     const roughnessBinding = paintFolder.addBinding(state, 'roughness', { label: 'Show roughness' })
     const tuning = buildConfigFolder(folder, 'vehicles', { expanded: false })
+
+    const colours = buildConfigFolder(folder, 'rickshaw', { expanded: false })
 
     const viewFolder = folder.addFolder({ title: 'View & Traffic', expanded: true })
     viewFolder.addBinding(state, 'lod', {
@@ -379,6 +391,7 @@ export const adapter: StudioAdapter = {
       steerBinding.disabled = state.autoSteer
       cngBinding.hidden = state.type !== 'cng' && state.mode !== 'street'
       skinBinding.hidden = !PROJECTED[state.type]?.skins
+      colours.folder.hidden = !PROJECTED[state.type]?.cutouts
       // Blender models carry their own full-colour paint.
       const painted = state.type === 'cng' ? state.cng === 'classic' : !PROJECTED[state.type]
       for (const control of paint) control.hidden = !painted
@@ -398,6 +411,10 @@ export const adapter: StudioAdapter = {
           rebuildFleet()
           if (state.mode === 'street') {
             stage.applyPreset(presets[3])
+          } else if (state.mode === 'variants') {
+            const { L, W } = SPECS[state.type].dims
+            const across = PER_ROW * (W + 0.9)
+            stage.applyPreset({ label: 'Variants', eye: [across * 0.35, across * 0.42, across * 0.75], target: [0, 0.5, -2.2 * (L + 1.2)] })
           } else {
             stage.applyPreset(computeStudioView('front'))
           }
@@ -478,8 +495,12 @@ export const adapter: StudioAdapter = {
         let refresh = dirty || moving || rolling || steering
         if (!street) {
           // The same `travel` and `steer` the traffic writes; the shader divides by each wheel's radius.
-          if (rolling) items[0].travel = travel += (state.speed / 3.6) * dt
-          if (steering) items[0].steer = STEER_MAX * Math.sin((steerPhase += (dt * 2 * Math.PI) / STEER_PERIOD))
+          if (rolling) travel += (state.speed / 3.6) * dt
+          if (steering) steerPhase += (dt * 2 * Math.PI) / STEER_PERIOD
+          for (const v of items) {
+            if (rolling) v.travel = travel
+            if (steering) v.steer = STEER_MAX * Math.sin(steerPhase)
+          }
         }
 
         for (let i = 0; i < items.length; i++) {
@@ -529,6 +550,7 @@ export const adapter: StudioAdapter = {
       },
       dispose() {
         tuning.dispose()
+        colours.dispose()
         folder.dispose()
         fleet.dispose()
         for (const wire of wires.values()) wire.dispose()

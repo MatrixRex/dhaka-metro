@@ -1,0 +1,41 @@
+# Cycle rickshaw
+
+One low-poly rickshaw with its puller, in colours picked by each vehicle's seed. One 512 x 256 atlas, one mask, three LODs, one draw call per LOD.
+
+|File|What it is|
+|---|---|
+|`layout.json`|Dimensions in metres, contours and the atlas layout|
+|`atlas.py`|Bakes the atlas, the region mask and the cut-out list. Some tiles come from the reference sheet, the rest are drawn|
+|`build.py`|Builds and checks the three LODs, writes the GLBs and `cycle-rickshaw.blend`|
+|`src/vehiclegen/rickshaw-colours.json`|The colour lists. Edit them live in Studio → Vehicles → Rickshaw Colours|
+|`src/vehiclegen/regions.ts`|Picks the colours, and holds the shader chunk and the mip levels of the cut-outs|
+
+## Rebuild
+
+The reference sheet is `rickshaw-sheet.jpg` in a folder outside the repository. **Never commit it.** Python needs NumPy and Pillow.
+
+```powershell
+python tools/vehicle-preview/rickshaw/atlas.py --sheets E:\path\to\folder
+& 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe' --background --factory-startup --python-exit-code 1 --python tools/vehicle-preview/rickshaw/build.py
+node tools/vehicle-preview/build.mjs --only=cycle-rickshaw
+node --experimental-strip-types --test src/vehiclegen/rickshaw.test.ts
+```
+
+Bake first: Blender reads the atlas from `.cache/rickshaw`. The Blender step stops on open or flipped edges, flat triangles, and parts that cut each other with the wheels rolled or steered.
+
+## Colours
+
+- Four regions change: the seat, the top of the hood, its sides (with the flap at the back) and its back. In the atlas they are neutral folds round mid grey (sRGB 186), which leaves a list colour as it is.
+- The mask is red for the seat, green for the top, blue for the sides, yellow for the back and cyan for the painted body. Black is fixed paint. Keep regions that touch apart with trim: a mixture of two colours would decode as a third.
+- The body has its own mask colour but one design. Variants could become more atlases, picked by seed as the bus skins are.
+- A list holds up to 12 colours. One listed twice is twice as common. If the two hood tones come out closer than `minContrast` (OKLab), the sides take the next colour.
+
+## Cut-outs
+
+Spokes, frills, ribs, the opening at the back and the far bicycle frame are cut out by the atlas alpha at one half. Alpha 26 in the file means clear, because a canvas forgets the colour of clear texels. Tiles start and end on multiples of eight texels, so the first mip levels never mix two tiles.
+
+## Mesh
+
+- +Z forward, +X the vehicle's left, GLB origin on the ground under the rear axle.
+- The front wheel, fork, fender and handlebar turn about `axles.head`, 25 cm behind the front axle, where the head tube is. The puller's hands go with the bar.
+- The puller's triangles come last. `levels[n].rider` in `cycle-rickshaw-mesh.json` is his first index, so a parked rickshaw could be drawn without him with `setDrawRange`.

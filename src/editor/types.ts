@@ -10,6 +10,7 @@ export type ConfigName =
   | 'lodQuality'
   | 'traffic'
   | 'vehicles'
+  | 'rickshaw'
 
 interface BaseParam {
   path: string

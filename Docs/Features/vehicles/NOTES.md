@@ -9,6 +9,9 @@ After exporting `public/vehicles/cng_LOD{0,1,2}.glb`, run `node tools/vehicle-pr
 ## Local bus in game
 `city-bus` is one Blender shell with three instanced LODs and a 512 × 512 atlas per skin (`cream-red`, `lime-green`), picked by seed. The skins sit in one texture array, so mixed skins share a draw call. There is no palette tint, and lamp masks are in the atlas alpha. Choose a skin in Studio → Vehicles. To add a skin or change the shell, see `tools/vehicle-preview/bus/README.md`. Buses carry no lettering or logos, and reference sheets stay outside the repository.
 
+## Cycle rickshaw in game
+`cycle-rickshaw` is an open Blender model with a puller, three instanced LODs and a 512 × 256 atlas. The seed picks the seat, the two hood tones and the back of the hood from the lists in `src/vehiclegen/rickshaw-colours.json`. Studio → Vehicles edits the lists live, and **Mode: Variants · 48** shows 48 seeds side by side. The wheelbase is 1.75 m. To change the model or the atlas, see `tools/vehicle-preview/rickshaw/README.md`.
+
 ## Goal and visual direction
 The original procedural generator and offline quality preview follow BRIEF.md and use SPEC.md for wheel placement, proportions and colours. The following notes and measurements describe that preview.
 
@@ -37,7 +40,7 @@ The final 4.5-second sample averaged 103.5 FPS on the RTX 3060 Laptop GPU with 3
 |Microbus|22042|8534|2232|
 |CNG (projected, default)|1200|474|198|
 |CNG (classic)|16292|6204|1520|
-|Cycle rickshaw|16368|5976|1472|
+|Cycle rickshaw (Blender)|694|300|128|
 |Cycle van|9480|2822|1076|
 |Truck|28250|9408|2646|
 |Motorcycle|9308|3040|1024|

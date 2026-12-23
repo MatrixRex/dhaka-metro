@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { lampGlsl, type ProjectedModel } from './projected.ts'
 import { tuning } from './tuning.ts'
+import { regionCoverage, regionFragment, regionUniforms, regionVertex, regionVertexPars } from './regions.ts'
 
 const varying = /* glsl */ `
 varying vec3 localPos, worldPos, worldN, localN, tint;
@@ -28,6 +29,7 @@ attribute vec3 pigment;
 attribute vec2 surface;
 attribute vec4 pivot, condition, motion;
 uniform vec2 bounds;
+${regionVertexPars}
 ${varying}
 void main(){
  bodyPaint=body; stripePaint=stripe; trimPaint=trim;
@@ -43,6 +45,7 @@ void main(){
  #else
  tint=pigment;
  #endif
+ ${regionVertex}
  localPos=position; localN=normal;
  // 1. Wheels roll about their own axle; pivot.x is rolling radius, pivot.y is axle Z.
  if(pivot.x>0.){
@@ -50,9 +53,10 @@ void main(){
   localPos.yz=pivot.xy+roll*(position.yz-pivot.xy); localN.yz=roll*normal.yz;
  }
  // 2. Front wheels, forks and handlebars yaw about (pivot.z, pivot.y) when pivot.w > 0.5.
+ // Whatever pivot.w has over 1 is how far behind the axle they turn.
  if(pivot.w>.5&&abs(motion.z)>1e-4){
   float cs=cos(motion.z), ss=sin(motion.z);
-  vec2 sp=vec2(pivot.z,pivot.y);
+  vec2 sp=vec2(pivot.z,pivot.y+1.-pivot.w);
   vec2 d=localPos.xz-sp;
   localPos.xz=sp+vec2(d.x*cs+d.y*ss,-d.x*ss+d.y*cs);
   localN.xz=vec2(localN.x*cs+localN.z*ss,-localN.x*ss+localN.z*cs);
@@ -182,6 +186,7 @@ void main(){
   if(glyph.a<.32)discard;
   albedo=pow(glyph.rgb,vec3(2.2));
  }else if(texel.a<.26)discard;
+ ${regionFragment}
  vec3 V=normalize(cameraPosition-worldPos);
  vec3 N=normalize(worldN);
  if(dot(N,V)<0.)N=-N;
@@ -358,6 +363,7 @@ void main(){
  #include <tonemapping_fragment>
  #include <colorspace_fragment>
  #include <fog_fragment>
+ ${regionCoverage}
 }
 `
 /** Light on the vehicles. A host shares these objects and updates their values. */
@@ -408,13 +414,15 @@ export function material(
   /** The masks of the skins, and where the axles are along the vehicle. */
   surface?: { map: T.DataArrayTexture; axles: [front: number, rear: number] },
 ) {
-  return new T.ShaderMaterial({
+  const cutout = !!projected?.cutouts
+  const mat = new T.ShaderMaterial({
     lights: true,
     fog: true,
     side: projected ? T.FrontSide : T.DoubleSide,
     defines: {
       ...(projected && { PROJECTED: 1 }),
       ...(surface && { SKINS: surface.map.image.depth }),
+      ...(cutout && { REGIONS: 1 }),
     },
     vertexShader,
     fragmentShader: fragmentShader.replace('// LAMP_MASKS', () => (projected ? lampGlsl(projected) : '')),
@@ -431,6 +439,7 @@ export function material(
         axles: { value: new T.Vector2(...surface.axles) },
         roughnessView: { value: 0 },
       }),
+      ...(cutout && regionUniforms),
       baseMap: { value: base },
       segmentMap: { value: mask },
       letters: { value: shared.letters },
@@ -439,4 +448,10 @@ export function material(
       impactMap: { value: shared.impact },
     },
   })
+  if (cutout) {
+    mat.alphaToCoverage = true
+    // Read by the shadow pass, which cuts out the same holes.
+    Object.assign(mat, { map: base })
+  }
+  return mat
 }

@@ -45,6 +45,7 @@ const CONFIG_FILES: Record<string, string> = {
   lodQuality: 'src/lod/quality.json',
   traffic: 'src/traffic/params.json',
   vehicles: 'src/vehiclegen/params.json',
+  rickshaw: 'src/vehiclegen/rickshaw-colours.json',
   // Free-form, edited by the Traffic adapter rather than by a config schema.
   trafficMap: 'src/traffic/map.json',
 }

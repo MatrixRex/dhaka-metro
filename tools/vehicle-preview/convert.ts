@@ -10,13 +10,15 @@ export interface ConvertOptions {
   units: number
   /** Expected size of the embedded atlas. */
   atlas: [number, number]
+  /** Joints of a rider. His triangles must come last, and each level records where they start. */
+  rider?: string[]
 }
 
 function encode(data: Int16Array | Uint16Array) {
   return btoa(String.fromCharCode(...new Uint8Array(data.buffer)))
 }
 
-export async function convert(urls: string[], { joints, units, atlas }: ConvertOptions) {
+export async function convert(urls: string[], { joints, units, atlas, rider }: ConvertOptions) {
   const loader = new GLTFLoader()
   const canvas = document.createElement('canvas')
   ;[canvas.width, canvas.height] = atlas
@@ -59,7 +61,18 @@ export async function convert(urls: string[], { joints, units, atlas }: ConvertO
     if (left && !levels.length) steerX = Math.round(left.getWorldPosition(new Vector3()).x * 10000) / 10000
     const indices = mesh.geometry.index
     if (!indices || position.count > 65535) throw new Error('Unexpected index layout')
-    levels.push({ vertices: encode(packed), indices: encode(new Uint16Array(indices.array)) })
+    let start: number | undefined
+    if (rider) {
+      const his = (k: number) => rider.includes(mesh.skeleton.bones[skinIndex.getX(indices.getX(k))].name)
+      start = 0
+      while (start < indices.count && !his(start)) start++
+      for (let k = start; k < indices.count; k++) if (!his(k)) throw new Error('The rider must come last')
+    }
+    levels.push({
+      vertices: encode(packed),
+      indices: encode(new Uint16Array(indices.array)),
+      ...(start === undefined ? {} : { rider: start }),
+    })
   }
   return { mesh: { units, ...(steerX === undefined ? {} : { steerX }), levels }, atlas: canvas.toDataURL('image/webp', 0.95) }
 }
