@@ -9,6 +9,9 @@ After exporting `public/vehicles/cng_LOD{0,1,2}.glb`, run `node tools/vehicle-pr
 ## Local bus in game
 `city-bus` is one Blender shell with three instanced LODs and a 512 × 512 atlas per skin (`cream-red`, `lime-green`), picked by seed. The skins sit in one texture array, so mixed skins share a draw call. There is no palette tint, and lamp masks are in the atlas alpha. Choose a skin in Studio → Vehicles. To add a skin or change the shell, see `tools/vehicle-preview/bus/README.md`. Buses carry no lettering or logos, and reference sheets stay outside the repository.
 
+## Truck in game
+`truck` is a small tipper: one Blender shell with three instanced LODs, a 512 × 256 atlas and a surface map, like the bus. It has one skin, `yellow`, and no palette tint. The steel body is really open, because the camera looks down into it. Its cabin light is dimmer than the bus's and on in few trucks (`truckInterior` in `params.json`). See `tools/vehicle-preview/truck/README.md`. The older notes below on the truck's tailgate hardware describe the procedural model it replaced.
+
 ## Goal and visual direction
 The original procedural generator and offline quality preview follow BRIEF.md and use SPEC.md for wheel placement, proportions and colours. The following notes and measurements describe that preview.
 
@@ -39,7 +42,7 @@ The final 4.5-second sample averaged 103.5 FPS on the RTX 3060 Laptop GPU with 3
 |CNG (classic)|16292|6204|1520|
 |Cycle rickshaw|16368|5976|1472|
 |Cycle van|9480|2822|1076|
-|Truck|28250|9408|2646|
+|Truck (Blender)|655|311|144|
 |Motorcycle|9308|3040|1024|
 |Pickup|20818|7992|2218|
 

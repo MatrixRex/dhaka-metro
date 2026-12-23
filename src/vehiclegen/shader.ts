@@ -57,9 +57,9 @@ void main(){
   localPos.xz=sp+vec2(d.x*cs+d.y*ss,-d.x*ss+d.y*cs);
   localN.xz=vec2(localN.x*cs+localN.z*ss,-localN.x*ss+localN.z*cs);
  }
- // Buckle lower corners on the worst worn heavy vehicles only.
+ // Buckle lower corners on the worst worn heavy vehicles only: the bus and the 5.9 m truck.
  float corner=smoothstep(.65,1.,abs(localPos.z)/bounds.y)*smoothstep(.55,1.,abs(localPos.x)/bounds.x);
- float crush=step(3.3,bounds.y)*corner*smoothstep(.68,1.,condition.y)*(1.-smoothstep(.62,1.44,localPos.y));
+ float crush=step(2.9,bounds.y)*corner*smoothstep(.68,1.,condition.y)*(1.-smoothstep(.62,1.44,localPos.y));
  #ifdef SKINS
  crush*=1.-kind.y;
  #endif
@@ -425,7 +425,7 @@ export function material(
       sun: { value: sun },
       height: { value: height },
       bounds: { value: new T.Vector2(width / 2, length / 2) },
-      ...(projected && tuning),
+      ...(projected && { ...tuning, ...projected.interior }),
       ...(surface && {
         surfaceMap: { value: surface.map },
         axles: { value: new T.Vector2(...surface.axles) },

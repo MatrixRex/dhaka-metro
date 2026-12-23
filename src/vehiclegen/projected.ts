@@ -4,7 +4,10 @@ import { BufferAttribute, BufferGeometry } from 'three'
 import busMesh from './city-bus-mesh.json' with { type: 'json' }
 import busSkins from './bus-skins.json' with { type: 'json' }
 import cngMesh from './cng-mesh.json' with { type: 'json' }
+import truckMesh from './truck-mesh.json' with { type: 'json' }
+import truckSkins from './truck-skins.json' with { type: 'json' }
 import { axles, SPECS } from './specs.ts'
+import { truckInterior, type tuning } from './tuning.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
 
 export interface ProjectedMesh {
@@ -40,12 +43,15 @@ export interface ProjectedModel {
    *
    * Each skin also has a `<type>-<skin>-surface` map with the same UVs, not a colour but four
    * masks: red gloss (inverse roughness), green cabin light, blue turn signal and, in the upper
-   * half of alpha, painted metal that may rust and dent. */
+   * half of alpha, painted metal that may rust and dent. The truck's bare steel is at 70%. */
   skins?: string[]
+  /** Cabin light uniforms, when they are not the bus's. */
+  interior?: Pick<typeof tuning, 'interiorTint' | 'interiorLight'>
 }
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   'city-bus': { mesh: busMesh, skins: busSkins },
+  truck: { mesh: truckMesh, skins: truckSkins, interior: truckInterior },
   cng: {
     mesh: cngMesh,
     lamps: [

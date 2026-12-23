@@ -24,6 +24,11 @@
     "variation": 0.25,
     "shareLit": 0.9
   },
+  "truckInterior": {
+    "strength": 0.09,
+    "tint": "#ffe0b0",
+    "shareLit": 0.15
+  },
   "signal": {
     "color": "#ff7a08",
     "strength": 1.6,
