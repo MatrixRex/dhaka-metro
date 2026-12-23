@@ -88,11 +88,12 @@ test('Skins are stable per seed, evenly spread, and share one draw call', () => 
 test('Every other model keeps its own shader path', () => {
   const none = new Texture()
   const plain = material(none, none, {}, new Vector3(), 1, 1, 1) as ShaderMaterial
-  const cng = material(none, none, {}, new Vector3(), 1, 1, 1, undefined, PROJECTED.cng)
+  const lamps = [{ kind: 'head' as const, z: 0.5, at: [0.324, 0.836] as [number, number], radius: [0.05, 0.07] as [number, number] }]
+  const masked = material(none, none, {}, new Vector3(), 1, 1, 1, undefined, { mesh: PROJECTED.cng!.mesh, lamps })
   assert.deepEqual(plain.defines, {})
-  assert.deepEqual(cng.defines, { PROJECTED: 1 })
+  assert.deepEqual(masked.defines, { PROJECTED: 1 })
   assert.ok(!plain.fragmentShader.includes('LAMP_MASKS'))
-  assert.ok(cng.fragmentShader.includes('vec2(0.324,0.836)'))
+  assert.ok(masked.fragmentShader.includes('vec2(0.324,0.836)'))
 })
 
 /** What the vertex shader makes of motion.y. */

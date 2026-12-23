@@ -13,37 +13,44 @@ test('CNG defaults to projected, with classic opt-in', () => {
   assert.equal(buildVehicle('cng', 0, 'classic').index!.count / 3, 16292)
 })
 
-test('CNG worker geometry preserves the footprint, axle pivots and baked colour at all LODs', () => {
+test('CNG worker geometry keeps the footprint, budget and axle pivots at every LOD', () => {
   const { frontZ, rearZ, wheelR } = axles(SPECS.cng)
-  const halfLength = SPECS.cng.dims.L / 2
+  const { L, W, H } = SPECS.cng.dims
   for (const lod of [0, 1, 2] as const) {
     const buffers: ArrayBuffer[] = []
     const packed = pack(buildVehicle('cng', lod), buffers)
     const g = unpack(structuredClone(packed, { transfer: buffers }))
-    assert.equal(g.index!.count / 3, [1200, 474, 198][lod])
+    assert.equal(g.index!.count / 3, [598, 278, 132][lod])
     const { min, max } = g.boundingBox!
-    assert.ok(Math.abs(max.z - halfLength) < .001)
-    // The far model drops the rear bumper bars.
-    assert.ok(Math.abs(min.z + halfLength) < (lod === 2 ? .04 : .001))
-    assert.ok(Math.abs(min.y) < .001 && Math.abs(max.y - SPECS.cng.dims.H) < .001)
+    // Inside the traffic footprint and close to filling it, so that no level jumps in size.
+    assert.ok(max.z < L / 2 && max.z > L / 2 - .07)
+    assert.ok(min.z > -L / 2 && min.z < -L / 2 + .02)
+    assert.ok(max.x < W / 2 && max.x > W / 2 - .025 && Math.abs(max.x + min.x) < .001)
+    assert.ok(Math.abs(min.y) < .001 && max.y < H + .001 && max.y > H - .05)
     const { position, pivot, surface, pigment, uv } = g.attributes
     for (const a of Object.values(g.attributes)) assert.ok(a.array.every(Number.isFinite))
     assert.ok(g.index!.array.every((i) => i < position.count))
     assert.ok(uv.array.every((u) => u >= 0 && u <= 1))
     assert.ok(pigment.array.every((v) => v === 1))
-    const wheels = new Set<string>()
+    const parts = new Set<string>()
     for (let i = 0; i < position.count; i++) {
       assert.equal(surface.getX(i), 8)
-      assert.equal(pivot.getW(i), 0)
-      if (pivot.getX(i) === 0) continue
-      const x = position.getX(i)
-      const front = Math.abs(x) < .1
-      const z = front ? frontZ : rearZ
-      wheels.add(front ? 'F' : x < 0 ? 'R' : 'L')
-      assert.ok(Math.abs(pivot.getX(i) - wheelR) < .0001 && Math.abs(pivot.getY(i) - z) < .0001)
-      assert.ok(Math.hypot(position.getZ(i) - z, position.getY(i) - wheelR) < wheelR + .001)
+      const [x, y, z] = [position.getX(i), position.getY(i), position.getZ(i)]
+      const rolls = pivot.getX(i) > 0
+      const steers = pivot.getW(i) === 1
+      if (!rolls && !steers) continue
+      parts.add(steers ? (rolls ? 'front wheel' : 'fork') : x < 0 ? 'right' : 'left')
+      const axle = steers ? frontZ : rearZ
+      assert.ok(Math.abs(pivot.getY(i) - axle) < 1e-5)
+      // The front wheel, its fork and its fender turn about one upright axis on the centreline.
+      if (steers) assert.ok(pivot.getZ(i) === 0 && Math.hypot(x, z - frontZ) < .34)
+      if (rolls) {
+        assert.ok(Math.abs(pivot.getX(i) - wheelR) < 1e-5)
+        assert.ok(Math.hypot(z - axle, y - wheelR) < wheelR + .001)
+      }
     }
-    assert.equal(wheels.size, 3)
+    // The far model's wheels stand still.
+    assert.deepEqual([...parts].sort(), lod === 2 ? ['fork'] : ['fork', 'front wheel', 'left', 'right'])
   }
 })
 

@@ -4,6 +4,7 @@ import { BufferAttribute, BufferGeometry } from 'three'
 import busMesh from './city-bus-mesh.json' with { type: 'json' }
 import busSkins from './bus-skins.json' with { type: 'json' }
 import cngMesh from './cng-mesh.json' with { type: 'json' }
+import cngSkins from './cng-skins.json' with { type: 'json' }
 import { axles, SPECS } from './specs.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
 
@@ -46,13 +47,7 @@ export interface ProjectedModel {
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   'city-bus': { mesh: busMesh, skins: busSkins },
-  cng: {
-    mesh: cngMesh,
-    lamps: [
-      { kind: 'head', z: 0.52, at: [0.324, 0.836], radius: [0.053, 0.073] },
-      { kind: 'tail', z: -1.14, at: [0.435, 0.676], size: [[0.031, 0.048], [0.079, 0.106]] },
-    ],
-  },
+  cng: { mesh: cngMesh, skins: cngSkins },
 }
 
 /** A stable pick from `count` skins for a vehicle's seed. */
@@ -108,7 +103,8 @@ export function decodeProjected(type: VehicleType, lod: Lod, { units, steerX = 0
     surface.setX(i, 8) // full-colour albedo, no palette substitution
     const joint = src[k + 8]
     if (joint === JOINT.rear) pivot.setXYZW(i, wheelR, rearZ, 0, 0)
-    else if (joint === JOINT.front) pivot.setXYZW(i, wheelR, frontZ, 0, 0)
+    // A single front wheel, and the fork and fender that turn with it but do not roll.
+    else if (joint === JOINT.front || joint === JOINT.fork) pivot.setXYZW(i, joint === JOINT.front ? wheelR : 0, frontZ, 0, 1)
     // +X is the vehicle's left.
     else if (joint) pivot.setXYZW(i, wheelR, frontZ, joint === JOINT.frontLeft ? steerX : -steerX, 1)
   }
