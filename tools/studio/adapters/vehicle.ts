@@ -383,10 +383,9 @@ export const adapter: StudioAdapter = {
       const painted = state.type === 'cng' ? state.cng === 'classic' : !PROJECTED[state.type]
       for (const control of paint) control.hidden = !painted
       // Skins come with a surface map. In the street they are on the other vehicles too.
-      const surfaced = !still && !PROJECTED[state.type]?.skins
-      interiorBinding.hidden = roughnessBinding.hidden = tuning.folder.hidden = surfaced
-      // The CNG has no signal lenses yet.
-      turnBinding.hidden = surfaced
+      const bare = !still && (painted || !PROJECTED[state.type]?.skins)
+      interiorBinding.hidden = roughnessBinding.hidden = tuning.folder.hidden = bare
+      turnBinding.hidden = bare
       damage.hidden = state.mode === 'studio' && !painted && !PROJECTED[state.type]?.skins
     }
 

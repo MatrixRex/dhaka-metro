@@ -1,4 +1,4 @@
-"""Bake a CNG atlas from a reference sheet.
+"""Bake a CNG atlas and its surface map from a reference sheet.
 
 python tools/vehicle-preview/cng/skin.py <skin id> --sheets <folder>     (or set CNG_SHEETS)
 
@@ -21,6 +21,8 @@ bus = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bus)
 FINE = bus.FINE
 K = bus.K = 4        # working pixels per sheet pixel: the atlas takes under two samples from each
+# Gloss (inverse roughness) of what is not paint. The bus baker's GLOSS has the rest.
+GLOSS = {**bus.GLOSS, 'canvas': .15, 'plastic': .27, 'chrome': .62, 'amber': .6, 'film': .72, 'open': .08}
 RAD, FZ, RZ = S['wheel']['radius'], S['axles']['front'], S['axles']['rear']
 rgb = lambda *c: np.array(c, np.float32)
 
@@ -33,15 +35,27 @@ def ramp(x, a, b):
 def cabin(x, y):
     """The dark inside seen from the side, in sheet pixels: light from the far gates and the seats."""
     v = np.clip((y - 158) / 125, 0, 2)
-    out = rgb(17, 20, 19) * (1.15 - .3 * np.clip(v, 0, 1))[..., None]
+    out = rgb(12, 14, 14) * (1.15 - .3 * np.clip(v, 0, 1))[..., None]
     for a, b in ((1474, 1548), (1622, 1698)):
         glow = ramp(x, a, a + 12) * (1 - ramp(x, b - 12, b)) * ramp(y, 166, 180) * (1 - ramp(y, 232, 268))
-        out = out + rgb(38, 47, 44) * glow[..., None]
+        out = out + rgb(20, 24, 25) * glow[..., None]
     for a, b, top in ((1540, 1604, 236), (1668, 1730, 226)):       # driver's seat back, then the bench
         lean = x - (y - top) * .08
         seat = ramp(lean, a, a + 7) * (1 - ramp(lean, b - 7, b)) * ramp(y, top, top + 6)
-        out = out * (1 - seat[..., None]) + rgb(33, 29, 28) * seat[..., None]
+        out = out * (1 - seat[..., None]) + rgb(27, 23, 23) * seat[..., None]
     return out
+
+
+def cabin_light(x, y):
+    """The same view with one small bulb lit over the bench: a pool of light behind the passenger's
+    gate, little of it in front, and the seats dark against it."""
+    v = np.clip((y - 158) / 125, 0, 2)
+    pool = .1 + .9 * np.exp(-((x - 1655) / 58) ** 2 - np.clip((y - 165) / 95, 0, 3) ** 2)
+    out = pool * (1.05 - .25 * np.clip(v, 0, 1))
+    for cx, half, top in ((1574, 27, 222), (1702, 30, 212)):       # seat backs with round shoulders
+        over = np.hypot(np.maximum(np.abs(x - (y - top) * .1 - cx) - half + 14, 0), np.maximum(top + 14 - y, 0))
+        out = out * (1 - .8 * (1 - ramp(over, 9, 18)))
+    return out * (1 - ramp(y, 283, 330))
 
 
 class View(bus.View):
@@ -62,15 +76,19 @@ class View(bus.View):
             (ax, ay), (bx, by) = np.maximum(q.min(0) - 12, 0).astype(int), np.minimum(q.max(0) + 12, (w, h)).astype(int)
             here = np.s_[ay:by, ax:bx]
             m = self.mask(pts, 3)[here]
+            made = None     # gloss and cabin light, for a step that is not body paint
             X, Y = np.meshgrid(np.arange(ax, bx) / K + self.x0, np.arange(ay, by) / K + self.y0)
             if kind == 'gate':
-                # Wire a little coarser and softer than drawn, so that it stays calm far away.
-                pitch, wide = 18.5, 2.5
+                # Wire coarser and softer than drawn, so that it stays calm far away, and thin and greyish,
+                # so that from there the dark inside wins and the gate does not look painted over.
+                pitch, wide = 21, 1.7
                 wire = 0
                 for d in (X + Y, X - Y):
                     wire = np.maximum(wire, 1 - ramp(np.abs((d / pitch) % 1 - .5) * pitch / 1.414, wide / 2 - .5, wide / 2 + .9))
                 fill = cabin(X, Y)
-                fill = fill * (1 - .9 * wire[..., None]) + rgb(33, 100, 65) * .9 * wire[..., None]
+                fill = fill * (1 - .9 * wire[..., None]) + rgb(48, 92, 69) * .9 * wire[..., None]
+                # No glass here: only the wire can shine.
+                made = GLOSS['open'] + .17 * wire, cabin_light(X, Y) * (1 - wire)
             elif kind == 'bars':
                 bar = 1 - ramp(np.abs(((X - pts[0][0]) / 5.6) % 1 - .5) * 5.6, .8, 1.7)
                 fill = cabin(X, Y)
@@ -78,12 +96,15 @@ class View(bus.View):
                 for y in (202, 249, 323):
                     rail = 1 - ramp(np.abs(Y - y), 1.4, 2.4)
                     fill = fill * (1 - rail[..., None]) + rgb(34, 104, 67) * rail[..., None]
+                    bar = np.maximum(bar, rail)
+                made = GLOSS['open'] + .17 * bar, cabin_light(X, Y) * (1 - bar)
             elif kind == 'glass':
                 (tx, ty), (_, by) = pts[0], pts[-1]
                 v = np.clip((Y - 140) / 108, 0, 1)
                 fill = rgb(25, 30, 31) * (1.2 - .45 * v)[..., None]
                 sheen = np.clip(1 - np.abs((X - 340) / 110 + .75 + (v - .5) * .5) * 4, 0, 1) * (1 - v)
                 fill = fill + rgb(17, 22, 24) * sheen[..., None]
+                light = .07 * (1 - .8 * v)
                 if 'rear' in op:
                     # The back window and the dashboard.
                     (ax, ay), (bx, by) = op['rear']
@@ -93,15 +114,28 @@ class View(bus.View):
                     fill = fill * (1 - far[..., None]) + rgb(66, 76, 77) * far[..., None]
                     dash = ramp(Y, 236, 240)
                     fill = fill * (1 - dash[..., None]) + rgb(30, 46, 38) * dash[..., None]
+                    light = (light + .16 * far) * (1 - dash)
+                made = GLOSS['glass'], light
             elif kind == 'window':
                 v = np.clip((Y - 714) / 63, 0, 1)
                 fill = rgb(56, 65, 66) * (1.1 - .75 * ramp(v, .35, .85))[..., None]
+                light = .5 * (1 - .8 * ramp(v, .35, .85))
                 for x in op['bars']:
                     bar = 1 - ramp(np.abs(X - x), 1, 2.2)
                     fill = fill * (1 - .8 * bar[..., None]) + rgb(20, 23, 23) * .8 * bar[..., None]
+                    light = light * (1 - bar)
+                made = GLOSS['film'], light
             elif kind == 'shade':
                 t = np.clip((Y - pts[0][1]) / 100, 0, 1)[..., None]
                 fill = rgb(*op['colour']) * (1 - op.get('fade', 0) * t)
+                made = .16, 0
+            elif kind == 'plate':
+                # A plain dark green number plate with a pale rim.
+                (ax, ay), (bx, by) = pts[0], pts[2]
+                edge = np.minimum(np.minimum(X - ax, bx - X), np.minimum(Y - ay, by - Y))
+                rim = ramp(edge, .4, 1.4) * (1 - ramp(edge, 2.6, 3.8))
+                fill = rgb(17, 62, 44) * (1 - rim[..., None]) + rgb(128, 142, 133) * rim[..., None]
+                made = .42, 0
             elif kind == 'plain':
                 fill = rgb(*self.paints[op['paint']]) * (1 + .1 * (bus.noise(X.shape, 40, 7) - .5))[..., None]
             elif kind == 'tone':        # broad light on the drawing, too strong for the matching
@@ -109,6 +143,7 @@ class View(bus.View):
             else:
                 raise SystemExit('Unknown step ' + kind)
             self.img[here] = self.img[here] * (1 - m) + fill * m
+            self.made(here, m, made)
         for lamp in self.cfg.get('lamps', []):
             if len(lamp) == 4:
                 x, y, r, level = lamp
@@ -117,7 +152,43 @@ class View(bus.View):
             else:
                 pts, level = bus.box(lamp[:2]), lamp[2]
             self.lamp = np.maximum(self.lamp, self.mask(pts, 4)[..., 0] * level)
+            self.cover(self.mask(pts, 2), GLOSS['lens'])
+        for pts, gloss in self.cfg.get('gloss', []):
+            self.cover(self.mask(bus.box(pts), 3), gloss)
+        for pts in self.cfg.get('turns', []):
+            m = self.mask(bus.box(pts), 3)
+            self.cover(m, GLOSS['amber'])       # less than a headlamp, or the sky washes it out by day
+            self.surface[..., 2] = np.maximum(self.surface[..., 2], m[..., 0])
         return self
+
+    def made(self, here, m, made):
+        """`cover` in one step's own box. Without a material the area is body paint again."""
+        m = m[..., 0]
+        gloss, light = made or (0, 0)
+        for i, value in ((0, gloss), (1, light), (3, 0)):
+            self.surface[(*here, i)] = self.surface[(*here, i)] * (1 - m) + value * m
+        self.given[here] = self.given[here] * (1 - m) + (made is not None) * m
+
+    def weather(self, lab, clean, metre):
+        """The bus baker reads the gloss off the paint. Here only what is green is painted metal:
+        the rest is canvas, black plastic, seams and the chrome of the lamp guards."""
+        super().weather(lab, clean, metre)
+        free = 1 - self.given
+        green = np.clip((-lab[..., 1] - .022) / .028, 0, 1)
+        other = np.full(green.shape, GLOSS['canvas'], np.float32)
+        for area in self.cfg.get('grille', []):
+            bright = GLOSS['plastic'] + (GLOSS['chrome'] - GLOSS['plastic']) * np.clip((lab[..., 0] - .5) / .15, 0, 1)
+            m = self.mask(bus.box(area), 3)[..., 0]
+            other = other * (1 - m) + bright * m
+        s = self.surface
+        # The edges of protected areas read as worn to the metal. Nothing falls far below its surroundings.
+        h, w = [n // K for n in green.shape]
+        coarse = lambda m: bus.soften(m[:h * K, :w * K].reshape(h, K, w, K).mean((1, 3)), 7, 7)
+        around = coarse(s[..., 0] * green * free) / (coarse(green * free) + 1e-3)
+        around = np.asarray(Image.fromarray(around.astype(np.float32)).resize(green.shape[::-1], Image.BICUBIC))
+        s[..., 0] = np.maximum(s[..., 0], np.where(free > .5, around * .9, 0))
+        s[..., 0] = s[..., 0] * self.given + (s[..., 0] * green + other * (1 - green)) * free
+        s[..., 3] = s[..., 3] * self.given + green * free
 
 
 # ---- where a point of the body lies on each view ----
@@ -213,8 +284,14 @@ def wheel(view, a, b, c):
     return np.clip((img * .5 + grey * .5 - 50) * 1.2 + 42, 14, 190)
 
 
+def rubber(r):
+    """Gloss of a wheel face by distance from the hub, 1 at the tread: a dull tyre, a painted rim."""
+    return GLOSS['rubber'] + .24 * np.clip((.6 - r) * 20, 0, 1)
+
+
 def painted(green, hub):
-    out = {}
+    """The tiles with no view on the sheet: picture, gloss and painted metal. No light gets there."""
+    out, made = {}, {}
     a, b = coords('steer')
     (z0, z1), (y0, y1) = S['steer']['z'], S['steer']['y']
     dz, y = z1 - a * (z1 - z0), y1 - b * (y1 - y0)
@@ -224,9 +301,12 @@ def painted(green, hub):
     body = body * (1 - .3 * ramp(-dz, .12, .3)[..., None] * (1 - ramp(y, .3, .42))[..., None])
     face = np.where((r < .2285)[..., None], hub(dz, y), rgb(16, 17, 16))
     out['steer'] = np.where((r > .243)[..., None], body, face)
+    dusty = GLOSS['sound'] * (1 - .55 * ramp(-dz, .05, .3)) * (1 - .3 * (1 - ramp(y, .3, .42)))
+    made['steer'] = np.where(r > .243, dusty, rubber(r / RAD)), r > .243
     a, b = coords('fenderTop')
     grain = bus.noise(a.shape, 30, 3)
     out['fenderTop'] = green * ((.98 + .22 * (1 - ramp(np.abs(b - .5), .1, .45))) * (1 - .25 * ramp(a, .7, 1)) * (.95 + .1 * grain))[..., None]
+    made['fenderTop'] = GLOSS['sound'] * (.9 + .2 * grain) * (1 - .5 * ramp(a, .6, 1)), 1
     a, b = coords('tread')
     ribs = .5 + .5 * np.sign(np.sin(b * 2 * np.pi * 5))
     lugs = .5 + .5 * np.sign(np.sin(a * 2 * np.pi * 14 + np.sin(b * 25)))
@@ -239,6 +319,7 @@ def painted(green, hub):
     lit = 1.08 - .35 * np.where(b < .5, ramp(b, .05, .2), ramp(b, .85, 1))
     # The gaps are not black: the open rails of the near model let light through.
     out['guard'] = green * lit[..., None] * m + rgb(27, 58, 42) * (1 - m)
+    made['guard'] = GLOSS['open'] + .45 * m[..., 0], m[..., 0]
     a, b = coords('mirror')
     out['mirror'] = rgb(44, 44, 47) * (1.15 - .4 * b + .15 * ramp(a, .5, .9))[..., None]
     a, b = coords('dark')
@@ -247,6 +328,14 @@ def painted(green, hub):
     out['fork'] = rgb(48, 48, 48) * (.65 + .55 * (.5 + .5 * np.sin(b * 2 * np.pi * 9)))[..., None]
     a, b = coords('under')
     out['under'] = rgb(26, 25, 23) * (.8 + .4 * bus.noise(a.shape, 10, 6))[..., None]
+    for tile, gloss in (('tread', GLOSS['rubber']), ('mirror', .45), ('dark', .1), ('fork', .3), ('under', GLOSS['rubber'])):
+        made[tile] = gloss, 0
+    return {t: (img, pack(img.shape[:2], *made[t])) for t, img in out.items()}
+
+
+def pack(shape, gloss, paint=0):
+    out = np.zeros((*shape, 4), np.float32)
+    out[..., 0], out[..., 3] = gloss, paint
     return out
 
 
@@ -256,6 +345,8 @@ def down(img):
 
 
 def bake(skin, sheets):
+    """The colour atlas and the surface map, both the same size: at half of it the wires of the
+    gates and the light between them would be one."""
     cfg = SKINS[skin]
     found = [p for p in (sheets / f'{n}-sheet{e}' for n in (skin, 'cng') for e in ('.jpg', '.png')) if p.exists()]
     if not found:
@@ -278,10 +369,12 @@ def bake(skin, sheets):
     W, H = S['atlas']
     atlas = np.zeros((H * SCALE, W * SCALE, 4), np.float32)
     atlas[..., 3] = 255
+    surface = np.zeros_like(atlas)
 
-    def place(tile, img, lamp=None):
+    def place(tile, img, made, lamp=None):
         x, y, w, h = [n * SCALE for n in S['tiles'][tile]]
         atlas[y:y + h, x:x + w, :3] = down(img)
+        surface[y:y + h, x:x + w] = down(made)
         if lamp is not None:
             # Lamps glow through the alpha channel: 255 is unlit, 128 fully lit.
             atlas[y:y + h, x:x + w, 3] = 255 - 127 * np.clip(down(lamp), 0, 1)
@@ -296,7 +389,7 @@ def bake(skin, sheets):
         layers = make(views)
         mix = lambda get: sum(views[n].sample(x, y, get(views[n])) * (q[..., None] if get(views[n]).ndim == 3 and np.ndim(q) else q)
                               for n, x, y, q in layers)
-        img, lamp = mix(lambda v: v.img), mix(lambda v: v.lamp)
+        img, lamp, made = mix(lambda v: v.img), mix(lambda v: v.lamp), mix(lambda v: v.surface)
         if tile == 'side':
             # The rear wheel in its dark hollow, for the far model, which has no arch.
             a, b = coords('side')
@@ -307,12 +400,13 @@ def bake(skin, sheets):
             r = np.hypot(z - RZ, y - RAD)
             inner = np.where((r < RAD)[..., None], hub(z - RZ, np.minimum(y, 2 * RAD)), rgb(17, 17, 16))
             img = img * (1 - hollow[..., None]) + inner * hollow[..., None]
-        place(tile, img, lamp)
+            made = made * (1 - hollow[..., None]) + pack(r.shape, rubber(r / RAD)) * hollow[..., None]
+        place(tile, img, made, lamp)
         report[tile] = mix(lambda v: v.raw), img, mix(lambda v: v.member)
     a, b = coords('wheel')
-    place('wheel', wheel(plain, a, b, w))
-    for tile, img in painted(green, hub).items():
-        place(tile, img)
+    place('wheel', wheel(plain, a, b, w), pack(a.shape, rubber(np.hypot(a - .5, b - .5) * 2)))
+    for tile, both in painted(green, hub).items():
+        place(tile, *both)
 
     print(f'{"paint":8}{"tile":8}{"before":>16}{"dE":>6}{"after":>16}{"dE":>6}')
     for i, paint in enumerate(paints):
@@ -322,7 +416,10 @@ def bake(skin, sheets):
                 continue
             cells = [(median(tile, n), median('side', n)) for n in (0, 1)]
             print(f'{paint:8}{tile:8}' + ''.join(f'{" ".join(str(round(v)) for v in c):>16}{bus.delta_e(c, ref):6.1f}' for c, ref in cells))
-    return Image.fromarray(np.clip(atlas + .5, 0, 255).astype(np.uint8), 'RGBA')
+    # Paint takes the upper half of alpha: a canvas forgets the colour of what is nearly transparent.
+    surface[..., 3] = (128 + 127 * surface[..., 3]) / 255
+    return (Image.fromarray(np.clip(atlas + .5, 0, 255).astype(np.uint8), 'RGBA'),
+            Image.fromarray(np.clip(surface * 255 + .5, 0, 255).astype(np.uint8), 'RGBA'))
 
 
 if __name__ == '__main__':
@@ -335,10 +432,14 @@ if __name__ == '__main__':
     if not o.sheets or not Path(o.sheets).is_dir():
         raise SystemExit('Reference sheets are not in the repository. Pass --sheets <folder> or set CNG_SHEETS')
     SCALE = o.scale
-    atlas = bake(o.skin, Path(o.sheets))
+    atlas, surface = bake(o.skin, Path(o.sheets))
     out = o.out or ROOT / 'public' / 'vehicles' / f'cng-{o.skin}.webp'
     atlas.save(out, quality=92, method=6, exact=True)
-    print(out, atlas.size, f'{out.stat().st_size / 1024:.0f} KB')
+    # Lossless: lossy WebP shares its colour planes between neighbours, which mixes the masks.
+    masks = out.with_name(out.stem + '-surface.webp')
+    surface.save(masks, lossless=True, quality=100, method=6, exact=True)
+    for path, image in ((out, atlas), (masks, surface)):
+        print(path, image.size, f'{path.stat().st_size / 1024:.0f} KB')
     if not o.out:
         # The game reads its skins from this list.
         listing = ROOT / 'src' / 'vehiclegen' / 'cng-skins.json'

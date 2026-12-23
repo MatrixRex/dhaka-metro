@@ -128,7 +128,6 @@ test('The left signal lights the lenses on the left of the vehicle, for skins an
   assert.ok(fragmentShader.includes('turn=surf.b;'))
   const lens = lampGlsl({ mesh: PROJECTED.cng!.mesh, lamps: [{ kind: 'turn', z: -1, at: [0.4, 0.7], radius: [0.03, 0.05] }] })
   assert.ok(lens.includes('localPos.z<-1.') && lens.includes('turn=max(turn,m);') && !lens.includes('lamp='))
-  assert.ok(!lampGlsl(PROJECTED.cng!).includes('turn='), 'the CNG has none yet')
 })
 
 test('Signals blink by the clock, not by the frame', () => {

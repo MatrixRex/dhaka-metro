@@ -6,6 +6,7 @@ import busSkins from './bus-skins.json' with { type: 'json' }
 import cngMesh from './cng-mesh.json' with { type: 'json' }
 import cngSkins from './cng-skins.json' with { type: 'json' }
 import { axles, SPECS } from './specs.ts'
+import { cngInterior } from './tuning.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
 
 export interface ProjectedMesh {
@@ -43,11 +44,13 @@ export interface ProjectedModel {
    * masks: red gloss (inverse roughness), green cabin light, blue turn signal and, in the upper
    * half of alpha, painted metal that may rust and dent. */
   skins?: string[]
+  /** Cabin light uniforms, when they are not the bus's. */
+  interior?: typeof cngInterior
 }
 
 export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   'city-bus': { mesh: busMesh, skins: busSkins },
-  cng: { mesh: cngMesh, skins: cngSkins },
+  cng: { mesh: cngMesh, skins: cngSkins, interior: cngInterior },
 }
 
 /** A stable pick from `count` skins for a vehicle's seed. */

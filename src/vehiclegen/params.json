@@ -24,6 +24,11 @@
     "variation": 0.25,
     "shareLit": 0.9
   },
+  "cngInterior": {
+    "strength": 0.1,
+    "tint": "#ffd9a6",
+    "shareLit": 0.12
+  },
   "signal": {
     "color": "#ff7a08",
     "strength": 1.6,

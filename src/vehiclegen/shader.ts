@@ -425,7 +425,7 @@ export function material(
       sun: { value: sun },
       height: { value: height },
       bounds: { value: new T.Vector2(width / 2, length / 2) },
-      ...(projected && tuning),
+      ...(projected && { ...tuning, ...projected.interior }),
       ...(surface && {
         surfaceMap: { value: surface.map },
         axles: { value: new T.Vector2(...surface.axles) },
