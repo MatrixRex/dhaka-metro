@@ -22,6 +22,7 @@ import pickupMesh from './pickup-mesh.json' with { type: 'json' }
 import pickupSkins from './pickup-skins.json' with { type: 'json' }
 import { axles, SPECS } from './specs.ts'
 import { cngInterior, truckInterior, type tuning } from './tuning.ts'
+import { PEDALS } from './pedals.ts'
 import { JOINT, type Lod, type VehicleType } from './types.ts'
 
 export interface ProjectedMesh {
@@ -83,6 +84,8 @@ export interface ProjectedModel {
   openwork?: { lampY: number; headZ: number; tailZ: number }
   /** Where the steering axis stands, for a head tube well behind the front axle. */
   steerZ?: number
+  /** It has a crank and a rider whose legs follow it (pedals.ts). */
+  pedals?: boolean
   /** The atlas alpha cuts openings, such as between slats. Above this height, in metres, which must
    * leave a margin under the lowest one for the mipmaps, alpha holds no lamps.
    * Shadows are cut in the same places. */
@@ -98,8 +101,8 @@ export const PROJECTED: Partial<Record<VehicleType, ProjectedModel>> = {
   sedan: { mesh: sedanMesh, skins: ['base'], paint: sedanPaint },
   microbus: { mesh: microbusMesh, skins: ['base'], paint: microbusPaint, bars: { under: 0.77, within: 1.7 } },
   truck: { mesh: truckMesh, skins: truckSkins, interior: truckInterior },
-  'cycle-rickshaw': { mesh: rickshawMesh, regions: RICKSHAW, cutouts: rickshawCutouts, surface: true, steerZ: 0.64 },
-  'cycle-van': { mesh: vanMesh, regions: VAN, cutouts: vanCutouts, surface: true, steerZ: 0.785 },
+  'cycle-rickshaw': { mesh: rickshawMesh, regions: RICKSHAW, cutouts: rickshawCutouts, surface: true, steerZ: 0.64, pedals: true },
+  'cycle-van': { mesh: vanMesh, regions: VAN, cutouts: vanCutouts, surface: true, steerZ: 0.785, pedals: true },
   motorcycle: {
     mesh: motorcycleMesh, skins: ['base'], paint: motorcyclePaint, rider: motorcycleRider, steerZ: 0.48,
     openwork: { lampY: 0.69, headZ: 0.53, tailZ: -0.82 },
@@ -168,9 +171,12 @@ export function decodeProjected(type: VehicleType, lod: Lod, { units, steerX = 0
     normal.setXYZ(i, src[k + 3] / 32767, src[k + 4] / 32767, src[k + 5] / 32767)
     uv.setXY(i, src[k + 6] / 32767, src[k + 7] / 32767)
     // 8: full-colour albedo, no palette substitution. 9 and up: the rider's regions (REGION).
-    surface.setX(i, 8 + (src[k + 8] >> 3))
     const joint = src[k + 8] & 7
+    const above = src[k + 8] >> 3
+    surface.setXY(i, joint === JOINT.pedal ? 8 : 8 + above, joint === JOINT.pedal ? above : 0)
     if (joint === JOINT.rear) pivot.setXYZW(i, wheelR, rearZ, 0, 0)
+    // The crank's axle: surface.y says which part it is.
+    else if (joint === JOINT.pedal) pivot.setXYZW(i, 0, PEDALS.axis[0], frontZ + PEDALS.axis[1], 0)
     // A single front wheel, and the fork and fender that turn with it but do not roll.
     else if (joint === JOINT.front || joint === JOINT.fork) pivot.setXYZW(i, joint === JOINT.front ? wheelR : 0, frontZ, 0, steers)
     // +X is the vehicle's left.

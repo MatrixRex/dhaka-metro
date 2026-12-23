@@ -187,6 +187,60 @@ def tread(a, b):
     return (x + TREAD_PAD + a * (w - 2 * TREAD_PAD)) / AW, 1 - (y + 1.5 + b * (h - 3)) / AH
 
 
+# ---- pedals and legs ----
+# The measures and the shader's version of this are in src/vehiclegen/pedals.json and pedals.ts.
+# Points are (y, z) from the crank's axle, and angles turn from up to forwards.
+P = json.loads((ROOT / 'src' / 'vehiclegen' / 'pedals.json').read_text(encoding='utf8'))
+AXIS = (P['axis'][0], .89 + P['axis'][1])       # (y, z) on the rickshaw
+REST = math.radians(P['rest'])
+
+
+def rolled(a, p):
+    return math.cos(a) * p[0] - math.sin(a) * p[1], math.sin(a) * p[0] + math.cos(a) * p[1]
+
+
+def leg(angle):
+    """Centre and turn of every moving part of the leg whose pedal is at `angle`."""
+    t, s, hip = P['thigh'], P['shin'], P['hip']
+    pedal = rolled(angle, (P['crank'], 0))
+    foot = -P['tilt'][0] - P['tilt'][1] * math.sin(angle)
+    ankle = tuple(a + b for a, b in zip(pedal, rolled(foot, P['ankle'])))
+    y, z = ankle[0] - hip[0], ankle[1] - hip[1]
+    reach, down = math.hypot(y, z), math.atan2(z, -y)
+    a = down + math.acos((t * t + reach * reach - s * s) / (2 * t * reach))
+    b = down - math.acos((s * s + reach * reach - t * t) / (2 * s * reach))
+    knee = hip[0] - t * math.cos(a), hip[1] + t * math.sin(a)
+    return {'Crank': ((0, 0), angle), 'Pedals': (pedal, foot), 'Foot': (pedal, foot),
+            'Ankle': (ankle, (foot - b) / 2), 'Knee': (knee, -(a + b) / 2)}
+
+
+def pedalled(joint, p, angle):
+    """Where a modelled point (game axes) is with the left pedal at `angle`."""
+    half = math.pi if p[0] < 0 and joint != 'Crank' else 0
+    (c0, r0), (c1, r1) = leg(REST + half)[joint], leg(angle + half)[joint]
+    y0, z0 = AXIS[0], AXIS[1] + D
+    y, z = rolled(r1 - r0, (p[1] - y0 - c0[0], p[2] - z0 - c0[1]))
+    return p[0], y0 + c1[0] + y, z0 + c1[1] + z
+
+
+def pedals():
+    """Axle, two arms and a flat-topped pedal on each: 38 triangles."""
+    steel, rubber = swatch('steel'), swatch('rubber')
+    c = Part('Cranks', 'Crank', closed=False, crease=35, group='Cranks', shift=D)
+    p = Part('Pedals', 'Pedals', crease=35, group='Cranks', shift=D)
+    y0, z0 = AXIS
+    c.rod([(-.064, y0, z0), (.064, y0, z0)], .014, steel)
+    for s in (1, -1):
+        (y, z), foot = leg(REST + (0 if s > 0 else math.pi))['Pedals']
+        c.rod([(s * .064, y0, z0), (s * .064, y0 + y, z0 + z)], .012, steel, caps='end')
+        rows = []
+        for x in (.076, .168):
+            corners = [rolled(foot, q) for q in ((.01, -.042), (.01, .042), (-.016, 0))]
+            rows.append([(s * x, y0 + y + a, z0 + z + b) for a, b in corners])
+        p.tube(rows, rubber)
+    return [c, p]
+
+
 # ---- wheels ----
 def wheel(name, lod, x, z, joint):
     """A tread band with an alpha disc on each side. LOD2: a disc and a strip for the end-on view."""
@@ -236,7 +290,7 @@ def frame(lod, struts, saddle, fenders=True):
     the two sides and 0 for the middle. `saddle(part, lod)` adds the saddle, or returns it as a part."""
     paint, rust, steel = swatch('paint'), swatch('rust'), swatch('steel')
     b = Part('Frame', closed=False, crease=20, group='Frame')
-    hub, bb = (0, RAD, RZ), (0, .317, .173 + D)
+    hub, bb = (0, RAD, RZ), (0, AXIS[0], AXIS[1] + D)
     if lod == 0:
         b.rod([(0, .845, D), (0, .83, .595 + D)], .02, paint)
         b.rod([(0, .775, .02 + D), (0, .765, .61 + D)], .017, paint)
@@ -260,7 +314,7 @@ def frame(lod, struts, saddle, fenders=True):
     if fenders and lod < 2:
         for s in (1, -1):
             fender(b, s * TRACK, RZ, .402, 25, 153, 5 if lod == 0 else 3, .055, lod == 0)
-    parts = [b]
+    parts = [b, *(pedals() if lod == 0 else [])]
     seat = saddle(b, lod)
     if seat:
         parts.append(seat)
@@ -366,15 +420,20 @@ def rider(lod):
         hand = rows[-1]
         for p in hand:
             b.vert(p, joint='Rider_Hands')
-        # Legs from the front of the hips: the left pedal is down, the right one up.
+        # Legs from the front of the hips. Each ring turns about its own joint, so the skin folds
+        # between them: the left pedal is modelled down, the right one up.
         root = [R0(s)[1], F0, F1, R1(s)[1]]
-        if s > 0:
-            path = [((.115, .665, .25), .07), ((.11, .25, .2), .043), ((.112, .165, .31), .03)]
-        else:
-            path = [((-.115, .82, .4), .07), ((-.11, .56, .08), .043), ((-.112, .5, .2), .03)]
+        pose = leg(REST + (0 if s > 0 else math.pi))
+        place = lambda c, x: (s * x, AXIS[0] + c[0], AXIS[1] + c[1])
+        ball, foot = pose['Foot']
+        toe = [a + b for a, b in zip(ball, rolled(foot, (.032, .058)))]
+        path = [(place(pose['Knee'][0], .115), .07), (place(pose['Ankle'][0], .12), .043), (place(toe, .122), .03)]
         if lod:
             path = path[:2]
-        limb(root, path, [check, skin, hair][:len(path)])
+        rows = limb(root, path, [check, skin, hair][:len(path)])
+        for row, joint in zip(rows[1:], ('Knee', 'Ankle', 'Foot')):
+            for p in row:
+                b.vert(p, joint=joint)
     # Neck and head, one stack of rings from the shoulders.
     square = lambda y, z, x, d, tilt=0.: [(x, y, z - d), (-x, y, z - d), (-x, y + tilt, z + d), (x, y + tilt, z + d)]
     shoulders = [R3(1)[0], R3(-1)[0], R3(-1)[1], R3(1)[1]]
@@ -424,7 +483,7 @@ def check(objects, joints):
     """Parts that move must clear the rest, rolled and at full lock. The saddle carries the puller,
     the grips are in his hands, and the axle ends in the wheels."""
     allowed = {('Rider', 'Frame'), ('Rider', 'Fork'), ('Frame', 'Wheel_L'), ('Frame', 'Wheel_R'), ('Fork', 'Wheel_F'),
-               ('Body', 'Frame'), ('Frame', 'Fork')}
+               ('Body', 'Frame'), ('Frame', 'Fork'), ('Cranks', 'Frame'), ('Cranks', 'Rider')}     # see check_legs
     hits = 0
     for steer in (0, -.5, .5):
         for roll in (0, .22):
@@ -451,6 +510,73 @@ def check(objects, joints):
                         hits += n
     if hits:
         raise SystemExit('Parts intersect')
+
+
+LEG = ('Knee', 'Ankle', 'Foot')
+
+
+def check_legs(objects, steps=24):
+    """Legs, pedals and cranks against each other and all the rest, over a full turn and at full lock.
+    The hips sit on the saddle, the soles on their own pedals, and the axle runs through the frame."""
+    sets = {}
+
+    def add(name, o, faces):
+        ids = sorted({i for p in faces for i in p.vertices})
+        new = {v: k for k, v in enumerate(ids)}
+        joint = lambda v: o.vertex_groups[v.groups[0].group].name
+        points = [o.data.vertices[i] for i in ids]
+        sets[name] = ([(joint(v), (v.co.x, v.co.z, RZ - v.co.y)) for v in points], [[new[i] for i in p.vertices] for p in faces])
+    for o in objects:
+        joint = {v.index: o.vertex_groups[v.groups[0].group].name for v in o.data.vertices}
+        faces, co = list(o.data.polygons), o.data.vertices
+        if o['joint'] == 'Rider':
+            legs = [p for p in faces if any(joint[i] in LEG for i in p.vertices)]
+            for s, name in ((1, 'Leg_L'), (-1, 'Leg_R')):
+                add(name, o, [p for p in legs if s * p.center.x > 0])
+            root = {i for p in legs for i in p.vertices}
+            add('Rider', o, [p for p in faces if not root & set(p.vertices)])
+        elif o['joint'] in ('Crank', 'Pedals'):
+            for s, side in ((1, '_L'), (-1, '_R')):
+                mine = [p for p in faces if all(s * co[i].co.x > .04 for i in p.vertices)]
+                add(o['joint'] + side, o, mine)
+        else:
+            add(o.name, o, [p for p in faces if not (o['joint'].startswith('Wheel') and abs(p.normal.x) > .5)])
+    moving = [n for n in sets if n[-2:] in ('_L', '_R') and n[:-2] in ('Leg', 'Crank', 'Pedals')]
+    fixed = [n for n in sets if n not in moving]
+    trees = {}
+
+    def tree(name, angle, steer):
+        out = []
+        for joint, p in sets[name][0]:
+            if joint in LEG or joint in ('Pedals', 'Crank'):
+                p = pedalled(joint, p, angle)
+            elif joint in ('Fork', 'Wheel_F', 'Rider_Hands'):
+                x, z = p[0], p[2] - HEAD
+                p = x * math.cos(steer) + z * math.sin(steer), p[1], HEAD - x * math.sin(steer) + z * math.cos(steer)
+            out.append(p)
+        return BVHTree.FromPolygons(out, sets[name][1])
+    for steer in (0, -.5, .5):
+        for name in fixed:
+            trees[name, steer] = tree(name, 0, steer)
+    hits = {}
+    for k in range(steps):
+        angle = 2 * math.pi * k / steps
+        now = {n: tree(n, angle, 0) for n in moving}
+        for i, a in enumerate(moving):
+            for b in moving[i + 1:]:
+                if a[-2:] != b[-2:] and now[a].overlap(now[b]):
+                    hits.setdefault((a, b), []).append(round(math.degrees(angle)))
+                elif a[-2:] == b[-2:] and {a[:-2], b[:-2]} == {'Leg', 'Crank'} and now[a].overlap(now[b]):
+                    hits.setdefault((a, b), []).append(round(math.degrees(angle)))
+            for b in fixed:
+                for steer in (0, -.5, .5):
+                    if now[a].overlap(trees[b, steer]):
+                        hits.setdefault((a, b, steer), []).append(round(math.degrees(angle)))
+    for pair, angles in hits.items():
+        print('CUT', *pair, 'crank', angles)
+    if hits:
+        raise SystemExit('The legs cut something')
+    print(f'Legs clear at {steps} crank angles, steering -0.5, 0 and 0.5')
 
 
 def export(objects, joints, lod):
@@ -488,6 +614,8 @@ def export(objects, joints, lod):
 def run(build, joints):
     """Builds, checks and exports the LODs. `build(lod)` returns the parts, the puller last."""
     report, uvs = {}, {}
+    axle = (0, AXIS[0], AXIS[1] + D)
+    joints = {**joints, **{n: axle for n in ('Crank', 'Pedals', *LEG)}}
     for lod in (0, 1, 2):
         collection = bpy.data.collections.new(f'{NAME}_LOD{lod}')
         scene.collection.children.link(collection)
@@ -499,6 +627,7 @@ def run(build, joints):
             objects.append(obj)
         if lod == 0:
             check(objects, joints)
+            check_legs(objects)
         tris = {o.name.rsplit('_LOD', 1)[0]: len(o.data.polygons) for o in objects}
         points = [(v.co.x, v.co.z, RZ - v.co.y) for o in objects for v in o.data.vertices]
         report[f'LOD{lod}'] = {'triangles': sum(tris.values()), 'parts': tris,

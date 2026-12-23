@@ -2,7 +2,7 @@
 // traffic renderer. Each wheel joint becomes a rigid joint ID for Fleet.
 import { MeshStandardMaterial, SkinnedMesh, Vector3 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { JOINT, REGION } from '../../src/vehiclegen/types.ts'
+import { JOINT, PEDAL, REGION } from '../../src/vehiclegen/types.ts'
 
 export interface ConvertOptions {
   /** Joint name in the GLB to its ID. */
@@ -14,13 +14,15 @@ export interface ConvertOptions {
   rider?: string[]
   /** Joints whose faces take a colour of the rider's. */
   regions?: Record<string, keyof typeof REGION>
+  /** Which part each joint of the kind `pedal` is. */
+  pedals?: Record<string, keyof typeof PEDAL>
 }
 
 function encode(data: Int16Array | Uint16Array) {
   return btoa(String.fromCharCode(...new Uint8Array(data.buffer)))
 }
 
-export async function convert(urls: string[], { joints, units, atlas, rider, regions = {} }: ConvertOptions) {
+export async function convert(urls: string[], { joints, units, atlas, rider, regions = {}, pedals = {} }: ConvertOptions) {
   const loader = new GLTFLoader()
   const canvas = document.createElement('canvas')
   ;[canvas.width, canvas.height] = atlas
@@ -45,7 +47,9 @@ export async function convert(urls: string[], { joints, units, atlas, rider, reg
       if (!(name in joints)) throw new Error('Unknown joint ' + name)
       return JOINT[joints[name]]
     })
-    const regionIds = mesh.skeleton.bones.map(({ name }) => (name in regions ? REGION[regions[name]] : 0))
+    const regionIds = mesh.skeleton.bones.map(({ name }) =>
+      name in regions ? REGION[regions[name]] : name in pedals ? PEDAL[pedals[name]] : 0,
+    )
     const packed = new Int16Array(position.count * 9)
     for (let i = 0; i < position.count; i++) {
       if (skinWeight.getX(i) !== 1) throw new Error('Vertices must have rigid weights')

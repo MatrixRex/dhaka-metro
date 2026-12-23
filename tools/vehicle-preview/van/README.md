@@ -1,6 +1,6 @@
 # Cycle van
 
-The flatbed version of the cycle rickshaw, with the same bicycle, wheels and puller. One 512 x 256 atlas, one mask, three LODs (512, 214 and 90 triangles), one draw call per LOD.
+The flatbed version of the cycle rickshaw, with the same bicycle, wheels and puller. One 512 x 256 atlas, one mask, three LODs (548, 214 and 90 triangles), one draw call per LOD.
 
 |File|What it is|
 |---|---|
@@ -10,7 +10,7 @@ The flatbed version of the cycle rickshaw, with the same bicycle, wheels and pul
 |`../pedal/`|What it shares with the rickshaw: `mesh.py` and `paint.py`|
 |`src/vehiclegen/rickshaw-colours.json`|The colour lists of both. Edit them live in Studio → Vehicles → Rickshaw & Van Colours|
 
-The rickshaw's [README](../rickshaw/README.md) explains the atlas, the cut-outs, the gloss and the tyres. Only the differences are here.
+The rickshaw's [README](../rickshaw/README.md) explains the atlas, the cut-outs, the gloss, the tyres and the pedalling. Only the differences are here.
 
 ## Rebuild
 
@@ -20,7 +20,7 @@ The reference sheet is `cycle-van-sheet.jpg` in a folder outside the repository.
 python tools/vehicle-preview/van/atlas.py --sheets E:\path\to\folder
 & 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe' --background --factory-startup --python-exit-code 1 --python tools/vehicle-preview/van/build.py
 node tools/vehicle-preview/build.mjs --only=cycle-van
-node --experimental-strip-types --test src/vehiclegen/van.test.ts
+node --experimental-strip-types --test src/vehiclegen/van.test.ts src/vehiclegen/pedals.test.ts
 ```
 
 ## Colours and wear
@@ -33,4 +33,4 @@ node --experimental-strip-types --test src/vehiclegen/van.test.ts
 - The deck is one solid slab. Planks, gaps and edge beams are painted from the sheet, with the daylight between the planks painted dark.
 - The coil of rope is painted on the deck, with a low cut-out mound over it at LOD0 and LOD1.
 - The rear wheels stand outside the deck, as in the top view of the sheet. The front view has them under it, but then they would cut through the beams.
-- `bar`, `stay` and `lamp` in `layout.json` are where the bicycle differs from the rickshaw's: a handlebar 4.5 cm higher, longer seat stays, no lamp.
+- `bar`, `stay` and `lamp` in `layout.json` are where the bicycle differs from the rickshaw's: a handlebar 1.5 cm higher, longer seat stays, no lamp.

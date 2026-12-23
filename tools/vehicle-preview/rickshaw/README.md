@@ -19,7 +19,7 @@ The reference sheet is `rickshaw-sheet.jpg` in a folder outside the repository. 
 python tools/vehicle-preview/rickshaw/atlas.py --sheets E:\path\to\folder
 & 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe' --background --factory-startup --python-exit-code 1 --python tools/vehicle-preview/rickshaw/build.py
 node tools/vehicle-preview/build.mjs --only=cycle-rickshaw
-node --experimental-strip-types --test src/vehiclegen/rickshaw.test.ts
+node --experimental-strip-types --test src/vehiclegen/rickshaw.test.ts src/vehiclegen/pedals.test.ts
 ```
 
 Bake first: Blender reads the atlas from `.cache/rickshaw`. The Blender step stops on open or flipped edges, flat triangles, and parts that cut each other with the wheels rolled or steered.
@@ -40,6 +40,15 @@ Bake first: Blender reads the atlas from `.cache/rickshaw`. The Blender step sto
 ## Tyres
 
 The tread is painted, matte, and has no triangles of its own. A block and its groove are 8 texels long, so the third mip level is one even tone, and the pattern fades with distance instead of shimmering. It repeats seven times round the wheel at LOD0 and eight at LOD1. The tile carries the pattern on for 8 texels past both ends, so no seam shows.
+
+## Pedalling
+
+- The puller's legs are part of his one welded skin. The rings of vertices round knee, ankle and toes each turn about their own joint in the vertex shader, and the skin folds between them. Hips stay on the saddle.
+- `src/vehiclegen/pedals.json` has every measure (its fields are explained in `pedals.ts`). `mesh.py` models the legs, pedals and cranks from it, and the shader moves them by it, so rebuild both vehicles after a change.
+- The crank turns 0.7 times for each turn of a wheel, once every 3.19 m: 51 to 77 turns a minute at the rickshaw's 2.7 to 4.1 m/s, 41 to 64 at the van's 2.2 to 3.4 m/s.
+- The knee bends between 66 and 129 degrees, never straight. The Blender step checks legs, pedals and cranks against each other and everything else at 24 crank angles, steering straight and at both limits.
+- LOD0 has cranks and pedals. LOD1 moves the legs only, and LOD2 stands still. The chainring is painted and has no spokes that would show it does not turn.
+- In Studio, **Wheel travel** or **Auto roll** moves the legs.
 
 ## Cut-outs
 

@@ -168,10 +168,10 @@ def struts(b, s):
 def saddle(b, lod):
     rubber = swatch('rubber')
     if lod == 1:
-        b.face([(-.095, .95, -.13), (.095, .95, -.13), (.025, .958, .14), (-.025, .958, .14)], (0, 1, 0), rubber, side=4)
+        b.face([(-.095, .95, -.13), (.095, .95, -.13), (.035, .955, .06), (-.035, .955, .06)], (0, 1, 0), rubber, side=4)
     if lod == 0:
         part = Part('Saddle', group='Frame')
-        rows = [[(-.095, y, -.13), (.095, y, -.13), (.025, y + .008, .14), (-.025, y + .008, .14)] for y in (.905, .95)]
+        rows = [[(-.095, y, -.13), (.095, y, -.13), (.035, y + .005, .06), (-.035, y + .005, .06)] for y in (.905, .95)]
         part.tube(rows, rubber)
         return part
 

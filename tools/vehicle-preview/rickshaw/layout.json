@@ -35,13 +35,14 @@
   },
   "cutouts": ["wheel", "back", "liningBack", "hoodSide", "fringe", "ribs", "frame", "fork", "chain"],
   "axles": { "front": 0.89, "rear": -0.86, "head": 0.64 },
+  "bar": 0.03,
   "wheel": { "radius": 0.355, "width": 0.05, "track": 0.49, "axle": 0.56 },
   "projections": {
     "side": [-0.96, -0.12, 0.45, 0.9],
     "back": [-0.4, 0.4, 0.88, 1.72],
     "ribs": [-0.96, -0.46, 0.76, 1.2],
     "frame": [-0.88, 0.7, 0.28, 0.98],
-    "fork": [0.38, 1.04, 0.16, 1.08],
+    "fork": [0.38, 1.04, 0.16, 1.11],
     "chain": [-0.94, 0.38, 0.12, 0.5]
   },
   "body": {

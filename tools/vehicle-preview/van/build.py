@@ -66,7 +66,7 @@ def saddle(b, lod):
     w = SADDLE['half']
     top = lambda p: uv('saddle', .5 + p[0] / (2 * w), (z1 - p[2]) / (z1 - z0))
     if lod == 2:
-        b.face([(-w, .95, z0), (w, .95, z0), (.06, .95, .22), (-.06, .95, .22)], (0, 1, 0), top, side=4)
+        b.face([(-w, .95, z0), (w, .95, z0), (.06, .95, z1), (-.06, .95, z1)], (0, 1, 0), top, side=4)
         return None
     # Outline as (x, z), and how far round it is.
     side = [(.07, z0), (w, z0 + .08), (.038, z1)] if lod == 0 else [(.1, z0), (.038, z1)]

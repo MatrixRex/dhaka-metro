@@ -19,10 +19,10 @@ The reference sheet's overhangs do not match the 2 m wheelbase, so the body keep
 `truck` is a small tipper: one Blender shell with three instanced LODs, a 512 × 256 atlas and a surface map, like the bus. It has one skin, `yellow`, and no palette tint. The steel body is really open, because the camera looks down into it. Its cabin light is dimmer than the bus's and on in few trucks (`truckInterior` in `params.json`). See `tools/vehicle-preview/truck/README.md`. The older notes below on the truck's tailgate hardware describe the procedural model it replaced.
 
 ## Cycle rickshaw in game
-`cycle-rickshaw` is an open Blender model with a puller, three instanced LODs and a 512 × 256 atlas. The seed picks the seat, the two hood tones and the back of the hood from the lists in `src/vehiclegen/rickshaw-colours.json`. Studio → Vehicles edits the lists live, and **Mode: Variants · 48** shows 48 seeds side by side. The wheelbase is 1.75 m. To change the model or the atlas, see `tools/vehicle-preview/rickshaw/README.md`.
+`cycle-rickshaw` is an open Blender model with a puller, three instanced LODs and a 512 × 256 atlas. The seed picks the seat, the two hood tones and the back of the hood from the lists in `src/vehiclegen/rickshaw-colours.json`. Studio → Vehicles edits the lists live, and **Mode: Variants · 48** shows 48 seeds side by side. The wheelbase is 1.75 m. The puller pedals as it rolls, at about 64 turns a minute at 3.4 m/s. To change the model or the atlas, see `tools/vehicle-preview/rickshaw/README.md`.
 
 ## Cycle van in game
-`cycle-van` is the flatbed of the same family: the rickshaw's bicycle, wheels and puller from `tools/vehicle-preview/pedal`, with its own 512 × 256 atlas. The seed picks the saddle, the tone of the boards, the frame colour and the puller's clothes. It carries no cargo yet. See `tools/vehicle-preview/van/README.md`.
+`cycle-van` is the flatbed of the same family: the rickshaw's bicycle, wheels and puller from `tools/vehicle-preview/pedal`, with its own 512 × 256 atlas. The seed picks the saddle, the tone of the boards, the frame colour and the puller's clothes. He pedals like the rickshaw's, at about 53 turns a minute at 2.8 m/s. It carries no cargo yet. See `tools/vehicle-preview/van/README.md`.
 
 ## Motorcycle in game
 `motorcycle` is a low-poly Blender commuter bike with its rider in one mesh: 700 / 332 / 156 triangles, one 512 × 256 atlas and one draw call per LOD. The body colour, shirt, trousers, helmet and skin come from `src/vehiclegen/motorcycle-paint.json` by weight and seed, each picked on its own. The palettes in `SPECS.motorcycle` no longer colour it. The fork, bar, cowl and hands turn with the front wheel. Pick a body colour in Studio → Vehicles. To change the bike, see `tools/vehicle-preview/motorcycle/README.md`. It carries no brand marks or lettering, its plates are blank, and the reference sheet stays outside the repository.
@@ -58,8 +58,8 @@ The final 4.5-second sample averaged 103.5 FPS on the RTX 3060 Laptop GPU with 3
 |Microbus (Blender)|576|272|118|
 |CNG (Blender, default)|598|288|132|
 |CNG (classic)|16292|6204|1520|
-|Cycle rickshaw (Blender)|694|300|128|
-|Cycle van (Blender)|512|214|90|
+|Cycle rickshaw (Blender)|730|300|128|
+|Cycle van (Blender)|548|214|90|
 |Truck (Blender)|655|311|144|
 |Motorcycle and rider (Blender)|700|332|156|
 |Mini pickup (Blender)|570|276|116|

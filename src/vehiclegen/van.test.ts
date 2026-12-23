@@ -12,7 +12,7 @@ import { axles, SPECS } from './specs.ts'
 const { L, W, H, wb } = SPECS['cycle-van'].dims
 const { frontZ, rearZ, wheelR } = axles(SPECS['cycle-van'])
 const model = PROJECTED['cycle-van']!
-const TRIANGLES = [512, 214, 90]
+const TRIANGLES = [548, 214, 90]
 const LODS = [0, 1, 2] as const
 const TALL = 1.75 // the puller
 
@@ -21,7 +21,7 @@ test('The van keeps its size and traffic footprint at every LOD, on budget', () 
   for (const lod of LODS) {
     const g = buildVehicle('cycle-van', lod)
     assert.equal(g.index!.count / 3, TRIANGLES[lod])
-    if (lod) assert.ok(TRIANGLES[lod] / TRIANGLES[lod - 1] > 0.4 && TRIANGLES[lod] / TRIANGLES[lod - 1] < 0.47)
+    if (lod) assert.ok(TRIANGLES[lod] / TRIANGLES[lod - 1] > 0.38 && TRIANGLES[lod] / TRIANGLES[lod - 1] < 0.47)
     g.computeBoundingBox()
     const { min, max } = g.boundingBox!
     assert.ok(max.z < L / 2 && max.z > L / 2 - 0.02 && min.z > -L / 2 && min.z < -L / 2 + 0.02)
@@ -79,8 +79,8 @@ test('One draw call within 16 attributes, and colours apart from the rickshaw', 
     material(none, new Texture(), {}, new Vector3(), W, L, H, undefined, PROJECTED[type], { map: none, axles: [frontZ, rearZ] })
   const mat = make('cycle-van')
   const rickshaw = make('cycle-rickshaw')
-  assert.deepEqual(mat.defines, { PROJECTED: 1, SURFACE: 1, REGIONS: 1, BOARDS: 1 })
-  assert.deepEqual(rickshaw.defines, { PROJECTED: 1, SURFACE: 1, REGIONS: 1 })
+  assert.deepEqual(mat.defines, { PROJECTED: 1, SURFACE: 1, REGIONS: 1, BOARDS: 1, PEDALS: 1 })
+  assert.deepEqual(rickshaw.defines, { PROJECTED: 1, SURFACE: 1, REGIONS: 1, PEDALS: 1 })
   assert.ok(mat.alphaToCoverage)
   const boards = VAN.indexOf('wood') * 12
   assert.equal('#' + mat.uniforms.regionColour.value[boards].getHexString(), colours.wood[0])

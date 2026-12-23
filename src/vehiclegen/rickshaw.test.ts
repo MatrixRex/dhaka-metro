@@ -12,7 +12,7 @@ import { axles, SPECS } from './specs.ts'
 const { L, W, H } = SPECS['cycle-rickshaw'].dims
 const { frontZ, rearZ, wheelR } = axles(SPECS['cycle-rickshaw'])
 const model = PROJECTED['cycle-rickshaw']!
-const TRIANGLES = [694, 300, 128]
+const TRIANGLES = [730, 300, 128]
 
 test('The rickshaw stays in its traffic footprint at every LOD, on budget', () => {
   for (const lod of [0, 1, 2] as const) {
@@ -137,7 +137,7 @@ test('It wears like the bus, from one atlas instead of an array of skins', () =>
   const make = (surface?: Texture, projected = model) =>
     material(none, none, {}, new Vector3(), W, L, H, undefined, projected, surface && { map: surface, axles: [frontZ, rearZ] })
   const { defines, uniforms } = make(none)
-  assert.deepEqual(defines, { PROJECTED: 1, SURFACE: 1, REGIONS: 1 })
+  assert.deepEqual(defines, { PROJECTED: 1, SURFACE: 1, REGIONS: 1, PEDALS: 1 })
   assert.ok(uniforms.surfaceMap && uniforms.wearLevel && uniforms.dustLevel)
   assert.deepEqual(make(array, PROJECTED['city-bus']).defines, { PROJECTED: 1, SURFACE: 1, SKINS: 1 })
   applyRickshawColours({ ...colours, bleach: 0.2, scuffs: 0.3 })

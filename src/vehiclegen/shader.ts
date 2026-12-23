@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { lampGlsl, type ProjectedModel } from './projected.ts'
+import { pedalGlsl } from './pedals.ts'
 import { tuning } from './tuning.ts'
 import { regionCoverage, regionFragment, regionPars, regionScale, regionUniforms, regionWear, boarded } from './regions.ts'
 
@@ -35,6 +36,9 @@ ${varying}
 // See RiderColours in motorcycle.ts.
 vec3 unpackColour(float c){return pow(vec3(floor(c/65536.),mod(floor(c/256.),256.),mod(c,256.))/255.,vec3(2.2));}
 #endif
+#ifdef PEDALS
+// PEDAL_MOTION
+#endif
 void main(){
  bodyPaint=body; stripePaint=stripe; trimPaint=trim;
  texCoord=uv; kind=surface; state=condition;
@@ -62,6 +66,13 @@ void main(){
   float a=motion.x/pivot.x; mat2 roll=mat2(cos(a),sin(a),-sin(a),cos(a));
   localPos.yz=pivot.xy+roll*(position.yz-pivot.xy); localN.yz=roll*normal.yz;
  }
+ #ifdef PEDALS
+ if(surface.y>.5){
+  vec2 place=localPos.yz-pivot.yz, facing=localN.yz;
+  turnPedals(place,facing,position.x<0.,surface.y,motion.x,condition.z);
+  localPos.yz=pivot.yz+place; localN.yz=facing;
+ }
+ #endif
  // 2. Front wheels, forks and handlebars yaw about (pivot.z, pivot.y) when pivot.w > 0.5.
  // Whatever pivot.w has over 1 is how far behind the axle they turn.
  if(pivot.w>.5&&abs(motion.z)>1e-4){
@@ -500,8 +511,9 @@ export function material(
       ...(projected?.rider && { RIDER: 1 }),
       ...((projected?.openwork || projected?.bars || projected?.openAbove !== undefined) && { CUTOUT: 1 }),
       ...(surface && projected?.openAbove !== undefined && { CROSSWALLS: 1 }),
+      ...(projected?.pedals && { PEDALS: 1 }),
     },
-    vertexShader,
+    vertexShader: projected?.pedals ? vertexShader.replace('// PEDAL_MOTION', pedalGlsl()) : vertexShader,
     fragmentShader: fragmentShader
       .replace('CABIN_SHARE', String(projected?.cabinShare ?? 'interiorLight.z'))
       .replace('// LAMP_MASKS', () => (projected ? lampGlsl(projected) : '')),

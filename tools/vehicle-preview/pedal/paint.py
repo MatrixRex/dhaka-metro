@@ -306,7 +306,7 @@ def fork(paint, region=None, fender=(112, 92, 80)):
              ([(.55, 1.02 + BAR), (.61, .8), (.655, .69)], .04, steel),
              ([(.42, 1.0 + BAR), (.55, 1.035 + BAR), (.58, 1.02 + BAR)], .04, steel),
              ([(.41, 1.0 + BAR), (.48, 1.02 + BAR)], .045, (40, 38, 37)),
-             *([([(.69, .91), (.73, .91)], .09, (134, 130, 125))] if S.get('lamp', True) else [])])
+             *([([(.6, .91), (.71, .91)], .075, (134, 130, 125))] if S.get('lamp', True) else [])])
     t.done()
 
 
@@ -317,12 +317,10 @@ def chain():
              ([(hub[0], hub[1] - .045), (bb[0], bb[1] - .085)], .02, (78, 66, 57))])
     c = t.proj(bb[0] + D, bb[1])
     m = t.metre()
-    t.disc(c, .1 * m, (112, 106, 100))
-    for i in range(5):
-        a = 2 * math.pi * i / 5
-        x, y = c[0] + .056 * m * math.cos(a), c[1] + .056 * m * math.sin(a)
-        ImageDraw.Draw(t.al).ellipse((x - .02 * m, y - .02 * m, x + .02 * m, y + .02 * m), fill=0)
-    t.line([c, t.proj(.244 + D, .16)], .026 * m, (120, 114, 108))
+    # Nothing on the chainring that would show it standing still: the crank arm turns in front of it.
+    t.disc(c, .092 * m, (112, 106, 100))
+    ImageDraw.Draw(t.al).ellipse((c[0] - .068 * m, c[1] - .068 * m, c[0] + .068 * m, c[1] + .068 * m), fill=0)
+    t.disc(c, .036 * m, (104, 97, 90))
     t.disc(t.proj(hub[0] + D, hub[1]), .06 * m, RUST)
     t.done()
 

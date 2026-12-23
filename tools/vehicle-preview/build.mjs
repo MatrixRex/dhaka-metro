@@ -29,8 +29,10 @@ const pedal = {
   atlas: [512, 256],
   joints: {
     Body: 'body', Wheel_R: 'rear', Wheel_F: 'frontLeft', Fork: 'fork', Rider: 'body', Rider_Hands: 'fork',
+    Knee: 'pedal', Ankle: 'pedal', Foot: 'pedal', Pedals: 'pedal', Crank: 'pedal',
   },
-  rider: ['Rider', 'Rider_Hands'],
+  pedals: { Knee: 'knee', Ankle: 'ankle', Foot: 'foot', Pedals: 'foot', Crank: 'crank' },
+  rider: ['Rider', 'Rider_Hands', 'Knee', 'Ankle', 'Foot'],
   skins: true,
 }
 const projected = {
