@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 // @ts-expect-error a plain module without types
 import { createSolveCache, solveRoads } from '../../scripts/map/roads-solve.mjs'
-import type { Corridor } from '../corridor.ts'
+import { BUILDING, type Corridor } from '../corridor.ts'
 import { decodeRoads } from '../roads/network.ts'
 import { lineToWorld } from '../roads/section.ts'
 import { widthsAlong } from '../roads/types.ts'
@@ -382,4 +382,35 @@ test('two roads that meet at a roundabout stay two roads', () => {
   const net = network(solveRoads(at, roads, none).raw as Uint8Array)
   assert.equal(net.edges.length, roads.features.length)
   assert.equal(net.islands.length, 1)
+})
+
+test('a short stretch of automatic width between two set by hand does not pinch the road', () => {
+  const at = file('road-nodes', [node('n1', 0, 0), node('n2', 100, 0), node('n3', 130, 0), node('n4', 300, 0)])
+  const roads = (long: Partial<RoadSpan>) => file('roads', [road('r1', 'n1', 'n2', { type: 'primary', width: 22, median: 2 }), road('r2', 'n2', 'n3', { type: 'primary', ...long }), road('r3', 'n3', 'n4', { type: 'primary', width: 26, median: 4 })])
+  const width = (r: LayerFile<Road>, x: number) => across(solveRoads(at, r, none).raw as Uint8Array, x).total
+  const all = [60, 80, 100, 115, 130, 150, 180].map((x) => width(roads({}), x))
+  assert.ok(all.every((v, i) => v >= 21.99 && v <= 26.01 && (!i || v >= all[i - 1] - 0.01)), all.join())
+  // Set by hand it is what is wanted.
+  assert.ok(width(roads({ width: 14 }), 115) < 15)
+})
+
+test('widths set by hand close together leave no step', () => {
+  const at = file('road-nodes', [node('n1', 0, 0), node('n2', 100, 0), node('n3', 106, 0), node('n4', 130, 0), node('n5', 300, 0)])
+  const w = (id: string, a: string, b: string, width: number) => road(id, a, b, { type: 'primary', width })
+  const net = network(solveRoads(at, file('roads', [w('r1', 'n1', 'n2', 10), w('r2', 'n2', 'n3', 20), w('r3', 'n3', 'n4', 12), w('r4', 'n4', 'n5', 24)]), none).raw as Uint8Array)
+  const ends = net.edges.flatMap((e) => {
+    const v = widthsAlong(e).map((q) => q.median + q.left + q.right)
+    return [{ x: e.points[0], w: v[0] }, { x: e.points[e.points.length - 2], w: v[v.length - 1] }]
+  })
+  for (const a of ends) for (const b of ends) if (Math.abs(a.x - b.x) < 0.05) assert.ok(Math.abs(a.w - b.w) < 0.05, `${a.w} to ${b.w} at ${a.x - X}`)
+})
+
+test('a footpath keeps its width past a building that stands on it', () => {
+  const at = file('road-nodes', [node('n1', 0, 0), node('n2', 400, 0)])
+  for (const [type, near, foot] of [['primary', 9.5, 4], ['residential', 3.5, 1]] as const) {
+    const house = (x: number) => ({ kind: BUILDING, rings: [[X + x, Z + near, X + x + 12, Z + near, X + x + 12, Z + 20, X + x, Z + 20]] })
+    const town = { ...none, count: 1, features: () => [house(180), house(225)] } as unknown as Corridor
+    const [edge] = network(solveRoads(at, file('roads', [road('r1', 'n1', 'n2', { type })]), town).raw as Uint8Array).edges
+    for (const v of [...edge.footLeft, ...edge.footRight]) assert.ok(Math.abs(v - foot) < 0.02, `${type}: ${v}`)
+  }
 })

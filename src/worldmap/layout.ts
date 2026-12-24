@@ -69,12 +69,27 @@ export function inside(x: number, z: number, ring: Ring): boolean {
   return hit
 }
 
-const cells = new Map<string, number[]>()
+/** Any whole numbers there are here give different keys. */
+const cellKey = (i: number, j: number) => i * 1000003 + j
+const cells = new Map<number, number[]>()
 samples.forEach((p, i) => {
-  const key = Math.floor(p[0] / CELL) + ',' + Math.floor(p[1] / CELL)
+  const key = cellKey(Math.floor(p[0] / CELL), Math.floor(p[1] / CELL))
   if (!cells.has(key)) cells.set(key, [])
   cells.get(key)!.push(i)
 })
+/** How far the nearest sample is at most, from the first ring of cells round the place that has one. */
+function bound(x: number, z: number, cx: number, cz: number, span: number): number {
+  let least = Infinity
+  for (let r = 0; r <= span; r++) {
+    for (let i = -r; i <= r; i++)
+      for (let j = -r; j <= r; j += r && Math.abs(i) !== r ? 2 * r : 1) {
+        const list = cells.get(cellKey(cx + i, cz + j))
+        if (list) for (const k of list) least = Math.min(least, Math.hypot(samples[k][0] - x, samples[k][1] - z))
+      }
+    if (least < Infinity) return least
+  }
+  return least
+}
 
 export type Near = { d: number; s: number; u: number }
 /**
@@ -86,9 +101,16 @@ export function nearTrack(x: number, z: number, reach = REACH + 20): Near {
   const span = Math.ceil(reach / CELL)
   const cx = Math.floor(x / CELL),
     cz = Math.floor(z / CELL)
-  for (let i = -span; i <= span; i++)
-    for (let j = -span; j <= span; j++)
-      for (const k of cells.get(cx + i + ',' + (cz + j)) ?? []) {
+  const least = bound(x, z, cx, cz, span)
+  if (least === Infinity) return { d: Infinity, s: 0, u: Infinity }
+  // No cell further off than that can have it: of the whole square, only those are looked at.
+  const i0 = Math.max(cx - span, Math.floor((x - least) / CELL)),
+    i1 = Math.min(cx + span, Math.floor((x + least) / CELL)),
+    j0 = Math.max(cz - span, Math.floor((z - least) / CELL)),
+    j1 = Math.min(cz + span, Math.floor((z + least) / CELL))
+  for (let i = i0; i <= i1; i++)
+    for (let j = j0; j <= j1; j++)
+      for (const k of cells.get(cellKey(i, j)) ?? []) {
         const d = Math.hypot(samples[k][0] - x, samples[k][1] - z)
         if (!best || d < best.d) best = { d, k }
       }

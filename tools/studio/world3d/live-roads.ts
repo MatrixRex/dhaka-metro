@@ -27,8 +27,9 @@ export function createLiveRoads(first: { network: RoadNetwork; marks: ViaductSec
   const post = (request: LiveRequest) => worker.postMessage(request)
   let listener: LiveListener | undefined
   let version = 0
-  let sent: { network: RoadNetwork; marks: ViaductSection[] } | undefined
-  let waiting: { network: RoadNetwork; marks: ViaductSection[] } | undefined
+  type Next = { network: RoadNetwork; marks: ViaductSection[]; trial?: boolean }
+  let sent: Next | undefined
+  let waiting: Next | undefined
   let current: LiveNetwork | undefined
   let chunks = 0
   /** Touched since the last extras. */
@@ -42,9 +43,9 @@ export function createLiveRoads(first: { network: RoadNetwork; marks: ViaductSec
   })
   started.catch(() => undefined)
 
-  function send(next: { network: RoadNetwork; marks: ViaductSection[] }, houses?: Float32Array[]) {
+  function send(next: Next, houses?: Float32Array[]) {
     sent = next
-    post({ kind: 'network', version: ++version, network: next.network, marks: next.marks, houses })
+    post({ kind: 'network', version: ++version, network: next.network, marks: next.marks, houses, trial: next.trial })
   }
   function askExtras() {
     if (!extrasDue || extrasAsked || chunks || sent || !listener) return
@@ -61,11 +62,11 @@ export function createLiveRoads(first: { network: RoadNetwork; marks: ViaductSec
   }
   function take(data: LiveReply) {
     if (data.kind === 'network') {
-      const { network, marks } = sent!
+      const { network, marks, trial } = sent!
       sent = undefined
       current = { network, marks, sections: createRoadSections(network, data.table), layout: data.layout, changed: new Set(data.changed), planKey: data.planKey }
       for (const id of data.changed) since.add(id)
-      if (data.changed.length) extrasDue = true
+      if (since.size && !trial) extrasDue = true
       ready(current)
       listener?.network(current)
       if (waiting) {
@@ -121,10 +122,10 @@ export function createLiveRoads(first: { network: RoadNetwork; marks: ViaductSec
       extrasDue = true
       for (const data of backlog.splice(0)) take(data)
     },
-    /** Shows another network (or other viaduct sections) as soon as it is worked out. */
-    set(network: RoadNetwork, marks: ViaductSection[]) {
-      if (sent) waiting = { network, marks }
-      else send({ network, marks })
+    /** Shows another network (or other viaduct sections) as soon as it is worked out; for one on `trial` the bushes and lamps stay. */
+    set(network: RoadNetwork, marks: ViaductSection[], trial = false) {
+      if (sent) waiting = { network, marks, trial }
+      else send({ network, marks, trial })
     },
     /** The buildings changed: the lamps keep off them. */
     setHouses(houses: Float32Array[]) {

@@ -33,6 +33,15 @@ export class Grid {
         list.push(item)
       }
   }
+  /** Calls use for each item near a place; one in several cells comes more than once. */
+  each([x, z], reach, use) {
+    const c = this.cell
+    for (let i = Math.floor((x - reach) / c); i <= Math.floor((x + reach) / c); i++)
+      for (let j = Math.floor((z - reach) / c); j <= Math.floor((z + reach) / c); j++) {
+        const list = this.map.get(i * 100000 + j)
+        if (list) for (const item of list) use(item)
+      }
+  }
   near([x, z], reach) {
     const c = this.cell,
       out = new Set()

@@ -9,6 +9,7 @@ import * as T from 'three'
 import { assetUrl } from './assets'
 import { GROUND } from './city'
 import { registerLiveObject } from './editor/live'
+import { keeperNow, signOf } from './keep.ts'
 import { LodController } from './lod/index.ts'
 import type { LodClass } from './lod/types.ts'
 import { KERB } from './roads/mesh'
@@ -133,7 +134,7 @@ function onFootpath(site: WallSite, groundAt: (x: number, z: number) => Ground):
 let nextJob = 1
 /** `chunk`: busy with a chunk, not with walls that are held. */
 type Slot = { worker: Worker; busy: boolean; chunk: boolean; done?: (r: ChunkReply) => void }
-let pool: { slots: Slot[]; run(slot: Slot, job: ChunkJob, chunk: boolean, done: (r: ChunkReply) => void): void } | null = null
+let pool: { slots: Slot[]; run(slot: Slot, job: ChunkJob, name: string | undefined, done: (r: ChunkReply) => void): void } | null = null
 
 /**
  * The chunk workers, made once and shared by every createWalls (a Studio World 3D reload makes a new
@@ -168,11 +169,27 @@ function chunkPool() {
   }
   pool = {
     slots,
-    run(slot, job, chunk, done) {
+    run(slot, job, name, done) {
       slot.busy = true
-      slot.chunk = chunk
+      slot.chunk = name !== undefined
       slot.done = done
-      slot.worker.postMessage(job)
+      const keeper = name === undefined ? undefined : keeperNow()
+      if (!keeper) return slot.worker.postMessage(job)
+      // The Studio may have the chunk from an earlier page load.
+      const place = 'walls ' + name,
+        sign = signOf(job.origin, job.walls, job.params)
+      void keeper.get(place).then((had) => {
+        if (had?.sign === sign) {
+          slot.busy = false
+          slot.done = undefined
+          return done({ ...(had.data as ChunkReply), id: job.id })
+        }
+        slot.done = (reply) => {
+          if (!reply.error) keeper.put(place, sign, reply)
+          done(reply)
+        }
+        slot.worker.postMessage(job)
+      })
     },
   }
   return pool
@@ -474,7 +491,7 @@ export function createWalls(scene: T.Object3D, groundAt?: (x: number, z: number)
     work.job = id
     jobs.set(id, work)
     const job: ChunkJob = { id, origin: work.origin, walls: work.sites.map((s, i) => jobWall(s, work.kerbs[i])), params }
-    workers.run(slot, job, 'chunk' in work.target, receive)
+    workers.run(slot, job, 'chunk' in work.target ? work.target.name : undefined, receive)
   }
   /** Worker path: hands the held walls as they are now to a free worker, once those before are done. */
   function dispatchHolds() {

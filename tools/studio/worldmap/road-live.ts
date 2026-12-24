@@ -7,7 +7,9 @@ import { decodeRoads } from '../../../src/roads/network.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { holdRoads } from '../../../src/worldmap/hold.ts'
 import { lineOf } from '../../../src/worldmap/roadedit.ts'
-import type { LayerName, Ring } from '../../../src/worldmap/types.ts'
+import { sameShape, type Trial } from '../../../src/worldmap/trial.ts'
+import type { LayerName, Ring, Road } from '../../../src/worldmap/types.ts'
+import type { Issue } from '../../../src/worldmap/validate.ts'
 import type { MapStore } from './store'
 import type { SolveReply, SolveRequest } from './road-solve.worker'
 
@@ -26,11 +28,13 @@ export type RoadLiveState = {
   ms: number
   /** Corners that found no crossing. */
   ignored: string[]
+  /** What has an error and was left out, so that everything else is still built. */
+  left: { id: string; msg: string; x: number; z: number }[]
 }
 
 export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; network(net: RoadNetwork): void; state(s: RoadLiveState): void }) {
   const worker = new Worker(new URL('./road-solve.worker.ts', import.meta.url), { type: 'module' })
-  const state: RoadLiveState = { busy: false, error: '', where: null, ms: 0, ignored: [] }
+  const state: RoadLiveState = { busy: false, error: '', where: null, ms: 0, ignored: [], left: [] }
   let sent = 0,
     running = false,
     again = false,
@@ -41,6 +45,9 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
   /** The line of every road in the network shown, and in the solve that is running. */
   let shownLines = linesNow(),
     sentLines = shownLines
+  /** The same for the roads themselves, for their widths. */
+  let shownRoads = roadsNow(),
+    sentRoads = shownRoads
   /** Roads changed since the last solve was sent. */
   const changed = new Set<string>()
   /** All of the map data was replaced since then: what is being solved is of no use. */
@@ -53,6 +60,9 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
       if (line) out.set(r.id, line)
     }
     return out
+  }
+  function roadsNow() {
+    return new Map<string, Road>(store.state.roads.features.map((r) => [r.id, r]))
   }
   /** Puts the result on the map, except for the roads in hand. */
   function show(next: RoadNetwork) {
@@ -70,6 +80,13 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
       if (line) lines.set(id, line)
       else lines.delete(id)
     }
+    const roads = new Map(sentRoads)
+    for (const id of hold) {
+      const road = shownRoads.get(id)
+      if (road) roads.set(id, road)
+      else roads.delete(id)
+    }
+    shownRoads = roads
     shownLines = lines
     on.network(net)
   }
@@ -81,14 +98,22 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
       again = true
       return
     }
-    const broken = store.errors.find((i) => ROADS.has(i.layer as LayerName) || i.layer === 'road-nodes' || (groundStale && GROUND.has(i.layer as LayerName)))
+    // One bad road does not hold up all the others: it is left out, and said to be.
+    const errors = store.errors.filter((i) => ROADS.has(i.layer as LayerName) || i.layer === 'road-nodes' || GROUND.has(i.layer as LayerName))
+    const wrong = (i: Issue) => i.id === '-' || i.layer === 'roadNodes' || i.layer === 'road-nodes'
+    const broken = errors.find(wrong)
     if (broken) {
       state.busy = false
       state.error = `${broken.layer} ${broken.id}: ${broken.msg}`
       state.where = Number.isFinite(broken.x) ? { x: broken.x, z: broken.z } : null
+      first()
       return tell()
     }
-    const { roads, roadNodes, corners, islands, buildings, streets, areas, trees, zones } = store.state
+    const out = new Set(errors.map((i) => i.id))
+    const sound = <L extends { features: { id: string }[] }>(layer: L): L => (layer.features.some((f) => out.has(f.id)) ? { ...layer, features: layer.features.filter((f) => !out.has(f.id)) } : layer)
+    state.left = errors.filter((i) => ROADS.has(i.layer as LayerName))
+    const { roadNodes, streets, areas, trees } = store.state
+    const [roads, corners, islands, buildings, zones] = [sound(store.state.roads), sound(store.state.corners), sound(store.state.islands), sound(store.state.buildings), sound(store.state.zones)]
     const request: SolveRequest = { id: ++sent, roads, roadNodes, corners, islands }
     if (groundStale) {
       // The solver only wants the walls: no trees and no land cover.
@@ -96,6 +121,7 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
       groundStale = false
     }
     sentLines = linesNow()
+    sentRoads = roadsNow()
     changed.clear()
     replaced = false
     running = state.busy = true
@@ -115,6 +141,8 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
     }
   }
 
+  let first!: () => void
+  const ready = new Promise<void>((resolve) => (first = resolve))
   worker.onmessage = ({ data }: MessageEvent<SolveReply>) => {
     running = false
     state.ms = data.ms
@@ -133,12 +161,14 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
       send()
     }
     tell()
+    first()
   }
   worker.onerror = (e) => {
     running = false
     state.busy = false
     state.error = e.message || 'The road solver stopped.'
     tell()
+    first()
   }
 
   const unsubscribe = store.subscribe((c) => {
@@ -153,11 +183,24 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
     if (c.reset || c.touched.some((t) => ROADS.has(t.layer) && !store.previewCount)) schedule(ROAD_DELAY)
     else if (ground && !store.previewCount) schedule(GROUND_DELAY)
   })
-  // Once at the start: the map data may be ahead of the last bake, and it warms the cache.
-  schedule(ROAD_DELAY)
+  // Once at the start: the map data may be ahead of the last bake.
+  schedule(0)
 
   return {
     state,
+    /** The first roads were worked out, or could not be. */
+    ready,
+    /** Roads whose widths are not those of the network shown: a slider is moving, or the solver is still at it. */
+    trials(): Trial[] {
+      const out: Trial[] = []
+      for (const r of store.state.roads.features) {
+        const now = store.trialRoads.get(r.id) ?? r,
+          was = shownRoads.get(r.id),
+          line = shownLines.get(r.id)
+        if (was && line && was !== now && !sameShape(was, now)) out.push({ line, was, now })
+      }
+      return out
+    },
     dispose() {
       window.clearTimeout(timer)
       unsubscribe()

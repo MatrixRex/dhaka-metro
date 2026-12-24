@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { History, MAX_TXNS, applyDraft, applyEdits, applyOps, diffSinceSave, invertOps } from './edits.ts'
+import { History, MAX_TXNS, applyDraft, applyEdits, applyOps, diffSinceSave, invertOps, mendRoads } from './edits.ts'
 import type { Op } from './edits.ts'
 import { LAYER_NAMES } from './types.ts'
 import type { Building, Layers, Tree } from './types.ts'
@@ -157,6 +157,31 @@ test('applyDraft reproduces the state and skips changes made on stale bases', ()
   assert.equal(again.skipped, 2)
   assert.equal(moved.trees.features.find((f) => f.id === 't1')!.x, 99)
   assert.ok(moved.trees.features.some((f) => f.id === 't9'))
+})
+
+test('a draft that takes a road\'s end but not the road, which changed on disk, leaves it whole after mending', () => {
+  const road = { id: 'r1', a: 'n1', b: 'n2', pts: [4, 0, 8, 0], spans: [{ from: 0, type: 'service' }] }
+  const base = sample()
+  base.roadNodes.features = [{ id: 'n1', x: 0, z: 0 }, { id: 'n2', x: 12.5, z: 0 }]
+  base.roads.features = [road]
+  const s = clone(base)
+  s.roads.features = []
+  s.roadNodes.features = []
+  const draft = diffSinceSave(base, s)
+
+  const disk = clone(base)
+  disk.roads.features[0].spans[0].width = 15
+  const known = clone(disk).roadNodes.features
+  const done = applyDraft(disk, draft)
+  assert.equal(done.skipped, 1)
+  assert.equal(disk.roadNodes.features.length, 0)
+  const lost = clone(disk)
+  assert.deepEqual(mendRoads(disk, known), ['r1'])
+  assert.deepEqual(disk.roadNodes.features, known)
+  assert.deepEqual(mendRoads(disk, known), [], 'nothing more to mend')
+  // Saved like that, the place has to come from the line.
+  mendRoads(lost)
+  assert.deepEqual(lost.roadNodes.features, [{ id: 'n1', x: 0, z: 0 }, { id: 'n2', x: 12, z: 0 }])
 })
 
 test('applyEdits creates, sets and deletes in order, and invertOps undoes it', () => {

@@ -3,9 +3,13 @@
 // workers are lent through a queue whose answers are dropped once the lease is closed.
 import * as T from 'three'
 import { loadKits, type FleetKit } from '../../../src/kits'
+import { keepIn } from '../../../src/keep.ts'
 import type { StudioStage } from '../adapters/types'
+import { openKeeper } from '../keep-db'
 
 let cached: Promise<FleetKit> | null = null
+/** The models and textures that always come out the same are kept between page loads. */
+let keeping: Promise<void> | undefined
 
 type Builder = FleetKit['builders'][number]
 type Reply = Awaited<ReturnType<Builder>>
@@ -39,6 +43,7 @@ export async function leaseKit(
   stage: StudioStage,
   mark?: (step: string, parallel?: boolean) => void,
 ): Promise<KitLease> {
+  await (keeping ??= openKeeper('world').then(keepIn))
   const loading = (cached ??= loadKits(stage.getDayState().light, stage.renderer, mark).then(async (kit) => {
     mark?.('leaseKit: loadKits (cold)')
     await kit.prebuild(68)

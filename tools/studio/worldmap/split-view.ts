@@ -24,6 +24,7 @@ import { sectionRing } from '../../../src/worldmap/viaduct.ts'
 import { createWallSites, type WallSites } from '../../../src/worldmap/wallsites.ts'
 import type { Area, Building, Footbridge, LayerName, Tree, ViaductSection, Wall } from '../../../src/worldmap/types.ts'
 import type { StudioStage } from '../adapters/types'
+import { leaseKit } from '../world3d/kit'
 import { createLiveRoads, type LiveRoads } from '../world3d/live-roads'
 import { MountAborted, createWorld3d, type World3d } from '../world3d/world'
 import { createAreaHandles } from './area-handles'
@@ -62,6 +63,10 @@ export function createSplitView(env: {
   store: MapStore
   settings: SplitSettings
   network(): RoadNetwork
+  /** The same with the widths that are being tried out. */
+  shownNetwork(): RoadNetwork
+  /** Resolves when the finished roads of the map data were worked out for the first time, or could not be. */
+  roadsReady(): Promise<void>
   /** The finished roads: being worked out, or why they cannot be. */
   roadState(): { busy: boolean; error: string }
   select: SelectTool
@@ -161,7 +166,9 @@ export function createSplitView(env: {
     env.onSettings()
     env.onMode(mode)
     show()
-    if (mode !== '2d' && !world && !loading) void build()
+    if (mode === '2d') return
+    if (!world && !loading) void build()
+    else catchUp()
   }
 
   let resizing = false
@@ -189,6 +196,40 @@ export function createSplitView(env: {
     env.onSettings()
     show()
   })
+
+  // --- While the 3D view is hidden ---
+
+  /** Nothing is worked out for a 3D view that cannot be seen; what is due then is done when it is opened again. */
+  let roadsDue = false,
+    bridgesDue = false
+  /** How often other roads were handed to the 3D view (for the checks). */
+  let roadsSent = 0
+  function sendRoads() {
+    if (!roads) return
+    roadsDue = settings.mode === '2d'
+    if (roadsDue) return
+    roadsSent++
+    roads.set(env.network(), marks())
+  }
+  function sendFootbridges() {
+    bridgesDue = settings.mode === '2d'
+    if (bridgesDue) return
+    fillFootbridges()
+    world?.refreshFootbridges()
+  }
+  function catchUp() {
+    if (roadsDue) sendRoads()
+    if (bridgesDue) sendFootbridges()
+  }
+  /** Other widths of roads are on trial, and not in 3D yet. */
+  let tryDue = false
+  /** In 3D the next one waits until the last one stands: it takes a moment, and what is seen should be whole. */
+  function tryRoads() {
+    if (!tryDue || !roads || !world || roads.busy || world.left) return
+    tryDue = false
+    roadsSent++
+    roads.set(env.shownNetwork(), marks(), true)
+  }
 
   // --- The world ---
 
@@ -446,6 +487,10 @@ export function createSplitView(env: {
       // Let the note be painted: packing the city takes a moment.
       await new Promise((r) => setTimeout(r, 30))
       if (!current()) return
+      // The models do not wait for the roads; the world does, or it would be built for roads that are replaced at once.
+      leaseKit(stage).then((lease) => lease.close()).catch(() => undefined)
+      await env.roadsReady()
+      if (!current()) return
       cityStale = false
       const { buildings, streets, areas, trees } = store.state
       const packed = packCorridor({ streets, buildings: { ...buildings, features: [] }, areas: { ...areas, features: [] }, trees: { ...trees, features: [] } })
@@ -519,11 +564,8 @@ export function createSplitView(env: {
     const touched = (layer: LayerName) => c.reset || c.touched.some((t) => t.layer === layer)
     if (touched('viaductSections')) viaductDue = true
     if (store.previewCount) return
-    if (touched('footbridges')) {
-      fillFootbridges()
-      world?.refreshFootbridges()
-    }
-    if (touched('viaductSections')) roads.set(env.network(), marks())
+    if (touched('footbridges')) sendFootbridges()
+    if (touched('viaductSections')) sendRoads()
     if (c.reset || c.touched.some((t) => CITY.has(t.layer))) {
       cityStale = true
       refreshNote()
@@ -749,6 +791,13 @@ export function createSplitView(env: {
     get world() {
       return world
     },
+    get roadsSent() {
+      return roadsSent
+    },
+    /** The 3D view shows the roads as the map does (for the checks). */
+    get upToDate() {
+      return !!world && !!roads && !roads.busy && !world.left && !tryDue && !roadsDue
+    },
     /** A road is held in the 3D view. */
     get dragging() {
       return handles.dragging
@@ -782,8 +831,13 @@ export function createSplitView(env: {
     },
     /** The finished roads were worked out again. */
     networkChanged() {
-      roads?.set(env.network(), marks())
+      tryDue = false
+      sendRoads()
       refreshNote()
+    },
+    /** Roads have other widths on trial, until the finished ones come. */
+    networkTried() {
+      tryDue = true
     },
     update(dt: number) {
       follow()
@@ -803,6 +857,7 @@ export function createSplitView(env: {
       const c = view.cursor
       mark.visible = settings.mode === 'split' && !!c
       if (c) mark.position.set(c.x, HEIGHT, c.z)
+      tryRoads()
       moveFootbridges()
       moveViaduct()
       moveWalls()

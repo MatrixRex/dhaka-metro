@@ -1,7 +1,7 @@
 // The map data in the browser: every mapdata/ layer loaded from the dev server, the edits made to
 // it with undo and redo, the issues the checks find, a draft kept in localStorage, and saving.
 // Data is only ever fetched, never imported, so saving a layer does not hot-reload anything.
-import { History, applyDraft, applyEdits, applyOps, diffSinceSave, invertOps } from '../../../src/worldmap/edits.ts'
+import { History, applyDraft, applyEdits, applyOps, diffSinceSave, invertOps, mendRoads } from '../../../src/worldmap/edits.ts'
 import type { Draft, Op } from '../../../src/worldmap/edits.ts'
 import { followRoads, type Measure } from '../../../src/worldmap/follow.ts'
 import { formatLayer, parseLayer } from '../../../src/worldmap/format.ts'
@@ -9,7 +9,7 @@ import type { Box as NetBox, RoadEdit, RoadNet } from '../../../src/worldmap/roa
 import { SpatialHash, boxOf, fillHash, key } from '../../../src/worldmap/spatial.ts'
 import type { Box, Target } from '../../../src/worldmap/spatial.ts'
 import { LAYERS, LAYER_NAMES } from '../../../src/worldmap/types.ts'
-import type { Footbridge, Layers, LayerName, Road, RoadNode, Wall } from '../../../src/worldmap/types.ts'
+import type { Footbridge, Layers, LayerName, Road, RoadNode, Roundabout, Wall } from '../../../src/worldmap/types.ts'
 import { makeSite } from '../../../src/worldmap/site.ts'
 import type { Site } from '../../../src/worldmap/site.ts'
 import { validateAll } from '../../../src/worldmap/validate.ts'
@@ -155,6 +155,16 @@ export async function createMapStore() {
   } catch {
     // A broken draft is ignored.
   }
+  /** Puts back end points that roads have lost; what is put back is not saved yet. */
+  function mend() {
+    const mended = mendRoads(state, base.roadNodes.features)
+    if (!mended.length) return
+    reindex('roadNodes')
+    restoredLayers.add('roadNodes')
+    const many = mended.length > 1
+    restored = `${restored} ${mended.join(', ')} had lost ${many ? 'their end points: they were' : 'its end point: it was'} put back. Delete the road${many ? 's' : ''} if ${many ? 'they were' : 'it was'} meant to go.`.trim()
+  }
+  mend()
   fillHash(hash, state)
   linkAll()
 
@@ -280,6 +290,9 @@ export async function createMapStore() {
    */
   /** Counts every change of a preview; subscribers are only told when other features are dragged. */
   let previewRev = 0
+  /** A roundabout as its slider has it now, until that is let go and the edit is made. */
+  let trial: { id: string; roundabout: Roundabout } | null = null
+  let trialRoads: ReadonlyMap<string, Road> = new Map()
   function setPreviews(list: { target: Target; feature: AnyFeature }[] | null) {
     const next = new Map((list ?? []).map((p) => [key(p.target.layer, p.target.id), p]))
     // A node that is being dragged takes its roads with it, so they are drawn as previews too.
@@ -349,6 +362,26 @@ export async function createMapStore() {
     /** The preview copy of a feature, if it is being dragged. */
     previewOf(layer: LayerName, id: string): AnyFeature | undefined {
       return previews.get(key(layer, id))?.feature
+    },
+    /** Shows a roundabout with these measures without changing the data (null ends it); the caller redraws. */
+    setTrial(next: { id: string; roundabout: Roundabout } | null) {
+      trial = next
+      previewRev++
+    },
+    /** Shows these roads with other widths without changing the data (none ends it); the caller redraws. */
+    setTrialRoads(roads: readonly Road[]) {
+      if (!roads.length && !trialRoads.size) return
+      trialRoads = new Map(roads.map((r) => [r.id, r]))
+      previewRev++
+    },
+    /** The roads on trial, by id. */
+    get trialRoads() {
+      return trialRoads
+    },
+    /** A road point as shown now: dragged, or with its roundabout on trial. */
+    shownNode(id: string): RoadNode | undefined {
+      const node = (previews.get(key('roadNodes', id))?.feature as unknown as RoadNode | undefined) ?? nodes.get(id)
+      return node && trial?.id === id ? { ...node, roundabout: trial.roundabout } : node
     },
     get previewCount() {
       return previews.size
@@ -438,13 +471,14 @@ export async function createMapStore() {
         ;(state as Record<string, unknown>)[name] = parseLayer(formatLayer(base[name]), name)
         reindex(name)
       }
-      linkAll()
       history.clear()
       restoredLayers.clear()
       previews.clear()
       hidden.clear()
       staleSite(true)
       restored = ''
+      mend()
+      linkAll()
       hash.clear()
       fillHash(hash, state)
       issues = validateAll(state)

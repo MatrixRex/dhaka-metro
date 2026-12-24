@@ -231,7 +231,7 @@ export type JunctionHit = {
 }
 
 /** What the roads give a junction footbridge: the roads that meet, the footpath, and where the footpath corners are. */
-export type JunctionRoads = { roads: JunctionRoad[]; foot: number; landing(angle: number): number | null }
+export type JunctionRoads = { roads: JunctionRoad[]; foot: number; landing(angle: number): { angle: number; length: number } | null }
 
 const TAU = Math.PI * 2
 
@@ -304,19 +304,28 @@ export function createJunctionIndex(getNetwork: () => RoadNetwork) {
         }
       }
       const foot = foots.length ? Math.round(Math.max(1, Math.min(8, foots.reduce((a, b) => a + b, 0) / foots.length)) * 10) / 10 : 4
-      const corners = net!.junctions[hit.id].corners
+      const corners = net!.junctions[hit.id].corners.map((c) => Array.from(c.ring))
       // Where a ray from the centre crosses the footpath areas: the middle of the first stretch inside one.
-      const landing = (angle: number): number | null => {
+      const along = (angle: number): number | null => {
         const cx = Math.cos(angle),
           cz = Math.sin(angle)
         let from = -1
-        for (let t = 0; t <= 80; t += 0.5) {
+        for (let t = 0; t <= 80; t += 0.1) {
           const x = hit.x + cx * t,
             z = hit.z + cz * t
-          const on = corners.some((c) => inside(x, z, Array.from(c.ring)))
+          const on = corners.some((c) => inside(x, z, c))
           if (on && from < 0) from = t
-          if (!on && from >= 0) return Math.round(((from + t - 0.5) / 2) * 10) / 10
+          if (!on && from >= 0) return Math.round(((from + t - 0.1) / 2) * 10) / 10
         }
+        return null
+      }
+      // A corner is not always in the middle between its roads: then the nearest way to one, up to 30 degrees aside.
+      const landing = (angle: number) => {
+        for (let off = 0; off < 0.53; off += 0.04)
+          for (const a of off ? [angle - off, angle + off] : [angle]) {
+            const length = along(a)
+            if (length !== null) return { angle: a, length }
+          }
         return null
       }
       const out = { roads, foot, landing }

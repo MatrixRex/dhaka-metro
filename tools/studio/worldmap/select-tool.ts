@@ -78,7 +78,7 @@ type Drag =
   | { kind: 'corner'; at: Point; client: Client; active: boolean; target: Target; orig: Corner; part: 'a' | 'b' | 'r'; preview: Corner | null; end: End | null }
   | { kind: 'box'; at: Point; client: Client; active: boolean; to: Point; additive: boolean }
   /** A road (s: where it was grabbed) or a node being dragged; serial tells whether the data changed meanwhile. */
-  | { kind: 'road'; at: Point; client: Client; active: boolean; target: Target; s: number; serial: number; edits: RoadEdit[] | null; alt: boolean; moved: number }
+  | { kind: 'road'; at: Point; client: Client; active: boolean; target: Target; s: number; serial: number; edits: RoadEdit[] | null; alt: boolean; /** Pressed with Shift: a click adds it to the selection. */ add?: boolean; moved: number }
 
 const same = (a: Target | null | undefined, b: Target | null | undefined) => !!a && !!b && a.layer === b.layer && a.id === b.id
 
@@ -517,6 +517,12 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       }
       if (hit) {
         const target = { layer: hit.layer, id: hit.id }
+        // With Shift a point of a road is dragged with its roads straight; a click still adds it.
+        if (ev.shiftKey && target.layer === 'roadNodes' && !ev.ctrlKey) {
+          pressRoad(target, at, ev, 0, true)
+          if (drag?.kind === 'road') drag.add = true
+          return
+        }
         if (ev.shiftKey) {
           select(selection.some((t) => same(t, target)) ? selection.filter((t) => !same(t, target)) : [...selection, target])
           return
@@ -550,7 +556,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         const id = d.target.id
         d.alt = ev.altKey
         d.moved = Math.hypot(dx, dz)
-        if (d.target.layer === 'roadNodes') d.edits = moveNodes(store.net, [id], dx, dz, roadSettings.reach)
+        if (d.target.layer === 'roadNodes') d.edits = moveNodes(store.net, [id], dx, dz, roadSettings.reach, ev.shiftKey)
         else {
           const road = store.net.road(id)
           if (!road) return
@@ -735,7 +741,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       store.setPreviews(null)
       if (d.kind === 'road') {
         if (!d.active) {
-          if (selection.length > 1 || !same(selection[0], d.target)) select([d.target])
+          if (d.add) select(selection.some((t) => same(t, d.target)) ? selection.filter((t) => !same(t, d.target)) : [...selection, d.target])
+          else if (selection.length > 1 || !same(selection[0], d.target)) select([d.target])
         } else if (d.edits?.length && d.serial === serial()) {
           const { layer, id } = d.target
           const label =
@@ -800,7 +807,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     help: [
       'Click selects a feature; Shift-click adds it to the selection.',
       'Drag a road to curve it: the stretch within reach (Properties) becomes one smooth curve, the crossings at its ends stay. Alt moves only one point. Properties has Smooth road for a bumpy one.',
-      'Drag a round point to move it, its roads following; the other points of the crossing stay. Dropped within 3 m of another it becomes that one.',
+      'Drag a round point to move it, its roads following; the other points of the crossing stay. A straight road stays straight; hold Shift to make the bent ones straight too. Dropped within 3 m of another it becomes that one.',
       'Ctrl-click a point of a road removes it. On the round point between two roads, Ctrl-click or Delete dissolves it: the two become one road. On a point of a crossing it goes into the point beside it; with several selected (Shift-click) they become one. Delete removes selected roads and the points nothing uses.',
       'Drag empty ground to box-select (features fully inside).',
       'Drag a selection to move all of it (a viaduct section does not move: drag its end squares instead).',
@@ -871,6 +878,34 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     ctx.stroke(decks)
   }
 
+  /** What the circles of the selected roundabout are, with their measures. */
+  function drawRoundabout(g: DrawContext) {
+    if (selection.length !== 1 || selection[0].layer !== 'roadNodes') return
+    const n = store.shownNode(selection[0].id)
+    if (!n?.roundabout) return
+    const { r, ring, foot } = n.roundabout
+    const { ctx } = g
+    const circle = (radius: number, dash: number) => {
+      ctx.beginPath()
+      ctx.arc(n.x, n.z, radius, 0, Math.PI * 2)
+      ctx.setLineDash(dash ? [dash * g.px, dash * g.px] : [])
+      ctx.lineWidth = 4 * g.px
+      ctx.strokeStyle = PALETTE.selection.outline
+      ctx.stroke()
+      ctx.lineWidth = 2 * g.px
+      ctx.strokeStyle = PALETTE.selection.accent
+      ctx.stroke()
+      ctx.setLineDash([])
+    }
+    circle(r, 0)
+    circle(r + ring, 6)
+    // Beside each other when there is no room between the circles.
+    if (r * g.cam.scale < 45) return
+    const m = (v: number) => `${v.toFixed(1)} m`
+    g.label(`island, radius ${m(r)}${foot ? ` · footpath ${m(foot)}` : ''}`, n.x, n.z, { dy: 22, size: 11, fill: '#ffe08a' })
+    g.label(`outer kerb · road ${m(ring)} wide`, n.x, n.z - r - ring, { dy: -11, size: 11, fill: '#ffe08a' })
+  }
+
   const layer: MapLayer = {
     id: 'selection',
     draw(g) {
@@ -878,6 +913,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       const accent = PALETTE.selection.accent
       drawRoadPreviews(g)
       drawAlong(g)
+      drawRoundabout(g)
       // Islands being dragged, as they will be.
       for (const p of store.previews.values()) {
         if (p.target.layer !== 'islands') continue

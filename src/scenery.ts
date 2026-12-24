@@ -333,7 +333,7 @@ export async function scenery(
   let viaduct: GameViaduct | undefined
   if (viaductMode === 'new') {
     await stage(44, 'Loading viaduct materials…', 'MRT Line 6')
-    viaduct = await createGameViaduct(world, sharedSections, viaductPlan)
+    viaduct = await createGameViaduct(world, sharedSections, viaductPlan, start)
     mark('createGameViaduct (textures, materials)')
   }
   await stage(45, 'Building city scenery…', 'Map data © OpenStreetMap contributors')

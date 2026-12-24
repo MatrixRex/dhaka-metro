@@ -146,7 +146,9 @@ export function createRoadHandles(env: {
     lines.clear()
     held = readHeld()
     const moving = [...store.previews.values()].filter((p) => p.target.layer === 'roads').map((p) => p.feature as unknown as Road)
-    const roads = moving.length ? moving : [...pending].flatMap((id) => store.net.road(id) ?? [])
+    /** Widths on trial: only the lines, so that the road itself is seen as it follows. */
+    const trying = moving.length ? [] : [...store.trialRoads.values()]
+    const roads = moving.length ? moving : trying.length ? trying : [...pending].flatMap((id) => store.net.road(id) ?? [])
     const first = held?.ends[0] ?? (roads.length ? shownNet.node(roads[0].a) : undefined)
     if (!first) return
     const ox = Math.round(first.x),
@@ -162,14 +164,17 @@ export function createRoadHandles(env: {
       const line = lineOf(shownNet, road)
       const known = store.net.road(road.id)
       if (!line || !known) continue
-      const { pts, s } = spaced(line, 3)
+      const { pts, s, seg } = spaced(line, 3)
       if (s.length < 2) continue
       const w = widthsOf(known)
       const total = s[s.length - 1]
       let k = 0
-      const half = s.map((d) => {
+      const half = s.map((d, i) => {
         while (k < w.t.length - 1 && w.t[k + 1] <= d / total) k++
-        return w.half[k]
+        if (!trying.length) return w.half[k]
+        const { width, foot } = spanAt(road, seg[i]),
+          h = w.half[k]
+        return { left: width ? width / 2 : h.left, right: width ? width / 2 : h.right, footLeft: foot ?? h.footLeft, footRight: foot ?? h.footRight }
       })
       const band = bandOf(pts, (i) => half[i])
       const from = at.length / 3
@@ -186,12 +191,20 @@ export function createRoadHandles(env: {
       const g = new T.BufferGeometry()
       g.setAttribute('position', new T.Float32BufferAttribute(at, 3))
       g.setIndex(order)
-      add(overlay(new T.Mesh(g, fill), 999))
+      if (trying.length) g.dispose()
+      else add(overlay(new T.Mesh(g, fill), 999))
       add(fatLines(walks, paths, ox, oz))
       add(fatLines(edges, kerbs, ox, oz))
       add(fatLines(middles, centre, ox, oz))
     }
     if (held?.line.length) add(fatLines([held.line], accent, ox, oz))
+    // A selected roundabout: the kerbs of its island and of the road round it.
+    const round = held?.target.layer === 'roadNodes' ? store.shownNode(held.target.id) : undefined
+    if (round?.roundabout) {
+      const { r, ring } = round.roundabout
+      const circle = (radius: number) => Array.from({ length: 130 }, (_, i) => (i % 2 ? round.z + Math.sin((i >> 1) * (Math.PI / 32)) * radius : round.x + Math.cos((i >> 1) * (Math.PI / 32)) * radius))
+      add(fatLines([circle(r), circle(r + ring)], accent, ox, oz))
+    }
   }
 
   const unsubscribe = store.subscribe((c) => {
@@ -263,8 +276,8 @@ export function createRoadHandles(env: {
     hint() {
       const h = now()
       if (!h) return ''
-      if (h.target.layer === 'roadNodes') return 'Drag the round point: its roads follow. Ctrl-click dissolves it.'
-      return 'Drag the blue line to bend the road, a round end to move the crossing. Alt: one point only. Ctrl-click removes a point.'
+      if (h.target.layer === 'roadNodes') return 'Drag the round point: its roads follow, straight ones stay straight. Shift: all straight. Ctrl-click dissolves it.'
+      return 'Drag the blue line to bend the road, a round end to move the crossing (Shift: its roads straight). Alt: one point only. Ctrl-click removes a point.'
     },
     update() {
       if (pending.size && !store.previewCount) {

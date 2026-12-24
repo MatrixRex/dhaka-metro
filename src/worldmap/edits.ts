@@ -1,7 +1,7 @@
 // Editing the map data in memory: operations on single features, undo and redo, dirty state per
 // layer and the draft kept between sessions. Pure and independent of the DOM, so it is tested here.
 import { LAYER_NAMES, LAYERS } from './types.ts'
-import type { Layers, LayerName } from './types.ts'
+import type { Layers, LayerName, RoadNode } from './types.ts'
 
 type AnyFeature = { id: string }
 
@@ -216,4 +216,31 @@ export function applyDraft(state: Layers, draft: Draft): { applied: number; skip
     if (touched) layers.push(layer)
   }
   return { applied, skipped, layers }
+}
+
+/**
+ * Gives a road whose end point is gone that point back, where it was (`known`) or else one step past the end
+ * of its line; such a road cannot be built or picked. It happens when a draft removes a road and its end, and
+ * the road was changed on disk since, so that only the point goes. Returns the roads that were mended.
+ */
+export function mendRoads(state: Layers, known: readonly RoadNode[] = []): string[] {
+  const nodes = new Set(state.roadNodes.features.map((n) => n.id))
+  const mended: string[] = []
+  for (const road of state.roads.features) {
+    const p = road.pts ?? [],
+      n = p.length
+    for (const end of ['a', 'b'] as const) {
+      const id = road[end]
+      if (nodes.has(id)) continue
+      const was = known.find((k) => k.id === id)
+      const [i, j] = end === 'a' ? [0, 2] : [n - 2, n - 4]
+      if (!was && n < 2) continue
+      const step = (k: number) => (n < 4 ? 0 : p[i + k] - p[j + k])
+      const { gap: _gap, roundabout: _round, ...plain } = was ?? { id, x: Math.round((p[i] + step(0)) * 1000) / 1000, z: Math.round((p[i + 1] + step(1)) * 1000) / 1000 }
+      state.roadNodes.features.push(plain)
+      nodes.add(id)
+      if (!mended.includes(road.id)) mended.push(road.id)
+    }
+  }
+  return mended
 }

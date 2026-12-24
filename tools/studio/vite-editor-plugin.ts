@@ -33,6 +33,44 @@ const MAX_TEXTURE_BYTES = 60e6
 /** Baked map data in src/: the Studio's World 3D viewer re-reads them without a page reload. */
 const BAKED_MODULES = ['src/landmarks.data.ts', 'src/footbridges.data.ts', 'src/viaduct.sections.data.ts', 'src/walls.data.ts']
 
+/** What is kept between page loads (keep-db.ts), by part: the modules that make it, and the files they read besides. */
+const KEPT: Record<string, { from: string[]; files: string[] }> = {
+  roads: { from: ['tools/studio/worldmap/road-solve.worker.ts'], files: [] },
+  live: { from: ['tools/studio/world3d/live-roads.worker.ts'], files: [] },
+  world: {
+    from: ['src/kits.ts', 'src/models.worker.ts', 'src/buildings.worker.ts', 'src/roads/material.ts', 'src/viaductgen/game.ts', 'src/wallgen/chunk.worker.ts'],
+    files: ['public/trees', 'public/buildings', 'public/materials/road'],
+  },
+}
+
+/** One text for the code of a part: its modules with all they import, the packages, and the files read. Baked map data is not code. */
+function codeId(root: string, { from, files }: (typeof KEPT)[string]): string {
+  const hash = createHash('sha1')
+  const seen = new Set<string>()
+  const walk = (file: string) => {
+    if (seen.has(file)) return
+    seen.add(file)
+    if (BAKED_MODULES.includes(relative(root, file).replaceAll('\\', '/'))) return
+    const text = readFileSync(file, 'utf8')
+    hash.update(relative(root, file)).update(text)
+    if (file.endsWith('.json')) return
+    for (const [, path] of text.matchAll(/(?:from|import)\s*\(?\s*['"](\.[^'"?]+)/g)) {
+      const base = resolve(dirname(file), path)
+      const found = ['', '.ts', '.mjs', '.js', '/index.ts'].map((end) => base + end).find((f) => existsSync(f) && statSync(f).isFile())
+      if (found) walk(found)
+    }
+  }
+  for (const file of from) walk(resolve(root, file))
+  hash.update(readFileSync(resolve(root, 'package-lock.json')))
+  const stamp = (path: string) => {
+    const s = statSync(path)
+    if (s.isDirectory()) for (const name of readdirSync(path).sort()) stamp(join(path, name))
+    else hash.update(`${path}:${s.size}:${s.mtimeMs}`)
+  }
+  for (const path of files) if (existsSync(resolve(root, path))) stamp(resolve(root, path))
+  return hash.digest('hex').slice(0, 16)
+}
+
 const CONFIG_FILES: Record<string, string> = {
   glass: 'src/glass/params.json',
   water: 'src/water/params.json',
@@ -342,6 +380,14 @@ function saveMapLayers(root: string, body: unknown): MapReply {
       const id = /^\{"id":("(?:[^"\\]|\\.)*")/.exec(line)
       if (id && !before.has(lineOf(line))) changed.add(JSON.parse(id[1]))
     }
+    // What points at a feature that is gone has to be looked at too.
+    if (name === 'roadNodes') {
+      const now = new Set(merged.roadNodes.features.map((n) => n.id))
+      for (const line of disk[name].split('\n')) {
+        const id = /^\{"id":"([^"\\]+)"/.exec(line)?.[1]
+        if (id && !now.has(id)) changed.add(id)
+      }
+    }
   }
   const errors = validateAll(merged, changed).filter((i) => i.level === 'error')
   if (errors.length) {
@@ -553,6 +599,13 @@ export function editorPlugin(): Plugin {
 
         try {
           if (req.method === 'GET' && (await serveTile(root, pathname, res))) return
+
+          if (req.method === 'GET' && pathname === '/__editor/code-id') {
+            const part = KEPT[url.searchParams.get('of') ?? '']
+            if (!part) sendJson(res, 404, { ok: false, error: 'unknown part' })
+            else sendJson(res, 200, { ok: true, id: codeId(root, part) })
+            return
+          }
 
           if (pathname === '/__editor/mapdata' || pathname.startsWith('/__editor/mapdata/')) {
             const sub = pathname.slice('/__editor/mapdata'.length)

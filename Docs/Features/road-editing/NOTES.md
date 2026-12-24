@@ -224,3 +224,29 @@ Replaces what is said above about `sep`, *two carriageways*, *Tidy crossings* an
 - The groups: Roads; Structures; Buildings & walls; Land & trees; All. In 3D a click goes through things of other groups, so a road under a bridge can be picked.
 - The scale text and the north mark of the map were never visible (pixels taken for metres): fixed.
 - Open: a roundabout's larger radius does not push walls; Round for buildings and areas only under All.
+
+## Roads that stopped rebuilding, and roundabouts shown at once (2026-12-24)
+
+- The user's roads stopped rebuilding. A draft from before the road data was converted removed r332 and its end n388; on loading, the road was skipped (it had changed on disk) and only its end went. The save let it through, since r332 itself had not changed, and the live solver refused the whole map for one bad road.
+- Now: such an end is put back on loading; a save looks at the roads of a point that is gone; the live solver leaves out what has an error and builds the rest; the map says what is going on. Bake is as strict as before.
+- A roundabout is drawn from its measures at once, in the finished colours, and the finished roads are cut out there until they have it. It is see-through, so that it can be lined up with the satellite picture.
+
+## Smooth by default, and straight roads (2026-12-24)
+
+- The user's decision: roads and footpaths join smoothly by default, without a button.
+- Cause of the hard step at n399: two eases overlapped and the solver dropped one. Eases by hand now make room for the piers' and share what is between them (`layHand`), and a short automatic stretch between two widths set by hand is passed over (`sized` marks a width by hand; `hand` is also a line by hand). On the map 3 hard steps went, and one pinch at -190, 830; everything else came out the same.
+- Cause of the wavy footpaths: each building beside the road pinched the footpath at 1 in 4, 85 waves on the main roads. The user's decision: buildings never narrow a footpath, it keeps its width. (Narrowing gently over a long stretch was tried first and turned down.) A building may stand on it: 614 touch a main road's footpath (453 before), 3659 a lane's 1 m one (699 before); in 3D they just cover it. A road close beside still narrows it.
+- 71 generated walls stand on the wider footpaths (207 m); Fill walls moves them (8 m left).
+- A straight road stays straight when its end is dragged; before, every drag bent it softly over the drag reach.
+
+## Faster roads, sliders in motion, and nothing built twice (2026-12-24)
+
+- The user's wishes: faster 2D roads; no 3D work while 3D is hidden; width, median and footpath seen while the slider moves, crossings blended in later; built once, and after a reload only what changed.
+- The solver gives the same bytes as before, checked on seven kinds of edit: 5.1 to 2.9 s for the whole map, 2.9 to about 0.5 s for a small edit. The checks on loading went from 1.9 to 0.7 s.
+- A slider in motion does not ask the solver: `retouch` puts the new measures on the finished edges of the road and leaves the crossings alone. 2 ms a step in 2D. The same picture stands between letting go and the solver's answer, so nothing jumps back.
+- 3D gets one trial at a time and builds only the chunk that changed. The outline there moves at once.
+- Save was never the cause of the wait on reload: it stores what was drawn, not what is built, and that stays so (one source, small files, no built data in git). What is built is kept in the browser instead, with a sign of what it was made from and of the code that made it.
+- Reload in Split view: roads ready after 8.1, now 3.8 s; 3D shown after 13.9, now 8.8 s; all of it after 22, now 12 s. The first load after a change of code is as slow as before.
+- `pillarIslands` looked through every median of the city for each pillar; a box round each median halves that, with the same islands.
+- Open: stations (about 1 s) are built on every load.
+- Check: `node tools/studio/verify-road-tune.mjs`.

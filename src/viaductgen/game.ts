@@ -5,6 +5,7 @@
 // so src/stationgen owns them without overlaps or gaps.
 import * as T from 'three'
 import { assetUrl } from '../assets'
+import { keeperNow, signOf } from '../keep.ts'
 import { patch } from '../nightlight'
 import { lineToWorld, type RoadSections } from '../roads/section'
 import { line6 } from '../route'
@@ -13,7 +14,7 @@ import type { ViaductSection } from '../worldmap/types'
 import { chainageAt } from '../worldmap/viaduct'
 import { crossover } from './crossover'
 import { girders } from './girder'
-import { LineLod, VCtx, buildChunks, chunkBounds, rayDistance, replaceGroup, type Detail, type LineChunk } from './lod'
+import { LineLod, VCtx, buildChunks, chunkBounds, chunksFrom, partsOf, rayDistance, replaceGroup, type ChunkParts, type Detail, type LineChunk } from './lod'
 import { createViaductMaterials } from './materials'
 import { crossoverWires, mast, mastPoints, wires } from './ohe'
 import { routePath, type Path } from './path'
@@ -85,6 +86,8 @@ export async function createGameViaduct(
   parent: T.Object3D,
   sections?: RoadSections,
   preplanned?: Line6ViaductPlan,
+  /** Where it is looked at first: what an earlier page load left of the segments there is waited for. */
+  start?: number,
 ): Promise<GameViaduct> {
   let plan = preplanned ?? planLine6(sections, viaductSections)
   const textures = await loadViaductTextures(
@@ -121,6 +124,8 @@ export async function createGameViaduct(
     seg.lod.dispose()
     built.delete(seg.plan.id)
     stale.delete(seg.plan.id)
+    // Looked up again when it comes near again.
+    if (left.get(seg.plan.id)) left.delete(seg.plan.id)
   }
 
   function drawSupport(ctx: VCtx, path: Path, seg: ViaductSegmentPlan, sup: Support) {
@@ -152,9 +157,46 @@ export async function createGameViaduct(
     }
   }
 
+  // --- Segments kept from an earlier page load (the Studio only) ---
+
+  const keeper = keeperNow()
+  const slotOf = (seg: ViaductSegmentPlan) => `viaduct ${seg.id}`
+  /** What a segment is built from: its plan, and the road under each of its supports. */
+  const signFor = (seg: ViaductSegmentPlan) =>
+    signOf(segmentKey(seg), seg.pieces.flatMap((p) => (p.spec.type === 'station' ? [] : p.supports.filter(stands).map((sup) => sections?.roadSectionAt(seg.start + sup.s) ?? null))))
+  /** Read, or null while that is under way. */
+  const left = new Map<number, { sign: string; parts: ChunkParts[] } | null>()
+  /** Once for each segment, a little before it is needed. */
+  async function lookUp(seg: ViaductSegmentPlan) {
+    left.set(seg.id, null)
+    const had = await keeper!.get(slotOf(seg))
+    if (had) left.set(seg.id, { sign: had.sign, parts: had.data as ChunkParts[] })
+    else left.set(seg.id, { sign: '', parts: [] })
+  }
+  if (keeper && start !== undefined) await Promise.all(plan.segments.filter((seg) => near(seg, start, 0)).map(lookUp))
+
   function* buildSegment(seg: ViaductSegmentPlan): Generator<void, BuiltSegment> {
+    const sign = keeper ? signFor(seg) : ''
+    const had = left.get(seg.id)
+    // Used once: its arrays are the segment's now.
+    if (had) left.set(seg.id, { sign: '', parts: [] })
+    const chunks = had && had.sign === sign && had.parts.length ? yield* chunksFrom(had.parts, materials) : yield* drawSegment(seg)
+    if (keeper && !(had && had.sign === sign)) keeper.put(slotOf(seg), sign, partsOf(chunks))
     const startWorld = lineToWorld(seg.start, 0)
     const origin = new T.Vector3(startWorld.x, 0, startWorld.z)
+    const group = new T.Group()
+    group.name = `viaduct-${seg.id}`
+    group.position.copy(origin)
+    group.matrixAutoUpdate = false
+    group.updateMatrix()
+    for (const c of chunks) group.add(c.group)
+
+    const lod = new LineLod(chunks, LEVELS.length)
+    if (debugOn) lod.setDebug(true)
+    return { plan: seg, group, origin, lod }
+  }
+
+  function* drawSegment(seg: ViaductSegmentPlan): Generator<void, LineChunk[]> {
     const path = segmentPath(seg)
     const drawnPieces = seg.pieces.filter((p) => p.spec.type !== 'station')
     const bounds = chunkBounds(drawnPieces, CHUNK_METRES)
@@ -190,24 +232,15 @@ export async function createGameViaduct(
       ctxs.push(ctx)
     }
 
-    const chunks = buildChunks(ctxs, bounds, materials, GROUPS)
-    const group = new T.Group()
-    group.name = `viaduct-${seg.id}`
-    group.position.copy(origin)
-    group.matrixAutoUpdate = false
-    group.updateMatrix()
-    for (const c of chunks) group.add(c.group)
-
-    const lod = new LineLod(chunks, LEVELS.length)
-    if (debugOn) lod.setDebug(true)
-    return { plan: seg, group, origin, lod }
+    return buildChunks(ctxs, bounds, materials, GROUPS)
   }
 
-  function nextMissing(at: number): ViaductSegmentPlan | undefined {
+  function nextMissing(at: number, wait = false): ViaductSegmentPlan | undefined {
     let best: ViaductSegmentPlan | undefined
     let bestGap = Infinity
     for (const seg of plan.segments) {
       if ((built.has(seg.id) && !stale.has(seg.id)) || !near(seg, at, 0)) continue
+      if (wait && left.get(seg.id) === null) continue
       const gap = Math.max(0, seg.start - at, at - seg.end)
       if (gap < bestGap) {
         bestGap = gap
@@ -229,11 +262,12 @@ export async function createGameViaduct(
       if (!near(seg.plan, at, stale.has(seg.plan.id) ? 0 : keep)) disposeSegment(seg)
     }
     if (job && !near(job.seg, at, keep)) job = undefined
+    if (keeper) for (const seg of plan.segments) if (!left.has(seg.id) && !built.has(seg.id) && near(seg, at, keep)) void lookUp(seg)
 
     const started = performance.now()
     do {
       if (!job) {
-        const seg = nextMissing(at)
+        const seg = nextMissing(at, budgetMs > 0)
         if (!seg) break
         job = { seg, work: buildSegment(seg) }
       }

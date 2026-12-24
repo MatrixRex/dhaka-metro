@@ -3,6 +3,7 @@
 // out in the shader. Decals (./decals.ts) are looked up there too: a grid over the ground,
 // wrapping every DECAL_CELLS cells, lists the decals that reach into each cell.
 import * as T from 'three'
+import { keeperNow } from '../keep.ts'
 import { patch } from '../nightlight'
 import { DECAL_NAMES, PROC_DECAL, decalOrder, type Decal } from './decals'
 import { LAYERS, LAYER_METRES, Layer } from './types'
@@ -184,6 +185,18 @@ export function createRoadMaterial(options: RoadMaterialOptions = {}) {
   const ready = (async () => {
     const found: string[] = []
     if (!canvas) return found
+    // What comes of the files, from an earlier page load in the Studio.
+    const own = { colour, relief, decalColour, decalRelief, heightMean, lumaMean }
+    const slot = 'road textures',
+      sign = `${size} ${url('')}`
+    const had = await keeperNow()?.get(slot)
+    if (had?.sign === sign) {
+      const { found: all, ...maps } = had.data as typeof own & { found: string[] }
+      for (const name of ['colour', 'relief', 'decalColour', 'decalRelief'] as const) own[name].set(maps[name])
+      for (const name of ['heightMean', 'lumaMean'] as const) own[name].splice(0, Infinity, ...maps[name])
+      for (const t of [colours, reliefs, decalColours, decalReliefs]) t.needsUpdate = true
+      return all
+    }
     for (let layer = 0; layer < count; layer++) {
       const name = LAYERS[layer]
       const [c, n, h] = await Promise.all(['color', 'normal', 'height'].map((k) => get(`${name}-${k}.webp`)))
@@ -222,6 +235,8 @@ export function createRoadMaterial(options: RoadMaterialOptions = {}) {
       decalReliefs.needsUpdate = true
       found.push('decals-normal')
     }
+    // Only when every file was there.
+    if (found.length === count * 3 + 2) keeperNow()?.put(slot, sign, { ...own, found })
     return found
   })()
 

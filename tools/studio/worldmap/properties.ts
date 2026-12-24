@@ -6,7 +6,7 @@ import type { FolderApi } from 'tweakpane'
 import { builtAt } from '../../../src/worldmap/kerb.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { AREA_KINDS, CORNER_RADIUS_RANGE, ISLAND_ROUND_RANGE, ROUNDABOUT_RANGE, STAIRS, VIADUCT_TYPES, WALL_LIMITS, WALL_TYPES } from '../../../src/worldmap/types.ts'
-import type { Corner, JunctionArm, LayerName, Road, Wall } from '../../../src/worldmap/types.ts'
+import type { Corner, JunctionArm, LayerName, Road, Wall, RoadNode } from '../../../src/worldmap/types.ts'
 import { addGate } from '../../../src/worldmap/wall-edit.ts'
 import { largestRadius } from '../../../src/worldmap/corner.ts'
 import { clockwise, convexHull, rowFromPolygon } from '../../../src/worldmap/convert.ts'
@@ -14,7 +14,7 @@ import type { RowMode } from '../../../src/worldmap/convert.ts'
 import { treeOnLine, makeSite } from '../../../src/worldmap/site.ts'
 import { ringsOf } from '../../../src/worldmap/spatial.ts'
 import { jointOf, smoothJoint } from '../../../src/worldmap/round.ts'
-import { REACH, clusterOf, gapOf, setGap, kindOf, likeRoad, middleOfRoad, setMiddle, MIDDLES, placeAt, chain, lengthOf, lineOf, setBarrier, setFoot, setKind, setMedian, setName, setOneway, setRoundabout, setSurface, setWidth, simplifyRoad, smoothRoad } from '../../../src/worldmap/roadedit.ts'
+import { REACH, clusterOf, gapOf, setGap, kindOf, likeRoad, middleOfRoad, setMiddle, MIDDLES, placeAt, chain, lengthOf, lineOf, setBarrier, setFoot, setKind, setMedian, setName, setOneway, setRoundabout, setSurface, setWidth, simplifyRoad, smoothRoad, straightRoad } from '../../../src/worldmap/roadedit.ts'
 import { moveBoundary } from '../../../src/worldmap/viaduct.ts'
 import { planJoints } from '../../../src/worldmap/walls.ts'
 import { planWall } from '../../../src/wallgen/plan.ts'
@@ -294,6 +294,10 @@ export type PropertiesContext = {
   /** The supports the planner put in a section and how many are the type it asks for; null while it has not run. */
   supportsOf(id: string): { supports: number; asMarked: number } | null
   say(text: string, bad?: boolean): void
+  /** Draws the map again after something is put on trial. */
+  redraw(): void
+  /** Other widths of roads are on trial, or no longer. */
+  tried(): void
 }
 
 export function createProperties(panel: FolderApi, store: MapStore, select: SelectTool, factory: Factory, ctx: PropertiesContext) {
@@ -426,6 +430,17 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     apply(edits.length === 1 ? `Smooth ${edits[0].id}` : `Smooth ${edits.length} roads`, edits)
   }
 
+  function straighten(sel: readonly Target[]) {
+    const edits: Edit[] = []
+    for (const t of sel) {
+      const r = store.net.road(t.id)
+      const next = r && straightRoad(store.net, r)
+      if (next && next !== r) edits.push({ layer: 'roads', id: t.id, after: next })
+    }
+    if (!edits.length) return void ctx.say('The road is straight already.')
+    apply(edits.length === 1 ? `Straighten ${edits[0].id}` : `Straighten ${edits.length} roads`, edits)
+  }
+
   function simplify(sel: readonly Target[]) {
     const edits: Edit[] = []
     for (const t of sel) {
@@ -467,10 +482,11 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       })
     if (!roads) folder.addButton({ title: sel.length > 1 ? 'Merge / dissolve points' : 'Dissolve point' }).on('click', () => select.deleteSelected())
     if (roads) folder.addButton({ title: 'Smooth road' }).on('click', () => smooth(select.selection))
+    if (roads) folder.addButton({ title: 'Straighten road' }).on('click', () => straighten(select.selection))
     if (roads) folder.addButton({ title: 'Simplify points' }).on('click', () => simplify(select.selection))
   }
 
-  /** Whether the crossing is a roundabout, and its measures. */
+  /** Whether the crossing is a roundabout, and its measures. The map shows it while a slider moves. */
   function addRoundabout(id: string) {
     const node = store.net.node(id)
     if (!node || (store.net.at(id).length < 2 && !node.roundabout)) return
@@ -479,6 +495,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     const on = folder.addBinding(m, 'on', { label: 'roundabout' })
     on.element.title = 'A round island with its middle on this point, and a road round it that every road here opens into. Drag the point to the middle of the circle on the satellite picture.'
     on.on('change', () => void (!applying && set(m.on ? {} : undefined)))
+    store.setTrial(null)
     if (!node.roundabout) return
     for (const [key, label, hint] of [
       ['r', 'island radius m', 'From the middle to the kerb of the island.'],
@@ -489,7 +506,12 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       const row = folder.addBinding(m as Record<typeof key, number>, key, { label, min, max, step: 0.5 })
       row.element.title = hint
       row.on('change', (ev: { value: number; last?: boolean }) => {
-        if (!applying && ev.last !== false) set({ [key]: ev.value })
+        const at = store.net.node(id)
+        if (applying || !at) return
+        const next = setRoundabout(at, { [key]: ev.value })
+        store.setTrial(ev.last === false ? { id, roundabout: (next.after as RoadNode).roundabout! } : null)
+        ctx.redraw()
+        if (ev.last !== false) apply(`Roundabout at ${id}`, [next])
       })
     }
   }
@@ -683,6 +705,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     const typing = document.activeElement
     if (typing instanceof HTMLElement && folder.element.contains(typing)) typing.blur()
     for (const child of [...folder.children]) folder.remove(child)
+    trying([])
   }
 
   const featuresOf = () => targets.map((t) => store.get(t.layer, t.id) as Feature | undefined).filter((f): f is Feature => !!f)
@@ -749,10 +772,23 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     if (field.hint) binding.element.title = field.hint
     binding.on('change', (ev: { last?: boolean; value: unknown }) => {
       row.blank = isBlank(ev.value)
-      if (applying || ev.last === false) return
+      if (applying) return
+      if (ev.last === false) return attempt(field, ev.value)
       commit(field, ev.value)
+      if (layer === 'roads') trying([])
     })
     rows.push(row)
+  }
+
+  /** Roads as they would be, shown until the slider is let go; the crossings are blended after that. */
+  function trying(roads: Road[]) {
+    if (!roads.length && !store.trialRoads.size) return
+    store.setTrialRoads(roads)
+    ctx.tried()
+  }
+  function attempt(field: Field, value: unknown) {
+    if (layer !== 'roads' || value === MIXED || isBlank(value)) return
+    trying(featuresOf().map((f) => field.write(f, value) as unknown as Road))
   }
 
   /** Only an internal road has a barrier. */

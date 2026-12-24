@@ -1249,6 +1249,44 @@ kbd {
   display: none;
 }
 
+/* The finished roads are on their way, or what keeps them from it: over the hint line. */
+.worldmap-roads {
+  position: absolute;
+  left: 12px;
+  bottom: 118px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(20, 22, 27, 0.9);
+  color: #ffe08a;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.worldmap-roads.is-bad {
+  color: #ff8a80;
+}
+
+.worldmap-roads button {
+  flex: none;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(0, 229, 255, 0.2);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.worldmap-roads[hidden],
+.worldmap-roads button[hidden] {
+  display: none;
+}
+
 /* The "?" popover with the controls of the active tool, beside the toolbar. */
 .worldmap-help {
   position: absolute;

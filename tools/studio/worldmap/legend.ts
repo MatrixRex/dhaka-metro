@@ -57,6 +57,7 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
       { mark: poly({ fill: PALETTE.finished.road, stroke: PALETTE.finished.foot }), name: 'Finished roads', text: 'carriageway, median and footpaths as the game will have them, worked out again after every edit' },
       { mark: `<rect x="1" y="3" width="24" height="10" fill="${PALETTE.finished.concrete}"/>`, name: 'Concrete roads', text: 'roads whose surface is set to concrete; the others are asphalt' },
       { mark: `<rect x="1" y="3" width="24" height="10" fill="${PALETTE.finished.road}"/>` + line(PALETTE.internal.line, 2, true), name: 'Internal roads', text: 'private roads inside a compound: no traffic; a no-entry sign marks each barrier, if it has them' },
+      { mark: circle({ fill: PALETTE.finished.median, stroke: PALETTE.selection.accent }), name: 'Roundabout', text: 'shown when its point is selected: the full circle is the kerb of the island, the dashed one the outer kerb of the road round it' },
       { mark: ranks, name: 'Kerb lines', text: 'the edges of the finished roads, coloured by road class' },
       { mark: line(RANK_COLOUR[2], 1.5), name: 'Streets (frozen, old)', text: 'old street pieces, still used for facade direction and the map view' },
     ],

@@ -19,10 +19,10 @@ export const MIN_GAP = (25 * Math.PI) / 180
  * stands on the footpaths of both: at (inner + foot / 2) from each road, with inner the carriageway half
  * width, the landing is (inner + max(foot / 2, 1.7)) / sin(gap / 2) from the centre (for a square four-way
  * that is the guide's (inner + foot / 2) / cos 45). `landing`, when it knows the real footpath corner of a
- * direction, gives the length instead. The stair runs along the footpath of the road before the gap, away
+ * direction, or of one close to it, gives the angle and length instead. The stair runs along the footpath of the road before the gap, away
  * from the junction. Angles are in the world; a bridge with dir 0 uses them as they are.
  */
-export function autoArms(roads: JunctionRoad[], foot: number, landing?: (angle: number) => number | null): JunctionArm[] {
+export function autoArms(roads: JunctionRoad[], foot: number, landing?: (angle: number) => { angle: number; length: number } | null): JunctionArm[] {
   const list = roads.filter((r) => Number.isFinite(r.angle) && Number.isFinite(r.half)).map((r) => ({ angle: norm(r.angle), half: r.half }))
   list.sort((a, b) => a.angle - b.angle)
   if (list.length < 2) return []
@@ -36,8 +36,8 @@ export function autoArms(roads: JunctionRoad[], foot: number, landing?: (angle: 
     const inner = (a.half + b.half) / 2
     const sin = Math.max(0.35, Math.sin(Math.min(gap, TAU - gap) / 2))
     const real = landing?.(angle)
-    const length = clamp(real ?? (inner + Math.max(foot / 2, 1.7)) / sin, JUNCTION_LIMITS.length[0], JUNCTION_LIMITS.length[1])
-    arms.push({ angle: round(angle, 1000), length: round(length, 10), stairs: [round(a.angle, 1000)] })
+    const length = clamp(real?.length ?? (inner + Math.max(foot / 2, 1.7)) / sin, JUNCTION_LIMITS.length[0], JUNCTION_LIMITS.length[1])
+    arms.push({ angle: round(real ? norm(real.angle) : angle, 1000), length: round(length, 10), stairs: [round(a.angle, 1000)] })
   }
   return arms
 }

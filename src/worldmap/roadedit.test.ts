@@ -33,6 +33,7 @@ import {
   setGap,
   gapOf,
   smoothRoad,
+  straightRoad,
   splitAt,
 } from './roadedit.ts'
 import type { RoadEdit, RoadNet } from './roadedit.ts'
@@ -239,12 +240,32 @@ test('split gives both parts their spans', () => {
   assert.ok('error' in splitAt(netOf([A, B], [r]), 'r1', 0.3, 0, ids()))
 })
 
+test('a straight road stays straight when its end is moved, a bent one only when asked', () => {
+  const [b, c] = [node('n3', 60, 0), node('n4', 60, 90)]
+  const net = netOf([A, b, c], [road('line', A, b), { ...road('bend', b, c), pts: [66, 30, 66, 60] }])
+  const off = (r: Road, end: { x: number; z: number }, from: { x: number; z: number }) => {
+    const d = Math.hypot(end.x - from.x, end.z - from.z)
+    return Math.max(...Array.from({ length: r.pts.length / 2 }, (_, i) => Math.abs((r.pts[2 * i] - from.x) * (end.z - from.z) - (r.pts[2 * i + 1] - from.z) * (end.x - from.x)) / d))
+  }
+  const soft = after([A, b, c], [net.road('line')!, net.road('bend')!], moveNodes(net, ['n3'], 5, 20, 45))
+  assert.ok(off(soft.road('line')!, { x: 65, z: 20 }, A) < 0.01)
+  assert.equal(soft.road('line')!.pts.length, net.road('line')!.pts.length)
+  assert.ok(off(soft.road('bend')!, c, { x: 65, z: 20 }) > 2)
+  const all = after([A, b, c], [net.road('line')!, net.road('bend')!], moveNodes(net, ['n3'], 5, 20, 45, true))
+  assert.ok(off(all.road('bend')!, c, { x: 65, z: 20 }) < 0.01)
+  const made = straightRoad(net, net.road('bend')!)
+  assert.deepEqual(made.pts.filter((_, i) => i % 2 === 0), [60, 60])
+  assert.equal(straightRoad(net, made), made)
+})
+
 test('a crossing moves as a cluster and the roads follow softly', () => {
   const c = node('n3', 100, 0),
     d = node('n4', 108, 0),
     e = node('n5', 108, 100),
     f = node('n6', 200, 0)
-  const roads = [road('r1', A, c), road('r2', c, d), road('r3', d, e), road('r4', d, f)]
+  // Not a straight one: those stay straight.
+  const bent = road('r1', A, c)
+  const roads = [{ ...bent, pts: bent.pts.map((v, i) => (i === 1 ? -2 : v)) }, road('r2', c, d), road('r3', d, e), road('r4', d, f)]
   const net = netOf([A, c, d, e, f], roads)
   assert.deepEqual(clusterOf(net, 'n3').sort(), ['n3', 'n4'])
   const moved = after([A, c, d, e, f], roads, moveNodes(net, clusterOf(net, 'n3'), 0, 6, 45))
@@ -255,7 +276,7 @@ test('a crossing moves as a cluster and the roads follow softly', () => {
   const r1 = moved.road('r1')!
   // Next to the crossing it follows, 45 m away it does not.
   assert.ok(r1.pts[r1.pts.length - 1] > 5.5)
-  assert.equal(r1.pts[1], 0)
+  assert.equal(r1.pts[1], -2)
   assert.equal(r1.pts[(52 / 4 - 1) * 2 + 1], 0)
   // Only the one node: the short road stretches.
   const one = moveNodes(net, ['n3'], 0, 6, 45)

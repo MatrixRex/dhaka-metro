@@ -7,7 +7,7 @@ export type Preset = {
   width: number
   /** Carriageway on each side of the median when two one-way ways are paired. */
   side: number
-  /** Footpath outside each kerb, before narrowing beside buildings. */
+  /** Footpath outside each kerb, before narrowing where another road runs beside it. Buildings do not narrow it. */
   foot: number
   paintedKerb: boolean
   marked: boolean
@@ -53,6 +53,10 @@ export const MEDIAN = { min: 0.8, max: 8 }
 export const FOOT = {
   /** Metres of width gained or lost per metre of road. */
   taper: 0.25,
+  /** The same for a main road's footpath that gives way to a road beside it: too little to be seen as a bend. */
+  gentle: 0.04,
+  /** It keeps the narrower width for this far to either side of that, metres. */
+  level: 20,
   /** A narrower footpath than this at a junction mouth is dropped, and a corner is never thinner. */
   min: 0.8,
   /** Main roads keep at least this much, even where a footprint or a side road is close. */

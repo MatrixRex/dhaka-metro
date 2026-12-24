@@ -86,17 +86,26 @@ export function layerToChains(nodesLayer, roadsLayer) {
 
 /**
  * What one solve leaves for the next: chains by their content (`ids`), their smoothed lines, and their
- * cross-sections with the neighbours they were worked out beside. Handing the same cache to a later
+ * cross-sections with the neighbours they were worked out beside; for each crossing its cuts and outline, and for
+ * each road its finished pieces, by the cross-sections they come from. Handing the same cache to a later
  * solve changes how long it takes, never the result.
  */
 export function createSolveCache() {
-  return { corridor: undefined, walls: undefined, ids: new Map(), next: 1, smooth: new Map(), wants: new Map(), sections: new Map() }
+  return { corridor: undefined, walls: undefined, ids: new Map(), next: 1, smooth: new Map(), wants: new Map(), sections: new Map(), arms: new Map(), cuts: new Map(), outlines: new Map(), edges: new Map() }
 }
 
 /** Solve the road network. Returns the bytes of roads.bin and numbers about them. */
 export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolveCache(), shapes = {}) {
   const ids = new Map() // those this solve used; the others are forgotten at the end
   const seen = new Set() // the same for the cross-sections
+  const kept = new Map([cache.arms, cache.cuts, cache.outlines, cache.edges].map((map) => [map, new Set()])) // and for what comes from them
+  /** What a map of the cache has under a key, made now when it is not there. */
+  function remembered(map, key, make) {
+    kept.get(map).add(key)
+    let value = map.get(key)
+    if (value === undefined) map.set(key, (value = make()))
+    return value
+  }
   /** The number of a content: the same text always gives the same one. */
   function idOf(text) {
     let id = cache.ids.get(text)
@@ -151,9 +160,17 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     )
     for (let pass = 0; pass < 300; pass++)
       for (let i = 1; i < p.length - 1; i++) {
-        for (let k = 0; k < 2; k++) p[i][k] += 0.35 * (p[i - 1][k] + p[i + 1][k] - 2 * p[i][k])
-        const off = dist(p[i], out[i])
-        if (off > room[i]) p[i] = add(out[i], sub(p[i], out[i]), room[i] / off)
+        const q = p[i],
+          a = p[i - 1],
+          b = p[i + 1]
+        q[0] += 0.35 * (a[0] + b[0] - 2 * q[0])
+        q[1] += 0.35 * (a[1] + b[1] - 2 * q[1])
+        const dx = q[0] - out[i][0],
+          dz = q[1] - out[i][1]
+        // Well inside its room it needs no root.
+        if (dx * dx + dz * dz < 0.999 * room[i] * room[i]) continue
+        const off = dist(q, out[i])
+        if (off > room[i]) p[i] = add(out[i], sub(q, out[i]), room[i] / off)
       }
     chain.points = p
     chain.info = meta
@@ -164,7 +181,7 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
   if (cache.corridor !== corridor) {
     cache.corridor = corridor
     cache.walls = undefined
-    cache.sections.clear()
+    for (const map of [cache.sections, ...kept.keys()]) map.clear()
   }
   const walls = cache.walls ?? new Grid(32)
   for (let j = 0; !cache.walls && j < corridor.count; j++)
@@ -192,7 +209,10 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
   }
   function wallDistance(p, d, reach) {
     let best = reach
-    for (const [a, b] of walls.near(add(p, d, reach / 2), reach / 2 + 1)) best = Math.min(best, rayHit(p, d, a, b))
+    walls.each(add(p, d, reach / 2), reach / 2 + 1, ([a, b]) => {
+      const t = rayHit(p, d, a, b)
+      if (t < best) best = t
+    })
     return best
   }
 
@@ -293,15 +313,28 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     }
   }
 
-  /** Footpath widths along a chain: isolated dips ignored, then tapered, never wider than found. */
-  function taper(raw, along) {
+  /**
+   * Footpath widths along a chain: isolated dips ignored, then tapered, never wider than found. A main
+   * road's footpath gives way to a road beside it gently and well ahead of it, so that its back does not wave.
+   */
+  function taper(raw, along, want) {
     const out = raw.map((v, i) => {
       const window = raw.slice(Math.max(0, i - 2), i + 3).sort((a, b) => a - b)
       return Math.max(v, window[window.length >> 1])
     })
+    const lost = out.map((v, i) => Math.max(0, want[i].foot - v))
     // A dip filled by the median must not widen the path beyond what its neighbours have.
     for (let i = 1; i < out.length; i++) out[i] = Math.min(out[i], out[i - 1] + FOOT.taper * (along[i] - along[i - 1]))
     for (let i = out.length - 2; i >= 0; i--) out[i] = Math.min(out[i], out[i + 1] + FOOT.taper * (along[i + 1] - along[i]))
+    lost.forEach((v, j) => {
+      if (v < 0.05 || want[j].rank > 1) return
+      const reach = FOOT.level + v / FOOT.gentle
+      for (const step of [-1, 1])
+        for (let i = j; i >= 0 && i < out.length && Math.abs(along[i] - along[j]) < reach; i += step) {
+          const w = want[i]
+          if (w.rank <= 1) out[i] = Math.min(out[i], Math.max(w.floor, w.foot - v + FOOT.gentle * Math.max(0, Math.abs(along[i] - along[j]) - FOOT.level)))
+        }
+    })
     return out
   }
   /** A side of a road is not made narrower than this by its median, metres. */
@@ -335,13 +368,13 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       const sign = beside[k].map((c) => c.id).sort((a, b) => a - b).join()
       const key = chain.id + '|' + sign
       seen.add(key)
+      chain.sectionKey = key
       const known = cache.sections.get(key)
       if (known) {
         chain.foot = known.foot
         chain.profile = known.profile
         return
       }
-      chain.sectionKey = key
       fresh.push(chain)
       for (const c of beside[k]) wantedBeside.add(c)
     })
@@ -361,22 +394,24 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
           p = chain.points[i]
         const d = unit(sub(chain.points[Math.min(n - 1, i + 1)], chain.points[Math.max(0, i - 1)]))
         ;[leftOf(d), rightOf(d)].forEach((normal, k) => {
-          const half = w.median / 2 + w.side
-          const reach = half + w.foot + 2
-          let room = Math.min(
-            wallDistance(p, normal, reach),
-            wallDistance(add(p, d, 1.5), normal, reach),
-            wallDistance(add(p, d, -1.5), normal, reach),
-          )
           let side = w.side
-          if (w.rank >= 2 && !w.hand) side = Math.max(Math.min(1.25, w.side), Math.min(w.side, room - w.median / 2 - 0.2))
-          let foot = Math.min(w.foot, room - w.median / 2 - side - 0.2)
-          // A road running alongside gets half of the ground between.
-          for (const o of roadGrid.near(add(p, normal, 20), 20)) {
-            if (o.chain === chain || Math.abs(dot(d, unit(sub(o.b, o.a)))) < 0.8) continue
-            const t = rayHit(p, normal, o.a, o.b)
-            if (t < 40) foot = Math.min(foot, (t - o.half - w.median / 2 - side) / 2)
+          // Buildings narrow the carriageway of a minor road, never a footpath: that keeps its width.
+          if (w.rank >= 2 && !w.hand) {
+            const reach = w.median / 2 + w.side + w.foot + 2
+            const room = Math.min(
+              wallDistance(p, normal, reach),
+              wallDistance(add(p, d, 1.5), normal, reach),
+              wallDistance(add(p, d, -1.5), normal, reach),
+            )
+            side = Math.max(Math.min(1.25, w.side), Math.min(w.side, room - w.median / 2 - 0.2))
           }
+          let foot = w.foot
+          // A road running alongside gets half of the ground between.
+          roadGrid.each(add(p, normal, 20), 20, (o) => {
+            if (o.chain === chain) return
+            const t = rayHit(p, normal, o.a, o.b)
+            if (t < 40 && Math.abs(dot(d, unit(sub(o.b, o.a)))) >= 0.8) foot = Math.min(foot, (t - o.half - w.median / 2 - side) / 2)
+          })
           sides[k].push(Math.floor(side * 4 + 0.01) / 4)
           feet[k].push(Math.max(w.floor, Math.min(w.foot, foot)))
         })
@@ -392,7 +427,7 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
         }),
       )
       const along = lengths(chain.points)
-      chain.foot = feet.map((v) => taper(v, along))
+      chain.foot = feet.map((v) => taper(v, along, chain.want))
       chain.profile = chain.points.map((_, i) => {
         const w = chain.want[i]
         const [sideL, sideR] = sideOf[kind(i)]
@@ -409,6 +444,8 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
           internal: w.internal,
           barrier: w.barrier,
           ...(w.hand || chain.info[i].a.traced ? { hand: true } : {}),
+          // Its width is set by hand, not only its line.
+          sized: w.hand,
         }
         return withMedian(profile, w.own)
       })
@@ -486,12 +523,17 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
   /** A footpath at a junction mouth is either wide enough to meet a corner, or none. */
   const atMouth = (w) => (w < FOOT.min ? 0 : Math.round(w * 100) / 100)
   function armOf(chain, end) {
+    return { chain, end, ...remembered(cache.arms, chain.sectionKey + (end ? '>' : '<'), () => readFrom(chain, end)) }
+  }
+  function readFrom(chain, end) {
     const points = end ? chain.points.slice().reverse() : chain.points
     const profile = end ? chain.profile.slice().reverse() : chain.profile
     // Profiles and footpaths are written along the chain; an arm read backwards swaps sides.
     const foot = end ? [chain.foot[1].slice().reverse(), chain.foot[0].slice().reverse()] : chain.foot
-    return { chain, end, points, along: lengths(points), profile, foot }
+    return { points, along: lengths(points), profile, foot }
   }
+  /** The content of the arms of a crossing, in their order: the same text, the same crossing. */
+  const armsKey = (arms) => arms.map((a) => a.chain.sectionKey + (a.end ? '>' : '<') + arms.findIndex((b) => b.chain === a.chain)).join(';')
   /** The arm's cross-section where it is cut, in the outward sense. */
   function mouth(arm, t) {
     const { p, i } = pointAt(arm.points, arm.along, t)
@@ -771,7 +813,9 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
   // ---- Corners by hand --------------------------------------------------------
   /** How far from a road's kerb the end of a corner may lie, and how far ahead of the road's end, metres. */
   const NEAR = 12,
-    AHEAD = 60
+    AHEAD = 60,
+    /** More than the widest road there may be, metres. */
+    WIDEST = 60
   const heading = (angle) => [Math.cos(angle), Math.sin(angle)]
   /**
    * The arms whose kerb a corner's end lies on: the chain, its end towards the crossing, the distance s
@@ -781,6 +825,10 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     const found = []
     for (const chain of chains) {
       if (chain.profile[0].rank === 4) continue
+      // No kerb is further from its line than this.
+      const [x0, z0, x1, z1] = chain.box,
+        far = AHEAD + NEAR + WIDEST
+      if (p[0] < x0 - far || p[0] > x1 + far || p[1] < z0 - far || p[1] > z1 + far) continue
       const n = chain.points.length
       let best
       for (let i = 1; i < n; i++) {
@@ -849,7 +897,13 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       const area = hull(corners)
       const x = a.chain.ends[a.end]
       union(b.chain.ends[b.end], x)
-      for (const chain of chains) for (const n of chain.ends) if (find(n) !== find(x) && outside(area, nodes[n]) < 3) union(n, x)
+      const [xs, zs] = [0, 1].map((k) => area.map((q) => q[k]))
+      const [x0, z0, x1, z1] = [Math.min(...xs) - 3, Math.min(...zs) - 3, Math.max(...xs) + 3, Math.max(...zs) + 3]
+      for (const chain of chains)
+        for (const n of chain.ends) {
+          const [px, pz] = nodes[n]
+          if (px >= x0 && px <= x1 && pz >= z0 && pz <= z1 && find(n) !== find(x) && outside(area, nodes[n]) < 3) union(n, x)
+        }
       const [from, to] = a.left ? [{ ...a, ...ends[0] }, { ...b, ...ends[1] }] : [{ ...b, ...ends[1] }, { ...a, ...ends[0] }]
       placed.push({ id: c.id, r: c.r, from, to, area })
     }
@@ -985,7 +1039,7 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
           const near = dist(a.points[0], b.points[0]) < 8
           if (near && dot(heading(a), heading(b)) > 0.92) doubled.add(a.chain)
         }
-      const t = cut(arms, override)
+      const t = remembered(cache.cuts, armsKey(arms) + JSON.stringify(override), () => cut(arms, override)).slice()
       if (circle) arms.forEach((arm, i) => (t[i] = Math.max(t[i], clearOf(circle, arm))))
       // A corner by hand that begins further out takes the mouth with it, with room to ease over to it.
       for (const h of placed)
@@ -1476,13 +1530,10 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       }
     return found
   }
-  for (const [root, { arms, t, override, gap }] of junctions) {
+  /** Works out one crossing: adds to the outlines, islands, medians and numbers. */
+  function outlineAt(root, { arms, t, override, gap }, handsOf) {
     const mouths = arms.map((a, i) => mouth(a, t[i]))
-    const hands = mouths.map((_, i) => {
-      const next = arms[(i + 1) % arms.length]
-      const is = (h, arm) => h.chain === arm.chain && h.end === arm.end
-      return placed.findLast((h) => is(h.from, arms[i]) && is(h.to, next))
-    })
+    const hands = handsOf.slice()
     const backs = []
     const roads = through(mouths),
       walls = []
@@ -1626,12 +1677,43 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     })
     outlines.push({ outline, corners, rank: Math.min(...mouths.map((m) => m.w.rank)) })
   }
+  for (const [root, junction] of junctions) {
+    const { arms, t, override, gap } = junction
+    const hands = arms.map((_, i) => {
+      const next = arms[(i + 1) % arms.length]
+      const is = (h, arm) => h.chain === arm.chain && h.end === arm.end
+      return placed.findLast((h) => is(h.from, arms[i]) && is(h.to, next))
+    })
+    // What is set by hand there is not in the key.
+    if (gap || hands.some(Boolean)) {
+      outlineAt(root, junction, hands)
+      continue
+    }
+    const lists = [outlines, strips, circles, islands]
+    const before = lists.map((l) => l.length)
+    const done = remembered(cache.outlines, armsKey(arms) + '|' + t.join() + JSON.stringify(override), () => {
+      const was = { ...stats },
+        hullsWere = hulls
+      outlineAt(root, junction, hands)
+      const counted = Object.keys(stats).filter((k) => stats[k] !== was[k]).map((k) => [k, stats[k] - (was[k] ?? 0)])
+      const made = lists.map((l, k) => l.splice(before[k]))
+      for (const [k, v] of counted) stats[k] -= v
+      const more = hulls - hullsWere
+      hulls = hullsWere
+      return { made, counted, hulls: more }
+    })
+    lists.forEach((l, k) => l.push(...done.made[k]))
+    for (const [k, v] of done.counted) stats[k] = (stats[k] ?? 0) + v
+    hulls += done.hulls
+  }
 
   // ---- Edges -----------------------------------------------------------------
   /** A median this wide ends with a nose where the road goes on without one. */
-  const NOSE = 1.2
+  const NOSE = 1.2,
+    /** A stretch of automatic width with less than this at its own width, between two eases, is no more than a pinch. */
+    PINCH = 40
   /** Where a width set by hand, a road drawn by hand or an automatic median begins or ends on a road that runs on: half the ease on each side. */
-  function handEase(chain, along, from, to, i, out) {
+  function handEase(chain, along, from, to, i) {
     const p = chain.profile[i - 1],
       q = chain.profile[i]
     if (!p.hand && !q.hand && !!p.median === !!q.median) return
@@ -1646,33 +1728,85 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     if (change < 0.05) return
     const length = Math.max(12, Math.min(60, 10 * change)),
       cut = (along[i - 1] + along[i]) / 2
-    const a = Math.max(from, cut - length / 2),
-      b = Math.min(to, cut + length / 2)
-    if (b - a < 4 || out.some((e) => a < e.to && b > e.from)) return
-    out.push({ from: a, to: b, profile: { ...(p.median ? p : q), rank: p.rank, ...widths(p), marked: p.marked && q.marked, surface: p.surface && q.surface, internal: (p.internal && q.internal) || undefined, barrier: (p.barrier && q.barrier) || undefined, end: widths(q) } })
-    stats.eased = (stats.eased ?? 0) + 1
+    return { cut, sized: [p.sized, q.sized], from: Math.max(from, cut - length / 2), to: Math.min(to, cut + length / 2), profile: { ...(p.median ? p : q), rank: p.rank, ...widths(p), marked: p.marked && q.marked, surface: p.surface && q.surface, internal: (p.internal && q.internal) || undefined, barrier: (p.barrier && q.barrier) || undefined, end: widths(q) } }
+  }
+  /** The changes by hand put in where the piers' road leaves room: two that are close share what is between them, or become one. */
+  function layHand(hands, out) {
+    const piers = out.slice()
+    const laid = []
+    for (const e of hands) {
+      if (piers.some((o) => (e.cut > o.from && e.cut < o.to) || o.over === e.cut)) continue
+      for (const o of piers) {
+        if (e.from >= o.to || e.to <= o.from) continue
+        if (o.from >= e.cut) e.to = o.from
+        else e.from = o.to
+      }
+      const last = laid.at(-1)
+      // An automatic width between two set by hand has to have some length to be more than a pinch.
+      const pinch = last && last.sized[0] && !last.sized[1] && !e.sized[0] && e.sized[1] && e.from - last.to < PINCH
+      if (last && (pinch || e.from < last.to)) {
+        const half = (last.cut + e.cut) / 2
+        // Too little between them for the width there to be reached: straight from the first to the last.
+        if (pinch || half - last.from < 4 || e.to - half < 4 || e.cut - last.cut < 8) {
+          last.to = e.to
+          last.cut = half
+          last.sized = [last.sized[0], e.sized[1]]
+          last.profile = { ...last.profile, end: e.profile.end }
+          continue
+        }
+        last.to = e.from = half
+      }
+      laid.push(e)
+    }
+    for (const { from, to, profile } of laid) {
+      if (to - from < 4) continue
+      out.push({ from, to, profile })
+      stats.eased = (stats.eased ?? 0) + 1
+    }
   }
   /** The stretches of a chain, between from and to, over which the piers' road eases into another. */
   function easesOf(chain, along, from, to) {
-    const out = []
+    const out = [],
+      hands = []
     for (let i = 1; i < chain.points.length; i++) {
       if (chain.on[i] === chain.on[i - 1]) {
-        handEase(chain, along, from, to, i, out)
+        const ease = handEase(chain, along, from, to, i)
+        if (ease) hands.push(ease)
         continue
       }
       const pier = chain.profile[chain.on[i] ? i : i - 1]
       let other = chain.profile[chain.on[i] ? i - 1 : i]
       if (other.rank === 4) continue
+      const cut = (along[i - 1] + along[i]) / 2
       const widths = ({ median, left, right }) =>
         median ? { median, left, right } : { median: NOSE, left: left - NOSE / 2, right: right - NOSE / 2 }
-      const change = Math.max(
-        Math.abs(pier.median / 2 + pier.left - other.median / 2 - other.left),
-        Math.abs(pier.median / 2 + pier.right - other.median / 2 - other.right),
-        Math.abs(pier.median - other.median) / 2,
-      )
-      if (change < 0.05) continue
-      const length = Math.max(24, Math.min(60, 10 * change))
-      const cut = (along[i - 1] + along[i]) / 2
+      const changeTo = (o) =>
+        Math.max(
+          Math.abs(pier.median / 2 + pier.left - o.median / 2 - o.left),
+          Math.abs(pier.median / 2 + pier.right - o.median / 2 - o.right),
+          Math.abs(pier.median - o.median) / 2,
+        )
+      const lengthTo = (o) => Math.max(24, Math.min(60, 10 * changeTo(o)))
+      // A short stretch of automatic width between the piers and a road set by hand is passed over:
+      // the road would pinch there, and has no room to ease twice. One set by hand keeps half of its room.
+      const back = chain.on[i] ? -1 : 1
+      let over,
+        room = Infinity
+      for (let j = chain.on[i] ? i - 1 : i; j + back >= 0 && j + back < along.length && !chain.on[j + back]; j += back) {
+        const at = (along[j] + along[j + back]) / 2,
+          far = Math.abs(cut - at),
+          next = chain.profile[j + back]
+        if (far > lengthTo(other) + (other.sized ? 0 : PINCH) || at <= from || at >= to || next.rank === 4) break
+        if (other.sized ? next === other || changeTo(next) === changeTo(other) : !next.sized) continue
+        if (other.sized && far >= 16) room = far / 2
+        else {
+          over = at
+          other = next
+        }
+        break
+      }
+      if (changeTo(other) < 0.05 && over === undefined) continue
+      const length = Math.min(room, Math.max(lengthTo(other), over === undefined ? 0 : Math.abs(cut - over)))
       // Off the piers: before the change where they begin, after it where they end.
       let a = Math.max(from, chain.on[i] ? cut - length : cut),
         b = Math.min(to, chain.on[i] ? cut : cut + length)
@@ -1687,10 +1821,12 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       out.push({
         from: a,
         to: b,
+        over,
         profile: { ...pier, ...first, medianType: 'metro-rail', marked: pier.marked && other.marked, end: last },
       })
       stats.eased = (stats.eased ?? 0) + 1
     }
+    layHand(hands, out)
     return out
   }
   // A point is x, z, left and right footpath width.
@@ -1716,13 +1852,14 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
   const profiles = [],
     profileIds = new Map(),
     edges = []
-  for (const chain of chains) {
+  /** The finished pieces of a road between its crossings; x and y: whether there is one at its start and at its end. */
+  function piecesOf(chain, x, y) {
+    const pieces = []
     const along = lengths(chain.points)
     const [a, b] = chain.trim,
       from = a,
       to = along.at(-1) - b
-    if (to - from < 0.3) continue
-    const [x, y] = chain.ends.map((n) => junctions.has(find(n)))
+    if (to - from < 0.3) return pieces
     // Both footpaths at distance s, snapped as the mouths are at a junction end.
     const stop = (s, mouthEnd) => {
       const [l, r] = chain.foot.map((v) => valueAt(v, along, s))
@@ -1770,9 +1907,7 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       }
       const body = Object.fromEntries(KEYS.map((k) => [k, current[k]]))
       if (current.end) body.end = current.end
-      const id = JSON.stringify(body)
-      if (!profileIds.has(id)) profileIds.set(id, profiles.push(body) - 1)
-      edges.push({ points: dense, along: run[0].s - from, rank: current.rank, profile: profileIds.get(id) })
+      pieces.push({ points: dense, along: run[0].s - from, rank: current.rank, body, id: JSON.stringify(body) })
     }
     for (let i = 1; i < stops.length; i++) {
       const p = profileAt((stops[i - 1].s + stops[i].s) / 2)
@@ -1784,9 +1919,25 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       run.push(stops[i])
     }
     flush()
+    return pieces
+  }
+  for (const chain of chains) {
+    const [x, y] = chain.ends.map((n) => junctions.has(find(n)))
+    const { pieces, eased } = remembered(cache.edges, [chain.sectionKey, ...chain.trim, x, y].join('|'), () => {
+      const was = stats.eased ?? 0
+      const pieces = piecesOf(chain, x, y)
+      const eased = (stats.eased ?? 0) - was
+      if (eased) stats.eased = was
+      return { pieces, eased }
+    })
+    if (eased) stats.eased = (stats.eased ?? 0) + eased
+    for (const e of pieces) {
+      if (!profileIds.has(e.id)) profileIds.set(e.id, profiles.push(e.body) - 1)
+      edges.push(e)
+    }
   }
   // ---- Write -----------------------------------------------------------------
-  const words = []
+  let words = []
   const word = (v) => {
     if (v < -32768 || v > 32767) throw new Error('Value out of Int16 range: ' + v)
     words.push(v)
@@ -1805,23 +1956,37 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       last = q
     }
   }
-  for (const e of edges) {
-    word(e.profile)
-    word(e.rank)
-    long(Math.round(e.along * 100))
-    line(e.points)
-    for (let i = 0; i < e.points.length; i++) word(0) // height above GROUND, cm
-    for (const c of [2, 3]) for (const p of e.points) word(Math.round(p[c] * 100))
-  }
-  for (const j of outlines) {
-    word(j.rank)
-    line(j.outline)
-    word(j.corners.length)
-    for (const c of j.corners) {
-      word(c.kerb)
-      line(c.ring)
+  /** What write puts down, kept with the thing itself for the next solve. */
+  const parts = []
+  function put(thing, write) {
+    if (!thing.words) {
+      words = []
+      write()
+      thing.words = Int16Array.from(words)
     }
+    parts.push(thing.words)
   }
+  for (const e of edges) {
+    parts.push([profileIds.get(e.id)])
+    put(e, () => {
+      word(e.rank)
+      long(Math.round(e.along * 100))
+      line(e.points)
+      for (let i = 0; i < e.points.length; i++) word(0) // height above GROUND, cm
+      for (const c of [2, 3]) for (const p of e.points) word(Math.round(p[c] * 100))
+    })
+  }
+  for (const j of outlines)
+    put(j, () => {
+      word(j.rank)
+      line(j.outline)
+      word(j.corners.length)
+      for (const c of j.corners) {
+        word(c.kerb)
+        line(c.ring)
+      }
+    })
+  words = []
   for (const f of shapes.islands?.features ?? []) islands.push(pairs(roundRing(f.ring, f.r)))
   for (const { ring } of strips) line(ring)
   for (const { x, z, r } of circles) {
@@ -1834,15 +1999,22 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
   while (header.length % 4) header += ' '
   const head = new TextEncoder().encode(header)
   if (head.length !== header.length) throw new Error('The header is not plain ASCII')
-  const raw = new Uint8Array(4 + head.length + words.length * 2)
+  parts.push(words)
+  const all = new Int16Array(parts.reduce((n, p) => n + p.length, 0))
+  let at = 0
+  for (const p of parts) {
+    all.set(p, at)
+    at += p.length
+  }
+  const raw = new Uint8Array(4 + head.length + all.length * 2)
   new DataView(raw.buffer).setUint32(0, head.length, true)
   raw.set(head, 4)
-  raw.set(new Uint8Array(new Int16Array(words).buffer), 4 + head.length)
+  raw.set(new Uint8Array(all.buffer), 4 + head.length)
   // Forget what this solve did not use.
   const used = new Set(ids.values())
   for (const text of cache.ids.keys()) if (!ids.has(text)) cache.ids.delete(text)
   for (const map of [cache.smooth, cache.wants]) for (const id of map.keys()) if (!used.has(id)) map.delete(id)
-  for (const key of cache.sections.keys()) if (!seen.has(key)) cache.sections.delete(key)
+  for (const [map, used] of [[cache.sections, seen], ...kept]) for (const key of map.keys()) if (!used.has(key)) map.delete(key)
   const km = edges.reduce((sum, e) => sum + lengths(e.points).at(-1), 0) / 1000
   const sizes = outlines.map((j) => {
     const xs = j.outline.map((p) => p[0]),

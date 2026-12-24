@@ -407,7 +407,8 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
   const nodes = new Set(state.roadNodes.features.map((n) => n.id))
   const r = new Report('roads')
   for (const road of state.roads.features) {
-    if (!mine(road)) continue
+    // A point that was taken out is no longer there to be looked at: its roads tell.
+    if (!mine(road) && !changedIds!.has(road.a) && !changedIds!.has(road.b)) continue
     for (const end of [road.a, road.b])
       if (!nodes.has(end)) r.error(road.id, `node ${end} does not exist`, road.pts?.[0], road.pts?.[1])
   }

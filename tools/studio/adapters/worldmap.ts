@@ -21,6 +21,8 @@ import { createJunctionIndex, createRoadIndex, measureRoads } from '../worldmap/
 import { createFootbridgeTool } from '../worldmap/footbridge-tool'
 import { createPreviews } from '../worldmap/previews'
 import { createRoadLive } from '../worldmap/road-live'
+import { retouch, withRetouched } from '../../../src/worldmap/trial.ts'
+import { createRoadNote } from '../worldmap/road-note'
 import { createRoadTools } from '../worldmap/road-tools'
 import { createRoundTool } from '../worldmap/round-tool'
 import { createProperties } from '../worldmap/properties'
@@ -245,7 +247,7 @@ export const adapter: StudioAdapter = {
     for (const tool of createRoadTools({ view, store, select, factory, snap, blocked, say })) toolbox.register(tool)
     toolbox.register(createCornerTool({ view, store, snap, network: () => cachedRoads!, blocked, commit: toolbox.commit, say }))
     toolbox.register(createRoundTool({ view, store, pickable, say }))
-    const properties = createProperties(panel, store, inPanel, factory, { previews, roads, junctions, network: () => cachedRoads!, reveal: blocked, supportsOf: (id) => check?.supportsOf(id) ?? null, say })
+    const properties = createProperties(panel, store, inPanel, factory, { previews, roads, junctions, network: () => cachedRoads!, reveal: blocked, supportsOf: (id) => check?.supportsOf(id) ?? null, say, redraw: () => view.redraw(), tried: () => touchUp() })
 
     const undoBtn = data.addButton({ title: 'Undo' })
     const redoBtn = data.addButton({ title: 'Redo' })
@@ -320,11 +322,13 @@ export const adapter: StudioAdapter = {
       window.clearTimeout(planTimer)
       planTimer = window.setTimeout(() => (store.previewCount ? plan() : check?.networkChanged()), 2500)
     }
+    const roadNote = createRoadNote(view.host, (x, z) => view.centreOn(x, z, Math.max(view.cam.scale, 3)))
     const live = createRoadLive(store, {
       shown: () => cachedRoads!,
       network(net) {
         cachedRoads = net
         outline.setNetwork(net)
+        touchUp(true)
         split.networkChanged()
         properties.refreshInfo()
         plan()
@@ -337,11 +341,28 @@ export const adapter: StudioAdapter = {
           roadLine.style.color = '#ffc247'
           roadLine.textContent += `\n${n === 1 ? '1 corner does' : `${n} corners do`} not reach a crossing: ${s.ignored.join(', ')}`
         }
+        if (!s.busy && s.left.length) {
+          roadLine.style.color = '#ff6b61'
+          roadLine.textContent += `\nLeft out, to be put right: ${s.left.map((i) => `${i.id} (${i.msg})`).join(', ')}`
+        }
         outline.setIgnored(s.ignored)
-        showAt = s.error ? s.where : null
+        const lost = s.left.find((i) => Number.isFinite(i.x))
+        showAt = s.error ? s.where : lost ? { x: lost.x, z: lost.z } : null
         showBtn.hidden = !showAt
+        roadNote.show(s)
       },
     })
+
+    /** Roads of other widths than the network has them are shown so at once, but for their crossings, which the solver blends. */
+    let fitted: RoadNetwork | null = null
+    function touchUp(quiet = false) {
+      const change = retouch(cachedRoads!, live.trials())
+      if (!change.gone.size && !fitted) return
+      fitted = change.gone.size ? withRetouched(cachedRoads!, change) : null
+      outline.setRetouched(change)
+      if (!quiet) split.networkTried()
+    }
+    store.subscribe(() => touchUp())
 
     // An undo in the middle of a drag would be undone in turn by letting go.
     const undo = () => {
@@ -422,6 +443,7 @@ export const adapter: StudioAdapter = {
           if (report.roads?.changed) {
             cachedRoads = await loadRoads(`/route/roads.bin.gz?t=${Date.now()}`)
             outline.setNetwork(cachedRoads)
+            fitted = null
             split.networkChanged()
             check?.networkChanged()
           }
@@ -585,7 +607,9 @@ export const adapter: StudioAdapter = {
       store,
       settings: splitSettings,
       network: () => cachedRoads!,
+      shownNetwork: () => fitted ?? cachedRoads!,
       roadState: () => live.state,
+      roadsReady: () => live.ready,
       select,
       pickable: usable,
       editing: (layer) => inGroup(group, layer),
@@ -663,6 +687,7 @@ export const adapter: StudioAdapter = {
     // For the browser check (tools/studio/verify-road-edit.mjs).
     Object.assign(window, {
       __worldmap: {
+        tried: () => touchUp(),
         store,
         view,
         live,
@@ -765,6 +790,7 @@ export const adapter: StudioAdapter = {
         unsubscribe()
         window.clearTimeout(planTimer)
         live.dispose()
+        roadNote.dispose()
         check?.dispose()
         outline.dispose()
         properties.dispose()

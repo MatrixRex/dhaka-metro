@@ -345,8 +345,46 @@ export function clusterOf(net: RoadNet, nodeId: string, max = CLUSTER): string[]
   return [...seen]
 }
 
-/** Moves nodes by (dx, dz); the roads on them follow softly. */
-export function moveNodes(net: RoadNet, ids: readonly string[], dx: number, dz: number, reach: number): RoadEdit[] {
+/** A road that keeps this close to the line between its ends is straight, metres. */
+const STRAIGHT = 0.5
+
+function isStraight(line: ArrayLike<number>): boolean {
+  const n = line.length
+  const a = { x: line[0], z: line[1] },
+    b = { x: line[n - 2], z: line[n - 1] },
+    d = towards(a, b)
+  const long = Math.hypot(b.x - a.x, b.z - a.z)
+  if (long < 0.5) return false
+  for (let i = 2; i < n - 2; i += 2) {
+    const x = line[i] - a.x,
+      z = line[i + 1] - a.z,
+      s = x * d.x + z * d.z
+    if (Math.abs(x * d.z - z * d.x) > STRAIGHT || s < -STRAIGHT || s > long + STRAIGHT) return false
+  }
+  return true
+}
+
+/** The road laid straight between two places, its points as far along as they were; a loop stays. */
+function laidStraight(road: Road, line: ArrayLike<number>, a: Place, b: Place): Road {
+  if (road.a === road.b || Math.hypot(b.x - a.x, b.z - a.z) < 0.5) return road
+  const at = chain(line),
+    length = at[at.length - 1] || 1
+  const pts = road.pts.map((_, i) => {
+    const t = at[(i >> 1) + 1] / length
+    return i % 2 ? r3(a.z + (b.z - a.z) * t) : r3(a.x + (b.x - a.x) * t)
+  })
+  return pts.every((v, i) => v === road.pts[i]) ? road : { ...road, pts }
+}
+
+/** The road made one straight line between its ends. */
+export function straightRoad(net: Pick<RoadNet, 'node'>, road: Road): Road {
+  const line = lineOf(net, road)
+  const next = line ? laidStraight(road, line, { x: line[0], z: line[1] }, { x: line[line.length - 2], z: line[line.length - 1] }) : road
+  return next === road ? road : { ...next, hand: true }
+}
+
+/** Moves nodes by (dx, dz). A straight road on them stays straight, any other follows softly; with `straight` all become straight lines. */
+export function moveNodes(net: RoadNet, ids: readonly string[], dx: number, dz: number, reach: number, straight = false): RoadEdit[] {
   if (!dx && !dz) return []
   const moving = new Set(ids)
   const edits: RoadEdit[] = []
@@ -363,6 +401,13 @@ export function moveNodes(net: RoadNet, ids: readonly string[], dx: number, dz: 
     const length = lengthOf(line)
     const a = moving.has(road.a),
       b = moving.has(road.b)
+    if (straight || (a !== b && isStraight(line))) {
+      const n = line.length
+      const to = (x: number, z: number, on: boolean): Place => (on ? { x: r3(x + dx), z: r3(z + dz) } : { x, z })
+      const next = laidStraight(road, line, to(line[0], line[1], a), to(line[n - 2], line[n - 1], b))
+      if (next !== road) edits.push(roadEdit(straight ? { ...next, hand: true } : next))
+      if (road.a !== road.b) continue
+    }
     const whole = a && b && length < reach
     const r = a && b ? reach : Math.min(reach, length)
     let next = road

@@ -93,7 +93,7 @@ test('at a corner of two roads a wall keeps its distance to the one that moved a
   // The road to the east is laid further south, all of it but its end in the crossing.
   const f = followRoads(net, moveNodes(net, ['e'], 0, 10, 95))!
   const p = f.carry(30, 7.3)!
-  const moved = moveNodes(net, ['e'], 0, 10, 95).find((e) => e.id === 're')!.after as Road
+  const moved = (moveNodes(net, ['e'], 0, 10, 95).find((e) => e.id === 're')?.after ?? net.road('re')) as Road
   near(project([0, 0, ...moved.pts, 100, 10], p.x, p.z).d, 7.3, 0.2)
   const corner = f.carry(7.3, 7.3)
   assert.ok(!corner || Math.abs(corner.x - 7.3) < 0.15, 'the road to the south did not move')

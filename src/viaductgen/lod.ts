@@ -188,7 +188,7 @@ const DEBUG_COLOURS = [
 
 /** Triangles (by their first index) of one buffer that go into a mesh. */
 type Part = { group: string; buf: VBuffer; tris: number[] }
-type Packed = { pos: Float32Array; nrm: Int16Array; uv: Float32Array; col: Uint16Array; part: Uint8Array; index: Uint32Array; ranges: Range[] }
+type Packed = { pos: Float32Array; nrm: Int16Array; uv: Float32Array; col: Uint16Array; part: Uint8Array; index: Uint32Array | Uint16Array; ranges: Range[] }
 
 /** Puts triangles of several buffers together, each vertex once, and grows the chunk's boxes by them. */
 function pack(segs: Part[], ch: LineChunk, remaps: Map<VBuffer, Int32Array>): Packed {
@@ -249,14 +249,14 @@ function pack(segs: Part[], ch: LineChunk, remaps: Map<VBuffer, Int32Array>): Pa
   return { pos, nrm, uv, col, part, index, ranges }
 }
 
-function geometryOf({ pos, nrm, uv, col, part, index }: Packed) {
+function geometryOf({ pos, nrm, uv, col, part, index }: Omit<Packed, 'index'> & { index: Uint32Array | Uint16Array }) {
   const geo = new T.BufferGeometry()
   geo.setAttribute('position', new T.BufferAttribute(pos, 3))
   geo.setAttribute('normal', new T.BufferAttribute(nrm, 3, true))
   geo.setAttribute('uv', new T.BufferAttribute(uv, 2))
   geo.setAttribute('color', new T.Float16BufferAttribute(col, 3))
   geo.setAttribute('aPart', new T.BufferAttribute(part, 1))
-  geo.setIndex(part.length > 65535 ? new T.BufferAttribute(index, 1) : new T.BufferAttribute(Uint16Array.from(index), 1))
+  geo.setIndex(part.length > 65535 ? new T.BufferAttribute(index, 1) : new T.BufferAttribute(index instanceof Uint16Array ? index : Uint16Array.from(index), 1))
   geo.addGroup(0, index.length, 0)
   geo.computeBoundingSphere()
   geo.computeBoundingBox()
@@ -278,6 +278,84 @@ function joinBoxes(ch: LineChunk) {
   for (const b of ch.boxes) ch.box.union(b)
 }
 
+function addMesh(ch: LineChunk, L: number, cast: boolean, mat: MatKey, packed: Packed, materials: Record<MatKey, T.Material>) {
+  const geo = geometryOf(packed)
+  const base = materials[mat]
+  const mesh = new T.Mesh(geo, [base])
+  mesh.name = `${LOD_NAMES[L]}:${ch.index}:${cast ? 'cast' : 'flat'}:${mat}`
+  mesh.castShadow = cast
+  mesh.receiveShadow = true
+  mesh.userData = { ranges: packed.ranges, base, mat, level: L, chunk: ch.index }
+  ch.levels[L].add(mesh)
+  count(ch, L, geo, 1)
+}
+
+function emptyChunk(index: number, s0: number, s1: number, levels: number): LineChunk {
+  const group = new T.Group()
+  group.name = `chunk ${index}`
+  const none = () => Array.from({ length: levels }, () => 0)
+  return {
+    index,
+    s0,
+    s1,
+    group,
+    levels: none().map((_, L) => {
+      const lg = new T.Group()
+      lg.name = LOD_NAMES[L]
+      lg.visible = L === 0
+      group.add(lg)
+      return lg
+    }),
+    boxes: [],
+    box: new T.Box3(),
+    groupBoxes: new Map(),
+    triangles: none(),
+    bytes: none(),
+    level: -1,
+    distance: Infinity,
+  }
+}
+
+/** Chunks as plain data, to be kept: what buildChunks made, before anything of it was replaced or hidden. */
+export type ChunkParts = {
+  s0: number
+  s1: number
+  levels: { cast: boolean; mat: MatKey; packed: Packed }[][]
+  /** Six numbers a box, NaN for an empty one. */
+  boxes: [string, Float64Array][]
+}
+export function partsOf(chunks: readonly LineChunk[]): ChunkParts[] {
+  return chunks.map((c) => ({
+    s0: c.s0,
+    s1: c.s1,
+    levels: c.levels.map((lg) =>
+      (lg.children as T.Mesh[]).map((m) => {
+        const a = (name: string) => (m.geometry.getAttribute(name) as T.BufferAttribute).array
+        const packed = { pos: a('position'), nrm: a('normal'), uv: a('uv'), col: a('color'), part: a('aPart'), index: m.geometry.index!.array, ranges: m.userData.ranges } as Packed
+        return { cast: m.castShadow, mat: m.userData.mat as MatKey, packed }
+      }),
+    ),
+    boxes: [...c.groupBoxes].map(([group, boxes]) => [group, Float64Array.from(boxes.flatMap((b) => (b.isEmpty() ? Array(6).fill(NaN) : [...b.min.toArray(), ...b.max.toArray()])))]),
+  }))
+}
+/** The same chunks again, one at a time. */
+export function* chunksFrom(parts: readonly ChunkParts[], materials: Record<MatKey, T.Material>): Generator<void, LineChunk[]> {
+  const out: LineChunk[] = []
+  for (const p of parts) {
+    const ch = emptyChunk(out.length, p.s0, p.s1, p.levels.length)
+    for (const [L, meshes] of p.levels.entries()) for (const { cast, mat, packed } of meshes) addMesh(ch, L, cast, mat, packed, materials)
+    for (const [group, v] of p.boxes)
+      ch.groupBoxes.set(
+        group,
+        Array.from({ length: v.length / 6 }, (_, i) => (Number.isNaN(v[6 * i]) ? new T.Box3() : new T.Box3(new T.Vector3().fromArray(v, 6 * i), new T.Vector3().fromArray(v, 6 * i + 3)))),
+      )
+    joinBoxes(ch)
+    out.push(ch)
+    yield
+  }
+  return out
+}
+
 /**
  * Cuts each level's buffers into chunks by vertex chainage and builds the meshes: one per chunk,
  * level and shadow class (and material key), the groups inside in `order` so that a group can be
@@ -296,18 +374,7 @@ export function buildChunks(ctxs: VCtx[], bounds: number[], materials: Record<Ma
     return lo
   }
   const chunks: LineChunk[] = []
-  for (let c = 0; c < n; c++) {
-    const g = new T.Group()
-    g.name = `chunk ${c}`
-    const levels = ctxs.map((_, L) => {
-      const lg = new T.Group()
-      lg.name = LOD_NAMES[L]
-      lg.visible = L === 0
-      g.add(lg)
-      return lg
-    })
-    chunks.push({ index: c, s0: bounds[c], s1: bounds[c + 1], group: g, levels, boxes: [], box: new T.Box3(), groupBoxes: new Map(), triangles: ctxs.map(() => 0), bytes: ctxs.map(() => 0), level: -1, distance: Infinity })
-  }
+  for (let c = 0; c < n; c++) chunks.push(emptyChunk(c, bounds[c], bounds[c + 1], ctxs.length))
   ctxs.forEach((ctx, L) => {
     // triangles of every buffer, by chunk
     const buckets = new Map<string, Part[]>()
@@ -335,16 +402,7 @@ export function buildChunks(ctxs: VCtx[], bounds: number[], materials: Record<Ma
       const [cs, cls, mat] = bk.split('|')
       const ch = chunks[+cs]
       segs.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group))
-      const packed = pack(segs, ch, remaps)
-      const geo = geometryOf(packed)
-      const base = materials[mat as MatKey]
-      const mesh = new T.Mesh(geo, [base])
-      mesh.name = `${LOD_NAMES[L]}:${ch.index}:${cls}:${mat}`
-      mesh.castShadow = cls === 'cast'
-      mesh.receiveShadow = true
-      mesh.userData = { ranges: packed.ranges, base, level: L, chunk: ch.index }
-      ch.levels[L].add(mesh)
-      count(ch, L, geo, 1)
+      addMesh(ch, L, cls === 'cast', mat as MatKey, pack(segs, ch, remaps), materials)
     }
   })
   const out = chunks.filter((c) => c.triangles.some((t) => t > 0))

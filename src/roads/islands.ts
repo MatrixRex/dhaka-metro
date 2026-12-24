@@ -49,13 +49,40 @@ const FRAME = 0.75
 
 type Median = { centre: number; half: number; rail: boolean }
 
+/** An edge with a raised median, its widths, and the box no place beside that median lies outside of. */
+type MedianEdge = { edge: RoadEdge; widths: ReturnType<typeof widthsAlong>; box: [number, number, number, number] }
+
+/** `reach`: half the widest pillar that will be asked about. */
+function medianEdges(network: RoadNetwork, reach: number): MedianEdge[] {
+  return network.edges
+    .filter((e) => e.profile.median > 0 && e.profile.medianType !== 'none')
+    .map((edge) => {
+      const p = edge.points,
+        widths = widthsAlong(edge),
+        box: MedianEdge['box'] = [Infinity, Infinity, -Infinity, -Infinity]
+      let half = 0,
+        step = 0
+      for (let i = 0; i < p.length; i += 2) {
+        box[0] = Math.min(box[0], p[i])
+        box[1] = Math.min(box[1], p[i + 1])
+        box[2] = Math.max(box[2], p[i])
+        box[3] = Math.max(box[3], p[i + 1])
+        half = Math.max(half, widths[i / 2].median / 2)
+        if (i) step = Math.max(step, Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]))
+      }
+      // medianAt looks a little past the ends of each segment.
+      const pad = half + reach + step * 0.02 + 0.01
+      return { edge, widths, box: [box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad] }
+    })
+}
+
 /** The raised median at or beside (x, z), with its centre's offset across the pillar (+ right). */
-function medianAt(edges: RoadEdge[], x: number, z: number, nx: number, nz: number, halfWidth: number): Median | undefined {
+function medianAt(edges: MedianEdge[], x: number, z: number, nx: number, nz: number, halfWidth: number): Median | undefined {
   let best: Median | undefined,
     near = Infinity
-  for (const edge of edges) {
-    const p = edge.points,
-      widths = widthsAlong(edge)
+  for (const { edge, widths, box } of edges) {
+    if (x < box[0] || z < box[1] || x > box[2] || z > box[3]) continue
+    const p = edge.points
     for (let i = 0; i + 3 < p.length; i += 2) {
       const hm = (widths[i / 2].median + widths[i / 2 + 1].median) / 4
       const ax = p[i],
@@ -265,7 +292,7 @@ export function islandCircles(islands: Island[]): IslandObstacle[] {
 
 /** The islands round a list of pillar footprints. */
 export function pillarIslands(network: RoadNetwork, sections: RoadSections, pillars: PillarFootprint[]): Island[] {
-  const medians = network.edges.filter((e) => e.profile.median > 0 && e.profile.medianType !== 'none')
+  const medians = medianEdges(network, Math.max(0, ...pillars.map((p) => p.width / 2)))
   return pillars.flatMap((pillar) => {
     const { x, z, dirX, dirZ } = lineToWorld(pillar.s, pillar.u)
     const nx = -dirZ,
