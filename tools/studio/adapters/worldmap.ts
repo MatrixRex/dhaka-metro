@@ -28,6 +28,7 @@ import { createLegend } from '../worldmap/legend'
 import { createViaductCheck } from '../worldmap/viaduct-check'
 import type { ViaductCheck } from '../worldmap/viaduct-check'
 import { createViaductTool } from '../worldmap/viaduct-tool'
+import { createWallFill } from '../worldmap/wall-fill'
 import { createImagery, type ImagerySettings } from '../worldmap/tiles'
 import { DEFAULT_OUTLINES, OUTLINE_HINTS, OUTLINE_IDS, OUTLINE_LABELS, createOutlines, type OutlineId, type OutlineSettings } from '../worldmap/layers'
 import { createWorldMapView, type Camera } from '../worldmap/view'
@@ -45,7 +46,7 @@ let cachedRoads: RoadNetwork | null = null
 let unbaked = false
 
 /** Layers that can be locked so that clicks and boxes pass over them. */
-const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges', 'viaductSections', 'roads', 'corners', 'islands'] as const
+const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges', 'viaductSections', 'roads', 'corners', 'islands', 'walls'] as const
 const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   buildings: 'Lock buildings',
   areas: 'Lock land cover and water',
@@ -56,6 +57,7 @@ const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   roads: 'Lock roads',
   corners: 'Lock corners',
   islands: 'Lock traffic islands',
+  walls: 'Lock walls',
 }
 /** What is edited in the 3D view. */
 const IN_3D: ReadonlySet<LayerName> = new Set<LayerName>(['roads', 'roadNodes', 'footbridges', 'buildings', 'zones', 'trees', 'areas', 'viaductSections'])
@@ -105,7 +107,7 @@ export const adapter: StudioAdapter = {
     const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean; split: Partial<SplitSettings> }>(SETTINGS_KEY)
     const outlines: OutlineSettings = { ...DEFAULT_OUTLINES, ...saved?.layers }
     const imagerySettings: ImagerySettings = { on: true, opacity: 0.85, maxZoom: 18, ...saved?.imagery }
-    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, viaductSections: false, roads: false, corners: false, islands: false, ...saved?.locks }
+    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, viaductSections: false, roads: false, corners: false, islands: false, walls: false, ...saved?.locks }
     const snap = { on: saved?.snap !== false }
     const splitSettings: SplitSettings = { mode: '2d', share: 0.5, follow: true, ...saved?.split }
     const persist = () => write(SETTINGS_KEY, { layers: outlines, imagery: imagerySettings, locks, snap: snap.on, split: splitSettings })
@@ -135,7 +137,7 @@ export const adapter: StudioAdapter = {
                   ? outlines.landmarks
                   : layer === 'viaductSections'
                     ? outlines.viaductSections
-                    : layer === 'corners' || layer === 'islands'
+                    : layer === 'corners' || layer === 'islands' || layer === 'walls'
                       ? outlines[layer]
                       : layer === 'streets'
                       ? outlines.roads
@@ -233,6 +235,12 @@ export const adapter: StudioAdapter = {
     const gameBakeBtn = data.addButton({ title: 'Save + bake, then view' })
     const gameStaleBtn = data.addButton({ title: 'View the last bake anyway' })
     gameBakeBtn.hidden = gameStaleBtn.hidden = true
+    const fillBtn = data.addButton({ title: 'Fill walls' })
+    fillBtn.element.title =
+      'Generates walls along the back of the footpaths of every road near the line, in the gaps between buildings, with gates now and then (one undo step). Replaces the walls a previous fill made, except those edited since; hand-drawn walls are never touched.'
+    const clearWallsBtn = data.addButton({ title: 'Clear generated walls' })
+    const aroundBtn = data.addButton({ title: 'Wall around selection (W)' })
+    aroundBtn.element.title = 'A closed wall round each selected building, area or zone, with one gate on the side nearest a road (one undo step).'
     let gameTarget: { s: number; x: number; z: number } | null = null
     let showAt: { x: number; z: number } | null = null
     let baking = false
@@ -369,6 +377,7 @@ export const adapter: StudioAdapter = {
           landmarks?: { changed: boolean }
           footbridges?: { changed: boolean }
           viaductSections?: { changed: boolean }
+          walls?: { changed: boolean; walls?: number }
           marks?: { warnings: string[] }
         }
         if (!report.ok) {
@@ -380,7 +389,7 @@ export const adapter: StudioAdapter = {
           const changed = (c?: { changed: boolean }) => (c?.changed ? 'changed' : 'unchanged')
           const warnings = report.marks?.warnings ?? []
           say(
-            `Baked. Corridor ${changed(report.corridor)} (${report.corridor?.features} features), roads ${changed(report.roads)} (${report.roads?.edges} edges, ${report.roads?.junctions} junctions), landmarks ${changed(report.landmarks)}, footbridges ${changed(report.footbridges)}, viaduct sections ${changed(report.viaductSections)}.` +
+            `Baked. Corridor ${changed(report.corridor)} (${report.corridor?.features} features), roads ${changed(report.roads)} (${report.roads?.edges} edges, ${report.roads?.junctions} junctions), landmarks ${changed(report.landmarks)}, footbridges ${changed(report.footbridges)}, viaduct sections ${changed(report.viaductSections)}, walls ${changed(report.walls)}.` +
               (warnings.length ? `\n${warnings.join('\n')}` : ''),
           )
           if (report.roads?.changed) {
@@ -400,6 +409,18 @@ export const adapter: StudioAdapter = {
       return ok
     }
     bakeBtn.on('click', () => void bake())
+    const wallFill = createWallFill(store, () => cachedRoads!)
+    fillBtn.on('click', async () => {
+      try {
+        say(await stage.runBusy('Filling walls…', () => wallFill.fill()))
+      } catch (err) {
+        console.error('fill walls', err)
+        say(`Fill walls failed: ${err instanceof Error ? err.message : String(err)}`, true)
+      }
+    })
+    clearWallsBtn.on('click', () => say(wallFill.clear()))
+    const wallAround = () => say(wallFill.around(select.selection))
+    aroundBtn.on('click', wallAround)
     showBtn.on('click', () => {
       if (showAt) view.centreOn(showAt.x, showAt.z, Math.max(view.cam.scale, 0.8))
     })
@@ -501,6 +522,9 @@ export const adapter: StudioAdapter = {
       else if (k === 'g') {
         if (e.shiftKey) viewInGame(true)
         else view3d(true)
+        e.preventDefault()
+      } else if (k === 'w' && !e.shiftKey && toolbox.active === select.tool && select.selection.length) {
+        wallAround()
         e.preventDefault()
       }
       // Backspace takes back a point while drawing: one too many must not delete what is selected.

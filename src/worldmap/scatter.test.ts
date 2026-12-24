@@ -20,6 +20,7 @@ const empty = (): Layers => ({
   corners: file('corners', []),
   islands: file('islands', []),
   viaductSections: file('viaduct-sections', []),
+  walls: file('walls', []),
 })
 function beside(s: number, off: number): [number, number] {
   const f = line6.frame(s)

@@ -119,6 +119,14 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/fob.ts'),
   },
   {
+    id: 'wall',
+    group: 'World & Infra',
+    label: 'Walls',
+    summary: 'Boundary walls (plastered, brick with railing) and chain-link fences, with posts, posters and paint',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/wall.ts'),
+  },
+  {
     id: 'building',
     group: 'Assets',
     label: 'Buildings',
@@ -840,7 +848,7 @@ function clearAdapterStale(id: string) {
 
 const PUBLIC_ASSET_ADAPTERS: [string, string[]][] = [
   ['public/train/', ['train', 'station', 'viaduct']],
-  ['public/materials/architecture/', ['architecture']],
+  ['public/materials/architecture/', ['architecture', 'wall']],
   ['public/materials/viaduct/', ['viaduct']],
   ['public/materials/road/', ['road']],
   ['public/vehicles/', ['vehicle']],

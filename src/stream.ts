@@ -9,6 +9,7 @@ import { createTraffic as createDhakaTraffic } from './traffic/index.ts'
 import type { IslandObstacle } from './traffic/types'
 import { createTrees } from './trees'
 import { createFootbridges } from './footbridges'
+import { createWalls } from './walls'
 import { createTreeline } from './treeline'
 import type { FleetKit, View } from './kits'
 import {
@@ -56,6 +57,7 @@ export function cityStream(
   const buildings = createBuildings(scene, corridor, vehicles.buildings, vehicles.builders, !withTraffic)
   createLandmarks(scene)
   const footbridges = createFootbridges(scene, vehicles.buildings)
+  const walls = createWalls(scene, roadData?.groundAt)
   const trees = createTrees(scene, corridor, vehicles.trees, roadData?.groundAt, roadData?.medianBushes)
   const treeline = createTreeline(scene, corridor, vehicles.trees)
   // The new road network has its own traffic; the old road modes keep the lane followers.
@@ -159,6 +161,7 @@ export function cityStream(
     buildings.update(at, view)
     trees.update(at, view)
     footbridges.update(at, view)
+    walls.update(at, view)
     treeline.update(at, view)
     traffic.update(at)
   }
@@ -168,7 +171,9 @@ export function cityStream(
     present(view: View, dt = 0) {
       // Hidden only by the Studio's World 3D layers.
       if (vehicles.fleet.visible) traffic.present(view)
-      return trees.present(view, dt) || footbridges.present(view.eye, dt)
+      // Walls always pick their levels, whatever the others report.
+      const wallsMoved = walls.present(view.eye, dt)
+      return trees.present(view, dt) || footbridges.present(view.eye, dt) || wallsMoved
     },
     setQuality(next: LodQualityProfile) {
       profile = next
@@ -185,6 +190,7 @@ export function cityStream(
       traffic.setDebug(on)
       trees.setDebug(on)
       footbridges.setDebug(on)
+      walls.setDebug(on)
       buildings.setDebug(on)
     },
     lodCounts() {
@@ -192,6 +198,7 @@ export function cityStream(
         buildings: buildings.lodCounts(),
         trees: trees.lodCounts(),
         footbridges: footbridges.lodCounts(),
+        walls: walls.lodCounts(),
         vehicles: traffic.lodCounts(),
       }
     },

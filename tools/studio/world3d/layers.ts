@@ -20,6 +20,7 @@ export const LAYERS = {
   unique: 'Unique buildings',
   trees: 'Trees',
   footbridges: 'Footbridges',
+  walls: 'Walls',
 }
 export type LayerId = keyof typeof LAYERS
 export const LAYER_IDS = Object.keys(LAYERS) as LayerId[]
@@ -44,6 +45,7 @@ const NAMED: Record<string, LayerId | 'casters'> = {
   Trees: 'trees',
   Treeline: 'trees',
   Footbridges: 'footbridges',
+  Walls: 'walls',
   'Shadow casters': 'casters',
 }
 /** Groups and meshes the game shows and hides itself every frame: they are only ever forced off. */

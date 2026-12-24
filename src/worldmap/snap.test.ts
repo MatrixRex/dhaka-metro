@@ -65,3 +65,17 @@ test('the first segment squares to the nearest wall; excluded features are ignor
   const ex = snapPoint(get, hash, { x: ring[0], z: ring[1] }, { ...base, exclude: { layer: 'buildings', id: 'b1' } })
   assert.equal(ex.kind, 'none')
 })
+
+test('a point snaps to the end of a wall, and to its side', () => {
+  const l = world()
+  l.walls.features = [{ id: 'w1', type: 'plastered-concrete', h: 2.4, t: 0.25, seed: 1, overlays: 0.4, line: [100, 100, 120, 100, 120, 115] }]
+  const get = (layer: any, id: string) => (l[layer as keyof Layers].features as any[]).find((f) => f.id === id)
+  const opts = { ...base, ortho: false, layers: ['walls'] as const }
+  const end = snapPoint(get, buildHash(l), { x: 120.6, z: 115.8 }, opts)
+  assert.deepEqual([end.kind, end.x, end.z], ['vertex', 120, 115])
+  const side = snapPoint(get, buildHash(l), { x: 110, z: 101 }, opts)
+  assert.deepEqual([side.kind, side.x, side.z], ['edge', 110, 100])
+  // An open line: no edge from the last point back to the first.
+  const gap = snapPoint(get, buildHash(l), { x: 110, z: 107.5 }, opts)
+  assert.equal(gap.kind, 'none')
+})

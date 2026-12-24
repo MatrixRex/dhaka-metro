@@ -5,7 +5,7 @@
 import type { FolderApi } from 'tweakpane'
 import { builtAt } from '../../../src/worldmap/kerb.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
-import { AREA_KINDS, CORNER_RADIUS_RANGE, ISLAND_ROUND_RANGE, ROUNDABOUT_RANGE, STAIRS, VIADUCT_TYPES } from '../../../src/worldmap/types.ts'
+import { AREA_KINDS, CORNER_RADIUS_RANGE, ISLAND_ROUND_RANGE, ROUNDABOUT_RANGE, STAIRS, VIADUCT_TYPES, WALL_LIMITS, WALL_TYPES } from '../../../src/worldmap/types.ts'
 import type { Corner, JunctionArm, LayerName, Road } from '../../../src/worldmap/types.ts'
 import { largestRadius } from '../../../src/worldmap/corner.ts'
 import { clockwise, convexHull, rowFromPolygon } from '../../../src/worldmap/convert.ts'
@@ -15,7 +15,11 @@ import { ringsOf } from '../../../src/worldmap/spatial.ts'
 import { jointOf, smoothJoint } from '../../../src/worldmap/round.ts'
 import { REACH, clusterOf, gapOf, setGap, kindOf, likeRoad, middleOfRoad, setMiddle, MIDDLES, placeAt, chain, lengthOf, lineOf, setBarrier, setFoot, setKind, setMedian, setName, setOneway, setRoundabout, setSurface, setWidth, simplifyRoad, smoothRoad } from '../../../src/worldmap/roadedit.ts'
 import { moveBoundary } from '../../../src/worldmap/viaduct.ts'
-import { FAMILY_OPTIONS, ROAD_TYPE_OPTIONS, SPECIES_OPTIONS, TYPES, parseStyles } from './factory'
+import { planJoints } from '../../../src/worldmap/walls.ts'
+import { planWall } from '../../../src/wallgen/plan.ts'
+import wallParams from '../../../src/wallgen/params.json'
+import { WALL_TYPE_DEFS, type WallSpec, type WallTypeParams } from '../../../src/wallgen/types.ts'
+import { FAMILY_OPTIONS, ROAD_TYPE_OPTIONS, SPECIES_OPTIONS, TYPES, WALL_TYPE_OPTIONS, parseStyles } from './factory'
 import type { FeatureType } from './factory'
 import type { Factory } from './factory'
 import { EDITABLE } from './clipboard'
@@ -163,6 +167,13 @@ const FIELDS: Partial<Record<LayerName, Field[]>> = {
   ],
   islands: [plain('r', { label: 'rounding m', min: ISLAND_ROUND_RANGE[0], max: ISLAND_ROUND_RANGE[1], step: 0.5 }, 'rounding')],
   viaductSections: [{ key: 'type', name: 'type', params: { label: 'type', options: options(VIADUCT_TYPES) }, read: (f) => f.type, write: (f, v) => ({ ...f, type: v }) }],
+  walls: [
+    { key: 'type', name: 'type', params: { label: 'type', options: options(WALL_TYPES) }, read: (f) => f.type, write: (f, v) => ({ ...f, type: v }) },
+    { key: 'h', name: 'h', params: { label: 'h', min: WALL_LIMITS.h[0], max: WALL_LIMITS.h[1], step: 0.1 }, read: (f) => f.h, write: (f, v) => ({ ...f, h: Math.round(v * 10) / 10 }) },
+    { key: 't', name: 't', params: { label: 't', min: WALL_LIMITS.t[0], max: WALL_LIMITS.t[1], step: 0.01 }, read: (f) => f.t, write: (f, v) => ({ ...f, t: Math.round(v * 100) / 100 }) },
+    { key: 'seed', name: 'seed', params: { label: 'seed', min: 0, max: 99999, step: 1 }, read: (f) => f.seed, write: (f, v) => ({ ...f, seed: Math.round(v) }) },
+    { key: 'overlays', name: 'overlays', params: { label: 'overlays', min: 0, max: 1, step: 0.05 }, read: (f) => f.overlays, write: (f, v) => ({ ...f, overlays: Math.round(v * 100) / 100 }) },
+  ],
 }
 
 /** The fields of a junction footbridge; the arms have their own list. */
@@ -208,7 +219,7 @@ function convertOptions(sel: readonly Target[]): Record<string, string> | null {
   return null
 }
 
-const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', viaductSections: 'viaduct section', roads: 'road', roadNodes: 'road node', corners: 'corner', islands: 'island' }
+const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', viaductSections: 'viaduct section', roads: 'road', roadNodes: 'road node', corners: 'corner', islands: 'island', walls: 'wall' }
 
 /** The opening a median gets when it is given one, metres. */
 const GAP = 12
@@ -249,6 +260,13 @@ function defaultFields(type: string): { group: string; key: string; params: Reco
       return [
         { group: 'tree', key: 'park', params: { label: 'park' } },
         { group: 'tree', key: 'species', params: species },
+      ]
+    case 'wall':
+      return [
+        { group: 'wall', key: 'type', params: { label: 'type', options: WALL_TYPE_OPTIONS } },
+        { group: 'wall', key: 'h', params: { label: 'h', min: WALL_LIMITS.h[0], max: WALL_LIMITS.h[1], step: 0.1 } },
+        { group: 'wall', key: 't', params: { label: 't', min: WALL_LIMITS.t[0], max: WALL_LIMITS.t[1], step: 0.01 } },
+        { group: 'wall', key: 'overlays', params: { label: 'overlays', min: 0, max: 1, step: 0.05 } },
       ]
     case 'tree-row':
       return [
@@ -314,6 +332,24 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     return false
   }
 
+  /** "42.0 m · 15 posts · 1 gate": what the generator will make of the wall, joined to its neighbours. */
+  function wallInfo(id: string): string {
+    const all = store.state.walls.features
+    const f = all.find((w) => w.id === id)
+    if (!f || f.line.length < 4) return ''
+    try {
+      const ends = planJoints(all).get(id)
+      const free = { post: true, ext: 0, t: f.t, h: f.h }
+      const spec: WallSpec = { id: f.id, type: f.type, h: f.h, t: f.t, seed: f.seed, overlays: f.overlays, line: f.line, gates: f.gates ?? [], ends: ends ?? [free, free] }
+      const p = (wallParams.types as Record<string, WallTypeParams>)[f.type] ?? (wallParams.types['plastered-concrete'] as WallTypeParams)
+      const plan = planWall(spec, p, wallParams.maxPiece)
+      const gates = spec.gates.length
+      return `${plan.len.toFixed(1)} m · ${plan.posts.length} posts${gates ? ` · ${gates} gate${gates === 1 ? '' : 's'}` : ''}`
+    } catch {
+      return ''
+    }
+  }
+
   function infoText() {
     const t = infoFor
     if (!t) return
@@ -340,6 +376,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       const c = ctx.supportsOf(t.id)
       info.preview = !f ? '' : `${(f.end - f.start).toFixed(1)} m` + (f.type === 'bridge' ? ' · not built yet: automatic supports' : c ? ` · ${c.supports} supports, ${c.asMarked} as marked` : ' · working out the supports…')
     }
+    if (t.layer === 'walls') info.preview = wallInfo(t.id)
     const issues = store.issuesFor(t.id)
     info.issues = issues.length ? issues.map((i) => `${i.level}: ${i.msg}`).join('\n') : 'no problems'
   }
@@ -759,7 +796,13 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       const list = defaultFields(factory.type.id)
       for (const d of list) {
         const group = (factory.defaults as unknown as Record<string, Record<string, unknown>>)[d.group]
-        folder.addBinding(group, d.key, d.params).on('change', (ev: { last?: boolean }) => {
+        folder.addBinding(group, d.key, d.params).on('change', (ev: { last?: boolean; value: unknown }) => {
+          // A new wall takes the height and thickness its type comes with (a fence is lower than a wall).
+          if (d.group === 'wall' && d.key === 'type') {
+            const def = WALL_TYPE_DEFS[ev.value as keyof typeof WALL_TYPE_DEFS]
+            Object.assign(group, def?.defaults ?? { h: 2.4, t: 0.25 })
+            folder.refresh()
+          }
           if (ev.last !== false) factory.save()
         })
       }
@@ -802,6 +845,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
       folder.addButton({ title: 'Convert to buildings' }).on('click', () => convertZone(t))
     } else if (t.layer === 'areas' && info.preview) folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
+    else if (t.layer === 'walls') folder.addBinding(info, 'preview', { label: 'wall', readonly: true })
     if (t.layer === 'corners') {
       folder.addBinding(info, 'preview', { label: 'fits up to', readonly: true })
       folder.addButton({ title: 'Delete' }).on('click', () => select.deleteSelected())

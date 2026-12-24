@@ -216,6 +216,33 @@ export type ViaductType = (typeof VIADUCT_TYPES)[number]
 /** A stretch of the viaduct, in metres of chainage, with the kind of support the planner should use in it. */
 export type ViaductSection = { id: Id; type: ViaductType; start: number; end: number }
 
+/** Ids of WALL_TYPE_DEFS in src/wallgen/types.ts. */
+export const WALL_TYPES = ['plastered-concrete', 'brick-railing', 'chainlink-fence'] as const
+export type WallType = (typeof WALL_TYPES)[number]
+/** What fills a gate: for now only an opening (the leaves come later). */
+export const GATE_KINDS = ['opening'] as const
+export type GateKind = (typeof GATE_KINDS)[number]
+export const WALL_LIMITS = { h: [1, 5], t: [0.1, 0.6], gateWidth: [0.8, 8], maxTurnDeg: 135 } as const
+/** A gap in a wall: at is metres along the wall to the middle of the opening. */
+export type WallGate = { at: number; width: number; kind: GateKind }
+/** A boundary wall along an open polyline (at least 2 points). */
+export type Wall = {
+  id: Id
+  type: WallType
+  /** Height in metres, 1-5. */
+  h: number
+  /** Thickness in metres, 0.1-0.6. */
+  t: number
+  seed: number
+  /** Density of posters, slogans and stains, 0-1. */
+  overlays: number
+  gates?: WallGate[]
+  /** Made by Fill walls (src/worldmap/wallfill.ts); dropped when the wall is edited by hand, so a new Fill leaves it alone. */
+  gen?: true
+  /** Open line, no repeated end point. */
+  line: Ring
+}
+
 export const JUNCTION_LIMITS = { arms: [2, 8], length: [8, 80], footpath: [1, 8], island: [0, 20], width: [2.4, 3.8] } as const
 
 export type LayerFile<T> = { layer: string; version: 1; nextId: number; features: T[] }
@@ -233,6 +260,7 @@ export type Layers = {
   zones: LayerFile<Zone>
   footbridges: LayerFile<Footbridge>
   viaductSections: LayerFile<ViaductSection>
+  walls: LayerFile<Wall>
 }
 export type LayerName = keyof Layers
 
@@ -250,5 +278,6 @@ export const LAYERS: { [K in LayerName]: { file: string; layer: string; prefix: 
   zones: { file: 'zones.json', layer: 'zones', prefix: 'z' },
   footbridges: { file: 'footbridges.json', layer: 'footbridges', prefix: 'f' },
   viaductSections: { file: 'viaduct-sections.json', layer: 'viaduct-sections', prefix: 'v' },
+  walls: { file: 'walls.json', layer: 'walls', prefix: 'w' },
 }
 export const LAYER_NAMES = Object.keys(LAYERS) as LayerName[]

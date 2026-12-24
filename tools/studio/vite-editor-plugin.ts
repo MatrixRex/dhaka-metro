@@ -31,7 +31,7 @@ const MAX_CONFIG_BYTES = 256 * 1024
 const MAX_TEXTURE_BYTES = 60e6
 
 /** Baked map data in src/: the Studio's World 3D viewer re-reads them without a page reload. */
-const BAKED_MODULES = ['src/landmarks.data.ts', 'src/footbridges.data.ts', 'src/viaduct.sections.data.ts']
+const BAKED_MODULES = ['src/landmarks.data.ts', 'src/footbridges.data.ts', 'src/viaduct.sections.data.ts', 'src/walls.data.ts']
 
 const CONFIG_FILES: Record<string, string> = {
   glass: 'src/glass/params.json',
@@ -44,6 +44,7 @@ const CONFIG_FILES: Record<string, string> = {
   lodClasses: 'src/lod/classes.json',
   lodQuality: 'src/lod/quality.json',
   traffic: 'src/traffic/params.json',
+  wallgen: 'src/wallgen/params.json',
   // Free-form, edited by the Traffic adapter rather than by a config schema.
   trafficMap: 'src/traffic/map.json',
 }
