@@ -136,6 +136,8 @@ export function createSceneHandles(env: {
   active(): boolean
   /** Whether a layer can be picked: shown and not locked. */
   pickable(layer: LayerName): boolean
+  /** Whether a layer is in the group that is edited: a click goes through the others. */
+  editing(layer: LayerName): boolean
   /** Something was selected in the 3D view, there. */
   onPicked(at: Point): void
   say(text: string, bad?: boolean): void
@@ -397,6 +399,10 @@ export function createSceneHandles(env: {
     let shut: LayerName | null = null
     for (const ed of editors) {
       const hit = ed.pickAt?.(a)
+      if (hit && !env.editing(hit.target.layer)) {
+        if (!ed.backdrop) shut ??= hit.target.layer
+        continue
+      }
       if (!hit || (best && hit.distance >= best.distance) || (ed.backdrop && !env.pickable(ed.layer))) continue
       if (ed.layer === 'buildings' && !env.pickable(hit.target.layer)) {
         shut = hit.target.layer

@@ -67,13 +67,14 @@ const withGates = <W extends Pick<Wall, 'line' | 'gates'>>(wall: W, gates: WallG
   return (gates.length ? { ...rest, gates: gates.sort((a, b) => a.at - b.at) } : rest) as W
 }
 
-/** The wall along another line. Its gates stay where they are in the world as nearly as the rules let them; one that fits nowhere near is left out. */
-export function reshapeWall<W extends Pick<Wall, 'line' | 'gates'>>(wall: W, line: Ring): W {
+/** The wall along another line. Its gates stay where they are in the world, or go where `carry` takes them, as nearly as the rules let them; one that fits nowhere near is left out. */
+export function reshapeWall<W extends Pick<Wall, 'line' | 'gates'>>(wall: W, line: Ring, carry = (x: number, z: number) => ({ x, z })): W {
   const next = { ...wall, line }
   if (!wall.gates?.length) return next
   const gates: WallGate[] = []
   for (const g of wall.gates) {
-    const p = pointAt(wall.line, g.at)
+    const on = pointAt(wall.line, g.at)
+    const p = carry(on.x, on.z)
     const seat = seatGate(line, gates, g, alongAt(line, p.x, p.z), GATE_SEEK)
     if (seat) gates.push(seat)
   }

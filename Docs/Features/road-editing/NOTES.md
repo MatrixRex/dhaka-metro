@@ -165,7 +165,7 @@ Replaces what is said above about `sep`, *two carriageways*, *Tidy crossings* an
 - A bridge stays on the road's middle and square to it within 15 m, and takes the road's widths. What was tuned by hand (turn, landing distances) is kept.
 - The map got the same moves; before, a straight bridge could only be moved freely there.
 - Measured while sliding: 40 ms a frame, against 20 ms for roads.
-- Open: placing a new bridge directly in 3D (now with `B` on the map); a bridge does not follow when its road is moved.
+- Open: placing a new bridge directly in 3D (now with `B` on the map).
 
 ## Trees and areas in 3D (2026-12-24)
 
@@ -210,5 +210,17 @@ Replaces what is said above about `sep`, *two carriageways*, *Tidy crossings* an
 - A generated wall that is edited becomes the user's own (`gen` goes) and a later Fill leaves it alone, also in 3D.
 - The walls had been filled against the roads as they were before they were tidied. Filled again: 4,443 walls to 4,514; the 53 warnings about walls on roads are gone.
 - Check: `node tools/studio/verify-wall3d.mjs`.
-- Open: gate leaves; drawing a wall directly in 3D; walls do not follow a road that is moved (Fill walls again does the generated ones).
+- Open: gate leaves; drawing a wall directly in 3D.
 - The agreed order is done.
+
+## Following roads, bridge arms and editing by layer (2026-12-24)
+
+- The user's decisions: the middle of an X-bridge stays where it was put and its arms go with the roads; arms and stairs turn freely, to line them up with the footpath; edit by layer, with the tools that belong to it.
+- What follows is worked out from the road data before and after an edit, not stored as a link. So there is nothing to set up or to break, and it is part of the same undo step.
+- Each road by a point asks it to keep its distance; at a corner both do, and the point is where they agree best. On the real map 177 walls followed test edits, within about 2 cm; three were squeezed between roads and got a warning.
+- A wall that would fold back on itself loses that point: a fold is an error that stops a bake.
+- "Crosses a road" no longer looks at the old frozen streets, which do not move with the roads.
+- A drag costs 3 ms a frame (median) with walls and bridges going along.
+- The groups: Roads; Structures; Buildings & walls; Land & trees; All. In 3D a click goes through things of other groups, so a road under a bridge can be picked.
+- The scale text and the north mark of the map were never visible (pixels taken for metres): fixed.
+- Open: a roundabout's larger radius does not push walls; Round for buildings and areas only under All.

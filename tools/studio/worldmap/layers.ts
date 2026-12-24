@@ -118,6 +118,39 @@ export const DEFAULT_OUTLINES: OutlineSettings = {
   stations: true,
 }
 
+/** The layer of the map data an outline shows: it is drawn fainter while another group is edited. The rest always stays as it is. */
+const SHOWS: Record<string, LayerName | undefined> = {
+  green: 'areas',
+  water: 'areas',
+  scatter: 'areas',
+  trees: 'trees',
+  buildings: 'buildings',
+  zones: 'zones',
+  zoneLots: 'zones',
+  walls: 'walls',
+  // Read-only, but they are buildings to the eye.
+  landmarks: 'buildings',
+  footbridges: 'footbridges',
+  viaductSections: 'viaductSections',
+  roads: 'roads',
+  roadLines: 'roads',
+  corners: 'corners',
+  islands: 'islands',
+}
+const FAINT = 0.4
+/** The layer, fainter while `faded` says so of what it shows. The view restores the context after each layer. */
+export function fading(layer: MapLayer, faded: (layer: LayerName) => boolean): MapLayer {
+  const shows = SHOWS[layer.id]
+  if (!shows) return layer
+  return {
+    id: layer.id,
+    draw(g) {
+      if (faded(shows)) g.ctx.globalAlpha = FAINT
+      layer.draw(g)
+    },
+  }
+}
+
 const REACH = 300
 const CELL = 512
 
@@ -213,7 +246,7 @@ class Grid {
   }
 }
 
-export function createOutlines(view: WorldMapView, store: MapStore, initial: RoadNetwork, settings: OutlineSettings) {
+export function createOutlines(view: WorldMapView, store: MapStore, initial: RoadNetwork, settings: OutlineSettings, faded: (layer: LayerName) => boolean) {
   let network = initial
   /** Corners the solver found no crossing for. */
   let ignored: ReadonlySet<string> = new Set()
@@ -935,7 +968,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
   ]
 
   return {
-    layers,
+    layers: layers.map((layer) => fading(layer, faded)),
     stats: () => `${chunkCount} chunks`,
     /** Shows a freshly solved or baked road network. */
     setNetwork(next: RoadNetwork) {

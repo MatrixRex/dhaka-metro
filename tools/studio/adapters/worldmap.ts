@@ -1,6 +1,7 @@
 // Studio Workbench adapter: World Map editor. Esri satellite imagery as a tracing backdrop with
 // the game's map data (mapdata/*.json) outlined on top. Buildings, areas, trees, zones and footbridges
 // are drawn, moved, reshaped, copied and deleted with undo; roads are bent, drawn, split and set up.
+// The Edit bar narrows all this to one group of layers (../worldmap/edit-groups.ts).
 // A live 3D view of the same data stands beside the map (../worldmap/split-view.ts).
 // Saving writes the files and Bake packs them for the game.
 import { loadRoads } from '../../../src/roads/network.ts'
@@ -12,9 +13,11 @@ import { MAX_ZOOM } from '../../../src/worldmap/tiles.ts'
 import { SaveError, createMapStore } from '../worldmap/store'
 import { createClipboard } from '../worldmap/clipboard'
 import { createCornerTool } from '../worldmap/corner-tools'
+import { EDIT_GROUPS, asGroup, elsewhere, groupOf, inGroup, nextGroup } from '../worldmap/edit-groups'
+import type { GroupId } from '../worldmap/edit-groups'
 import { createFactory } from '../worldmap/factory'
 import type { FeatureType } from '../worldmap/factory'
-import { createJunctionIndex, createRoadIndex } from '../worldmap/footbridge-geom'
+import { createJunctionIndex, createRoadIndex, measureRoads } from '../worldmap/footbridge-geom'
 import { createFootbridgeTool } from '../worldmap/footbridge-tool'
 import { createPreviews } from '../worldmap/previews'
 import { createRoadLive } from '../worldmap/road-live'
@@ -30,7 +33,7 @@ import type { ViaductCheck } from '../worldmap/viaduct-check'
 import { createViaductTool } from '../worldmap/viaduct-tool'
 import { createWallFill } from '../worldmap/wall-fill'
 import { createImagery, type ImagerySettings } from '../worldmap/tiles'
-import { DEFAULT_OUTLINES, OUTLINE_HINTS, OUTLINE_IDS, OUTLINE_LABELS, createOutlines, type OutlineId, type OutlineSettings } from '../worldmap/layers'
+import { DEFAULT_OUTLINES, OUTLINE_HINTS, OUTLINE_IDS, OUTLINE_LABELS, createOutlines, fading, type OutlineId, type OutlineSettings } from '../worldmap/layers'
 import { createWorldMapView, type Camera } from '../worldmap/view'
 import { addLayerFolder } from '../world3d/layers-panel'
 import { takeMapView } from '../world3d/target'
@@ -104,13 +107,15 @@ export const adapter: StudioAdapter = {
     // World 3D's "View on map": centre there, close enough to see what was looked at.
     const asked = takeMapView()
     if (asked) Object.assign(start, asked, { scale: Math.max(start.scale, 1) })
-    const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean; split: Partial<SplitSettings> }>(SETTINGS_KEY)
+    const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean; split: Partial<SplitSettings>; group: GroupId }>(SETTINGS_KEY)
     const outlines: OutlineSettings = { ...DEFAULT_OUTLINES, ...saved?.layers }
     const imagerySettings: ImagerySettings = { on: true, opacity: 0.85, maxZoom: 18, ...saved?.imagery }
     const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, viaductSections: false, roads: false, corners: false, islands: false, walls: false, ...saved?.locks }
     const snap = { on: saved?.snap !== false }
     const splitSettings: SplitSettings = { mode: '2d', share: 0.5, follow: true, ...saved?.split }
-    const persist = () => write(SETTINGS_KEY, { layers: outlines, imagery: imagerySettings, locks, snap: snap.on, split: splitSettings })
+    /** What is being edited: only its features can be picked and only its tools are shown. */
+    let group = asGroup(saved?.group)
+    const persist = () => write(SETTINGS_KEY, { layers: outlines, imagery: imagerySettings, locks, snap: snap.on, split: splitSettings, group })
 
     const viewport = stage.renderer.domElement.parentElement!
     const host = document.createElement('div')
@@ -120,7 +125,8 @@ export const adapter: StudioAdapter = {
     // The map covers the 3D view, so it is not rendered meanwhile (split-view.ts); the Studio turns it back on when switching tools.
     stage.setRenderPaused(true)
     const imagery = createImagery(view, imagerySettings)
-    const outline = createOutlines(view, store, network, outlines)
+    const faded = (layer: LayerName) => !inGroup(group, layer)
+    const outline = createOutlines(view, store, network, outlines, faded)
     let layersFolder: { refresh(): void } | null = null
     const visible = (layer: LayerName) =>
       layer === 'buildings'
@@ -142,11 +148,13 @@ export const adapter: StudioAdapter = {
                       : layer === 'streets'
                       ? outlines.roads
                       : outlines.roadLines
-    /** Shown and not locked: what clicks, boxes and snapping may find. */
-    const pickable = (layer: LayerName) => visible(layer) && !locked(layer)
+    /** Shown, not locked and in the group that is edited: what clicks and boxes may find. */
+    const pickable = (layer: LayerName) => inGroup(group, layer) && visible(layer) && !locked(layer)
     const locked = (layer: LayerName) => !!(locks as Partial<Record<LayerName, boolean>>)[layer === 'roadNodes' ? 'roads' : layer]
-    /** Not locked, and shown on the map or, if it is edited there, in the 3D view. */
-    const usable = (layer: LayerName) => !locked(layer) && (visible(layer) || (IN_3D.has(layer) && split3d.shown()))
+    /** Set while Properties asks: what is selected can be changed there whatever its group. */
+    let anyGroup = false
+    /** In the group that is edited, not locked, and shown on the map or, if it is edited there, in the 3D view. */
+    const usable = (layer: LayerName) => (anyGroup || inGroup(group, layer)) && !locked(layer) && (visible(layer) || (IN_3D.has(layer) && split3d.shown()))
     /** What the select tool asks the 3D view, which is made after it. */
     const split3d: { shown(): boolean; treeLook(x: number, z: number): ReturnType<World3d['treeLook']> } = { shown: () => false, treeLook: () => null }
     /** Why the drawing tools cannot make this type now (its layer is locked); '' when they can. A hidden layer is shown instead. */
@@ -166,7 +174,8 @@ export const adapter: StudioAdapter = {
     const previews = createPreviews(view, store, outlines)
     const roads = createRoadIndex(() => cachedRoads!)
     const junctions = createJunctionIndex(() => cachedRoads!)
-    view.layers.push(imagery.layer, ...outline.layers, ...previews.layers)
+    store.measureWith(measureRoads(roads))
+    view.layers.push(imagery.layer, ...outline.layers, ...previews.layers.map((layer) => fading(layer, faded)))
 
     const state = {
       station: (line6.stations.find((s) => s.en === 'Mirpur 10') ?? line6.stations[0]).at,
@@ -205,6 +214,24 @@ export const adapter: StudioAdapter = {
 
     const factory = createFactory(store)
     const select = createSelectTool(view, store, { pickable, usable, treeLook: (x, z) => split3d.treeLook(x, z), snap, say, network: () => cachedRoads!, roads })
+    // Features of another group are not locked or hidden: say where they are edited instead.
+    const shut = select.refusal
+    select.refusal = (layers) => {
+      const list = [...layers]
+      return elsewhere(group, list) || shut(list)
+    }
+    const inPanel: typeof select = Object.create(select, {
+      refusal: {
+        value(layers: Iterable<LayerName>) {
+          anyGroup = true
+          try {
+            return shut(layers)
+          } finally {
+            anyGroup = false
+          }
+        },
+      },
+    })
     const clipboard = createClipboard(
       store,
       select,
@@ -212,13 +239,13 @@ export const adapter: StudioAdapter = {
       () => ({ x: view.cam.x, z: view.cam.z }),
     )
     view.layers.push(select.layer)
-    const toolbox = createToolbox({ view, store, select, factory, clipboard, snap, blocked, say, onSnapChange: persist })
+    const toolbox = createToolbox({ view, store, select, factory, clipboard, snap, blocked, group: () => group, setGroup, say, onSnapChange: persist })
     toolbox.register(createFootbridgeTool({ view, store, index: roads, junctions, blocked, commit: toolbox.commit, say }))
     toolbox.register(createViaductTool({ view, store, select, snap, blocked, say }))
     for (const tool of createRoadTools({ view, store, select, factory, snap, blocked, say })) toolbox.register(tool)
     toolbox.register(createCornerTool({ view, store, snap, network: () => cachedRoads!, blocked, commit: toolbox.commit, say }))
     toolbox.register(createRoundTool({ view, store, pickable, say }))
-    const properties = createProperties(panel, store, select, factory, { previews, roads, junctions, network: () => cachedRoads!, reveal: blocked, supportsOf: (id) => check?.supportsOf(id) ?? null, say })
+    const properties = createProperties(panel, store, inPanel, factory, { previews, roads, junctions, network: () => cachedRoads!, reveal: blocked, supportsOf: (id) => check?.supportsOf(id) ?? null, say })
 
     const undoBtn = data.addButton({ title: 'Undo' })
     const redoBtn = data.addButton({ title: 'Redo' })
@@ -505,6 +532,12 @@ export const adapter: StudioAdapter = {
       if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return
       // W, A, S, D, Q and E fly while the right button is held in the 3D view.
       if (stage.isNavigating()) return
+      // Round the groups, but only from the map or the 3D view: elsewhere Tab goes to the next control.
+      if (e.key === 'Tab' && t === document.body && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        setGroup(nextGroup(group, e.shiftKey))
+        e.preventDefault()
+        return
+      }
       // The drawing tools work on the map, which is not shown in 3D alone; there roads and footbridges are edited.
       const mapShown = split.mode !== '3d'
       if (mapShown && toolbox.keyDown(e)) {
@@ -530,6 +563,8 @@ export const adapter: StudioAdapter = {
       // Backspace takes back a point while drawing: one too many must not delete what is selected.
       else if (k === 'delete' || (k === 'backspace' && !e.repeat && toolbox.active === select.tool)) {
         if (!mapShown && !select.selection.every((t) => IN_3D.has(t.layer))) return
+        const away = select.selection.length > 0 && select.selection.every((t) => !inGroup(group, t.layer))
+        if (away) return say(elsewhere(group, select.selection.map((t) => t.layer)), true)
         if (select.deleteSelected()) {
           e.preventDefault()
           if (!select.said) say(`Deleted: ${store.history.nextUndo.label.replace(/^Delete /, '')}`)
@@ -553,6 +588,7 @@ export const adapter: StudioAdapter = {
       roadState: () => live.state,
       select,
       pickable: usable,
+      editing: (layer) => inGroup(group, layer),
       selecting: () => toolbox.active === select.tool,
       onMode(mode) {
         // The palette goes with the map: in 3D alone only the select tool has something to work on.
@@ -566,6 +602,55 @@ export const adapter: StudioAdapter = {
       },
       say,
     })
+
+    // --- What is edited: a bar over the map and the 3D view, as the palette goes with the map ---
+
+    const editBar = document.createElement('div')
+    editBar.className = 'wm-edit-bar'
+    editBar.setAttribute('role', 'group')
+    editBar.setAttribute('aria-label', 'What to edit')
+    editBar.append(Object.assign(document.createElement('span'), { textContent: 'Edit' }))
+    const editButtons = EDIT_GROUPS.map(({ id, label, title }) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.textContent = label
+      b.title = `${title} (Tab goes to the next, Shift+Tab back)`
+      b.dataset.group = id
+      b.addEventListener('click', (e) => {
+        setGroup(id)
+        // Pressed with the keyboard it keeps the focus.
+        if (e.detail) b.blur()
+      })
+      editBar.append(b)
+      return b
+    })
+    viewport.append(editBar)
+    function showGroup() {
+      for (const b of editButtons) {
+        const on = b.dataset.group === group
+        b.classList.toggle('is-active', on)
+        b.setAttribute('aria-pressed', String(on))
+      }
+      const walls = group === 'all' || group === 'buildings'
+      fillBtn.hidden = clearWallsBtn.hidden = !walls
+      aroundBtn.hidden = !walls && group !== 'land'
+    }
+    /** Edits another group, and lets go of what is not in it. Not in the middle of a drag: false then. */
+    function setGroup(next: GroupId): boolean {
+      if (next === group) return true
+      if (view.dragging || split.dragging) return false
+      group = next
+      toolbox.groupChanged()
+      select.select(select.selection.filter((t) => inGroup(group, t.layer)))
+      showGroup()
+      persist()
+      view.redraw()
+      const trees = group === 'land' && !outlines.trees ? ` Trees are off on the map: turn on ${OUTLINE_LABELS.trees} under Map data layers to see them.` : ''
+      say((group === 'all' ? 'Editing everything.' : `Editing ${groupOf(group).label}.`) + trees)
+      return true
+    }
+    showGroup()
+
     split3d.shown = () => split.mode !== '2d' && !!split.world
     split3d.treeLook = (x, z) => (split.mode === '2d' ? null : (split.world?.treeLook(x, z) ?? null))
     let closeLayers3d: (() => void) | null = null
@@ -576,7 +661,23 @@ export const adapter: StudioAdapter = {
     window.addEventListener('beforeunload', onHide)
     refreshUi()
     // For the browser check (tools/studio/verify-road-edit.mjs).
-    Object.assign(window, { __worldmap: { store, view, live, split, stage, select, roads: () => cachedRoads } })
+    Object.assign(window, {
+      __worldmap: {
+        store,
+        view,
+        live,
+        split,
+        stage,
+        select,
+        toolbox,
+        factory,
+        roads: () => cachedRoads,
+        get group() {
+          return group
+        },
+        setGroup,
+      },
+    })
 
     const goto = panel.addFolder({ title: 'Jump to', expanded: true })
     goto
@@ -673,6 +774,7 @@ export const adapter: StudioAdapter = {
         view.setTool(null)
         closeLayers3d?.()
         split.dispose()
+        editBar.remove()
         imagery.dispose()
         view.dispose()
         host.remove()

@@ -584,7 +584,8 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
         const u = Math.max(0, Math.min(1, (s - vs[i]) / seg))
         const px = f.line[2 * i] + (f.line[2 * i + 2] - f.line[2 * i]) * u,
           pz = f.line[2 * i + 1] + (f.line[2 * i + 3] - f.line[2 * i + 1]) * u
-        if (site.onRoad(px, pz, 0)) {
+        // Not the old streets: those stay where they are when a road is moved, and its walls with it.
+        if (site.onRoad(px, pz, 0, false)) {
           wl.warn(f.id, 'crosses a road', px, pz)
           break
         }

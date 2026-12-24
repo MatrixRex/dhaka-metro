@@ -673,7 +673,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     const f = junctionOf(t)
     if (!f) return
     const hit = ctx.junctions.nearest(f.x, f.z, 60)
-    const found = hit ? ctx.junctions.armsAt(hit) : null
+    const found = hit ? ctx.junctions.armsAt(hit, { x: f.x, z: f.z }) : null
     if (!found) return void ctx.say('No junction with two or more roads within 60 m of the centre.', true)
     if (setArms(t, `Rebuild arms of ${t.id} from roads`, () => ({ arms: found.arms, dir: 0, footpath: found.foot }))) ctx.say(`Rebuilt ${found.arms.length} arms from the roads at the junction.`)
   }

@@ -1,7 +1,9 @@
 // Moving a footbridge along its road and dragging the ends of its span, on the map and in the 3D view.
 // Pure and tested; every function hands back a new footbridge.
 import type { Place } from './roadedit.ts'
-import type { StraightFootbridge } from './types.ts'
+import { junctionLandings } from './spatial.ts'
+import { JUNCTION_LIMITS } from './types.ts'
+import type { JunctionFootbridge, StraightFootbridge } from './types.ts'
 
 /** What the road under a footbridge gives it, square across: see StraightFootbridge. */
 export type RoadFit = Pick<StraightFootbridge, 'x' | 'z' | 'dir' | 'left' | 'right' | 'median' | 'footLeft' | 'footRight' | 'road'>
@@ -82,3 +84,79 @@ export function dragBridgeEnd(orig: StraightFootbridge, side: -1 | 1, to: Place,
 
 /** Degrees from square to the road, for the label; null away from any road. */
 export const skewOf = (f: StraightFootbridge, fit: RoadFit | null): number | null => (fit ? Math.round((Math.abs(wrap(f.dir - facing(fit, f.dir).dir)) * 180) / Math.PI) : null)
+
+// --- Over a crossing ---
+
+/** A road by a landing: its heading, the way from it out to the landing, and how much further out the middle of its footpath is. */
+export type Way = { heading: number; side: Place; mid: number }
+/** A landing within this many metres of the middle of a footpath is put on it, and stairs within this many degrees of its direction along it. */
+const ON_PATH = 1.2,
+  ALONG = 8
+/** Stairs keep this far from the deck and from each other, or the landing grows to make room (radians). */
+const APART = Math.PI / 4
+/** Where the point to turn stairs by is, metres from the landing. */
+export const STAIR_POINT = 7
+
+/** The angle and length of an arm whose landing is at this place. */
+export function armTo(f: Pick<JunctionFootbridge, 'x' | 'z' | 'dir'>, to: Place): { angle: number; length: number } {
+  const [lo, hi] = JUNCTION_LIMITS.length
+  return { angle: r3(wrap(Math.atan2(to.z - f.z, to.x - f.x) - f.dir)), length: r1(Math.min(hi, Math.max(lo, Math.hypot(to.x - f.x, to.z - f.z)))) }
+}
+
+/** The middle moved to `to`; the landings stay where they are. */
+export function moveMiddle(f: JunctionFootbridge, to: Place): JunctionFootbridge {
+  const next = { ...f, x: r1(to.x), z: r1(to.z) }
+  return { ...next, arms: junctionLandings(f).map((l, i) => ({ ...f.arms[i], ...armTo(next, l) })) }
+}
+
+/** The direction of one of the roads, either way along it, that is nearest to a heading; null when none is within `most`. */
+function runs(ways: readonly Way[], heading: number, most: number): number | null {
+  let best: number | null = null
+  for (const w of ways)
+    for (const h of [w.heading, w.heading + Math.PI]) {
+      const off = Math.abs(wrap(h - heading))
+      if (off <= most && (best === null || off < Math.abs(wrap(best - heading)))) best = h
+    }
+  return best
+}
+
+/**
+ * The landing of an arm dragged to `to`: the arm turns and gets longer or shorter. Near the middle of a footpath
+ * it is put on it, and its stairs go on along the road there as they ran along the one it left, unless `free`.
+ * `was` and `ways` are the roads by the landing where it was, and by a place.
+ */
+export function dragLanding(f: JunctionFootbridge, arm: number, to: Place, was: readonly Way[], ways: (x: number, z: number) => Way[], free: boolean): JunctionFootbridge {
+  let at = to,
+    stairs = f.arms[arm].stairs
+  if (!free) {
+    const here = ways(to.x, to.z).sort((a, b) => Math.abs(a.mid) - Math.abs(b.mid))
+    const on = here.filter((w) => Math.abs(w.mid) < ON_PATH)
+    // On a corner that is the footpath of both roads.
+    const other = on.find((w) => Math.abs(Math.sin(w.heading - on[0].heading)) > 0.5)
+    for (const w of on.length ? [on[0], ...(other ? [other] : [])] : []) at = { x: at.x + w.side.x * w.mid, z: at.z + w.side.z * w.mid }
+    stairs = stairs.map((s) => {
+      const h = s + f.dir
+      const then = runs(was, h, Math.PI / 4),
+        now = runs(here, h, Math.PI / 3)
+      return now === null ? s : r3(wrap(now + (then === null ? 0 : wrap(h - then)) - f.dir))
+    })
+    // Two that would run the same way stay as they are.
+    if (stairs.some((a, i) => stairs.some((b, k) => k < i && Math.abs(wrap(a - b)) < APART - 0.01))) stairs = f.arms[arm].stairs
+  }
+  return { ...f, arms: f.arms.map((a, i) => (i === arm ? { ...a, ...armTo(f, at), stairs } : a)) }
+}
+
+/** One of the stairs of a landing turned towards `to`, along the footpath when nearly so, unless `free`. */
+export function turnStair(f: JunctionFootbridge, arm: number, stair: number, to: Place, ways: readonly Way[], free: boolean): JunctionFootbridge {
+  const l = junctionLandings(f)[arm],
+    a = f.arms[arm]
+  if (Math.hypot(to.x - l.x, to.z - l.z) < 0.5) return f
+  let h = Math.atan2(to.z - l.z, to.x - l.x)
+  if (!free) h = runs(ways, h, (ALONG * Math.PI) / 180) ?? h
+  h = wrap(h - f.dir)
+  for (const other of [...a.stairs.filter((_, i) => i !== stair), a.angle + Math.PI]) {
+    const off = wrap(h - other)
+    if (Math.abs(off) < APART) h = wrap(other + (off < 0 ? -APART : APART))
+  }
+  return { ...f, arms: f.arms.map((v, i) => (i === arm ? { ...a, stairs: a.stairs.map((s, k) => (k === stair ? r3(h) : s)) } : v)) }
+}

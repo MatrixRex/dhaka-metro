@@ -3,12 +3,13 @@
 // Data is only ever fetched, never imported, so saving a layer does not hot-reload anything.
 import { History, applyDraft, applyEdits, applyOps, diffSinceSave, invertOps } from '../../../src/worldmap/edits.ts'
 import type { Draft, Op } from '../../../src/worldmap/edits.ts'
+import { followRoads, type Measure } from '../../../src/worldmap/follow.ts'
 import { formatLayer, parseLayer } from '../../../src/worldmap/format.ts'
-import type { Box as NetBox, RoadNet } from '../../../src/worldmap/roadedit.ts'
+import type { Box as NetBox, RoadEdit, RoadNet } from '../../../src/worldmap/roadedit.ts'
 import { SpatialHash, boxOf, fillHash, key } from '../../../src/worldmap/spatial.ts'
 import type { Box, Target } from '../../../src/worldmap/spatial.ts'
 import { LAYERS, LAYER_NAMES } from '../../../src/worldmap/types.ts'
-import type { Layers, LayerName, Road, RoadNode } from '../../../src/worldmap/types.ts'
+import type { Footbridge, Layers, LayerName, Road, RoadNode, Wall } from '../../../src/worldmap/types.ts'
 import { makeSite } from '../../../src/worldmap/site.ts'
 import type { Site } from '../../../src/worldmap/site.ts'
 import { validateAll } from '../../../src/worldmap/validate.ts'
@@ -174,6 +175,20 @@ export async function createMapStore() {
     nodesIn: (box) => inBox<RoadNode>('roadNodes', box),
   }
 
+  /** How wide a road is as built; until it is given, the road's values are gone by. */
+  let measure: Measure | undefined
+  /** The walls and footbridges that go along with these edits of roads, as edits of their own. */
+  function follow(edits: readonly Edit[]): Edit[] {
+    const roads = edits.filter((e) => e.layer === 'roads' || e.layer === 'roadNodes')
+    const by = roads.length ? followRoads(net, roads as unknown as RoadEdit[], measure) : null
+    if (!by) return []
+    // What is edited in the same step is left as that has it.
+    const own = new Set(edits.map((e) => key(e.layer, e.id)))
+    const free = <T extends { id: string }>(layer: LayerName, list: T[]) => list.filter((f) => !own.has(key(layer, f.id)))
+    const of = (layer: LayerName, list: { id: string }[]) => list.map((f): Edit => ({ layer, id: f.id, after: f as AnyFeature }))
+    return [...of('walls', by.walls(free('walls', inBox<Wall>('walls', by.box)))), ...of('footbridges', by.bridges(free('footbridges', inBox<Footbridge>('footbridges', by.box))))]
+  }
+
   // --- Issues ---
 
   let issues: Issue[] = validateAll(state)
@@ -326,6 +341,11 @@ export async function createMapStore() {
       emit({ touched: [], reset: false })
     },
     setPreviews,
+    follow,
+    /** Tells how wide the roads are as built, for what follows them. */
+    measureWith(by: Measure) {
+      measure = by
+    },
     /** The preview copy of a feature, if it is being dragged. */
     previewOf(layer: LayerName, id: string): AnyFeature | undefined {
       return previews.get(key(layer, id))?.feature
@@ -383,10 +403,12 @@ export async function createMapStore() {
     /**
      * Applies edits as one undoable step. Each edit sets or creates a feature or, with after null, deletes it.
      * A wall made by Fill walls that is changed or copied here loses its gen flag (it is hand-owned from
-     * then on), unless keepGen is set, as the fill itself does.
+     * then on), unless keepGen is set, as the fill itself does. Walls and footbridges go along with a road
+     * that is changed, in the same step; a generated wall is still one after that.
      */
     commit(label: string, edits: Edit[], opts: { keepGen?: boolean } = {}) {
-      const ops = applyEdits(state, opts.keepGen ? edits : ownEdits(state, edits))
+      const along = follow(edits)
+      const ops = applyEdits(state, [...(opts.keepGen ? edits : ownEdits(state, edits)), ...along])
       if (!ops.length) return false
       history.push(label, ops)
       applied(ops)

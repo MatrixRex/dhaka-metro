@@ -73,6 +73,11 @@ export function createWorldMapView(host: HTMLElement, initial: Camera) {
   })
 
   function label(text: string, x: number, z: number, o: { dy?: number; fill?: string; size?: number; align?: CanvasTextAlign } = {}) {
+    text2d(text, sx(x), sz(z) + (o.dy ?? 0), o)
+  }
+
+  /** The same at a place on the canvas, in pixels. */
+  function text2d(text: string, px: number, py: number, o: { fill?: string; size?: number; align?: CanvasTextAlign } = {}) {
     ctx.save()
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
     ctx.font = `600 ${o.size ?? 11}px "Inter Variable", system-ui, sans-serif`
@@ -81,8 +86,6 @@ export function createWorldMapView(host: HTMLElement, initial: Camera) {
     ctx.lineJoin = 'round'
     ctx.lineWidth = 3
     ctx.strokeStyle = 'rgba(10,12,15,0.85)'
-    const px = sx(x),
-      py = sz(z) + (o.dy ?? 0)
     ctx.strokeText(text, px, py)
     ctx.fillStyle = o.fill ?? '#fff'
     ctx.fillText(text, px, py)
@@ -121,8 +124,8 @@ export function createWorldMapView(host: HTMLElement, initial: Camera) {
     ctx.strokeStyle = '#fff'
     ctx.lineWidth = 2
     ctx.stroke()
-    label(metres >= 1000 ? `${metres / 1000} km` : `${metres} m`, x1 - len / 2, y - 14, { size: 11 })
-    label('N ↑', width - 28, 64, { size: 13 })
+    text2d(metres >= 1000 ? `${metres / 1000} km` : `${metres} m`, x1 - len / 2, y - 14)
+    text2d('N ↑', x1 - len - 24, y - 6, { size: 13 })
   }
 
   function drawHud() {

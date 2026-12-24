@@ -1253,9 +1253,12 @@ kbd {
 .worldmap-help {
   position: absolute;
   left: 156px;
-  top: 48px;
+  /* Under the Edit bar, which reaches over here on a narrow screen. */
+  top: 92px;
   z-index: 5;
   width: min(320px, calc(100% - 180px));
+  max-height: calc(100% - 104px);
+  overflow-y: auto;
   padding: 8px 10px;
   border-radius: 8px;
   background: rgba(20, 22, 27, 0.95);
@@ -1349,7 +1352,8 @@ kbd {
   overflow: hidden;
 }
 
-.wm-split-bar {
+.wm-split-bar,
+.wm-edit-bar {
   position: absolute;
   top: 12px;
   right: 12px;
@@ -1362,7 +1366,20 @@ kbd {
   background: rgba(20, 22, 27, 0.9);
 }
 
+/* What is edited (all, roads, ...): under the switch, over the map and the 3D view alike. */
+.wm-edit-bar {
+  top: 51px;
+}
+
+.wm-edit-bar span {
+  align-self: center;
+  padding: 0 4px 0 7px;
+  color: #9aa3ae;
+  font-size: 12px;
+}
+
 .wm-split-bar button,
+.wm-edit-bar button,
 .wm-split-note button {
   padding: 4px 11px;
   border: 0;
@@ -1374,11 +1391,13 @@ kbd {
   cursor: pointer;
 }
 
-.wm-split-bar button:hover {
+.wm-split-bar button:hover,
+.wm-edit-bar button:hover {
   background: rgba(255, 255, 255, 0.1);
 }
 
-.wm-split-bar button.is-active {
+.wm-split-bar button.is-active,
+.wm-edit-bar button.is-active {
   background: rgba(0, 229, 255, 0.2);
   color: #fff;
 }
@@ -1388,6 +1407,7 @@ kbd {
 }
 
 .wm-split-bar button:focus-visible,
+.wm-edit-bar button:focus-visible,
 .wm-split-note button:focus-visible {
   outline: 2px solid #00e5ff;
   outline-offset: 1px;
@@ -1409,10 +1429,10 @@ kbd {
   background: linear-gradient(to right, transparent 3px, #00e5ff 3px, #00e5ff 6px, transparent 6px);
 }
 
-/* What the live 3D view is doing, at the top of its own part of the viewport. */
+/* What the live 3D view is doing, at the top of its own part of the viewport, under the bars. */
 .wm-split-note {
   position: absolute;
-  top: 56px;
+  top: 92px;
   z-index: 4;
   display: flex;
   align-items: center;

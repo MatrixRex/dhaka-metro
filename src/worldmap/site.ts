@@ -129,8 +129,8 @@ export function polygonsOverlap(a: Ring, b: Ring): boolean {
 export type Site = {
   /** Whether the ring overlaps a building. */
   blocked(ring: Ring): boolean
-  /** Whether the point is on a road, its footpaths included, or within margin metres of one. */
-  onRoad(x: number, z: number, margin: number): boolean
+  /** Whether the point is on a road, its footpaths included, or within margin metres of one; without `streets`, not counting the old ones. */
+  onRoad(x: number, z: number, margin: number, streets?: boolean): boolean
   /** Records a building the generators placed. */
   addBuilding(ring: Ring): void
 }
@@ -169,6 +169,8 @@ export function makeSite(state: Layers, extra: Ring[] = []): Site {
 
   const segments = new SpatialHash()
   const data: [number, number, number, number, number][] = []
+  /** The old streets come after the roads. */
+  let roadSegments = 0
   const addSegment = (ax: number, az: number, bx: number, bz: number, half: number) => {
     segments.insert('s' + data.length, {
       x0: Math.min(ax, bx) - half,
@@ -191,6 +193,7 @@ export function makeSite(state: Layers, extra: Ring[] = []): Site {
       addSegment(line[2 * i], line[2 * i + 1], line[2 * i + 2], line[2 * i + 3], half)
     }
   }
+  roadSegments = data.length
   for (const s of state.streets.features) {
     if (!s.line || s.line.length < 4) continue
     for (let i = 0; i + 3 < s.line.length; i += 2) addSegment(s.line[i], s.line[i + 1], s.line[i + 2], s.line[i + 3], s.width / 2 + 1)
@@ -202,9 +205,11 @@ export function makeSite(state: Layers, extra: Ring[] = []): Site {
       for (const k of buildings.query(box.x0, box.z0, box.x1, box.z1)) if (polygonsOverlap(ring, rings[Number(k.slice(1))])) return true
       return false
     },
-    onRoad(x, z, margin) {
+    onRoad(x, z, margin, streets = true) {
       for (const k of segments.query(x - margin, z - margin, x + margin, z + margin)) {
-        const [ax, az, bx, bz, half] = data[Number(k.slice(1))]
+        const i = Number(k.slice(1))
+        if (!streets && i >= roadSegments) continue
+        const [ax, az, bx, bz, half] = data[i]
         if (lineDistance(x, z, [ax, az, bx, bz], false) <= half + margin) return true
       }
       return false

@@ -121,6 +121,20 @@ Add an entry to `ADAPTERS`:
 
 The **World Map** adapter (`tools/studio/adapters/worldmap.ts`, code in `tools/studio/worldmap/`) edits the game's map data over Esri satellite imagery (a tracing backdrop only). **The files in `mapdata/` are the single source of the map**: the game's corridor, roads, landmarks and footbridges are baked from them (`npm run map:bake`) and nothing is fetched from any outside map service. Never re-import from or refer to an outside map source; fix the data here.
 
+### Edit by layer
+
+The **Edit** bar under the 2D / Split / 3D switch says what is being worked on; `Tab` goes to the next group, `Shift+Tab` to the one before. The choice is kept.
+
+| Group | Can be edited | Tools |
+|---|---|---|
+| All | everything | all |
+| Roads | roads, crossings, corners, islands | Draw road, Split, Corner, Round, Island |
+| Structures | footbridges, viaduct sections | Footbridge, Viaduct |
+| Buildings & walls | buildings, building zones, walls | Polygon, Rectangle, Line |
+| Land & trees | land cover, water, trees | Polygon, Rectangle, Tree, Line |
+
+In a group only its features can be picked, on the map and in 3D, and the others are drawn faintly. A click goes through what belongs to another group; when there is nothing else under the pointer, a note says where that is edited. The New list and the buttons of Map data show only what fits. The hotkey of a tool of another group switches to that group. Rounding the corner of a building or an area needs **All**, since Round is a road tool. The groups are `EDIT_GROUPS` in `tools/studio/worldmap/edit-groups.ts` (tested in `edit-groups.test.ts`; in the browser: `node tools/studio/verify-edit-groups.mjs`).
+
 ### Tools and hotkeys
 
 The palette is a vertical toolbar on the left edge of the map, under the title: one button per tool with its hotkey, in groups (Roads, Structures, Land and buildings; `GROUPS` in `toolbox.ts`), then **Snap**, the **New** list (what the drawing tools make) and **Controls**. The active tool's one-line hint shows in a small chip at the bottom of the map; **Controls** (or `?`) opens a popover with the tool's full help, such as every select-tool gesture. Hotkeys never use `h` or digits 1-9, which belong to the Studio shell.
@@ -132,7 +146,7 @@ The palette is a vertical toolbar on the left edge of the map, under the title: 
 | `R` | Oriented rectangle: three clicks (one edge, then the depth) |
 | `T` | Tree: one click |
 | `L` | Line: a row of trees at the spacing in the "New" settings (default 8 m), or a wall when New is Wall (drawn at its thickness); Enter or double-click finishes, Backspace removes the last point |
-| `B` | Footbridge, in two modes (buttons under the palette, or press `B` again): **Line**, hover a road and a bridge square to it is fitted from the baked road widths, click adds it; **Roundabout**, hover near a junction of the baked roads (40 px) and it snaps to its centre, click adds a junction bridge with arms along the diagonals between the roads that meet there (a default X of four 20 m arms on free ground) |
+| `B` | Footbridge, in two modes (buttons under the palette, or press `B` again): **Line**, hover a road and a bridge square to it is fitted from the baked road widths, click adds it; **Roundabout**, click where the middle of the bridge goes: it stays exactly there, and the arms reach to the footpath corners of the crossing within 25 m (a default X of four 20 m arms on free ground) |
 | `M` | Viaduct sections, in five modes (buttons under the palette, or press `M` again to cycle): **Pier**, **Portal**, **Heavy**, **Bridge** (two clicks on the track paint a section) and **Split** (one click cuts a section in two); see Viaduct sections below |
 | `W` | Wall around selection (Select tool, with buildings, areas or zones selected): a closed wall round each, see Walls below |
 | `D` | Draw road: click points, Enter or double-click finishes, Backspace removes the last point, Esc cancels. The ends snap to a crossing, else to a road (which is split there); every road crossed gets a node and both are split. Alt (or snapping off) leaves a click where it is |
@@ -185,7 +199,7 @@ The switch at the top right of the map has **2D**, **Split** and **3D**. Split s
 
 - **Follows every edit by itself:** roads with their markings, medians, footpaths and props, viaduct supports, footbridges, land cover, water with its banks, trees (also those scattered over an area), median bushes and street lamps. While a road is dragged, its kerbs, footpath edges and a light blue fill lie on the ground at its real width, and stay there until the finished road is ready; other things show as a white line. The finished road takes the 3-5 s the solver needs. Only the road chunks and viaduct segments that changed are built again, and the old ones stay until then.
 - **Edit roads in 3D:** with the Select tool active, click a road to select it (its Properties open as on the map). Drag its blue line to bend it, a round end to move the crossing; dragging anywhere else turns the camera. `Alt` moves only one point, `Ctrl`-click removes a point, `Escape` drops a drag, `Delete` removes the road. Clicking a round end selects the crossing. Reach, merging and undo are the map's own. A road behind a building cannot be clicked: look from another side or hide the buildings in **3D layers**. The white dots are the road's points, shown up to 160 m away.
-- **Edit footbridges in 3D:** click a footbridge to select it, then drag the bridge itself or its outline on the ground: the model moves with the pointer. The round ends move one landing each. The rules are those of the map (see Moving footbridges). `Delete`, undo and `Escape` work. A drag on the map moves the model in 3D as well.
+- **Edit footbridges in 3D:** click a footbridge to select it, then drag the bridge itself or its outline on the ground: the model moves with the pointer. The round ends move one landing each; a junction bridge also has a point for its middle and one for each run of stairs. The rules are those of the map (see Moving footbridges). `Delete`, undo and `Escape` work. A drag on the map moves the model in 3D as well.
 - **Edit trees in 3D:** click a tree by its crown or trunk, then drag it, or the round point under it; several selected trees move together. A tree that is moved keeps its species, size and turn: they are written into it (`species`, `look`), since otherwise they follow from the place. A copy gets a look of its own. Where the game would not plant it, on a carriageway or too near the line, the text at the bottom says so. A click on a tree that was scattered over an area selects the area. Median bushes come with the road. This works while the map's own **Trees** layer is off, but not when it is locked.
 - **Edit buildings in 3D:** click a building to select it, then drag it by its walls or roof. A round point reshapes it, a small white one adds a corner (`Ctrl`-click removes one), and the point over the roof changes the number of floors. Several selected buildings move together; `Delete` removes them. The hint says so when it stands on the line, in a station or on a carriageway. A building that is moved keeps its look (`look`, written into it), only its front turns to the nearest street when you let go. It is shown in the detail the game gives that place: far from the line it is a plain box. The roads beside it, which buildings narrow, follow some seconds after you let go. A click on a building of a zone selects the zone; the zone's buildings follow when you let go.
 - **Edit walls in 3D:** click a wall to select it, then drag the wall itself (or its blue line) to move it. A round point reshapes it; at an end where walls meet, theirs come along (`Alt` leaves them). A small white one adds a point, `Ctrl`-click removes one. The point over the wall changes its height, the point in a gate slides the gate along the wall and `Ctrl`-click takes the gate out. The hint says so when it crosses a carriageway. `Delete` removes the wall.
@@ -213,14 +227,28 @@ The same on the map and in 3D. Select the footbridge first; until then a drag ov
 
 - **Drag the bridge:** within 15 m of a road it stays on the road's middle and square to it, and takes the widths of the road there. A turn or a landing distance set by hand is kept. **Alt**, or snapping off, puts it anywhere as it is.
 - **Drag an end** (white square on the map, round dot in 3D): along the bridge it moves that landing in or out, sideways it turns the bridge; within 4 degrees of square it goes square.
-- **Junction bridge:** drag the bridge to move all of it, a landing for that arm's angle and length.
-- When the road under a bridge changes, the bridge is not moved with it: drag it a little or use **Re-fit to road** in Properties.
+- **Junction bridge:** drag a deck to move all of it. It has three kinds of handle:
+  - The **middle** moves alone; the landings stay on their footpaths.
+  - A **landing** turns its arm and makes it longer or shorter. Within 1.2 m of the middle of a footpath it goes onto it, on a corner onto both, and its stairs turn along the road there.
+  - The **round point beyond a landing** turns the stairs. Within 8 degrees of a footpath's direction they go along it. Stairs keep 45 degrees from the deck and from each other.
+  - **Alt** turns all of this snapping off.
+- When the road under a bridge changes, the bridge goes along (see What follows a road). **Re-fit to road** in Properties fits it afresh.
 
 The geometry is in `src/worldmap/footbridge-edit.ts` (tested in `footbridge-edit.test.ts`).
 
+### What follows a road
+
+When a road or a crossing is moved, bent or made wider, what stands along it goes along in the same undo step, and is shown moving during the drag:
+
+- **Walls** whose points are within 4 m of the back of the footpath keep their distance to it; at a corner, to both roads. Gates keep their place along the road. A generated wall stays generated.
+- **Straight footbridges** stay over the road's middle, square to it, and take its widths.
+- **Junction footbridges** keep their middle where it was put; each landing goes with its footpath corner, and its stairs turn with the road.
+
+Between two roads that are pushed together a wall can end up touching one: the checks then warn about it. Making a roundabout's radius larger does not push walls. The code is `src/worldmap/follow.ts` (tested in `follow.test.ts`); the store's `commit` adds the moves. In the browser: `node tools/studio/verify-follow3d.mjs`.
+
 ### Junction footbridges
 
-A junction footbridge is a footbridge over a roundabout or junction, built by the generator's junction type (an X for four roads, a Y or T for three; see `Docs/Features/overbridge/GUIDE.md`). On the map it is a deck per arm with a square landing at the end of each arm and an arrow run of stairs. Arms from the roads run along the diagonals between each two neighbouring roads; the length puts the landing in the middle of the footpath corner of the baked junction, or `(inner + max(foot / 2, 1.7)) / sin(gap / 2)` when no corner is found (`autoArms` in `src/worldmap/junction.ts`). Select it to edit: the Properties folder has the seed, deck width, footpath, island, roof and rotation, and for each arm the angle (degrees), length and stair headings (degrees, comma separated), with **Add arm**, **Remove arm** and **Rebuild arms from roads**. Drag a white landing square with Select to move an arm's angle and length (1 degree and 1 m steps, Alt for free). The checks want 2-8 arms, lengths 8-80 m, footpath 1-8 m, island 0-20 m, and an arm that passes under the viaduct is a warning, not an error (the Mirpur 10 X bridge does exactly that, standing on the roundabout); keep its landings clear of the pier columns.
+A junction footbridge is a footbridge over a roundabout or junction, built by the generator's junction type (an X for four roads, a Y or T for three; see `Docs/Features/overbridge/GUIDE.md`). On the map it is a deck per arm with a square landing at the end of each arm and an arrow run of stairs. Arms from the roads run along the diagonals between each two neighbouring roads; the length puts the landing in the middle of the footpath corner of the baked junction, or `(inner + max(foot / 2, 1.7)) / sin(gap / 2)` when no corner is found (`autoArms` in `src/worldmap/junction.ts`). Select it to edit: the Properties folder has the seed, deck width, footpath, island, roof and rotation, and for each arm the angle (degrees), length and stair headings (degrees, comma separated), with **Add arm**, **Remove arm** and **Rebuild arms from roads**. **Rebuild arms from roads** keeps the middle. For dragging the middle, the landings and the stairs see Moving footbridges. The checks want 2-8 arms, lengths 8-80 m, footpath 1-8 m, island 0-20 m, and an arm that passes under the viaduct is a warning, not an error (the Mirpur 10 X bridge does exactly that, standing on the roundabout); keep its landings clear of the pier columns.
 
 ### Viaduct sections
 

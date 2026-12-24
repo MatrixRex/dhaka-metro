@@ -42,11 +42,11 @@ export function createBridgeHandles(env: { store: MapStore; select: SelectTool; 
     group,
     name: 'footbridge',
     layer: 'footbridges',
-    dots() {
+    dots(sight) {
       const f = held()
       if (!f) return []
       const target = { layer: 'footbridges' as const, id: f.id }
-      return select.bridgeHandles(f).map((h, i): Dot => ({ key: `${f.id}:${i}`, x: h.x, z: h.z, hold: { press: (e) => select.pressBridge(target, h.part, h, e) } }))
+      return select.bridgeHandles(f, sight.scale(f)).map((h, i): Dot => ({ key: `${f.id}:${i}`, x: h.x, z: h.z, hold: { press: (e) => select.pressBridge(target, h.part, h, e) } }))
     },
     holdAt(aim) {
       const f = held()
@@ -64,7 +64,7 @@ export function createBridgeHandles(env: { store: MapStore; select: SelectTool; 
       const f = held()
       if (!f) return ''
       return f.kind === 'junction'
-        ? 'Drag the footbridge to move it, a round handle to move that landing.'
+        ? 'Drag a deck to move the footbridge, the handle in the middle to move only its middle. Drag a landing onto a footpath; the handle beyond it turns the stairs. Alt: freely.'
         : 'Drag the footbridge along its road (Alt: anywhere). Drag a round handle to move that landing out or in, or to turn the footbridge.'
     },
     update() {

@@ -67,6 +67,8 @@ export function createSplitView(env: {
   select: SelectTool
   /** Whether a layer can be picked: shown and not locked. */
   pickable(layer: LayerName): boolean
+  /** Whether a layer is in the group that is edited. */
+  editing(layer: LayerName): boolean
   /** The select tool is the active one. */
   selecting(): boolean
   /** Another of 2D, Split and 3D was chosen. */
@@ -565,6 +567,7 @@ export function createSplitView(env: {
     world: () => world,
     active: () => settings.mode !== '2d' && env.selecting(),
     pickable: env.pickable,
+    editing: env.editing,
     onPicked(p) {
       // Out of sight on the map: the map goes there.
       const w = pane.clientWidth / 2 / view.cam.scale,

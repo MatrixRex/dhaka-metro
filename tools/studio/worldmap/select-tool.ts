@@ -7,7 +7,7 @@ import { cornerLine, roundRing } from '../../../src/worldmap/corner.ts'
 import { arcMiddle, cornerEnds, radiusAt } from '../../../src/worldmap/kerb.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { area } from '../../../src/worldmap/layout.ts'
-import { SLIDE_REACH, dragBridgeEnd, skewOf, slideBridge } from '../../../src/worldmap/footbridge-edit.ts'
+import { SLIDE_REACH, STAIR_POINT, dragBridgeEnd, dragLanding, moveMiddle, skewOf, slideBridge, turnStair } from '../../../src/worldmap/footbridge-edit.ts'
 import { MOST_FLOORS, floorsOf, heightOf } from '../../../src/buildingspec.ts'
 import { footbridgeSpan, junctionLandings, pick, ringsOf, shapesOf, withShapes } from '../../../src/worldmap/spatial.ts'
 import { bendRoad, curveRoad, deleteRoads, lineOf, moveNodes, movePoint, pointNear, project, removePoint, settle, takeOut } from '../../../src/worldmap/roadedit.ts'
@@ -16,18 +16,18 @@ import { alongAt, dropGate, endsAt, reshapeWall, slideGate } from '../../../src/
 import { lineLength, pointAt } from '../../../src/worldmap/walls.ts'
 import { moveBoundary } from '../../../src/worldmap/viaduct.ts'
 import type { Hit, Target } from '../../../src/worldmap/spatial.ts'
-import type { Corner, LayerName, Ring, Road, RoadNode, StraightFootbridge, TreeSpecies, Wall } from '../../../src/worldmap/types.ts'
+import type { Corner, JunctionFootbridge, LayerName, Ring, Road, RoadNode, StraightFootbridge, TreeSpecies, Wall } from '../../../src/worldmap/types.ts'
 import { WALL_LIMITS } from '../../../src/worldmap/types.ts'
 import { EDITABLE, translate } from './clipboard'
 import { kerbEnd, radiusText, tracePath } from './corner-tools'
 import type { End } from './corner-tools'
 import { drawSnapMarker, snapAt } from './draw-tools'
 import type { Snapped } from './draw-tools'
-import { junctionShapes } from './footbridge-geom'
+import { deckCorners, junctionShapes } from './footbridge-geom'
 import type { RoadIndex } from './footbridge-geom'
 import { PALETTE } from './palette'
 import { roadSettings } from './road-settings'
-import type { MapStore } from './store'
+import type { Edit, MapStore } from './store'
 import type { EditorTool, SnapState } from './toolbox'
 import { bandPath, centreAt, chainageOf, drawHandle, snapChainage } from './viaduct-draw'
 import type { ChainageSnap } from './viaduct-draw'
@@ -69,7 +69,8 @@ type Drag =
   | { kind: 'gate'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; gate: number; preview: Feature | null }
   /** The roof of a building or the top of a wall, up and down. */
   | { kind: 'height'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; preview: Feature | null }
-  | { kind: 'landing'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; arm: number; preview: Feature | null }
+  /** A landing of a footbridge over a crossing, one of its stairs, or without an arm its middle. */
+  | { kind: 'landing'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; arm?: number; stair?: number; preview: Feature | null }
   | { kind: 'boundary'; at: Point; client: Client; active: boolean; target: Target; edge: 'start' | 'end'; /** Pixels to a metre where it was taken hold of in the 3D view. */ scale?: number; list: { target: Target; feature: Feature }[] | null; snap: ChainageSnap | null }
   /** An end of the span of a straight footbridge: left -1, right 1. */
   | { kind: 'span'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; side: -1 | 1; preview: Feature | null }
@@ -325,14 +326,15 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     drag = { kind: 'road', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, s: line ? project(line, at.x, at.z).s : 0, serial: serial(), edits: null, alt: false, moved: 0 }
   }
 
-  /** The parts of a footbridge that can be taken hold of: all of it, a landing of a junction bridge, or an end of a straight one's span. */
-  type BridgePart = 'body' | { arm: number } | { side: -1 | 1 }
+  /** The parts of a footbridge that can be taken hold of: all of it, an end of a straight one's span, or of one over a crossing a landing, stairs or the middle. */
+  type BridgePart = 'body' | 'middle' | { arm: number; stair?: number } | { side: -1 | 1 }
   /** The left button goes down on the selected footbridge, on the map or in the 3D view. */
   function pressBridge(target: Target, part: BridgePart, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
     const client = { x: ev.clientX, y: ev.clientY }
     const orig = store.get(target.layer, target.id) as Feature
     if (part === 'body') drag = startMove(target, at, client)
-    else if ('arm' in part) drag = { kind: 'landing', at, client, active: false, target, orig, arm: part.arm, preview: null }
+    else if (part === 'middle') drag = { kind: 'landing', at, client, active: false, target, orig, preview: null }
+    else if ('arm' in part) drag = { kind: 'landing', at, client, active: false, target, orig, arm: part.arm, stair: part.stair, preview: null }
     else drag = { kind: 'span', at, client, active: false, target, orig, side: part.side, preview: null }
     view.redraw()
   }
@@ -395,9 +397,14 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     store.setPreviews([{ target: drag.target, feature: drag.preview }])
     view.redraw()
   }
-  /** The places of a footbridge that are handles, on the ground. */
-  function bridgeHandles(f: Feature): { x: number; z: number; part: Exclude<BridgePart, 'body'> }[] {
-    if (f.kind === 'junction') return junctionLandings(f as any).map((l, arm) => ({ x: l.x, z: l.z, part: { arm } }))
+  /** The places of a footbridge that are handles, on the ground. The stairs have theirs only where a metre is this many pixels, or they are on top of the landing. */
+  function bridgeHandles(f: Feature, scale: number): { x: number; z: number; part: Exclude<BridgePart, 'body'> }[] {
+    if (f.kind === 'junction') {
+      const b = f as unknown as JunctionFootbridge
+      const lands = junctionLandings(b)
+      const stairs = lands.flatMap((l, arm) => b.arms[arm].stairs.map((h, stair) => ({ x: l.x + Math.cos(h + b.dir) * STAIR_POINT, z: l.z + Math.sin(h + b.dir) * STAIR_POINT, part: { arm, stair } })))
+      return [...lands.map((l, arm) => ({ x: l.x, z: l.z, part: { arm } })), { x: b.x, z: b.z, part: 'middle' as const }, ...(STAIR_POINT * scale > 22 ? stairs : [])]
+    }
     return footbridgeSpan(f as any).map(([x, z], i) => ({ x, z, part: { side: i ? 1 : -1 } }))
   }
   const fitAt = (p: { x: number; z: number }) => env.roads.fitAt(p.x, p.z, SLIDE_REACH)
@@ -434,7 +441,13 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       const [o, f] = [d.items[0].orig, d.list[0].feature]
       return `${Math.hypot(f.x - o.x, f.z - o.z).toFixed(1)} m${f.kind !== 'junction' && !fitAt(f as any) ? ', not on a road' : ''}`
     }
-    if (d.kind === 'landing' && d.preview) return `arm ${d.arm + 1}: ${d.preview.arms[d.arm].length} m`
+    if (d.kind === 'landing' && d.preview) {
+      const f = d.preview as unknown as JunctionFootbridge
+      if (d.arm === undefined) return `${Math.hypot(f.x - d.orig.x, f.z - d.orig.z).toFixed(1)} m`
+      const degrees = (a: number) => `${Math.round((((a + f.dir) * 180) / Math.PI + 720) % 360)}°`
+      const arm = f.arms[d.arm]
+      return d.stair === undefined ? `arm ${d.arm + 1}: ${arm.length} m, ${degrees(arm.angle)}` : `stairs ${degrees(arm.stairs[d.stair])}`
+    }
     if (d.kind === 'span' && d.preview) {
       const f = d.preview as unknown as StraightFootbridge
       const skew = skewOf(f, fitAt(f))
@@ -457,7 +470,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       // The landing squares of a selected footbridge are handles.
       if (sel?.layer === 'footbridges') {
         const f = store.get('footbridges', sel.id) as Feature | undefined
-        const near = (f ? bridgeHandles(f) : [])
+        const near = (f ? bridgeHandles(f, view.cam.scale) : [])
           .map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) }))
           .filter((h) => h.d <= (HANDLE_PX * 1.5) / view.cam.scale)
           .sort((a, b) => a.d - b.d)[0]
@@ -544,7 +557,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           const next: Road = ev.altKey ? movePoint(store.net, road, d.s, dx, dz) : (roadSettings.curve ? curveRoad : bendRoad)(store.net, road, d.s, dx, dz, roadSettings.reach)
           d.edits = next === road ? [] : [{ layer: 'roads', id, after: next }]
         }
-        store.setPreviews(d.edits.map((e) => ({ target: { layer: e.layer, id: e.id }, feature: e.after as unknown as Feature })))
+        // The walls beside it and the footbridges over it go along.
+        store.setPreviews([...d.edits, ...store.follow(d.edits as unknown as Edit[])].map((e) => ({ target: { layer: e.layer, id: e.id }, feature: e.after as unknown as Feature })))
         view.redraw()
         return
       }
@@ -587,20 +601,22 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       }
       if (drag.kind === 'landing') {
         const d = drag
-        const o = d.orig
-        let angle = Math.atan2(at.z - o.z, at.x - o.x) - o.dir
-        let length = Math.hypot(at.x - o.x, at.z - o.z)
-        // 1 m and 1 degree steps; Alt moves freely.
-        if (!ev.altKey) {
-          angle = Math.round((angle * 180) / Math.PI) * (Math.PI / 180)
-          length = Math.round(length)
+        const o = d.orig as unknown as JunctionFootbridge
+        const free = ev.altKey || !env.snap.on
+        const [dx, dz] = [at.x - d.at.x, at.z - d.at.z]
+        let next: JunctionFootbridge
+        // From where the part is, not from where it was grabbed.
+        if (d.arm === undefined) next = moveMiddle(o, { x: o.x + dx, z: o.z + dz })
+        else {
+          const l = junctionLandings(o)[d.arm]
+          const ways = env.roads.waysAt(l.x, l.z)
+          if (d.stair === undefined) next = dragLanding(o, d.arm, { x: l.x + dx, z: l.z + dz }, ways, env.roads.waysAt, free)
+          else {
+            const h = o.arms[d.arm].stairs[d.stair] + o.dir
+            next = turnStair(o, d.arm, d.stair, { x: l.x + Math.cos(h) * STAIR_POINT + dx, z: l.z + Math.sin(h) * STAIR_POINT + dz }, ways, free)
+          }
         }
-        length = Math.min(80, Math.max(8, length))
-        angle = ((((angle + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI
-        const arms = (o.arms as { angle: number; length: number; stairs: number[] }[]).map((a, i) =>
-          i === d.arm ? { ...a, angle: Math.round(angle * 1000) / 1000, length: Math.round(length * 10) / 10 } : a,
-        )
-        d.preview = { ...o, arms }
+        d.preview = next as unknown as Feature
         store.setPreviews([{ target: d.target, feature: d.preview }])
         view.redraw()
         return
@@ -750,7 +766,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         return
       }
       if (d.kind === 'landing') {
-        if (d.preview && JSON.stringify(d.preview) !== JSON.stringify(d.orig)) store.commit(`Move landing ${d.arm + 1} of ${d.target.id}`, [{ layer: d.target.layer, id: d.target.id, after: d.preview }])
+        if (d.preview && JSON.stringify(d.preview) !== JSON.stringify(d.orig)) store.commit(d.arm === undefined ? `Move the middle of ${d.target.id}` : d.stair === undefined ? `Move landing ${d.arm + 1} of ${d.target.id}` : `Turn stairs of ${d.target.id}`, [{ layer: d.target.layer, id: d.target.id, after: d.preview }])
         view.redraw()
         return
       }
@@ -789,6 +805,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       'Drag empty ground to box-select (features fully inside).',
       'Drag a selection to move all of it (a viaduct section does not move: drag its end squares instead).',
       'Footbridge: drag it along its road, or on to another: it stays square on the road and takes its widths. Alt moves it freely. Drag a white square at an end to move that landing out or in, or to turn the footbridge.',
+      'Footbridge over a crossing: drag a square to put that landing anywhere; near a footpath it stands on it, its stairs along the road. The round point beyond it turns the stairs, the one in the middle moves the middle alone, and a deck moves all of it. Alt: freely.',
+      'Walls beside a road and footbridges over it go along when the road is bent, moved or made wider.',
       'Viaduct section: drag a white square at its start or end to move that boundary; a neighbour touching it moves too, in one step. Alt gives tenths of a metre.',
       'Drag a white square (corner) to reshape; drag a pale diamond (edge middle) to add a corner.',
       'Ctrl-click a corner, or Delete on a clicked corner, removes it (never below 3 points, 2 for a wall).',
@@ -829,12 +847,37 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     g.label(`${moved.toFixed(1)} m`, to.x, to.z, { dy: -16, size: 11, fill: '#ffe08a' })
   }
 
+  /** Walls and footbridges that go along with what is dragged, without being selected: their own layers leave them out meanwhile. */
+  function drawAlong(g: DrawContext) {
+    if (!store.previewCount) return
+    const { ctx } = g
+    const chosen = new Set(selection.map((t) => `${t.layer}:${t.id}`))
+    const walls = new Path2D(),
+      decks = new Path2D()
+    for (const [k, p] of store.previews) {
+      if (chosen.has(k)) continue
+      const f = p.feature as any
+      if (p.target.layer === 'walls') tracePath(walls, f.line)
+      else if (p.target.layer === 'footbridges') for (const ring of f.kind === 'junction' ? junctionShapes(f).rings : [deckCorners(f)]) tracePath(decks, ring, true)
+    }
+    ctx.lineJoin = 'round'
+    ctx.lineWidth = 3 * g.px
+    ctx.strokeStyle = PALETTE.wall.stroke
+    ctx.stroke(walls)
+    ctx.lineWidth = 2 * g.px
+    ctx.strokeStyle = PALETTE.footbridge.stroke
+    ctx.fillStyle = PALETTE.footbridge.fill
+    ctx.fill(decks)
+    ctx.stroke(decks)
+  }
+
   const layer: MapLayer = {
     id: 'selection',
     draw(g) {
       const { ctx } = g
       const accent = PALETTE.selection.accent
       drawRoadPreviews(g)
+      drawAlong(g)
       // Islands being dragged, as they will be.
       for (const p of store.previews.values()) {
         if (p.target.layer !== 'islands') continue
@@ -939,12 +982,16 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           const h = (HANDLE_PX * g.px) / 2
           ctx.lineWidth = g.px
           ctx.strokeStyle = PALETTE.handle.outline
-          bridgeHandles(pf).forEach((l, i) => {
-            const active = (drag?.kind === 'landing' && drag.arm === i) || (drag?.kind === 'span' && drag.side === (i ? 1 : -1))
+          for (const { x, z, part } of bridgeHandles(pf, g.cam.scale)) {
+            const [arm, stair, side] = typeof part === 'string' ? [] : 'arm' in part ? [part.arm, part.stair] : [undefined, undefined, part.side]
+            const active = (drag?.kind === 'landing' && side === undefined && drag.arm === arm && drag.stair === stair) || (drag?.kind === 'span' && drag.side === side)
             ctx.fillStyle = active ? accent : PALETTE.handle.vertex
-            ctx.fillRect(l.x - h, l.z - h, h * 2, h * 2)
-            ctx.strokeRect(l.x - h, l.z - h, h * 2, h * 2)
-          })
+            ctx.beginPath()
+            if (part === 'middle' || stair !== undefined) ctx.arc(x, z, h * 1.2, 0, Math.PI * 2)
+            else ctx.rect(x - h, z - h, h * 2, h * 2)
+            ctx.fill()
+            ctx.stroke()
+          }
           const text = drag?.active ? bridgeText(drag) : ''
           if (text) g.label(text, view.cursor?.x ?? pf.x, view.cursor?.z ?? pf.z, { dy: -18, size: 12, fill: '#ffe08a' })
         }
