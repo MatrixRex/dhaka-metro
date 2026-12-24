@@ -114,7 +114,7 @@ Walls made in bulk from the World Map (buttons in Map data; see [studio-editor.m
 - LOD distances stay in `src/lod/classes.json`; each type picks its class with `lodClass` in `WALL_TYPE_DEFS` (`large` for solid walls, `medium` for fences).
 - In dev, a change to the Walls config drops every chunk; `update` builds them again (in the workers).
 - The Studio's Walls page keeps one group per wall (`makeWallGroup`): it is a tuning page; only the game and World 3D merge.
-- Gates exist in the data and the generator (an opening with a post each side) but have no editor tool yet (Fill walls and Wall around place them), and no gate leaves.
+- Gates are an opening with a post each side, without leaves. Their rules (`gateFits`) and how they keep their place while a wall is reshaped are in `src/worldmap/wall-edit.ts`; the validator checks the same.
 
 ## Add a wall type
 1. Add its id to `WALL_TYPES` in `src/worldmap/types.ts`.

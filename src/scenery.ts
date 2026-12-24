@@ -439,6 +439,7 @@ export async function scenery(
     trees: city.trees,
     setLand: city.setLand,
     footbridges: city.footbridges,
+    walls: city.walls,
     buildings: city.buildings,
     steel: surfaces.steel,
     /** Station and guideway sections still to be built around chainage `at`. */

@@ -19,6 +19,7 @@ import { footbridgeSpan, junctionLandings, lineDistance } from './spatial.ts'
 import type { Area, Layers, Ring, Wall, WallGate, WallType } from './types.ts'
 import { WALL_LIMITS } from './types.ts'
 import { stationRanges } from './viaduct.ts'
+import { GATE_END, gateFits } from './wall-edit.ts'
 import { lineLength, turnsDeg, vertexS } from './walls.ts'
 import { zoneLots } from './zones.ts'
 
@@ -61,10 +62,6 @@ const GATE_FIRST: [number, number] = [10, 22],
   GATE_WIDTH: [number, number] = [3, 4],
   GATE_FROM_END = 3,
   GATE_RUN = 20
-/** The validator's gate rules (src/worldmap/validate.ts): post room at the ends, no corner in an opening, gap between gates. */
-const GATE_END = 0.35,
-  GATE_CORNER = 20,
-  GATE_APART = 0.5
 
 const r1 = (v: number) => Math.round(v * 10) / 10
 const r2 = (v: number) => Math.round(v * 100) / 100
@@ -107,20 +104,6 @@ function makeWall(type: WallType, line: Ring, seed: number, gen: boolean): Omit<
   const wall: Omit<Wall, 'id'> = { type, h: r1(Math.max(WALL_LIMITS.h[0], Math.min(WALL_LIMITS.h[1], h))), t: r2(def.t), seed, overlays: r2(overlays), line }
   if (gen) wall.gen = true
   return wall
-}
-
-/** Whether a gate fits the validator's rules on this line, beside the gates already there. */
-export function gateFits(line: Ring, gates: readonly WallGate[], g: WallGate): boolean {
-  const len = lineLength(line)
-  const a = g.at - g.width / 2,
-    b = g.at + g.width / 2
-  if (g.width < WALL_LIMITS.gateWidth[0] || g.width > WALL_LIMITS.gateWidth[1]) return false
-  if (a < GATE_END + 1e-3 || b > len - GATE_END - 1e-3) return false
-  const vs = vertexS(line),
-    turns = turnsDeg(line)
-  for (let i = 1; i < vs.length - 1; i++) if (vs[i] > a - GATE_END && vs[i] < b + GATE_END && Math.abs(turns[i]) > GATE_CORNER - 1) return false
-  for (const o of gates) if (b + GATE_APART + 0.05 > o.at - o.width / 2 && a - GATE_APART - 0.05 < o.at + o.width / 2) return false
-  return true
 }
 
 /** Gate openings every 25-40 m at random along a long wall, where the rules let them be. */

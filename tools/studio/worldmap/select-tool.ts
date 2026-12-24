@@ -12,9 +12,12 @@ import { MOST_FLOORS, floorsOf, heightOf } from '../../../src/buildingspec.ts'
 import { footbridgeSpan, junctionLandings, pick, ringsOf, shapesOf, withShapes } from '../../../src/worldmap/spatial.ts'
 import { bendRoad, curveRoad, deleteRoads, lineOf, moveNodes, movePoint, pointNear, project, removePoint, settle, takeOut } from '../../../src/worldmap/roadedit.ts'
 import type { RoadEdit, RoadNet } from '../../../src/worldmap/roadedit.ts'
+import { alongAt, dropGate, endsAt, reshapeWall, slideGate } from '../../../src/worldmap/wall-edit.ts'
+import { lineLength, pointAt } from '../../../src/worldmap/walls.ts'
 import { moveBoundary } from '../../../src/worldmap/viaduct.ts'
 import type { Hit, Target } from '../../../src/worldmap/spatial.ts'
-import type { Corner, LayerName, Ring, Road, RoadNode, StraightFootbridge, TreeSpecies } from '../../../src/worldmap/types.ts'
+import type { Corner, LayerName, Ring, Road, RoadNode, StraightFootbridge, TreeSpecies, Wall } from '../../../src/worldmap/types.ts'
+import { WALL_LIMITS } from '../../../src/worldmap/types.ts'
 import { EDITABLE, translate } from './clipboard'
 import { kerbEnd, radiusText, tracePath } from './corner-tools'
 import type { End } from './corner-tools'
@@ -52,6 +55,7 @@ const LAYER: Partial<Record<LayerName, string>> = {
   roadNodes: 'roads',
   corners: 'corners',
   islands: 'traffic islands',
+  walls: 'walls',
 }
 
 type Handle = { ring: number; vertex: number; mid?: boolean }
@@ -60,8 +64,10 @@ type Drag =
   /** `from` is what is moved: a tree takes the look it has with it. */
   | { kind: 'move'; at: Point; client: Client; active: boolean; clicked: Target; items: { target: Target; orig: Feature; from: Feature }[]; list: { target: Target; feature: Feature }[] | null; dx: number; dz: number }
   /** `scale`: pixels to a metre where it was pressed, for snapping. */
-  | { kind: 'vertex'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; handle: Handle; scale: number; preview: Feature | null; snap: Snapped | null }
-  /** The roof of a building, up and down. */
+  | { kind: 'vertex'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; handle: Handle; scale: number; preview: Feature | null; snap: Snapped | null; /** Ends of other walls that meet the one held: they go along. */ mates: { id: string; vertex: number }[]; along: { target: Target; feature: Feature }[] }
+  /** The opening of a gate, along its wall. */
+  | { kind: 'gate'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; gate: number; preview: Feature | null }
+  /** The roof of a building or the top of a wall, up and down. */
   | { kind: 'height'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; preview: Feature | null }
   | { kind: 'landing'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; arm: number; preview: Feature | null }
   | { kind: 'boundary'; at: Point; client: Client; active: boolean; target: Target; edge: 'start' | 'end'; /** Pixels to a metre where it was taken hold of in the 3D view. */ scale?: number; list: { target: Target; feature: Feature }[] | null; snap: ChainageSnap | null }
@@ -91,12 +97,8 @@ const KIND: Record<LayerName, string> = {
   walls: 'wall',
 }
 
-/** Length of an open line, metres. */
-function lineLength(line: ArrayLike<number>): number {
-  let len = 0
-  for (let i = 2; i < line.length; i += 2) len += Math.hypot(line[i] - line[i - 2], line[i + 1] - line[i - 1])
-  return len
-}
+/** The feature with these point lists; the gates of a wall stay where they are. */
+const reshape = (layer: LayerName, f: Feature, rings: Ring[]): Feature => (layer === 'walls' ? (reshapeWall(f as unknown as Wall, rings[0]) as unknown as Feature) : withShapes(layer, f, rings))
 
 /** One line about a feature for the panel: id, kind, height, style. */
 export function describe(store: MapStore, t: Target | null): string {
@@ -185,7 +187,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     view.redraw()
   }
 
-  const ringText = (f: Feature | undefined, ring: number) => (f && selection.length ? String(ringsOf(selection[0].layer, f)[ring]) : '')
+  const ringText = (f: Feature | undefined, ring: number) => (f && selection.length ? String(shapesOf(selection[0].layer, f).rings[ring]) : '')
 
   // Features that are gone (undone creation, discard, deleted) cannot stay selected.
   store.subscribe(() => {
@@ -266,7 +268,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     const next = ring.slice()
     next.splice(at.vertex * 2, 2)
     activeVertex = null
-    return store.commit(`Delete a corner of ${t.id}`, [{ layer: t.layer, id: t.id, after: withShapes(t.layer, f, rings.map((r, k) => (k === at.ring ? next : r))) }])
+    return store.commit(`Delete a corner of ${t.id}`, [{ layer: t.layer, id: t.id, after: reshape(t.layer, f, rings.map((r, k) => (k === at.ring ? next : r))) }])
   }
 
   function box(a: Point, b: Point) {
@@ -340,12 +342,30 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     drag = startMove(clicked, at, { x: ev.clientX, y: ev.clientY })
     view.redraw()
   }
+  function* wallsNear(x: number, z: number): Generator<Wall> {
+    for (const k of store.hash.query(x - 1, z - 1, x + 1, z + 1)) if (k.startsWith('walls:')) yield store.get('walls', k.slice(6)) as unknown as Wall
+  }
+  /** The middle of each gate of a wall, on the ground. */
+  function gateHandles(f: Feature): { x: number; z: number; gate: number }[] {
+    return ((f.gates ?? []) as Wall['gates'])!.map((g, gate) => ({ ...pointAt(f.line, g.at), gate }))
+  }
+  /** The left button goes down on a gate of the selected wall, on the map or in the 3D view; Ctrl takes the gate out. */
+  function pressGate(target: Target, gate: number, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY' | 'ctrlKey'>) {
+    const orig = store.get(target.layer, target.id) as Feature
+    activeVertex = null
+    if (ev.ctrlKey) store.commit(`Remove a gate of ${target.id}`, [{ layer: 'walls', id: target.id, after: dropGate(orig as unknown as Wall, gate) as unknown as Feature }])
+    else drag = { kind: 'gate', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, orig, gate, preview: null }
+    view.redraw()
+  }
   /** The left button goes down on a corner of a selected shape, or the middle of an edge, on the map or in the 3D view; Ctrl removes a corner. */
   function pressVertex(target: Target, handle: Handle, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY' | 'ctrlKey'>, scale: number) {
     if (ev.ctrlKey && !handle.mid) return void removeVertex(target, handle)
     const orig = store.get(target.layer, target.id) as Feature
     activeVertex = handle.mid ? null : { ring: handle.ring, vertex: handle.vertex, shape: ringText(orig, handle.ring) }
-    drag = { kind: 'vertex', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, orig, handle, scale, preview: null, snap: null }
+    const { line } = orig
+    const end = target.layer === 'walls' && !handle.mid && (handle.vertex === 0 || handle.vertex === line.length / 2 - 1)
+    const mates = end ? endsAt(wallsNear(line[2 * handle.vertex], line[2 * handle.vertex + 1]), line[2 * handle.vertex], line[2 * handle.vertex + 1]).filter((m) => m.id !== target.id || m.vertex !== handle.vertex) : []
+    drag = { kind: 'vertex', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, orig, handle, scale, preview: null, snap: null, mates, along: [] }
     view.redraw()
   }
   /** The left button goes down on an end of the selected viaduct section, on the map or in the 3D view (`scale`: pixels to a metre there). */
@@ -353,20 +373,23 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     drag = { kind: 'boundary', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, edge, scale, list: null, snap: null }
     view.redraw()
   }
-  /** The left button goes down on the point over the roof of a building in the 3D view: `raise` follows. */
+  /** The left button goes down on the point over the roof of a building or the top of a wall in the 3D view: `raise` follows. */
   function pressHeight(target: Target, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
     activeVertex = null
     drag = { kind: 'height', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, orig: store.get(target.layer, target.id) as Feature, preview: null }
     view.redraw()
   }
-  /** The roof that is held is this many metres higher now, or lower: whole floors, which is what is built. */
+  /** What is held is this many metres higher now, or lower. A building has whole floors, which is what is built. */
   function raise(up: number, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
     if (drag?.kind !== 'height') return
     if (!drag.active && Math.hypot(ev.clientX - drag.client.x, ev.clientY - drag.client.y) < DRAG_PX) return
     drag.active = true
-    const was = floorsOf(drag.orig.h)
-    const floors = Math.min(MOST_FLOORS, Math.max(1, was + Math.round(up / (heightOf(2) - heightOf(1)))))
-    const h = floors === was ? drag.orig.h : heightOf(floors)
+    const higher = (from: number) => {
+      const was = floorsOf(from)
+      const floors = Math.min(MOST_FLOORS, Math.max(1, was + Math.round(up / (heightOf(2) - heightOf(1)))))
+      return floors === was ? from : heightOf(floors)
+    }
+    const h = drag.target.layer === 'walls' ? Math.min(WALL_LIMITS.h[1], Math.max(WALL_LIMITS.h[0], r1(drag.orig.h + up))) : higher(drag.orig.h)
     if (drag.preview?.h === h) return
     drag.preview = { ...drag.orig, h }
     store.setPreviews([{ target: drag.target, feature: drag.preview }])
@@ -386,6 +409,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
   function dragText(d: Drag): string {
     if (d.kind === 'height') {
       const h = (d.preview ?? d.orig).h
+      if (d.target.layer === 'walls') return `${h.toFixed(1)} m high`
       return `${floorsOf(h)} ${floorsOf(h) === 1 ? 'floor' : 'floors'}, ${h} m`
     }
     if (d.kind === 'boundary') {
@@ -393,6 +417,12 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       if (!f) return ''
       const met = !d.snap || Math.abs(d.snap.s - f[d.edge]) > 0.06 ? '' : d.snap.kind === 'station' ? ' (station edge)' : d.snap.kind === 'boundary' ? ' (boundary)' : ''
       return `${(f.end - f.start).toFixed(1)} m, ${d.edge} at ${f[d.edge].toFixed(1)}${met}`
+    }
+    if (d.kind === 'gate') return d.preview ? `gate at ${d.preview.gates[d.gate].at.toFixed(1)} m of ${lineLength(d.orig.line).toFixed(1)}` : ''
+    if (d.kind === 'vertex' && d.target.layer === 'walls') {
+      const f = d.preview ?? d.orig
+      const gone = (d.orig.gates?.length ?? 0) - (f.gates?.length ?? 0)
+      return `${lineLength(f.line).toFixed(1)} m long${d.along.length ? `, with ${d.along.map((p) => p.target.id).join(', ')}` : ''}${gone ? `, no room for ${gone === 1 ? 'a gate' : `${gone} gates`}` : ''}`
     }
     if (d.kind === 'vertex') return d.preview ? areaText(ringsOf(d.target.layer, d.preview)) : ''
     if (d.kind === 'move' && d.list?.length && !(d.items.length === 1 && d.items[0].target.layer === 'footbridges')) return `${Math.hypot(d.dx, d.dz).toFixed(1)} m`
@@ -456,6 +486,13 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           const near = ends.map((e) => ({ ...e, d: Math.hypot(e.p.x - at.x, e.p.z - at.z) })).filter((e) => e.d <= reach).sort((a, b) => a.d - b.d)[0]
           if (near) return pressBoundary(sel, near.edge, at, ev)
         }
+      }
+      // So is the middle of each gate of a selected wall.
+      if (sel?.layer === 'walls') {
+        const f = store.get('walls', sel.id) as Feature | undefined
+        const near = (f ? gateHandles(f) : []).map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) })).filter((h) => h.d <= (HANDLE_PX * 1.6) / view.cam.scale).sort((a, b) => a.d - b.d)[0]
+        // A point of the line under the pointer wins, not the middle of a stretch.
+        if (near && (!hit?.handle || hit.handle.mid)) return pressGate(sel, near.gate, at, ev)
       }
       if (hit?.handle && sel) {
         pressVertex(sel, hit.handle, at, ev, view.cam.scale)
@@ -600,6 +637,13 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         view.redraw()
         return
       }
+      if (drag.kind === 'gate') {
+        const next = slideGate(drag.orig as unknown as Wall, drag.gate, alongAt(drag.orig.line, at.x, at.z)) as unknown as Feature
+        drag.preview = next
+        store.setPreviews([{ target: drag.target, feature: next }])
+        view.redraw()
+        return
+      }
       // The roof is not moved over the ground: see raise.
       if (drag.kind === 'height') return
       const { target, orig, handle } = drag
@@ -634,8 +678,20 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       moved[vertex * 2] = s.x
       moved[vertex * 2 + 1] = s.z
       drag.snap = s
-      drag.preview = withShapes(target.layer, orig, rings.map((r, k) => (k === handle.ring ? moved : r)))
-      store.setPreviews([{ target, feature: drag.preview }])
+      drag.along = []
+      // An end that meets other walls takes theirs along; Alt leaves them.
+      if (!ev.altKey)
+        for (const m of drag.mates) {
+          const own = m.id === target.id
+          const f = own ? null : (store.get('walls', m.id) as Feature | undefined)
+          const line = own ? moved : f?.line.slice()
+          if (!line) continue
+          line[2 * m.vertex] = s.x
+          line[2 * m.vertex + 1] = s.z
+          if (f) drag.along.push({ target: { layer: 'walls', id: m.id }, feature: reshape('walls', f, [line]) })
+        }
+      drag.preview = reshape(target.layer, orig, rings.map((r, k) => (k === handle.ring ? moved : r)))
+      store.setPreviews([{ target, feature: drag.preview }, ...drag.along])
       view.redraw()
     },
     pointerUp(_at, ev) {
@@ -708,10 +764,15 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         view.redraw()
         return
       }
+      if (d.kind === 'gate') {
+        if (d.preview && d.preview !== d.orig) store.commit(`Move a gate of ${d.target.id}`, [{ layer: 'walls', id: d.target.id, after: d.preview }])
+        view.redraw()
+        return
+      }
       // The corner that was dragged stays the one Delete removes.
       if (d.preview && activeVertex) activeVertex.shape = ringText(d.preview, activeVertex.ring)
       if (d.preview && JSON.stringify(d.preview) !== JSON.stringify(d.orig))
-        store.commit(d.handle.mid ? `Add a corner to ${d.target.id}` : `Move a corner of ${d.target.id}`, [{ layer: d.target.layer, id: d.target.id, after: d.preview }])
+        store.commit(d.handle.mid ? `Add a corner to ${d.target.id}` : `Move a corner of ${d.target.id}${d.along.length ? ' and what meets it' : ''}`, [{ layer: d.target.layer, id: d.target.id, after: d.preview }, ...d.along.map((p) => ({ layer: p.target.layer, id: p.target.id, after: p.feature }))])
       view.redraw()
     },
     overlay() {},
@@ -731,6 +792,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       'Viaduct section: drag a white square at its start or end to move that boundary; a neighbour touching it moves too, in one step. Alt gives tenths of a metre.',
       'Drag a white square (corner) to reshape; drag a pale diamond (edge middle) to add a corner.',
       'Ctrl-click a corner, or Delete on a clicked corner, removes it (never below 3 points, 2 for a wall).',
+      'Wall: an end that meets other walls takes their ends along (Alt leaves them). Drag the round point in a gate to slide it along the wall; Ctrl-click it to take the gate out. Properties adds one.',
       'Corner: click its line, then drag a square end along the kerbs, or the round handle to change the radius. Delete removes it.',
       'Hold Alt to skip snapping for one drag.',
       'Ctrl+C / Ctrl+V / Ctrl+D copy, paste and duplicate; Ctrl+Z / Ctrl+Y undo and redo; Delete removes the selection.',
@@ -907,6 +969,16 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
             if (drag.end) drawSnapMarker(g, { x: drag.end.x, z: drag.end.z, kind: drag.end.snapped ? 'edge' : 'none' })
           }
         }
+        if (s && pf && s.layer === 'walls')
+          for (const h of gateHandles(pf)) {
+            ctx.beginPath()
+            ctx.arc(h.x, h.z, (HANDLE_PX / 1.6) * g.px, 0, Math.PI * 2)
+            ctx.fillStyle = drag?.kind === 'gate' && drag.gate === h.gate ? accent : PALETTE.handle.vertex
+            ctx.fill()
+            ctx.lineWidth = g.px
+            ctx.strokeStyle = PALETTE.handle.outline
+            ctx.stroke()
+          }
         if (s && pf && s.layer === 'viaductSections') {
           for (const edge of ['start', 'end'] as const) drawHandle(g, centreAt(pf[edge]), drag?.kind === 'boundary' && drag.edge === edge, accent)
           if (drag?.kind === 'boundary' && drag.active && drag.snap) {
@@ -984,6 +1056,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     pressVertex,
     pressBoundary,
     pressHeight,
+    pressGate,
+    gateHandles,
     raise,
     bridgeHandles,
     /** The button is down on something, dragged yet or not. */

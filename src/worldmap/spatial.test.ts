@@ -229,3 +229,15 @@ test('a wall has a box padded by half its thickness, is picked by its line, and 
   assert.deepEqual(withShapes('walls', w, [[0, 0, 5, 0]]).line, [0, 0, 5, 0])
   assert.deepEqual(shapesOf('buildings', l.buildings.features[0]).closed, true)
 })
+
+test('between a wall and the road beside it, a click means the nearer one', () => {
+  const l = world()
+  l.roadNodes.features = [{ id: 'n901', x: 900, z: 900 }, { id: 'n902', x: 960, z: 900 }]
+  l.roads.features = [{ id: 'r901', a: 'n901', b: 'n902', pts: [], spans: [] } as any]
+  l.walls.features = [{ id: 'w1', type: 'plastered-concrete', h: 2.4, t: 0.2, seed: 1, overlays: 0, line: [890, 906, 970, 906] }]
+  const hash = buildHash(l)
+  // Far out, both are within reach.
+  assert.deepEqual(pick(l, hash, 930, 901, 10), { layer: 'roads', id: 'r901' })
+  assert.deepEqual(pick(l, hash, 930, 905, 10), { layer: 'walls', id: 'w1' })
+  assert.deepEqual(pick(l, hash, 901, 901, 10), { layer: 'roadNodes', id: 'n901' })
+})

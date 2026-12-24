@@ -6,7 +6,8 @@ import type { FolderApi } from 'tweakpane'
 import { builtAt } from '../../../src/worldmap/kerb.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { AREA_KINDS, CORNER_RADIUS_RANGE, ISLAND_ROUND_RANGE, ROUNDABOUT_RANGE, STAIRS, VIADUCT_TYPES, WALL_LIMITS, WALL_TYPES } from '../../../src/worldmap/types.ts'
-import type { Corner, JunctionArm, LayerName, Road } from '../../../src/worldmap/types.ts'
+import type { Corner, JunctionArm, LayerName, Road, Wall } from '../../../src/worldmap/types.ts'
+import { addGate } from '../../../src/worldmap/wall-edit.ts'
 import { largestRadius } from '../../../src/worldmap/corner.ts'
 import { clockwise, convexHull, rowFromPolygon } from '../../../src/worldmap/convert.ts'
 import type { RowMode } from '../../../src/worldmap/convert.ts'
@@ -845,7 +846,16 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
       folder.addButton({ title: 'Convert to buildings' }).on('click', () => convertZone(t))
     } else if (t.layer === 'areas' && info.preview) folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
-    else if (t.layer === 'walls') folder.addBinding(info, 'preview', { label: 'wall', readonly: true })
+    else if (t.layer === 'walls') {
+      folder.addBinding(info, 'preview', { label: 'wall', readonly: true })
+      folder.addButton({ title: 'Add a gate' }).on('click', () => {
+        const wall = store.get('walls', t.id) as unknown as Wall | undefined
+        const next = wall && addGate(wall)
+        if (!wall) return
+        if (!next) return ctx.say('There is no room for a gate in this wall.', true)
+        apply(`Add a gate to ${t.id}`, [{ layer: 'walls', id: t.id, after: next as unknown as Edit['after'] }])
+      })
+    }
     if (t.layer === 'corners') {
       folder.addBinding(info, 'preview', { label: 'fits up to', readonly: true })
       folder.addButton({ title: 'Delete' }).on('click', () => select.deleteSelected())

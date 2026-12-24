@@ -221,5 +221,5 @@ export function cityStream(
     if (planted.size) trees.setLand(planted)
   }
 
-  return { update, pending, buildings, trees, footbridges, traffic: moving, trafficDebug: dhaka?.debug, setLand, landMaterials: build.materials }
+  return { update, pending, buildings, trees, footbridges, walls, traffic: moving, trafficDebug: dhaka?.debug, setLand, landMaterials: build.materials }
 }

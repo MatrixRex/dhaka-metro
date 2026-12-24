@@ -100,6 +100,23 @@ export function lineCrosses(line: Ring): boolean {
   return false
 }
 
+/** Side of a cell of the look-ups by place, metres. */
+const CELL = 16
+
+/** The cells of a grid that a box reaches into. */
+export function boxCells(x0: number, z0: number, x1: number, z1: number, visit: (cell: number) => void) {
+  for (let i = Math.floor(x0 / CELL); i <= Math.floor(x1 / CELL); i++) for (let j = Math.floor(z0 / CELL); j <= Math.floor(z1 / CELL); j++) visit(i * 0x100000 + j)
+}
+
+/** The cells within `reach` of a line, a segment at a time: one can come more than once. */
+export function lineCells(line: Ring, reach: number, visit: (cell: number) => void) {
+  for (let i = 0; i + 3 < line.length; i += 2)
+    boxCells(Math.min(line[i], line[i + 2]) - reach, Math.min(line[i + 1], line[i + 3]) - reach, Math.max(line[i], line[i + 2]) + reach, Math.max(line[i + 1], line[i + 3]) + reach, visit)
+}
+
+/** How far from its line a wall can take in the end of another: a hair more than planJoints asks, for rounding. */
+export const joinReach = (t: number) => t / 2 + T_SLACK + 1e-6
+
 const idNumber = (id: string) => Number(/(\d+)$/.exec(id)?.[1] ?? Infinity)
 
 /**
@@ -108,7 +125,8 @@ const idNumber = (id: string) => Number(/(\d+)$/.exec(id)?.[1] ?? Infinity)
  * there, and the others end at its centre without a post. An end that stops on another wall (within
  * its half thickness plus T_SLACK of its centre line) is a T join: no post, and the sweep runs on to
  * the other wall's centre line so its open end is hidden inside (only when it is not the taller of
- * the two). Any other end is free and builds a post.
+ * the two). Any other end is free and builds a post. Who meets whom is looked up in a grid; the order
+ * of the walls decides between equals, so the look-ups keep it.
  */
 export function planJoints(walls: readonly WallLine[]): Map<string, [WallEnd, WallEnd]> {
   type Tip = { w: number; k: 0 | 1; x: number; z: number; dx: number; dz: number }
@@ -133,10 +151,24 @@ export function planJoints(walls: readonly WallLine[]): Map<string, [WallEnd, Wa
     const free = (): WallEnd => ({ post: true, ext: 0, t: wall.t, h: wall.h })
     out.set(wall.id, [free(), free()])
   }
+  const tipsIn = new Map<number, number[]>()
+  tips.forEach((tip, i) =>
+    boxCells(tip.x, tip.z, tip.x, tip.z, (cell) => {
+      const list = tipsIn.get(cell)
+      if (list) list.push(i)
+      else tipsIn.set(cell, [i])
+    }),
+  )
+  /** The ends within SHARED_END of one, and some a little farther, in order. */
+  const tipsNear = (tip: Tip) => {
+    const near: number[] = []
+    boxCells(tip.x - SHARED_END, tip.z - SHARED_END, tip.x + SHARED_END, tip.z + SHARED_END, (cell) => near.push(...(tipsIn.get(cell) ?? [])))
+    return near.sort((a, b) => a - b).map((i) => tips[i])
+  }
   const done = new Set<Tip>()
   for (const tip of tips) {
     if (done.has(tip)) continue
-    const group = tips.filter((o) => !done.has(o) && Math.hypot(o.x - tip.x, o.z - tip.z) < SHARED_END)
+    const group = tipsNear(tip).filter((o) => !done.has(o) && Math.hypot(o.x - tip.x, o.z - tip.z) < SHARED_END)
     if (group.length < 2) continue
     for (const o of group) done.add(o)
     const rank = (o: Tip) => walls[o.w]
@@ -151,12 +183,24 @@ export function planJoints(walls: readonly WallLine[]): Map<string, [WallEnd, Wa
       out.get(walls[o.w].id)![o.k] = { post: i === 0, ext: 0, t, h }
     })
   }
+  // Only the cells that a free end lies in are asked for.
+  const wallsIn = new Map<number, number[]>()
+  for (const tip of tips) if (!done.has(tip)) boxCells(tip.x, tip.z, tip.x, tip.z, (cell) => wallsIn.set(cell, []))
+  walls.forEach((wall, w) =>
+    lineCells(wall.line, joinReach(wall.t), (cell) => {
+      const list = wallsIn.get(cell)
+      if (list && list[list.length - 1] !== w) list.push(w)
+    }),
+  )
   for (const tip of tips) {
     if (done.has(tip)) continue
     const self = walls[tip.w]
     let best: { ext: number; d: number } | undefined
-    walls.forEach((other, w) => {
-      if (w === tip.w) return
+    let near: number[] = []
+    boxCells(tip.x, tip.z, tip.x, tip.z, (cell) => (near = wallsIn.get(cell)!))
+    for (const w of near) {
+      if (w === tip.w) continue
+      const other = walls[w]
       const n = count(other.line)
       for (let i = 0; i < n - 1; i++) {
         const ax = other.line[2 * i],
@@ -181,7 +225,7 @@ export function planJoints(walls: readonly WallLine[]): Map<string, [WallEnd, Wa
         const ext = toward > 0.2 ? Math.max(0, Math.abs(side) / toward) : 0
         if (!best || d < best.d) best = { ext: Math.min(ext, other.t / 2 + T_SLACK + 0.1), d }
       }
-    })
+    }
     if (best) out.get(self.id)![tip.k] = { post: false, ext: best.ext, t: self.t, h: self.h }
   }
   return out

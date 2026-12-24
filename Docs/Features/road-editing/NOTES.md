@@ -199,4 +199,16 @@ Replaces what is said above about `sep`, *two carriageways*, *Tidy crossings* an
 - Only the ends are dragged, so that a drag on the viaduct still turns the camera. New sections are still marked on the map (`M`).
 - Roads and pillar islands follow a few seconds after letting go, without a bake.
 - Check: `node tools/studio/verify-viaduct3d.mjs`.
-- Next, in the agreed order: walls.
+
+## Walls in 3D (2026-12-24)
+
+- The wall system was built on `feat/traffic-sim-a` and merged into `tree-work`. *Wall around selection* moved from `O` to `W`: `O` is the Round tool here.
+- Same pattern as buildings: click the wall, drag it, its points, its height, its gates (`wall-handles.ts`, `wall-edit.ts`).
+- Walls are merged into 128 m chunks that take up to half a second to build. So dragged walls are taken out and drawn by themselves; their chunks are built again behind them, and once more on letting go.
+- An end that several walls share moves for all of them, since the fill cuts a long wall into pieces of 80 m. `Alt` moves one alone.
+- A gate is stored as metres along its wall, so reshaping a wall used to push its gates about, onto corners or off the end, which stopped the bake. They now keep their place in the world.
+- A generated wall that is edited becomes the user's own (`gen` goes) and a later Fill leaves it alone, also in 3D.
+- The walls had been filled against the roads as they were before they were tidied. Filled again: 4,443 walls to 4,514; the 53 warnings about walls on roads are gone.
+- Check: `node tools/studio/verify-wall3d.mjs`.
+- Open: gate leaves; drawing a wall directly in 3D; walls do not follow a road that is moved (Fill walls again does the generated ones).
+- The agreed order is done.

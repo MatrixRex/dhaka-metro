@@ -20,7 +20,7 @@ import { nearestChainage } from '../../../src/worldmap/goto.ts'
 import { footbridgeSites } from '../../../src/footbridges.data'
 import { landmarkSites } from '../../../src/landmarks.data'
 import { viaductSections } from '../../../src/viaduct.sections.data'
-import { wallSites } from '../../../src/walls.data'
+import { wallSites, type WallSite } from '../../../src/walls.data'
 import type { StudioStage } from '../adapters/types'
 import type { Corridor } from '../../../src/corridor'
 import { marksOf, planKey, planLine6, type Line6ViaductPlan } from '../../../src/viaductgen/plan'
@@ -119,7 +119,7 @@ async function build(
   start: number,
   onProgress: (text: string) => void,
   isCurrent: () => boolean = () => true,
-  /** Instead of the baked files. The lists of footbridges, landmarks and sections are the caller's to fill. */
+  /** Instead of the baked files. The lists of footbridges, landmarks, sections and walls are the caller's to fill. */
   live?: LiveMap,
 ) {
   const { renderer, camera } = stage
@@ -200,6 +200,7 @@ async function build(
       trees,
       setLand,
       footbridges,
+      walls,
     } = await scenery(
       holder as unknown as T.Scene,
       worldRoot,
@@ -373,6 +374,7 @@ async function build(
     const applyLayers = createLayerApplier({ holder, world: worldRoot, fleet: lease.kit.fleet, viaduct: viaduct?.root })
     cleanups.push(() => (lease.kit.fleet.visible = true))
 
+    let wallsShown = walls.version
     function stream(budget: number, dt: number, allCasters = budget === Infinity) {
       const range = stage.getShadowRange()
       placeHalls(at)
@@ -382,13 +384,18 @@ async function build(
       present(dt)
       street.update(at)
       if (casters.update(at, range, allCasters)) stage.invalidateShadows()
+      // Wall meshes come from their workers at any time.
+      if (walls.version !== wallsShown) {
+        wallsShown = walls.version
+        stage.invalidateShadows()
+      }
       // After everything that streams or shows itself, and before the frame is drawn.
       applyLayers()
     }
 
     /** Pieces still to be streamed around here. */
     const pendingHere = () =>
-      (roads?.pending(at) ?? 0) + (viaduct?.pending(at) ?? 0) + linePending(at) + buildings.pending(at)
+      (roads?.pending(at) ?? 0) + (viaduct?.pending(at) ?? 0) + linePending(at) + buildings.pending(at) + walls.pending(at)
     // Zero once everything around the first view is in; later streaming is not reported.
     let left = pendingHere()
 
@@ -515,8 +522,10 @@ async function build(
       },
       extras({ sections, bushes, lamps, changed }) {
         if (disposed) return
-        // Road chunks are a quarter of a kilometre of line each; trees are kept by other lengths of it.
-        trees.setRoads(sections.groundAt, bushes, (s) => !lampKey || [...changed].some((id) => Math.abs((id + 0.5) * ROAD_CHUNK - s) < ROAD_CHUNK * 1.5))
+        // Road chunks are a quarter of a kilometre of line each; trees and walls are kept by other lengths of it.
+        const near = (s: number) => !lampKey || [...changed].some((id) => Math.abs((id + 0.5) * ROAD_CHUNK - s) < ROAD_CHUNK * 1.5)
+        trees.setRoads(sections.groundAt, bushes, near)
+        walls.setGround(sections.groundAt, near)
         const key = JSON.stringify(lamps)
         if (key !== lampKey) {
           lampKey = key
@@ -555,6 +564,21 @@ async function build(
       },
       /** The footbridge a ray in render space meets first; none while they are hidden. */
       pickFootbridge: (rays: T.Raycaster) => (isLayerShown('footbridges') ? footbridges.pick(rays) : null),
+      /** These are all the boundary walls now; those that changed are shown as they were until they are built. */
+      refreshWalls(sites: readonly WallSite[]) {
+        walls.refresh(sites)
+        left = Math.max(left, 1)
+        stage.invalidateShadows()
+      },
+      /** Boundary walls as a drag has them now, drawn on their own; none once they are put down. */
+      holdWalls: (sites: readonly WallSite[]) => walls.hold(sites),
+      /** The boundary wall a ray in render space meets first, in surveyed metres; none while they are hidden. */
+      pickBoundary(rays: T.Raycaster): { id: string; x: number; y: number; z: number; distance: number } | null {
+        const hit = isLayerShown('walls') ? walls.pick(rays, origin) : null
+        return hit && { id: hit.id, x: hit.point.x, y: hit.point.y, z: hit.point.z, distance: hit.distance }
+      },
+      /** The heights a boundary wall stands on and reaches up to. */
+      boundaryY: (id: string): { base: number; top: number } => ({ base: walls.baseOf(id), top: walls.topOf(id) }),
       /** The viaduct sections are these now, also while one is dragged: the supports follow at once. */
       markViaduct(marks: readonly ViaductSection[]) {
         if (!viaduct) return

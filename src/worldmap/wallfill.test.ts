@@ -8,7 +8,8 @@ import { area, inside } from './layout.ts'
 import { lineDistance } from './spatial.ts'
 import type { Area, Building, LayerFile, Layers, Ring, Wall } from './types.ts'
 import { validateAll } from './validate.ts'
-import { clearEdits, fillEdits, fillWalls, gateFits, makeRoadDistance, offsetRing, ownEdits, typeFor, wallAround } from './wallfill.ts'
+import { clearEdits, fillEdits, fillWalls, makeRoadDistance, offsetRing, ownEdits, typeFor, wallAround } from './wallfill.ts'
+import { gateFits } from './wall-edit.ts'
 import { lineLength, planJoints, pointAt } from './walls.ts'
 
 const file = <T>(layer: string, features: T[] = []): LayerFile<T> => ({ layer, version: 1, nextId: features.length + 1, features })

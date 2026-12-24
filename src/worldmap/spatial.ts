@@ -268,7 +268,7 @@ export type PickOptions = {
 
 /**
  * What a click at (x, z) means. In priority: a vertex handle, then an edge middle, of the selected feature; the
- * smallest building containing the point; a tree; a footbridge; a wall; a corner's line; a traffic island; a viaduct section band; the smallest area containing the point; a road
+ * smallest building containing the point; a tree; a footbridge; a wall, unless a corner or road is nearer; a corner's line; a traffic island; a viaduct section band; the smallest area containing the point; a road
  * node; then roads and streets by their centre line. tol is in metres.
  */
 export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol: number, opts: PickOptions = {}): Hit | null {
@@ -333,6 +333,9 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
     }
     return best
   }
+  /** How far the lines and points that were found are, metres. */
+  const away = new Map<Hit, number>()
+  const found = (hit: Hit | null, d: number) => (hit && away.set(hit, d), hit)
   const nearestPoint = (layer: 'trees' | 'roadNodes'): Hit | null => {
     let best: Hit | null = null
     let bestD = tol
@@ -344,7 +347,7 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
         best = { layer, id }
       }
     }
-    return best
+    return found(best, bestD)
   }
   const nearestBridge = (): Hit | null => {
     let best: Hit | null = null
@@ -378,7 +381,7 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
         best = { layer: 'corners', id }
       }
     }
-    return best
+    return found(best, bestD)
   }
   const nearestWall = (): Hit | null => {
     let best: Hit | null = null
@@ -386,13 +389,13 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
     for (const id of byLayer.get('walls') ?? []) {
       const f = feature('walls', id)
       if (!f?.line || f.line.length < 4) continue
-      const d = lineDistance(x, z, f.line, false) - (f.t ?? 0) / 2
+      const d = Math.max(0, lineDistance(x, z, f.line, false) - (f.t ?? 0) / 2)
       if (d <= bestD) {
         bestD = d
         best = { layer: 'walls', id }
       }
     }
-    return best
+    return found(best, bestD)
   }
   /** The section whose band is under the point (the shortest when bands overlap). */
   const nearestSection = (): Hit | null => {
@@ -422,7 +425,15 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
         best = { layer, id }
       }
     }
-    return best
+    return found(best, bestD)
   }
-  return smallest('buildings') ?? nearestPoint('trees') ?? nearestBridge() ?? nearestWall() ?? nearestCorner() ?? smallest('islands') ?? nearestSection() ?? nearestPoint('roadNodes') ?? nearestLine('roads') ?? smallest('areas') ?? smallest('zones') ?? nearestLine('streets')
+  const first = smallest('buildings') ?? nearestPoint('trees') ?? nearestBridge()
+  if (first) return first
+  const corner = nearestCorner(),
+    node = nearestPoint('roadNodes'),
+    road = nearestLine('roads')
+  // Walls run along the roads, a few pixels off when the map is small: the nearer of the two is meant.
+  const wall = nearestWall()
+  if (wall && [corner, node, road].every((h) => !h || away.get(wall)! < away.get(h)!)) return wall
+  return corner ?? smallest('islands') ?? nearestSection() ?? node ?? road ?? smallest('areas') ?? smallest('zones') ?? nearestLine('streets')
 }

@@ -1,6 +1,6 @@
 // The World Map beside (or under) a live 3D view of the same map data: 2D, Split or 3D, a divider to
 // drag, the camera shown on the map, and the pointer, the selection and what is being dragged shown in
-// 3D, where roads, footbridges, buildings, trees, areas and viaduct sections are edited too (scene-handles.ts). The world is built
+// 3D, where roads, footbridges, buildings, trees, areas, walls and viaduct sections are edited too (scene-handles.ts). The world is built
 // when it is first asked for and kept while the World Map is open. Everything on the map follows every edit but
 // the landmarks and the old streets, which are not edited here: should they change, the world is offered again.
 import * as T from 'three'
@@ -11,6 +11,7 @@ import { GROUND } from '../../../src/placement.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { housesOf } from '../../../src/streetlights'
 import { viaductSections } from '../../../src/viaduct.sections.data'
+import { wallSites, type WallSite } from '../../../src/walls.data'
 import { nearestChainage } from '../../../src/worldmap/goto.ts'
 import { createHouses, type Houses } from '../../../src/worldmap/houses.ts'
 import { createLand, noChange, type Land } from '../../../src/worldmap/land.ts'
@@ -18,9 +19,10 @@ import { footbridgeSite, landmarkSite, packCorridor, viaductSites } from '../../
 import { lineOf } from '../../../src/worldmap/roadedit.ts'
 import { siteOver, type Site } from '../../../src/worldmap/site.ts'
 import { zoneLots } from '../../../src/worldmap/zones.ts'
-import { SECTION_HALF, boxOf, footbridgeSpan, key, ringsOf, type Target } from '../../../src/worldmap/spatial.ts'
+import { SECTION_HALF, boxOf, footbridgeSpan, key, shapesOf, type Target } from '../../../src/worldmap/spatial.ts'
 import { sectionRing } from '../../../src/worldmap/viaduct.ts'
-import type { Area, Building, Footbridge, LayerName, Tree, ViaductSection } from '../../../src/worldmap/types.ts'
+import { createWallSites, type WallSites } from '../../../src/worldmap/wallsites.ts'
+import type { Area, Building, Footbridge, LayerName, Tree, ViaductSection, Wall } from '../../../src/worldmap/types.ts'
 import type { StudioStage } from '../adapters/types'
 import { createLiveRoads, type LiveRoads } from '../world3d/live-roads'
 import { MountAborted, createWorld3d, type World3d } from '../world3d/world'
@@ -32,6 +34,7 @@ import { createSceneHandles, fatLine, fatLines } from './scene-handles'
 import type { SelectTool } from './select-tool'
 import { createTreeHandles } from './tree-handles'
 import { createViaductHandles } from './viaduct-handles'
+import { createWallHandles } from './wall-handles'
 import type { MapStore } from './store'
 import type { Camera, MapLayer, WorldMapView } from './view'
 
@@ -262,6 +265,37 @@ export function createSplitView(env: {
     viaductNext = time + 2 * (performance.now() - time)
   }
 
+  // --- Boundary walls ---
+
+  let walls: WallSites | null = null
+  /** Walls that were changed, by id, and those that are drawn as a drag has them. */
+  const wallsDue = new Set<string>()
+  let wallsHeld = new Set<string>()
+  let wallsRev = -1
+  function newWalls(): WallSites {
+    const made = createWallSites()
+    for (const w of store.state.walls.features) made.set(w.id, w)
+    wallsDue.clear()
+    wallsHeld = new Set()
+    wallsRev = -1
+    return made
+  }
+  /** Walls follow every edit and every drag, on the map and in 3D: the dragged ones by themselves, the rest without them meanwhile. */
+  function moveWalls() {
+    if (!walls || !world) return
+    const moved = wallsRev !== store.previewRev
+    if (!moved && !wallsDue.size) return
+    wallsRev = store.previewRev
+    for (const id of wallsDue) walls.set(id, (store.get('walls', id) ?? null) as unknown as Wall | null)
+    const held = [...store.previews.values()].flatMap((p) => (p.target.layer === 'walls' ? [p.feature as unknown as Wall] : []))
+    const ids = new Set(held.map((w) => w.id))
+    const others = ids.size !== wallsHeld.size || [...ids].some((id) => !wallsHeld.has(id))
+    if (others || wallsDue.size) world.refreshWalls(ids.size ? walls.without(ids) : walls.sites())
+    if (held.length || wallsHeld.size) world.holdWalls(walls.held(held))
+    wallsHeld = ids
+    wallsDue.clear()
+  }
+
   // --- Land and trees ---
 
   let land: Land | null = null
@@ -420,6 +454,8 @@ export function createSplitView(env: {
       fillFootbridges()
       fill<LandmarkSite>(landmarkSites, store.state.landmarks.features.map(landmarkSite))
       fill(viaductSections, viaductSites(marks()))
+      walls = newWalls()
+      fill<WallSite>(wallSites, walls.sites())
       const live = (roads = createLiveRoads({ network: env.network(), marks: marks(), houses: housesOf(corridor) }, (message) => env.say(`3D roads: ${message}`, true)))
       const eye = stage.getPose().eye
       const next = await createWorld3d(
@@ -460,6 +496,7 @@ export function createSplitView(env: {
     roads = null
     land = null
     houses = null
+    walls = null
     corridor = null
   }
 
@@ -474,6 +511,8 @@ export function createSplitView(env: {
     for (const t of c.touched) if (t.layer === 'areas' || t.layer === 'trees') landDue.set(key(t.layer, t.id), { layer: t.layer, id: t.id })
     if (c.reset && houses) for (const id of [...houses.ids(), ...store.state.buildings.features.map((f) => f.id)]) housesDue.add(id)
     for (const t of c.touched) if (t.layer === 'buildings') housesDue.add(t.id)
+    if (c.reset && walls) for (const id of [...walls.ids(), ...store.state.walls.features.map((f) => f.id)]) wallsDue.add(id)
+    for (const t of c.touched) if (t.layer === 'walls') wallsDue.add(t.id)
     if (c.reset || c.touched.some((t) => t.layer === 'zones')) zonesDue = true
     const touched = (layer: LayerName) => c.reset || c.touched.some((t) => t.layer === layer)
     if (touched('viaductSections')) viaductDue = true
@@ -517,6 +556,7 @@ export function createSplitView(env: {
       createRoadHandles({ store, select: env.select, network: env.network, solving: () => env.roadState().busy || !!roads?.busy || !!world?.left }),
       createBridgeHandles({ store, select: env.select, world: () => world }),
       createTreeHandles({ store, select: env.select, world: () => world }),
+      createWallHandles({ store, select: env.select, world: () => world }),
       createBuildingHandles({ store, select: env.select, world: () => world }),
       createViaductHandles({ store, select: env.select, world: () => world }),
       createAreaHandles({ store, select: env.select, layer: 'zones' }),
@@ -549,8 +589,8 @@ export function createSplitView(env: {
     if (layer === 'roadNodes') return [{ line: [f.x - 2, f.z - 2, f.x + 2, f.z - 2, f.x + 2, f.z + 2, f.x - 2, f.z + 2], closed: true }]
     if (layer === 'footbridges' && f.kind !== 'junction') return [{ line: footbridgeSpan(f).flat(), closed: false }]
     if (layer === 'viaductSections') return [{ line: sectionRing(f.start, f.end, SECTION_HALF), closed: true }]
-    const rings = ringsOf(layer, f)
-    if (rings.length) return rings.map((line) => ({ line, closed: true }))
+    const { rings, closed } = shapesOf(layer, f)
+    if (rings.length) return rings.map((line) => ({ line, closed }))
     const box = boxOf(layer, f, store.nodes)
     return box ? [{ line: [box.x0, box.z0, box.x1, box.z0, box.x1, box.z1, box.x0, box.z1], closed: true }] : []
   }
@@ -562,7 +602,7 @@ export function createSplitView(env: {
     const list = selection()
     // Dragged roads, and a single road, round point, footbridge, section or shape, are drawn with their handles; so are trees.
     const others = (layer: LayerName, dragging: boolean) =>
-      layer === 'roads' || layer === 'roadNodes' ? !dragging && list.length > 1 : ['footbridges', 'areas', 'buildings', 'zones', 'viaductSections'].includes(layer) ? list.length > 1 : layer !== 'trees' || !list.every((t) => t.layer === 'trees')
+      layer === 'roads' || layer === 'roadNodes' ? !dragging && list.length > 1 : ['footbridges', 'areas', 'buildings', 'zones', 'viaductSections', 'walls'].includes(layer) ? list.length > 1 : layer !== 'trees' || !list.every((t) => t.layer === 'trees')
     const add = (layer: LayerName, f: unknown, look: typeof selected) => {
       const outlines = outlinesOf(layer, f).map(({ line, closed }) => (closed ? [...Array.from(line), line[0], line[1]] : line))
       const o = fatLines(outlines, look, lines.position.x, lines.position.z)
@@ -762,6 +802,7 @@ export function createSplitView(env: {
       if (c) mark.position.set(c.x, HEIGHT, c.z)
       moveFootbridges()
       moveViaduct()
+      moveWalls()
       moveHouses()
       moveLand()
       if (drawnStale || drawnRev !== store.previewRev) redrawLines()
