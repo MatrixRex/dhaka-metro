@@ -1,21 +1,27 @@
 // The properties of what is selected, as a Tweakpane folder rebuilt when the selection changes.
 // An edit is one undoable step on every selected feature of the layer; with several features selected
-// only fields they all have are shown. With nothing selected the folder edits the defaults of the
+// only fields they all have are shown, and a field they differ in says "mixed". With nothing selected the folder edits the defaults of the
 // "New" feature type instead.
 import type { FolderApi } from 'tweakpane'
-import { AREA_KINDS, STAIRS, VIADUCT_TYPES } from '../../../src/worldmap/types.ts'
-import type { JunctionArm, LayerName } from '../../../src/worldmap/types.ts'
+import { builtAt } from '../../../src/worldmap/kerb.ts'
+import type { RoadNetwork } from '../../../src/roads/types.ts'
+import { AREA_KINDS, CORNER_RADIUS_RANGE, ISLAND_ROUND_RANGE, ROUNDABOUT_RANGE, STAIRS, VIADUCT_TYPES } from '../../../src/worldmap/types.ts'
+import type { Corner, JunctionArm, LayerName, Road } from '../../../src/worldmap/types.ts'
+import { largestRadius } from '../../../src/worldmap/corner.ts'
 import { clockwise, convexHull, rowFromPolygon } from '../../../src/worldmap/convert.ts'
 import type { RowMode } from '../../../src/worldmap/convert.ts'
 import { treeOnLine, makeSite } from '../../../src/worldmap/site.ts'
 import { ringsOf } from '../../../src/worldmap/spatial.ts'
+import { jointOf, smoothJoint } from '../../../src/worldmap/round.ts'
+import { REACH, clusterOf, gapOf, setGap, kindOf, likeRoad, middleOfRoad, setMiddle, MIDDLES, placeAt, chain, lengthOf, lineOf, setBarrier, setFoot, setKind, setMedian, setName, setOneway, setRoundabout, setSurface, setWidth, simplifyRoad, smoothRoad } from '../../../src/worldmap/roadedit.ts'
 import { moveBoundary } from '../../../src/worldmap/viaduct.ts'
-import { FAMILY_OPTIONS, SPECIES_OPTIONS, TYPES, parseStyles } from './factory'
+import { FAMILY_OPTIONS, ROAD_TYPE_OPTIONS, SPECIES_OPTIONS, TYPES, parseStyles } from './factory'
 import type { FeatureType } from './factory'
 import type { Factory } from './factory'
 import { EDITABLE } from './clipboard'
 import type { JunctionIndex, RoadIndex } from './footbridge-geom'
 import type { Previews } from './previews'
+import { roadSettings, saveReach } from './road-settings'
 import type { SelectTool } from './select-tool'
 import type { Edit, MapStore } from './store'
 import type { Target } from '../../../src/worldmap/spatial.ts'
@@ -26,9 +32,22 @@ type Field = {
   /** Short name used in the undo label: "Set h of b12". */
   name: string
   params: Record<string, unknown>
+  /** Tooltip. */
+  hint?: string
   read(f: Feature): unknown
   write(f: Feature, v: any): Feature
 }
+
+/** A field as shown. */
+type Binding = ReturnType<FolderApi['addBinding']>
+type Row = { field: Field; binding: Binding; mixed: boolean; /** Shows NaN now. */ blank: boolean }
+
+/** What a field shows when the selected features, or the parts of one road, do not agree. A number shows NaN as this. */
+const MIXED = 'mixed'
+const isBlank = (v: unknown) => typeof v === 'number' && Number.isNaN(v)
+/** A field's list of choices, as the panel library takes it when it changes. */
+const choices = (list: Record<string, unknown>, mixed: boolean) => [...(mixed ? [{ text: MIXED, value: MIXED as unknown }] : []), ...Object.entries(list).map(([text, value]) => ({ text, value }))]
+const decimals = (step: unknown) => (String(step).split('.')[1] ?? '').length
 
 const options = (list: readonly string[]) => Object.fromEntries(list.map((v) => [v, v]))
 const plain = (key: string, params: Record<string, unknown>, name = key): Field => ({
@@ -50,6 +69,12 @@ const optional = (key: string, list: Record<string, string>): Field => ({
   },
 })
 const idNumber = (id: string) => Number(/(\d+)$/.exec(id)?.[1]) || 0
+
+const AUTO_WIDTH = 'An automatic width is one carriageway width from crossing to crossing, so changing only the type of a split part may not widen it; setting the width by hand does.'
+/** A road value: read from the first span (each is given in turn, to see whether they agree), set on every span. */
+function road(key: string, params: Record<string, unknown>, hint: string, read: (r: Road) => unknown, set: (r: Road, v: any) => Road): Field {
+  return { key, name: key, hint, params, read: (f) => read(f as unknown as Road), write: (f, v) => set(f as unknown as Road, v) as unknown as Feature }
+}
 
 const FIELDS: Partial<Record<LayerName, Field[]>> = {
   buildings: [
@@ -115,6 +140,28 @@ const FIELDS: Partial<Record<LayerName, Field[]>> = {
     plain('stairsRight', { options: options(STAIRS) }),
     plain('roof', {}),
   ],
+  roads: [
+    road('type', { label: 'type', options: ROAD_TYPE_OPTIONS }, `${AUTO_WIDTH} Internal is a private road inside a compound: no traffic (after Save and Bake), footpath or lane lines. It keeps the size it had. For a yard that is not road-shaped, draw an area of concrete.`, kindOf, setKind),
+    road('width', { label: 'width (0 = auto)', min: 0, max: 50, step: 0.5 }, `Kerb to kerb in metres, any median included. ${AUTO_WIDTH}`, (r) => r.spans[0].width ?? 0, setWidth),
+    road('foot', { label: 'footpath (-1 = auto)', min: -1, max: 8, step: 0.5 }, 'Footpath on each side in metres, 0 for none. Buildings may still narrow it.', (r) => r.spans[0].foot ?? -1, setFoot),
+    road('middle', { label: 'middle', options: options(MIDDLES) }, 'What parts the two directions: a painted line, a fence, or a raised median. The road is two-way with any of them, and the kerbs stay where they are. A fence and a median run on past side roads; at a crossing they open.', middleOfRoad, setMiddle),
+    road('median', { label: 'median m (0 = none)', min: 0, max: 8, step: 0.1 }, "Width of the raised median. The kerbs stay where they are; only on a narrow road do they move out, to leave 2.5 m to drive on each side. Not used on the metro's own road, whose median comes from the solver.", (r) => r.spans[0].median ?? 0, setMedian),
+    road('surface', { label: 'surface', options: { asphalt: 'asphalt', concrete: 'concrete' } }, 'What the carriageway is made of. Concrete is plain, without lane lines, and goes with the concrete ground type.', (r) => r.spans[0].surface ?? 'asphalt', (r, v) => setSurface(r, String(v))),
+    road('barrier', { label: 'barrier at entrances' }, 'A boom barrier where an internal road opens on a public one. Leave it off where the place has gates of its own.', (r) => !!r.spans[0].barrier, setBarrier),
+    road('oneway', { label: 'one-way' }, '', (r) => !!r.spans[0].oneway, setOneway),
+    road('name', { label: 'name' }, '', (r) => r.spans[0].name ?? '', (r, v) => setName(r, String(v))),
+  ],
+  corners: [
+    {
+      key: 'r',
+      name: 'radius',
+      // No step here: it would show a radius dragged on the map as the nearest half metre.
+      params: { label: 'radius m', min: CORNER_RADIUS_RANGE[0], max: CORNER_RADIUS_RANGE[1], format: (v: number) => v.toFixed(1) },
+      read: (f) => f.r,
+      write: (f, v) => ({ ...f, r: Math.max(CORNER_RADIUS_RANGE[0], Math.round(v * 2) / 2) }),
+    },
+  ],
+  islands: [plain('r', { label: 'rounding m', min: ISLAND_ROUND_RANGE[0], max: ISLAND_ROUND_RANGE[1], step: 0.5 }, 'rounding')],
   viaductSections: [{ key: 'type', name: 'type', params: { label: 'type', options: options(VIADUCT_TYPES) }, read: (f) => f.type, write: (f, v) => ({ ...f, type: v }) }],
 }
 
@@ -161,12 +208,17 @@ function convertOptions(sel: readonly Target[]): Record<string, string> | null {
   return null
 }
 
-const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', viaductSections: 'viaduct section' }
+const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', viaductSections: 'viaduct section', roads: 'road', roadNodes: 'road node', corners: 'corner', islands: 'island' }
+
+/** The opening a median gets when it is given one, metres. */
+const GAP = 12
 
 /** The fields of the defaults of a new feature of the type: group of Factory.defaults, key, binding params. */
 function defaultFields(type: string): { group: string; key: string; params: Record<string, unknown> }[] {
   const species = { label: 'species', options: SPECIES_OPTIONS }
   switch (type) {
+    case 'road':
+      return [{ group: 'road', key: 'type', params: { label: 'type', options: ROAD_TYPE_OPTIONS } }]
     case 'building':
       return [
         { group: 'building', key: 'h', params: { label: 'h', min: 1, max: 150, step: 0.5 } },
@@ -181,6 +233,8 @@ function defaultFields(type: string): { group: string; key: string; params: Reco
       ]
     case 'area-water':
       return []
+    case 'island':
+      return [{ group: 'island', key: 'r', params: { label: 'rounding m', min: ISLAND_ROUND_RANGE[0], max: ISLAND_ROUND_RANGE[1], step: 0.5 } }]
     case 'zone':
       return [
         { group: 'zone', key: 'floorsMin', params: { label: 'floors min', min: 1, max: 24, step: 1 } },
@@ -214,6 +268,8 @@ export type PropertiesContext = {
   previews: Previews
   roads: RoadIndex
   junctions: JunctionIndex
+  /** The finished roads as shown. */
+  network(): RoadNetwork
   /** Shows the layer of a type that is hidden (what a conversion made would not be seen otherwise); a reason when it is locked. */
   reveal(type: FeatureType): string
   /** The supports the planner put in a section and how many are the type it asks for; null while it has not run. */
@@ -224,12 +280,39 @@ export type PropertiesContext = {
 export function createProperties(panel: FolderApi, store: MapStore, select: SelectTool, factory: Factory, ctx: PropertiesContext) {
   const folder = panel.addFolder({ title: 'Properties', expanded: true })
   let applying = false
+  let alive = true
   let model: Record<string, unknown> = {}
-  let fields: Field[] = []
+  let rows: Row[] = []
   let layer: LayerName | null = null
+  /** The features the fields were built for: a value typed for them is theirs, whatever is selected by the time it arrives. */
+  let targets: Target[] = []
   /** Read-only lines under the fields: what the bake will make of the feature, and what the checks say. */
-  const info = { preview: '', issues: '' }
+  const info = { preview: '', issues: '', length: '', built: '' }
   let infoFor: Target | null = null
+
+  /** Builds the folder anew a moment later: a field may not go in the middle of its own change. */
+  let waiting = 0
+  const later = () => {
+    waiting ||= window.setTimeout(() => {
+      waiting = 0
+      if (alive) build()
+    })
+  }
+
+  /** Why these layers cannot be changed now has been said; false when they can. */
+  function refused(layers: Iterable<LayerName>): boolean {
+    const why = select.refusal(layers)
+    if (why) ctx.say(why, true)
+    return !!why
+  }
+
+  /** Every edit made here: one undoable step, unless a layer of it is locked. */
+  function apply(label: string, edits: Edit[]): boolean {
+    if (!refused(edits.map((e) => e.layer))) return store.commit(label, edits)
+    // Show what the data says again.
+    later()
+    return false
+  }
 
   function infoText() {
     const t = infoFor
@@ -243,6 +326,15 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       const n = on ? ctx.previews.treeCount(t.id) : 0
       info.preview = !on ? '' : n === null ? 'working out the trees…' : `about ${n} scattered trees`
     }
+    if (t.layer === 'roads') {
+      info.length = lengthText([t])
+      info.built = builtText(t.id)
+    }
+    if (t.layer === 'corners') {
+      const f = store.get('corners', t.id) as unknown as Corner | undefined
+      const most = f ? largestRadius(f) : null
+      info.preview = !f ? '' : most === null ? 'the kerbs do not meet' : `${most.toFixed(1)} m`
+    }
     if (t.layer === 'viaductSections') {
       const f = store.get('viaductSections', t.id) as Feature | undefined
       const c = ctx.supportsOf(t.id)
@@ -250,6 +342,140 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     }
     const issues = store.issuesFor(t.id)
     info.issues = issues.length ? issues.map((i) => `${i.level}: ${i.msg}`).join('\n') : 'no problems'
+  }
+
+  /** The width the solver gave the middle of the road, which the automatic values do not show. */
+  function builtText(id: string) {
+    const r = store.net.road(id)
+    const line = r && lineOf(store.net, r)
+    if (!line) return ''
+    const mid = placeAt(line, chain(line), lengthOf(line) / 2)
+    const b = builtAt(ctx.network(), mid.x, mid.z)
+    return !b ? 'inside a crossing' : `${b.width.toFixed(1)} m wide, ${b.median ? `median ${b.median.toFixed(1)} m` : 'no median'}`
+  }
+
+  /** Gives the other selected roads the shape of the first. */
+  function match(sel: readonly Target[]) {
+    const model = store.net.road(sel[0].id)
+    if (!model) return
+    const edits: Edit[] = sel.slice(1).flatMap((t) => {
+      const r = store.net.road(t.id)
+      const next = r && likeRoad(r, model)
+      return next && JSON.stringify(next) !== JSON.stringify(r) ? [{ layer: 'roads' as const, id: t.id, after: next }] : []
+    })
+    if (!edits.length) return void ctx.say('They are the same already.')
+    apply(edits.length === 1 ? `Make ${edits[0].id} like ${model.id}` : `Make ${edits.length} roads like ${model.id}`, edits)
+  }
+
+  function lengthText(sel: readonly Target[]) {
+    let total = 0
+    for (const t of sel) {
+      const r = store.net.road(t.id)
+      const line = r && lineOf(store.net, r)
+      if (line) total += lengthOf(line)
+    }
+    return `${total.toFixed(1)} m`
+  }
+
+  function smooth(sel: readonly Target[]) {
+    const edits: Edit[] = []
+    for (const t of sel) {
+      const r = store.net.road(t.id)
+      const next = r && smoothRoad(store.net, r)
+      if (next && next !== r) edits.push({ layer: 'roads', id: t.id, after: next })
+    }
+    if (!edits.length) return void ctx.say('The road is straight or too short to smooth.')
+    apply(edits.length === 1 ? `Smooth ${edits[0].id}` : `Smooth ${edits.length} roads`, edits)
+  }
+
+  function simplify(sel: readonly Target[]) {
+    const edits: Edit[] = []
+    for (const t of sel) {
+      const r = store.net.road(t.id)
+      if (!r) continue
+      const next = simplifyRoad(store.net, r)
+      if (next !== r) edits.push({ layer: 'roads', id: t.id, after: next })
+    }
+    if (!edits.length) return void ctx.say('There are no points to drop.')
+    apply(edits.length === 1 ? `Simplify ${edits[0].id}` : `Simplify ${edits.length} roads`, edits)
+  }
+
+  /** The length, the reach of a drag and the simplify button under the fields of roads and road nodes. */
+  function addRoad(sel: readonly Target[]) {
+    const roads = sel.every((t) => t.layer === 'roads')
+    if (roads) {
+      info.length = lengthText(sel)
+      folder.addBinding(info, 'length', { label: 'length', readonly: true })
+      if (sel.length === 1) {
+        info.built = builtText(sel[0].id)
+        folder.addBinding(info, 'built', { label: 'as built', readonly: true })
+      } else {
+        const like = folder.addButton({ title: `Make like ${sel[0].id} (first)` })
+        like.element.title = 'Gives the other selected roads the type, widths, median or fence, and surface of the one you selected first.'
+        like.on('click', () => match(select.selection))
+      }
+    }
+    if (sel.length === 1 && sel[0].layer === 'roadNodes') {
+      addRoundabout(sel[0].id)
+      addGap(sel[0].id)
+    }
+    folder.addBinding(roadSettings, 'reach', { label: 'drag reach m', min: REACH.min, max: REACH.max, step: 5 }).on('change', saveReach)
+    folder.addBinding(roadSettings, 'curve', { label: 'drag makes a curve' }).on('change', saveReach)
+    if (sel.length === 1 && sel[0].layer === 'roadNodes' && store.net.at(sel[0].id).length > 1)
+      folder.addButton({ title: 'Smooth joint' }).on('click', () => {
+        const made = smoothJoint(store.net, sel[0].id, roadSettings.reach)
+        if (!made) return void ctx.say(jointOf(store.net, sel[0].id) ? 'That joint is smooth already.' : 'No two roads carry on into one another here.')
+        apply(`Smooth joint ${sel[0].id}`, made.edits)
+      })
+    if (!roads) folder.addButton({ title: sel.length > 1 ? 'Merge / dissolve points' : 'Dissolve point' }).on('click', () => select.deleteSelected())
+    if (roads) folder.addButton({ title: 'Smooth road' }).on('click', () => smooth(select.selection))
+    if (roads) folder.addButton({ title: 'Simplify points' }).on('click', () => simplify(select.selection))
+  }
+
+  /** Whether the crossing is a roundabout, and its measures. */
+  function addRoundabout(id: string) {
+    const node = store.net.node(id)
+    if (!node || (store.net.at(id).length < 2 && !node.roundabout)) return
+    const set = (change: Parameters<typeof setRoundabout>[1]) => apply(change ? `Roundabout at ${id}` : `No roundabout at ${id}`, [setRoundabout(store.net.node(id)!, change)])
+    const m = { on: !!node.roundabout, ...node.roundabout }
+    const on = folder.addBinding(m, 'on', { label: 'roundabout' })
+    on.element.title = 'A round island with its middle on this point, and a road round it that every road here opens into. Drag the point to the middle of the circle on the satellite picture.'
+    on.on('change', () => void (!applying && set(m.on ? {} : undefined)))
+    if (!node.roundabout) return
+    for (const [key, label, hint] of [
+      ['r', 'island radius m', 'From the middle to the kerb of the island.'],
+      ['ring', 'road round it m', 'Width of the road between the island and the outer kerb.'],
+      ['foot', 'island footpath m', 'A footpath along the edge of the island, 0 for none.'],
+    ] as const) {
+      const [min, max] = ROUNDABOUT_RANGE[key]
+      const row = folder.addBinding(m as Record<typeof key, number>, key, { label, min, max, step: 0.5 })
+      row.element.title = hint
+      row.on('change', (ev: { value: number; last?: boolean }) => {
+        if (!applying && ev.last !== false) set({ [key]: ev.value })
+      })
+    }
+  }
+
+  /** The opening in the median at a crossing. */
+  function addGap(id: string) {
+    const roads = new Set(clusterOf(store.net, id).flatMap((n) => store.net.at(n).map((r) => r.id)))
+    if (roads.size < 3 || store.net.node(id)?.roundabout) return
+    const now = gapOf(store.net, id)
+    const m = { median: now === undefined ? 'auto' : now ? 'gap' : 'closed', gap: now || GAP }
+    const set = (gap: number | undefined) => {
+      const edits = setGap(store.net, id, gap)
+      if (edits.length) apply(gap === undefined ? `Automatic median at ${id}` : gap ? `Median gap at ${id}` : `Close median at ${id}`, edits)
+    }
+    folder
+      .addBinding(m, 'median', { label: 'median here', options: { 'automatic (closed at a T)': 'auto', closed: 'closed', gap: 'gap' } })
+      .on('change', () => {
+        if (applying) return
+        set(m.median === 'auto' ? undefined : m.median === 'gap' ? m.gap : 0)
+      })
+    if (now)
+      folder.addBinding(m, 'gap', { label: 'gap m', min: 4, max: 40, step: 1 }).on('change', (ev: { last?: boolean }) => {
+        if (!applying && ev.last !== false) set(m.gap)
+      })
   }
 
   function refreshInfo() {
@@ -275,8 +501,11 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
         return { layer: 'buildings' as const, id, after: { id, h: lot.h, style: lot.style, tint: lot.tint, rings: lot.rings } }
       }),
     ]
+    if (refused(['zones'])) return
+    const locked = ctx.reveal(TYPES.find((x) => x.id === 'building')!)
+    if (locked) return void ctx.say(locked, true)
     select.cancel()
-    if (!store.commit(`Convert zone ${t.id} to ${lots.length} buildings`, edits)) return
+    if (!apply(`Convert zone ${t.id} to ${lots.length} buildings`, edits)) return
     select.select(edits.filter((e) => e.after).map((e) => ({ layer: e.layer, id: e.id })))
     ctx.say(`Converted zone ${t.id} to ${lots.length} buildings.`)
   }
@@ -286,7 +515,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     if (!f) return
     const fit = ctx.roads.fitAt(f.x, f.z, 30)
     if (!fit) return void ctx.say('No road within 30 m of this footbridge.', true)
-    if (store.commit(`Re-fit ${t.id} to road`, [{ layer: 'footbridges', id: t.id, after: { ...f, ...fit } }])) ctx.say(`Re-fitted ${t.id} to the road.`)
+    if (apply(`Re-fit ${t.id} to road`, [{ layer: 'footbridges', id: t.id, after: { ...f, ...fit } }])) ctx.say(`Re-fitted ${t.id} to the road.`)
   }
 
   // --- Convert to ... ---
@@ -304,7 +533,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
 
   function convertSelection(to: string) {
     const sel = [...select.selection]
-    if (!to || !sel.length) return
+    if (!to || !sel.length || refused(sel.map((t) => t.layer))) return
     const edits: Edit[] = []
     let label = ''
     let note = ''
@@ -363,7 +592,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       const why = ctx.reveal(madeType)
       if (why) return void ctx.say(why, true)
     }
-    if (!store.commit(label, edits)) return
+    if (!apply(label, edits)) return
     select.select(edits.filter((e) => e.after && !(e.layer === 'trees' && sel.some((t) => t.id === e.id))).map((e) => ({ layer: e.layer, id: e.id })))
     ctx.say(note)
   }
@@ -374,11 +603,11 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     const f = store.get('footbridges', t.id) as Feature | undefined
     return f && f.kind === 'junction' ? f : undefined
   }
-  function setArms(t: Target, label: string, change: (f: Feature, arms: JunctionArm[]) => Partial<Feature>) {
+  function setArms(t: Target, label: string, change: (f: Feature, arms: JunctionArm[]) => Partial<Feature>): boolean {
     const f = junctionOf(t)
-    if (!f) return
+    if (!f) return false
     const arms = (f.arms as JunctionArm[]).map((a) => ({ ...a, stairs: [...a.stairs] }))
-    store.commit(label, [{ layer: 'footbridges', id: t.id, after: { ...f, ...change(f, arms) } }])
+    return apply(label, [{ layer: 'footbridges', id: t.id, after: { ...f, ...change(f, arms) } }])
   }
   function addArm(t: Target) {
     setArms(t, `Add an arm to ${t.id}`, (_f, arms) => {
@@ -408,30 +637,95 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     const hit = ctx.junctions.nearest(f.x, f.z, 60)
     const found = hit ? ctx.junctions.armsAt(hit) : null
     if (!found) return void ctx.say('No junction with two or more roads within 60 m of the centre.', true)
-    setArms(t, `Rebuild arms of ${t.id} from roads`, () => ({ arms: found.arms, dir: 0, footpath: found.foot }))
-    ctx.say(`Rebuilt ${found.arms.length} arms from the roads at the junction.`)
+    if (setArms(t, `Rebuild arms of ${t.id} from roads`, () => ({ arms: found.arms, dir: 0, footpath: found.foot }))) ctx.say(`Rebuilt ${found.arms.length} arms from the roads at the junction.`)
   }
-  let builtArms = -1
 
   const clear = () => {
+    // A value typed but not entered is set now, while its field and features are still known.
+    const typing = document.activeElement
+    if (typing instanceof HTMLElement && folder.element.contains(typing)) typing.blur()
     for (const child of [...folder.children]) folder.remove(child)
   }
 
+  const featuresOf = () => targets.map((t) => store.get(t.layer, t.id) as Feature | undefined).filter((f): f is Feature => !!f)
+
+  /** The value the features have, the first one's when they do not all have the same. */
+  function valueOf(field: Field): { value: unknown; mixed: boolean } | null {
+    let first: { value: unknown; text: string } | null = null
+    for (const f of featuresOf())
+      for (const part of layer === 'roads' ? (f as unknown as Road).spans.map((s) => ({ ...f, spans: [s] })) : [f]) {
+        const value = field.read(part)
+        const text = String(JSON.stringify(value))
+        if (!first) first = { value, text }
+        else if (first.text !== text) return { value: first.value, mixed: true }
+      }
+    return first && { value: first.value, mixed: false }
+  }
+
+  /** Puts in a field what the features have now. When they differ it holds a value none of them has, so that any choice is a change. */
+  function show(row: Row) {
+    const now = valueOf(row.field)
+    if (!now) return
+    const { key, params } = row.field
+    const list = params.options as Record<string, unknown> | undefined
+    const offer = (mixed: boolean) => ((row.binding as unknown as { options: unknown }).options = choices(list!, mixed))
+    const onOff = typeof now.value === 'boolean'
+    // The value has to be in the list while it is shown.
+    if (list && now.mixed && !row.mixed) offer(true)
+    model[key] = !now.mixed ? now.value : onOff ? false : typeof now.value === 'number' ? NaN : MIXED
+    row.binding.refresh()
+    if (list && !now.mixed && row.mixed) offer(false)
+    if (onOff) {
+      row.binding.label = `${params.label}${now.mixed ? ` (${MIXED})` : ''}`
+      const box = row.binding.element.querySelector('input')
+      if (box) box.indeterminate = now.mixed
+    }
+    row.mixed = now.mixed
+  }
+
   function values() {
-    const primary = select.selected
-    const f = primary ? (store.get(primary.layer, primary.id) as Feature | undefined) : undefined
-    if (f) for (const field of fields) model[field.key] = field.read(f)
-    if (f && primary?.layer === 'viaductSections') {
+    for (const row of rows) show(row)
+    const f = layer === 'viaductSections' ? featuresOf()[0] : undefined
+    if (f) {
       model.start = f.start
       model.end = f.end
     }
   }
+
+  function addField(field: Field) {
+    const params = { ...field.params }
+    const now = valueOf(field)
+    // Built with a real value: the library takes its steps from the first one.
+    model[field.key] = now?.value
+    if (typeof now?.value === 'number' && !params.options) {
+      const own = params.format as ((v: number) => string) | undefined
+      params.format = (v: number) => (isBlank(v) ? MIXED : own ? own(v) : v.toFixed(decimals(params.step)))
+    }
+    const binding = folder.addBinding(model, field.key, params)
+    const row: Row = { field, binding, mixed: false, blank: false }
+    // The whole panel is refreshed now and then. NaN is never equal to itself, so that would wipe what is being typed over it.
+    const fetch = binding.refresh.bind(binding)
+    binding.refresh = () => {
+      if (!row.blank || !isBlank(model[field.key])) fetch()
+    }
+    if (field.hint) binding.element.title = field.hint
+    binding.on('change', (ev: { last?: boolean; value: unknown }) => {
+      row.blank = isBlank(ev.value)
+      if (applying || ev.last === false) return
+      commit(field, ev.value)
+    })
+    rows.push(row)
+  }
+
+  /** Only an internal road has a barrier. */
+  const takesBarrier = () => featuresOf().every((f) => (f as unknown as Road).spans.every((s) => s.internal))
 
   function refresh() {
     if (!layer) return
     applying = true
     try {
       values()
+      if (layer === 'roads' && select.selection.length > 1) info.length = lengthText(select.selection.filter((t) => t.layer === 'roads'))
       folder.refresh()
     } finally {
       applying = false
@@ -439,16 +733,15 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
   }
 
   function commit(field: Field, value: unknown) {
-    if (!layer) return
+    if (!layer || value === MIXED || isBlank(value)) return
     const L = layer
-    const edits = select.selection
-      .filter((t) => t.layer === L)
+    const edits = targets
       .map((t) => {
         const f = store.get(t.layer, t.id) as Feature | undefined
         return f ? { layer: L, id: t.id, before: f, after: field.write(f, value) } : null
       })
       .filter((e): e is NonNullable<typeof e> => !!e && JSON.stringify(e.after) !== JSON.stringify(e.before))
-    if (edits.length) store.commit(edits.length === 1 ? `Set ${field.name} of ${edits[0].id}` : `Set ${field.name} of ${edits.length} ${KIND[L]}s`, edits.map(({ layer: l, id, after }) => ({ layer: l, id, after })))
+    if (edits.length) apply(edits.length === 1 ? `Set ${field.name} of ${edits[0].id}` : `Set ${field.name} of ${edits.length} ${KIND[L]}s`, edits.map(({ layer: l, id, after }) => ({ layer: l, id, after })))
     // The value may have been adjusted (a rule refused it): show what the data says.
     refresh()
   }
@@ -457,7 +750,8 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     clear()
     model = {}
     layer = null
-    fields = []
+    rows = []
+    targets = []
     infoFor = null
     const sel = select.selection
     if (!sel.length) {
@@ -478,7 +772,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       return
     }
     const only = sel[0].layer
-    let list = EDITABLE.has(only) ? (FIELDS[only] ?? []) : []
+    let list = EDITABLE.has(only) || only === 'roads' ? (FIELDS[only] ?? []) : []
     if (only === 'footbridges') {
       const kinds = new Set(sel.map((t) => (store.get('footbridges', t.id) as Feature | undefined)?.kind === 'junction'))
       if (kinds.size > 1) list = (FIELDS.footbridges ?? []).filter((f) => COMMON_BRIDGE_FIELDS.includes(f.key))
@@ -487,14 +781,16 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     folder.title = sel.length === 1 ? `Properties: ${sel[0].id}` : `Properties: ${sel.length} ${KIND[only] ?? only}s`
     if (list.length) {
       layer = only
-      fields = list
-      values()
-      for (const field of list)
-        folder.addBinding(model, field.key, field.params).on('change', (ev: { last?: boolean; value: unknown }) => {
-          if (applying || ev.last === false) return
-          commit(field, ev.value)
-        })
+      targets = [...sel]
+      for (const field of list) if (field.key !== 'barrier' || takesBarrier()) addField(field)
+      applying = true
+      try {
+        values()
+      } finally {
+        applying = false
+      }
     }
+    if (only === 'roads' || only === 'roadNodes') addRoad(sel)
     if (sel.length !== 1) {
       addConvert(sel)
       return
@@ -506,12 +802,16 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
       folder.addButton({ title: 'Convert to buildings' }).on('click', () => convertZone(t))
     } else if (t.layer === 'areas' && info.preview) folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
+    if (t.layer === 'corners') {
+      folder.addBinding(info, 'preview', { label: 'fits up to', readonly: true })
+      folder.addButton({ title: 'Delete' }).on('click', () => select.deleteSelected())
+    }
     if (t.layer === 'viaductSections') {
       for (const edge of ['start', 'end'] as const)
         folder.addBinding(model, edge, { label: `${edge} m`, step: 0.1 }).on('change', (ev: { last?: boolean; value: number }) => {
           if (applying || ev.last === false) return
           const edits = moveBoundary(store.state.viaductSections.features, t.id, edge, ev.value)
-          if (edits.length) store.commit(`Move ${edge} of ${t.id}${edits.length > 1 ? ' and its neighbour' : ''}`, edits)
+          if (edits.length) apply(`Move ${edge} of ${t.id}${edits.length > 1 ? ' and its neighbour' : ''}`, edits)
           else ctx.say(`${edge} ${ev.value} m is not allowed here: sections stay between stations and at least 10 m long.`, true)
           refresh()
         })
@@ -520,7 +820,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     if (t.layer === 'footbridges' && junctionOf(t)) addArms(t)
     else if (t.layer === 'footbridges') folder.addButton({ title: 'Re-fit to road' }).on('click', () => refit(t))
     addConvert(sel)
-    if (EDITABLE.has(t.layer)) folder.addBinding(info, 'issues', { label: 'checks', readonly: true, multiline: true, rows: 3 })
+    if (EDITABLE.has(t.layer) || t.layer === 'roads' || t.layer === 'roadNodes') folder.addBinding(info, 'issues', { label: 'checks', readonly: true, multiline: true, rows: 3 })
   }
 
   /** The "Convert to" list and button, when the selection can be converted. */
@@ -540,7 +840,6 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     const f = junctionOf(t)
     if (!f) return
     const arms = f.arms as JunctionArm[]
-    builtArms = arms.length
     arms.forEach((a, k) => {
       const m = { angle: deg(a.angle), length: a.length, stairs: a.stairs.map(deg).join(', ') }
       const sub = folder.addFolder({ title: `Arm ${k + 1}`, expanded: arms.length <= 4 })
@@ -561,17 +860,16 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
   const unsubFactory = factory.onChange(() => {
     if (!select.selection.length) build()
   })
-  const unsubStore = store.subscribe((change) => {
+  const unsubStore = store.subscribe(({ reset, touched }) => {
     if (!select.selection.length) return
-    if (change.reset || change.touched.some((t) => select.selection.some((s) => s.layer === t.layer && s.id === t.id))) {
+    if (reset || touched.some((t) => select.selection.some((s) => s.layer === t.layer && s.id === t.id))) {
       const only = select.selection.length === 1 ? select.selection[0] : null
-      const jf = only ? junctionOf(only) : undefined
-      // The list of arms is rebuilt when an arm was added or removed, and the values shown when they changed.
-      if (jf && (jf.arms as JunctionArm[]).length !== builtArms) return void build()
-      if (jf) return void build()
+      // The gap of the median comes and goes with its setting, and the arms of a junction are fields of their own.
+      if (only?.layer === 'roadNodes' || (only && junctionOf(only))) return later()
       refresh()
       // A new preview line may be needed (trees set on an area): rebuild when its presence changed.
-      if (infoFor?.layer === 'areas' && !!info.preview !== ((store.get('areas', infoFor.id) as Feature | undefined)?.trees ?? 0) > 0) build()
+      if (infoFor?.layer === 'areas' && !!info.preview !== ((store.get('areas', infoFor.id) as Feature | undefined)?.trees ?? 0) > 0) later()
+      else if (layer === 'roads' && rows.some((r) => r.field.key === 'barrier') !== takesBarrier()) later()
       else refreshInfo()
     }
   })
@@ -582,6 +880,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     folder,
     refreshInfo,
     dispose() {
+      alive = false
       unsubSelect()
       unsubFactory()
       unsubStore()

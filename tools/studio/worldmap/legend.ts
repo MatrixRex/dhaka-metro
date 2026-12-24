@@ -32,7 +32,7 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
       { mark: poly(PALETTE.cover.green), name: 'Green land', text: 'grass and parks' },
       { mark: poly(PALETTE.cover.bare), name: 'Bare ground', text: 'dirt and sand' },
       { mark: poly(PALETTE.cover.scrub), name: 'Scrub', text: 'rough bushy ground' },
-      { mark: poly(PALETTE.cover.paved), name: 'Paved ground', text: 'plazas, yards, car parks' },
+      { mark: poly(PALETTE.cover.paved), name: 'Concrete ground', text: 'plazas, yards, car parks' },
       { mark: poly(PALETTE.water), name: 'Water', text: 'ponds, canals and rivers' },
       { mark: dots(PALETTE.tree), name: 'Trees (dots)', text: 'one dot per planted tree (zoom in)' },
       { mark: poly(PALETTE.zone, true), name: 'Building zones', text: 'a dashed area the bake fills with buildings' },
@@ -44,6 +44,8 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
         name: 'Junction footbridges',
         text: 'an X (or Y, T) over a roundabout: a deck per arm, a square landing at its end with stairs; drag a landing to move its arm',
       },
+      { mark: line(PALETTE.corner, 1.5), name: 'Corners (by hand)', text: 'the kerb round one corner of a crossing; red when it reaches no crossing' },
+      { mark: poly(PALETTE.island), name: 'Traffic islands', text: 'raised kerbed islands in the road' },
       { mark: poly(PALETTE.landmark), name: 'Landmarks', text: 'read-only boxes of the landmark buildings' },
     ],
   },
@@ -51,7 +53,10 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
     title: 'Roads',
     entries: [
       { mark: line(PALETTE.roadLine, 2), name: 'Road centrelines', text: 'the editable road graph the solver builds roads from' },
-      { mark: ranks, name: 'Road surfaces', text: 'road geometry produced by the last bake, coloured by road class' },
+      { mark: poly({ fill: PALETTE.finished.road, stroke: PALETTE.finished.foot }), name: 'Finished roads', text: 'carriageway, median and footpaths as the game will have them, worked out again after every edit' },
+      { mark: `<rect x="1" y="3" width="24" height="10" fill="${PALETTE.finished.concrete}"/>`, name: 'Concrete roads', text: 'roads whose surface is set to concrete; the others are asphalt' },
+      { mark: `<rect x="1" y="3" width="24" height="10" fill="${PALETTE.finished.road}"/>` + line(PALETTE.internal.line, 2, true), name: 'Internal roads', text: 'private roads inside a compound: no traffic; a no-entry sign marks each barrier, if it has them' },
+      { mark: ranks, name: 'Kerb lines', text: 'the edges of the finished roads, coloured by road class' },
       { mark: line(RANK_COLOUR[2], 1.5), name: 'Streets (frozen, old)', text: 'old street pieces, still used for facade direction and the map view' },
     ],
   },
@@ -71,6 +76,8 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
   {
     title: 'Checks and editing',
     entries: [
+      { mark: line('#ffffff', 1.5, true), name: 'Where a road was', text: 'shown while a road or point is dragged' },
+      { mark: circle({ fill: '#ffd23f', stroke: '#0a0c0f' }, 4), name: 'New crossing', text: 'where the road being drawn will meet another' },
       { mark: circle(PALETTE.issueError, 6), name: 'Error marker', text: 'a problem that stops the bake' },
       { mark: circle(PALETTE.issueWarning, 4), name: 'Warning marker', text: 'worth a look, does not stop the bake' },
       { mark: `<rect x="2" y="2" width="22" height="12" fill="${PALETTE.selection.fill}" stroke="${PALETTE.selection.accent}" stroke-width="2"/>`, name: 'Selection', text: 'the selected feature, outlined in cyan' },

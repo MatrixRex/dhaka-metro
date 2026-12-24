@@ -2,12 +2,14 @@
 // features they make from the geometry a tool drew.
 import { AREA_KINDS, BUILDING_FAMILIES, TREE_SPECIES } from '../../../src/worldmap/types.ts'
 import type { LayerName } from '../../../src/worldmap/types.ts'
+import { PRESETS } from '../../../src/roads/presets.ts'
+import { INTERNAL } from '../../../src/worldmap/roadedit.ts'
 import { rowPoints } from '../../../src/worldmap/convert.ts'
 import type { Edit, MapStore } from './store'
 
 export const DEFAULTS_KEY = 'dhaka-studio.worldmap-defaults.v1'
 
-export type Shape = 'polygon' | 'point' | 'line'
+export type Shape = 'polygon' | 'point' | 'line' | 'road'
 export type FeatureType = { id: string; label: string; shape: Shape; layer: LayerName; kind?: string }
 
 export const TYPES: readonly FeatureType[] = [
@@ -15,13 +17,18 @@ export const TYPES: readonly FeatureType[] = [
   { id: 'area-green', label: 'Area: green', shape: 'polygon', layer: 'areas', kind: 'green' },
   { id: 'area-bare', label: 'Area: bare ground', shape: 'polygon', layer: 'areas', kind: 'bare' },
   { id: 'area-scrub', label: 'Area: scrub', shape: 'polygon', layer: 'areas', kind: 'scrub' },
-  { id: 'area-paved', label: 'Area: paved', shape: 'polygon', layer: 'areas', kind: 'paved' },
+  { id: 'area-paved', label: 'Area: concrete', shape: 'polygon', layer: 'areas', kind: 'paved' },
   { id: 'area-water', label: 'Area: water', shape: 'polygon', layer: 'areas', kind: 'water' },
   { id: 'tree-region', label: 'Tree region', shape: 'polygon', layer: 'areas', kind: 'green' },
   { id: 'zone', label: 'Building zone', shape: 'polygon', layer: 'zones' },
   { id: 'tree', label: 'Tree', shape: 'point', layer: 'trees' },
   { id: 'tree-row', label: 'Tree row', shape: 'line', layer: 'trees' },
+  { id: 'road', label: 'Road', shape: 'road', layer: 'roads' },
+  { id: 'island', label: 'Island', shape: 'polygon', layer: 'islands' },
 ]
+
+/** The corner tool's type, for the layer checks; it is not in the list of drawing types. */
+export const CORNER_TYPE: FeatureType = { id: 'corner', label: 'Corner', shape: 'point', layer: 'corners' }
 
 /** The footbridge tool's type, for the layer checks; it is not in the list of drawing types. */
 export const FOOTBRIDGE_TYPE: FeatureType = { id: 'footbridge', label: 'Footbridge', shape: 'point', layer: 'footbridges' }
@@ -37,6 +44,8 @@ export type Defaults = {
   zone: { floorsMin: number; floorsMax: number; density: number; lotW: number; lotD: number; gap: number; styles: string }
   tree: { park: boolean; species: string }
   row: { spacing: number }
+  road: { type: string }
+  island: { r: number }
 }
 
 export const DEFAULT_VALUES: Defaults = {
@@ -47,10 +56,16 @@ export const DEFAULT_VALUES: Defaults = {
   zone: { floorsMin: 3, floorsMax: 6, density: 0.8, lotW: 12, lotD: 16, gap: 1.5, styles: '0,1,2,3' },
   tree: { park: false, species: 'auto' },
   row: { spacing: 8 },
+  road: { type: 'residential' },
+  island: { r: 1 },
 }
 
 export const SPECIES_OPTIONS: Record<string, string> = { auto: 'auto', ...Object.fromEntries(TREE_SPECIES.map((s) => [s, s])) }
 export const FAMILY_OPTIONS: Record<string, string> = { auto: 'auto', ...Object.fromEntries(BUILDING_FAMILIES.map((s) => [s, s])) }
+export const ROAD_TYPE_OPTIONS: Record<string, string> = {
+  ...Object.fromEntries(Object.keys(PRESETS).map((t) => [t, t])),
+  'internal (no traffic)': INTERNAL,
+}
 export { AREA_KINDS }
 
 const r1 = (v: number) => Math.round(v * 10) / 10
@@ -142,6 +157,13 @@ export function createFactory(store: MapStore) {
           }
           return [{ layer: 'zones', id, after: f }]
         }
+        case 'island': {
+          const id = store.newId('islands')
+          return [{ layer: 'islands', id, after: { id, r: d.island.r, ring: geometry.ring! } }]
+        }
+        case 'road':
+          // Roads are made by the road tool.
+          return []
         case 'tree':
           return [tree(geometry.point![0], geometry.point![1])]
         case 'tree-row':

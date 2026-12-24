@@ -153,12 +153,23 @@ export function routePath(route: Route, from: number, grade: (s: number) => numb
     return out
   }
   const f0 = sampleCentre(from, blank())
+  // The sweeps ask for the same places over and over, once for every point across.
+  const known = new Map<number, Frame>()
   return {
     frame(s, out = blank()) {
-      sampleCentre(from + s, out)
-      out.x = out.x - f0.x + x0
-      out.z = out.z - f0.z + z0
-      out.y = grade(s)
+      let f = known.get(s)
+      if (!f) {
+        f = sampleCentre(from + s, blank())
+        f.x = f.x - f0.x + x0
+        f.z = f.z - f0.z + z0
+        f.y = grade(s)
+        known.set(s, f)
+      }
+      out.x = f.x
+      out.y = f.y
+      out.z = f.z
+      out.dx = f.dx
+      out.dz = f.dz
       return out
     },
   }

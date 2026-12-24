@@ -2,7 +2,8 @@
 // materials, so it runs in a worker; the typed arrays can be transferred back.
 import * as T from 'three'
 import type { Island } from './islands.ts'
-import { PAVER, Layer, widthsAt, type Corner, type Junction, type MedianType, type RoadEdge, type RoadNetwork, type Widths } from './types.ts'
+import { stripAtEnd } from './strips.ts'
+import { PAVER, Layer, widthsAt, type Corner, type Junction, type MedianKind, type MedianType, type RoadEdge, type RoadNetwork, type Widths } from './types.ts'
 
 export type Lod = 'near' | 'mid' | 'far'
 
@@ -26,7 +27,7 @@ export type BuildOptions = {
   y?: number
   /** Everything when left out. */
   part?: RoadPart
-  /** Kerbed islands round the viaduct's pillars (./islands.ts), drawn into the same mesh. */
+  /** Kerbed islands, hand-placed and round the viaduct's pillars (./islands.ts), drawn into the same mesh. */
   islands?: Island[]
   /** Edges and junctions of a higher rank are left out. Far keeps main roads by default. */
   maxRank?: number
@@ -45,10 +46,14 @@ const LANE = 3.5
 const RAMP = 20
 /** Flat footpaths and kerbs of the mid LOD sit this far over the carriageway. */
 const FLAT = 0.04
-export const MEDIAN: Record<'metro-rail' | 'wall', { width: number; top: number; soil: number }> = {
-  'metro-rail': { width: 0.3, top: 0.3, soil: 0.2 },
-  wall: { width: 0.22, top: 0.65, soil: 0.4 },
+/** Of each kind of median: its kerb's width and height, the height of the soil inside, and its height as mid LOD. */
+export const MEDIAN: Record<MedianKind, { width: number; top: number; soil: number; mid: number }> = {
+  'metro-rail': { width: 0.3, top: 0.3, soil: 0.2, mid: 0.22 },
+  wall: { width: 0.22, top: 0.65, soil: 0.4, mid: 0.45 },
+  // Only a footing: never wide enough for a bed.
+  fence: { width: 0.15, top: 0.15, soil: 0.15, mid: 0.15 },
 }
+const kindOf = (type: MedianType): MedianKind => (type === 'none' ? 'metro-rail' : type)
 /** Metres of one painted kerb block and of one paver: every join lies on a whole number of them. */
 export const KERB_BLOCK = 0.5
 export { PAVER }
@@ -65,7 +70,11 @@ function chainage(p: Float32Array) {
   return chain
 }
 const raised = (edge: RoadEdge) => edge.profile.median > 0 && edge.profile.medianType !== 'none'
-const medianOf = (edge: RoadEdge) => MEDIAN[edge.profile.medianType === 'wall' ? 'wall' : 'metro-rail']
+const medianOf = (edge: RoadEdge) => MEDIAN[kindOf(edge.profile.medianType)]
+/** What the carriageway is made of. */
+const surfaceOf = (edge: RoadEdge) => (edge.profile.surface === 'concrete' ? Layer.concrete : Layer.asphalt)
+/** The carriageway's bands lie flat at the road's own height, and none of the other parts does. */
+const isCarriageway = (edge: RoadEdge, b: { layer: number; y0: number; y1: number }) => b.layer === surfaceOf(edge) && b.y0 === 0 && b.y1 === 0
 const even = (n: number) => ((n % 2) + 2) % 2
 /** The widths at the start (0) or the end (1) of an edge. */
 const endWidths = (edge: RoadEdge, end: number): Widths => (end && edge.profile.end) || edge.profile
@@ -212,13 +221,14 @@ function crossSection(edge: RoadEdge, lod: Lod, footL: number, footR: number, ha
     left = hm + p.left
   const kerbLayer = p.paintedKerb ? Layer.kerb : Layer.concrete
   const footway = edge.rank === 4
+  const surface = surfaceOf(edge)
 
   function carriageway(a: number, b: number, eased?: number) {
     const width = b - a
     if (width <= 0) return
     if (footway) return band(a, FLAT, b, FLAT, Layer.pavers, 9, 9, -1, -1, LINE.paveR, a - right, b - right)
     // Far away only the colour shows: one band.
-    if (lod === 'far') return band(a, 0, b, 0, Layer.asphalt, width / 4, width / 4)
+    if (lod === 'far') return band(a, 0, b, 0, surface, width / 4, width / 4)
     const lanes = eased ?? lanesIn(width),
       lane = width / lanes
     const cuts = Array.from({ length: lanes + 1 }, (_, i) => a + i * lane)
@@ -235,7 +245,7 @@ function crossSection(edge: RoadEdge, lod: Lod, footL: number, footR: number, ha
         0,
         s1,
         0,
-        Layer.asphalt,
+        surface,
         Math.min(s0 - a, b - s0),
         Math.min(s1 - a, b - s1),
         p.marked ? (s0 - base) / lane : -1,
@@ -282,11 +292,12 @@ function crossSection(edge: RoadEdge, lod: Lod, footL: number, footR: number, ha
   }
 
   function median(type: MedianType) {
-    const { width, top, soil } = MEDIAN[type === 'wall' ? 'wall' : 'metro-rail']
-    const layer = type === 'wall' ? Layer.concrete : kerbLayer
-    if (lod === 'far') return band(-hm, FLAT, hm, FLAT, type === 'wall' ? Layer.concrete : Layer.soil)
+    const { width, top, soil, mid } = MEDIAN[kindOf(type)]
+    const bare = type === 'wall' || type === 'fence'
+    const layer = bare ? Layer.concrete : kerbLayer
+    if (lod === 'far') return band(-hm, FLAT, hm, FLAT, bare ? Layer.concrete : Layer.soil)
     const low = lod === 'mid'
-    const high = low ? (type === 'wall' ? 0.45 : 0.22) : top
+    const high = low ? mid : top
     const bed = low ? high : soil
     const R = LINE.medianR,
       L = LINE.medianL
@@ -510,7 +521,7 @@ function planOf(network: RoadNetwork): Plan {
     const plan = edges[e]
     const nose = [0, 1].map((end) => {
       const next = plan.partner[end]
-      return raised(edge) && !(next && raised(network.edges[next[0]]))
+      return raised(edge) && !(next && raised(network.edges[next[0]])) && !stripAtEnd(network, edge, end)
     })
     const room = plan.length / Math.max(1, +nose[0] + +nose[1])
     for (const end of [0, 1]) {
@@ -621,7 +632,7 @@ function cuts(edge: RoadEdge, plan: Layout, end: number, lod: Lod) {
   }
   const w = endWidths(edge, end)
   for (const b of crossSection(edge, lod, 0, 0, [false, false], w))
-    if (b.layer === Layer.asphalt) {
+    if (isCarriageway(edge, b)) {
       add(b.s0)
       add(b.s1)
     }
@@ -670,6 +681,13 @@ function junctionKerbs(network: RoadNetwork, j: number, lod: Lod) {
         b = shape.points[(i + 1) % shape.points.length]
       kerbs.push([a.x, a.y, b.x, b.y])
     })
+  }
+  const outline = network.junctions[j].outline
+  for (const { ring, strip } of network.islands ?? []) {
+    // A closed median: from one arm of this junction to another.
+    if (!strip || distanceToRing(strip.points[0], strip.points[1], outline) > 0.5) continue
+    const n = ring.length / 4
+    for (let i = 1; i < 2 * n; i++) if (i !== n) kerbs.push([ring[2 * i - 2], ring[2 * i - 1], ring[2 * i], ring[2 * i + 1]])
   }
   const plan = planOf(network)
   network.edges.forEach((edge, e) => {
@@ -845,7 +863,7 @@ function buildSpan(out: Builder, network: RoadNetwork, e: number, span: Span, lo
       const ns = -dy / l,
         ny = l === 1 && !ds && !dy ? 1 : ds / l
       const unit = Math.hypot(r.lx, r.lz) || 1
-      const asphalt = b.layer === Layer.asphalt
+      const asphalt = isCarriageway(edge, b)
       const end = endOf(row)
       const put = (s: number, y: number, u: number, kerb: number, lane: number) => {
         let x = r.x + r.lx * s,
@@ -899,12 +917,12 @@ function buildSpan(out: Builder, network: RoadNetwork, e: number, span: Span, lo
 
   /** The rounded end of a median, and the carriageway round it up to the edge's end. */
   function buildNose(end: number) {
-    const type = edge.profile.medianType === 'wall' ? 'wall' : 'metro-rail'
-    const { width, top, soil } = MEDIAN[type]
+    const type = kindOf(edge.profile.medianType)
+    const { width, top, soil, mid } = MEDIAN[type]
     const low = lod === 'mid'
-    const high = low ? (type === 'wall' ? 0.45 : 0.22) : top
+    const high = low ? mid : top
     const bed = low ? high : soil
-    const layer = type === 'wall' || !edge.profile.paintedKerb ? Layer.concrete : Layer.kerb
+    const layer = type !== 'metro-rail' || !edge.profile.paintedKerb ? Layer.concrete : Layer.kerb
     const depth = plan.depth[end],
       dir = end ? 1 : -1,
       stop = end ? plan.c1 : plan.c0,
@@ -974,7 +992,7 @@ function buildSpan(out: Builder, network: RoadNetwork, e: number, span: Span, lo
     const joined = junction[end] >= 0
     const kerbs = joined ? junctionKerbs(network, junction[end], lod) : []
     const road = (q: Q, atEnd: boolean, kerb: number) =>
-      out.vertex(q.x, q.y, q.z, 0, 1, 0, q.x, q.z, Layer.asphalt, atEnd && joined ? kerbDistance(q.x, q.z, kerbs) : kerb, -1, weight(edgeAt))
+      out.vertex(q.x, q.y, q.z, 0, 1, 0, q.x, q.z, surfaceOf(edge), atEnd && joined ? kerbDistance(q.x, q.z, kerbs) : kerb, -1, weight(edgeAt))
     const distance = (c: number, s: number) => {
       let d = 8
       for (const q of outer) d = Math.min(d, Math.hypot((c - stop) * dir - q.a, s - q.s))
@@ -1062,8 +1080,8 @@ function buildSpan(out: Builder, network: RoadNetwork, e: number, span: Span, lo
     const unit = Math.hypot(r.lx, r.lz) || 1
     const nx = (-r.lz / unit) * sign,
       nz = (r.lx / unit) * sign
-    const height = lod === 'mid' ? (edge.profile.medianType === 'wall' ? 0.45 : 0.22) : mine.top
-    const layer = edge.profile.medianType === 'wall' || !edge.profile.paintedKerb ? Layer.concrete : Layer.kerb
+    const height = lod === 'mid' ? mine.mid : mine.top
+    const layer = edge.profile.medianType !== 'metro-rail' || !edge.profile.paintedKerb ? Layer.concrete : Layer.kerb
     const corner = (s: number, y: number) =>
       out.vertex(r.x + r.lx * s, r.y + y, r.z + r.lz * s, nx, 0, nz, s, edge.along + r.along + y, layer, 0, -1, r.junction)
     const a = corner(-hm, 0),
@@ -1368,9 +1386,12 @@ function buildJunction(out: Builder, network: RoadNetwork, j: number, lod: Lod, 
 
   // Where the arms' own vertices lie across their mouths.
   const welds: T.Vector2[] = []
+  // Concrete where every road that meets here is.
+  const arms = new Set<number>()
   network.edges.forEach((edge, e) => {
     for (const end of [0, 1]) {
       if (plan.edges[e].junction[end] !== j) continue
+      arms.add(surfaceOf(edge))
       const r = endRow(edge, end)
       for (const s of cuts(edge, plan.edges[e], end, lod)) {
         const x = r.x + r.lx * s,
@@ -1495,20 +1516,103 @@ function buildJunction(out: Builder, network: RoadNetwork, j: number, lod: Lod, 
   }
 
   const kerbs = junctionKerbs(network, j, lod)
+  const surface = arms.size === 1 && arms.has(Layer.concrete) ? Layer.concrete : Layer.asphalt
   const vertices = points.map((q) =>
     // Far off only the corners of the outline are left, all on a kerb: no gutter there.
-    out.vertex(q.x, height(q.x, q.y), q.y, 0, 1, 0, q.x, q.y, Layer.asphalt, lod === 'far' ? 8 : kerbDistance(q.x, q.y, kerbs), -1, 1),
+    out.vertex(q.x, height(q.x, q.y), q.y, 0, 1, 0, q.x, q.y, surface, lod === 'far' ? 8 : kerbDistance(q.x, q.y, kerbs), -1, 1),
   )
   for (const [a, b, c] of faces) out.triangle(vertices[a], vertices[b], vertices[c])
 }
 
-// ---------------------------------------------------------------------------- pillar islands
+// ---------------------------------------------------------------------------- pillar and road islands
 
 /** Above the footpath and the median's own kerb, so that neither shows through. */
 export const ISLAND = KERB + 0.02
 
+/** Whether the segments ab and cd cross. */
+function crosses(a: T.Vector2, b: T.Vector2, c: T.Vector2, d: T.Vector2) {
+  const side = (p: T.Vector2, q: T.Vector2, r: T.Vector2) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+  return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0
+}
+
+/**
+ * The ring moved `by` metres inwards along its miters, and less wherever that would fold it over:
+ * at narrow tips and tight noses.
+ */
+function insetRing(ring: T.Vector2[], miters: T.Vector2[], by: number) {
+  const n = ring.length
+  const depth = ring.map(() => by)
+  const at = () => ring.map((q, i) => q.clone().addScaledVector(miters[i], -depth[i]))
+  for (let pass = 0; pass < 8; pass++) {
+    const inner = at()
+    const bad = new Set<number>()
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n
+      // A side turned back on itself.
+      if ((inner[j].x - inner[i].x) * (ring[j].x - ring[i].x) + (inner[j].y - inner[i].y) * (ring[j].y - ring[i].y) < 0) bad.add(i).add(j)
+      for (let k = 0; k < n; k++) {
+        const l = (k + 1) % n
+        if (crosses(inner[i], inner[j], ring[k], ring[l])) bad.add(i).add(j)
+        if (k > i + 1 && l !== i && crosses(inner[i], inner[j], inner[k], inner[l])) bad.add(i).add(j).add(k).add(l)
+      }
+    }
+    if (!bad.size) return inner
+    for (const i of bad) depth[i] = pass < 6 ? depth[i] / 2 : 0
+  }
+  return at()
+}
+
+/** A median that runs on through a junction: the cross-section of the medians it joins, along its line. */
+function buildStrip(out: Builder, strip: NonNullable<Island['strip']>, lod: Lod) {
+  const { points: p, half, type, painted } = strip
+  const n = half.length
+  const { width, top, soil, mid } = MEDIAN[type]
+  const wall = type !== 'metro-rail',
+    low = lod === 'mid'
+  const high = low ? mid : top,
+    bed = low ? high : soil
+  const layer = wall || !painted ? Layer.concrete : Layer.kerb
+  const chain = chainage(p)
+  const per = (Math.max(1, Math.round(chain[n - 1] / KERB_BLOCK)) * KERB_BLOCK) / (chain[n - 1] || 1)
+  const rows = Array.from({ length: n }, (_, i) => {
+    const a = Math.max(0, i - 1),
+      b = Math.min(n - 1, i + 1)
+    const dx = p[2 * b] - p[2 * a],
+      dz = p[2 * b + 1] - p[2 * a + 1],
+      l = Math.hypot(dx, dz) || 1
+    return { x: p[2 * i], z: p[2 * i + 1], lx: dz / l, lz: -dx / l, v: chain[i] * per }
+  })
+  const solid = Math.min(...half) * 2 < width * 2 + 0.1
+  /** A band from one place across to another: metres in from the side's outer face, and up. */
+  const band = (sign: number, d0: number, y0: number, d1: number, y1: number, l: number, across = false, face = sign) => {
+    let last: [number, number] | undefined
+    rows.forEach((r, i) => {
+      const put = (d: number, y: number, from: number, u: number) => {
+        const s = from * (half[i] - d)
+        return out.vertex(r.x + r.lx * s, y, r.z + r.lz * s, y0 === y1 ? 0 : r.lx * face, y0 === y1 ? 1 : 0, y0 === y1 ? 0 : r.lz * face, u, r.v, l, across ? d : 0, -1, 0)
+      }
+      const next: [number, number] = [put(d0, y0, sign, across ? half[i] - d0 : d0 + y0), put(d1, y1, across ? -sign : sign, across ? d1 - half[i] : d1 + y1)]
+      if (last) {
+        out.triangle(last[0], next[0], last[1])
+        out.triangle(last[1], next[0], next[1])
+      }
+      last = next
+    })
+  }
+  if (lod === 'far') return band(1, 0, FLAT, 0, FLAT, wall ? Layer.concrete : Layer.soil, true)
+  for (const sign of [1, -1]) {
+    band(sign, 0, 0, 0, high, layer)
+    if (solid) continue
+    band(sign, 0, high, width, high, layer)
+    if (high - bed > 1e-3) band(sign, width, high, width, bed, Layer.concrete, false, -sign)
+  }
+  if (solid) band(1, 0, high, 0, high, layer, true)
+  else band(1, width, bed, width, bed, Layer.soil, true)
+}
+
 /** A kerb face round the outline, the painted kerb on top and concrete or slabs inside. */
 function buildIsland(out: Builder, island: Island, lod: Lod) {
+  if (island.strip) return buildStrip(out, island.strip, lod)
   if (lod === 'far') return
   const raw = ringPoints(island.ring)
   // Counter-clockwise in x, z, so that the outward side of every edge is known.
@@ -1518,10 +1622,19 @@ function buildIsland(out: Builder, island: Island, lod: Lod) {
     const b = raw[(i + 1) % n]
     return new T.Vector2(b.y - a.y, a.x - b.x).normalize()
   })
-  const inside = raw.map((q, i) => {
+  const miters = raw.map((_, i) => {
     const a = normals[(i + n - 1) % n],
       b = normals[i]
-    return q.clone().addScaledVector(a.clone().add(b), -BLOCK / Math.max(0.3, 1 + a.dot(b)))
+    return a.clone().add(b).divideScalar(Math.max(0.3, 1 + a.dot(b)))
+  })
+  // Pillar islands are convex and wide enough for the whole block; hand-placed ones may not be.
+  const inside = island.pillar ? raw.map((q, i) => q.clone().addScaledVector(miters[i], -BLOCK)) : insetRing(raw, miters, BLOCK)
+  // How far above the ground the top is: a road island lies just under a pillar's, where they overlap.
+  const height = island.pillar ? ISLAND : ISLAND - 0.006
+  const convex = raw.every((a, i) => {
+    const b = raw[(i + 1) % n],
+      c = raw[(i + 2) % n]
+    return (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x) >= -1e-9
   })
   const run = [0]
   for (let i = 1; i <= n; i++) run.push(run[i - 1] + raw[i % n].distanceTo(raw[i - 1]))
@@ -1531,6 +1644,7 @@ function buildIsland(out: Builder, island: Island, lod: Lod) {
   const kerbLayer = painted ? Layer.kerb : Layer.concrete
   const top = island.ground === 'open' ? Layer.pavers : Layer.concrete
   const low = lod === 'mid'
+  const circle = island.circle
   const put = (q: T.Vector2, y: number, nx: number, ny: number, nz: number, u: number, v: number, layer: number, kerb: number) =>
     out.vertex(q.x, y, q.y, nx, ny, nz, u, v, layer, kerb, -1, 0)
   const quad = (a: number, b: number, c: number, d: number) => {
@@ -1546,19 +1660,49 @@ function buildIsland(out: Builder, island: Island, lod: Lod) {
     quad(
       put(a, 0, m.x, 0, m.y, 0, v0, kerbLayer, 0),
       put(b, 0, m.x, 0, m.y, 0, v1, kerbLayer, 0),
-      put(b, ISLAND, m.x, 0, m.y, ISLAND, v1, kerbLayer, 0),
-      put(a, ISLAND, m.x, 0, m.y, ISLAND, v0, kerbLayer, 0),
+      put(b, height, m.x, 0, m.y, height, v1, kerbLayer, 0),
+      put(a, height, m.x, 0, m.y, height, v0, kerbLayer, 0),
     )
     if (low) continue
     quad(
-      put(a, ISLAND, 0, 1, 0, ISLAND, v0, kerbLayer, 0),
-      put(b, ISLAND, 0, 1, 0, ISLAND, v1, kerbLayer, 0),
-      put(inside[(i + 1) % n], ISLAND, 0, 1, 0, ISLAND + BLOCK, v1, kerbLayer, BLOCK),
-      put(inside[i], ISLAND, 0, 1, 0, ISLAND + BLOCK, v0, kerbLayer, BLOCK),
+      put(a, height, 0, 1, 0, height, v0, kerbLayer, 0),
+      put(b, height, 0, 1, 0, height, v1, kerbLayer, 0),
+      put(inside[(i + 1) % n], height, 0, 1, 0, height + BLOCK, v1, kerbLayer, BLOCK),
+      put(inside[i], height, 0, 1, 0, height + BLOCK, v0, kerbLayer, BLOCK),
     )
   }
-  const cap = (low ? raw : inside).map((q) => put(q, ISLAND, 0, 1, 0, q.x, q.y, low ? kerbLayer : top, low ? 0 : BLOCK))
-  for (let i = 1; i + 1 < n; i++) out.triangle(cap[0], cap[i], cap[i + 1])
+  if (circle && !low) {
+    // A footpath along the edge, if it has one, and soil in the middle behind a low kerb.
+    const at = (r: number) => raw.map((q) => new T.Vector2(circle.x, circle.z).lerp(q, r / circle.r))
+    const band = (a: T.Vector2[], ya: number, b: T.Vector2[], yb: number, layer: number, normal?: 1) => {
+      for (let i = 0; i < n; i++) {
+        const k = (i + 1) % n,
+          m = normals[i]
+        const p = (q: T.Vector2, y: number, d: number, v: number) => (normal ? put(q, y, m.x, 0, m.y, y, v, layer, 0) : layer === Layer.concrete ? put(q, y, 0, 1, 0, d, v, layer, d) : put(q, y, 0, 1, 0, q.x, q.y, layer, BLOCK))
+        quad(p(a[i], ya, 0, run[i]), p(a[k], ya, 0, run[i + 1]), p(b[k], yb, BLOCK, run[i + 1]), p(b[i], yb, BLOCK, run[i]))
+      }
+    }
+    let bed = inside
+    const foot = Math.min(circle.foot, circle.r - BLOCK - 0.5)
+    if (foot > 0.3) {
+      const back = at(circle.r - BLOCK - foot),
+        edge = at(circle.r - BLOCK - foot - 0.15)
+      band(inside, height, back, height, Layer.pavers)
+      band(back, height, back, height + 0.12, Layer.concrete, 1)
+      band(back, height + 0.12, edge, height + 0.12, Layer.concrete)
+      bed = edge
+    }
+    const soil = bed.map((q) => put(q, height + (bed === inside ? -0.03 : 0.06), 0, 1, 0, q.x, q.y, Layer.soil, BLOCK))
+    for (let i = 1; i + 1 < n; i++) out.triangle(soil[0], soil[i], soil[i + 1])
+    return
+  }
+  const cap = (low ? raw : inside).map((q) => put(q, height, 0, 1, 0, q.x, q.y, low ? kerbLayer : top, low ? 0 : BLOCK))
+  if (convex) for (let i = 1; i + 1 < n; i++) out.triangle(cap[0], cap[i], cap[i + 1])
+  else {
+    const ring = low ? raw : inside
+    // It drops a repeated last point from the list it is given. Builder.triangle turns each face up.
+    for (const [a, b, c] of T.ShapeUtils.triangulateShape(ring.slice(), [])) out.triangle(cap[a], cap[b], cap[c])
+  }
 }
 
 /** The geometry of one chunk, or of the whole network, as one triangle list. */
@@ -1578,12 +1722,24 @@ export function buildRoadGeometry(network: RoadNetwork, lod: Lod, options: Build
     // Junctions carry no height or paint of their own: both come from the arms that meet them.
     const arms: { x: number; z: number; h: number }[] = []
     let painted = false
+    let x0 = Infinity,
+      z0 = Infinity,
+      x1 = -Infinity,
+      z1 = -Infinity
+    for (let i = 0; i < junction.outline.length; i += 2) {
+      x0 = Math.min(x0, junction.outline[i] - 1.2)
+      x1 = Math.max(x1, junction.outline[i] + 1.2)
+      z0 = Math.min(z0, junction.outline[i + 1] - 1.2)
+      z1 = Math.max(z1, junction.outline[i + 1] + 1.2)
+    }
     network.edges.forEach((edge, i) => {
       const p = edge.points
       for (const end of [0, 1]) {
         if (plan.edges[i].junction[end] < 0) continue
-        const at = end ? p.length / 2 - 1 : 0
-        if (distanceToRing(p[at * 2], p[at * 2 + 1], junction.outline) >= 1.2) continue
+        const at = end ? p.length / 2 - 1 : 0,
+          x = p[at * 2],
+          z = p[at * 2 + 1]
+        if (x < x0 || x > x1 || z < z0 || z > z1 || distanceToRing(x, z, junction.outline) >= 1.2) continue
         arms.push({ x: p[at * 2], z: p[at * 2 + 1], h: edge.heights[at] })
         painted ||= edge.profile.paintedKerb
       }

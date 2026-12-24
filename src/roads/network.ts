@@ -6,8 +6,12 @@
 // along (long, cm), its line, then per point a height, a left and a right footpath width (cm,
 // one whole array after another). Each junction is rank, its outline, a corner count and per
 // corner its kerb point count and its ring.
+// After the junctions, header.islands (absent = 0) island rings, each a line. The first of them, one per
+// entry of header.strips, are medians that run on through a junction: the ring is the left side from
+// one end to the other, then the right side back, as many points each. Those after them, one per entry of
+// header.circles, are the islands of roundabouts.
 import { assetUrl } from '../assets.ts'
-import type { Junction, Profile, RoadEdge, RoadNetwork } from './types.ts'
+import type { Circle, Junction, MedianKind, Profile, RoadEdge, RoadIsland, RoadNetwork } from './types.ts'
 
 export function decodeRoads(bytes: ArrayBuffer): RoadNetwork {
   const length = new DataView(bytes).getUint32(0, true)
@@ -15,6 +19,9 @@ export function decodeRoads(bytes: ArrayBuffer): RoadNetwork {
     version: number
     edges: number
     junctions: number
+    islands?: number
+    strips?: { type: MedianKind; painted: boolean }[]
+    circles?: Circle[]
     profiles: Profile[]
   }
   if (header.version !== 2) throw new Error('Unknown road data version ' + header.version)
@@ -60,7 +67,23 @@ export function decodeRoads(bytes: ArrayBuffer): RoadNetwork {
       })
     junctions.push({ id, outline, corners, rank })
   }
-  return { edges, junctions }
+  const islands = Array.from({ length: header.islands ?? 0 }, (_, k): RoadIsland => {
+    const ring = line(),
+      kind = header.strips?.[k]
+    const circle = header.circles?.[k - (header.strips?.length ?? 0)]
+    if (!kind) return circle ? { ring, circle } : { ring }
+    const n = ring.length / 4,
+      points = new Float32Array(n * 2),
+      half = new Float32Array(n)
+    for (let i = 0; i < n; i++) {
+      const o = 2 * (2 * n - 1 - i)
+      points[2 * i] = (ring[2 * i] + ring[o]) / 2
+      points[2 * i + 1] = (ring[2 * i + 1] + ring[o + 1]) / 2
+      half[i] = Math.hypot(ring[2 * i] - ring[o], ring[2 * i + 1] - ring[o + 1]) / 2
+    }
+    return { ring, strip: { points, half, ...kind } }
+  })
+  return { edges, junctions, islands }
 }
 
 export async function loadRoads(url = './route/roads.bin.gz'): Promise<RoadNetwork> {

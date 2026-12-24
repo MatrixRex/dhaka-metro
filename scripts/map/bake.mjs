@@ -110,7 +110,9 @@ if (corridorGz.length > WARN_BYTES) {
 // ---- roads ----------------------------------------------------------------------------------------
 let solved
 try {
-  solved = solveRoads(state.roadNodes, state.roads, decodeCorridor(ab(Buffer.from(packed.raw))))
+  solved = solveRoads(state.roadNodes, state.roads, decodeCorridor(ab(Buffer.from(packed.raw))), undefined, { corners: state.corners, islands: state.islands })
+  for (const id of solved.ignored)
+    report.issues.push({ level: 'warning', layer: 'corners', id, msg: 'the corner joins no two roads at a crossing', x: null, z: null })
 } catch (e) {
   if (e instanceof SettleError) fail('roads', e.message, { where: e.where })
   fail('roads', e.stack ?? String(e))

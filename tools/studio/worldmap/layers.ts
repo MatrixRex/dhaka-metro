@@ -1,14 +1,16 @@
 // Outlines of the game's map data over the satellite imagery. The features come from the map
 // store; their paths are built per 512 m cell and cached as Path2D, so panning only strokes what
 // is on screen, and a change throws away only the cells it touched.
+import { barrierSpots } from '../../../src/roads/props.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { widthsAlong } from '../../../src/roads/types.ts'
 import { line6 } from '../../../src/route'
+import { cornerLine, roundRing } from '../../../src/worldmap/corner.ts'
 import { CHUNK, START, chunkLayout } from '../../../src/worldmap/layout.ts'
 import { extent, simplify } from '../../../src/worldmap/outline.ts'
 import { SECTION_HALF, boxOf, key, ringsOf, roadLine } from '../../../src/worldmap/spatial.ts'
 import type { Box } from '../../../src/worldmap/spatial.ts'
-import type { LayerName } from '../../../src/worldmap/types.ts'
+import type { LayerName, RoadNode } from '../../../src/worldmap/types.ts'
 import type { DrawContext, MapLayer, WorldMapView } from './view'
 import type { Change, MapStore } from './store'
 import { deckCorners, junctionShapes, stairMarks } from './footbridge-geom'
@@ -26,6 +28,9 @@ export const OUTLINE_IDS = [
   'footbridges',
   'landmarks',
   'viaductSections',
+  'corners',
+  'islands',
+  'roadFill',
   'roadEdges',
   'roads',
   'roadLines',
@@ -48,7 +53,10 @@ export const OUTLINE_LABELS: Record<OutlineId, string> = {
   footbridges: 'Footbridges',
   landmarks: 'Landmarks',
   viaductSections: 'Viaduct sections',
-  roadEdges: 'Road surfaces (last bake)',
+  corners: 'Corners (by hand)',
+  islands: 'Traffic islands',
+  roadFill: 'Finished roads (filled)',
+  roadEdges: 'Finished roads (kerb lines)',
   roads: 'Streets (frozen, old)',
   roadLines: 'Road centrelines (map data)',
   issues: 'Issue markers',
@@ -59,7 +67,7 @@ export const OUTLINE_LABELS: Record<OutlineId, string> = {
 }
 /** A plain-English line for each layer toggle (its tooltip). */
 export const OUTLINE_HINTS: Record<OutlineId, string> = {
-  green: 'Grass, bare ground, scrub and paved areas of the map data, coloured by kind.',
+  green: 'Grass, bare ground, scrub and concrete areas of the map data, coloured by kind.',
   water: 'Ponds, canals and rivers of the map data.',
   buildings: 'Building footprints of the map data; the bake turns them into buildings.',
   zones: 'Dashed areas the bake fills with generated buildings (lots).',
@@ -69,7 +77,10 @@ export const OUTLINE_HINTS: Record<OutlineId, string> = {
   footbridges: 'Pedestrian bridges over roads: the deck with stair marks.',
   landmarks: 'Boxes of the landmark buildings (read-only).',
   viaductSections: 'Stretches of the viaduct coloured by the support the planner uses there (pier, portal, heavy, bridge), with a tick at each boundary. Use the section tool (M) to mark them.',
-  roadEdges: 'Road geometry produced by the last bake (kerb lines by road class), not the editable data. Use it to check the solver result.',
+  corners: 'Crossing kerbs set by hand with the corner tool (C). Red: it reaches no crossing.',
+  islands: 'Raised kerbed islands in the road, drawn with the island tool (I).',
+  roadFill: 'The roads as the game will have them: carriageway, median, footpaths and junction corners. Worked out again after every edit.',
+  roadEdges: 'The kerb lines of the finished roads, coloured by road class. Worked out again after every edit.',
   roads: 'Old street pieces. They are no longer the road source but still give facades their direction and are drawn in the map view.',
   roadLines: 'The editable road graph (centre lines and junction nodes) the road solver builds roads from.',
   issues: 'Red circles: errors that stop the bake. Amber circles: warnings.',
@@ -89,6 +100,9 @@ export const DEFAULT_OUTLINES: OutlineSettings = {
   footbridges: true,
   landmarks: true,
   viaductSections: true,
+  corners: true,
+  islands: true,
+  roadFill: true,
   roadEdges: true,
   roads: false,
   roadLines: true,
@@ -196,6 +210,8 @@ class Grid {
 
 export function createOutlines(view: WorldMapView, store: MapStore, initial: RoadNetwork, settings: OutlineSettings) {
   let network = initial
+  /** Corners the solver found no crossing for. */
+  let ignored: ReadonlySet<string> = new Set()
 
   const grids = {
     buildings: new Grid(store, 'buildings'),
@@ -425,6 +441,8 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     },
   }
 
+  const isInternal = (f: Feature) => (f.spans as { internal?: boolean }[]).some((s) => s.internal)
+
   /** The centre lines of the roads data, with their junction nodes. */
   const roadLines: MapLayer = {
     id: 'roadLines',
@@ -437,10 +455,23 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       for (const cell of grids.roads.visible(g))
         ctx.stroke(
           grids.roads.path(cell, `r:${lvl}`, (path, f) => {
+            if (isInternal(f)) return
             const line = roadLine(store.state, f as unknown as { a: string; b: string; pts: number[] }, store.nodes)
             if (line) ringPath(path, lvl ? simplify(line, TOLERANCE[lvl]) : line, false)
           }),
         )
+      ctx.save()
+      ctx.strokeStyle = PALETTE.internal.line
+      ctx.lineWidth = 2 * g.px
+      ctx.setLineDash([7 * g.px, 5 * g.px])
+      for (const cell of grids.roads.visible(g))
+        ctx.stroke(
+          grids.roads.path(cell, `i:${lvl}`, (path, f) => {
+            const line = isInternal(f) && roadLine(store.state, f as unknown as { a: string; b: string; pts: number[] }, store.nodes)
+            if (line) ringPath(path, lvl ? simplify(line, TOLERANCE[lvl]) : line, false)
+          }),
+        )
+      ctx.restore()
       if (g.cam.scale >= 0.3) {
         ctx.fillStyle = PALETTE.roadNodeFill
         ctx.strokeStyle = PALETTE.roadLine
@@ -450,7 +481,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
         for (const cell of grids.roadNodes.visible(g))
           for (const id of cell.ids) {
             const n = store.get('roadNodes', id) as Feature | undefined
-            if (!n || n.x < g.lo.x || n.x > g.hi.x || n.z < g.lo.z || n.z > g.hi.z) continue
+            if (!n || store.hidden.has(key('roadNodes', id)) || n.x < g.lo.x || n.x > g.hi.x || n.z < g.lo.z || n.z > g.hi.z) continue
             ctx.moveTo(n.x + r, n.z)
             ctx.arc(n.x, n.z, r, 0, Math.PI * 2)
           }
@@ -460,7 +491,126 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     },
   }
 
-  // --- Road surfaces from the last bake, in 512 m cells ---
+  // --- Finished roads, filled: by piece, so that a new network costs little until it is drawn ---
+
+  type Paths = { road: Path2D; foot: Path2D; median: Path2D; concrete?: Path2D }
+  type Piece = { box: [number, number, number, number]; build: () => Paths; paths?: Paths }
+  let pieces: Piece[] | null = null
+  let gates: { x: number; z: number }[] | null = null
+  const boxOfPoints = (p: ArrayLike<number>, pad: number): Piece['box'] => {
+    let x0 = Infinity,
+      z0 = Infinity,
+      x1 = -Infinity,
+      z1 = -Infinity
+    for (let i = 0; i < p.length; i += 2) {
+      x0 = Math.min(x0, p[i])
+      x1 = Math.max(x1, p[i])
+      z0 = Math.min(z0, p[i + 1])
+      z1 = Math.max(z1, p[i + 1])
+    }
+    return [x0 - pad, z0 - pad, x1 + pad, z1 + pad]
+  }
+  const addRing = (path: Path2D, ring: ArrayLike<number>) => {
+    for (let i = 0; i < ring.length; i += 2) i ? path.lineTo(ring[i], ring[i + 1]) : path.moveTo(ring[i], ring[i + 1])
+    path.closePath()
+  }
+  function buildPieces(): Piece[] {
+    const out: Piece[] = []
+    for (const e of network.edges) {
+      if (e.points.length < 4) continue
+      out.push({
+        box: boxOfPoints(e.points, 25),
+        build() {
+          const p = e.points,
+            n = p.length / 2,
+            w = widthsAlong(e)
+          const paths: Paths = { road: new Path2D(), foot: new Path2D(), median: new Path2D() }
+          /** The band between two offsets, positive to the left of the point order. */
+          const band = (path: Path2D, left: (i: number) => number, right: (i: number) => number) => {
+            const near: number[] = [],
+              far: number[][] = []
+            for (let i = 0; i < n; i++) {
+              const a = Math.max(0, i - 1),
+                b = Math.min(n - 1, i + 1)
+              const tx = p[b * 2] - p[a * 2],
+                tz = p[b * 2 + 1] - p[a * 2 + 1],
+                len = Math.hypot(tx, tz) || 1
+              const at = (d: number) => [p[i * 2] + (tz / len) * d, p[i * 2 + 1] - (tx / len) * d]
+              near.push(...at(left(i)))
+              far.push(at(right(i)))
+            }
+            addRing(path, [...near, ...far.reverse().flat()])
+          }
+          const l = (i: number) => w[i].median / 2 + w[i].left,
+            r = (i: number) => w[i].median / 2 + w[i].right
+          band(e.profile.surface === 'concrete' ? (paths.concrete = new Path2D()) : paths.road, l, (i) => -r(i))
+          if (e.footLeft.some((v) => v > 0)) band(paths.foot, (i) => l(i) + e.footLeft[i], l)
+          if (e.footRight.some((v) => v > 0)) band(paths.foot, (i) => -r(i), (i) => -r(i) - e.footRight[i])
+          if (w.some((v) => v.median > 0)) band(paths.median, (i) => w[i].median / 2, (i) => -w[i].median / 2)
+          return paths
+        },
+      })
+    }
+    for (const island of network.islands ?? [])
+      out.push({
+        box: boxOfPoints(island.ring, 2),
+        build() {
+          const paths = { road: new Path2D(), foot: new Path2D(), median: new Path2D() }
+          const { circle } = island
+          if (circle?.foot) {
+            addRing(paths.foot, island.ring)
+            const bed = Math.max(0.5, circle.r - circle.foot)
+            paths.median.moveTo(circle.x + bed, circle.z)
+            paths.median.arc(circle.x, circle.z, bed, 0, Math.PI * 2)
+          } else addRing(paths.median, island.ring)
+          return paths
+        },
+      })
+    for (const j of network.junctions)
+      out.push({
+        box: boxOfPoints(j.outline, 10),
+        build() {
+          const paths = { road: new Path2D(), foot: new Path2D(), median: new Path2D() }
+          addRing(paths.road, j.outline)
+          for (const c of j.corners) addRing(paths.foot, c.ring)
+          return paths
+        },
+      })
+    return out
+  }
+  const roadFill: MapLayer = {
+    id: 'roadFill',
+    draw(g) {
+      if (!settings.roadFill || g.cam.scale < 0.4) return
+      const { ctx } = g
+      const shown = (pieces ??= buildPieces()).filter(({ box }) => box[2] >= g.lo.x && box[0] <= g.hi.x && box[3] >= g.lo.z && box[1] <= g.hi.z)
+      for (const kind of ['foot', 'road', 'concrete', 'median'] as const) {
+        ctx.fillStyle = PALETTE.finished[kind]
+        for (const piece of shown) {
+          const path = (piece.paths ??= piece.build())[kind]
+          if (path) ctx.fill(path)
+        }
+      }
+      // A no-entry sign where the 3D road has its barrier.
+      if (g.cam.scale < 1) return
+      gates ??= barrierSpots(network).map((e) => e.at)
+      const r = 8 * g.px
+      for (const p of gates) {
+        if (p.x < g.lo.x - r || p.x > g.hi.x + r || p.z < g.lo.z - r || p.z > g.hi.z + r) continue
+        ctx.beginPath()
+        ctx.arc(p.x, p.z, r, 0, Math.PI * 2)
+        ctx.fillStyle = PALETTE.internal.sign
+        ctx.fill()
+        ctx.lineWidth = 1.5 * g.px
+        ctx.strokeStyle = '#ffffff'
+        ctx.stroke()
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(p.x - r * 0.6, p.z - r * 0.18, r * 1.2, r * 0.36)
+      }
+    },
+  }
+
+  // --- Kerb lines of the finished roads, in 512 m cells ---
 
   type EdgeCell = { x0: number; z0: number; ranks: Path2D[] }
   let edgeCells: Map<string, EdgeCell> | null = null
@@ -530,6 +680,64 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
         ctx.globalAlpha = rank >= 3 ? 0.7 : 1
         for (const c of visible) ctx.stroke(c.ranks[rank])
       }
+      if (g.cam.scale < 0.4) return
+      ctx.globalAlpha = 1
+      ctx.lineWidth = g.px
+      ctx.strokeStyle = PALETTE.finished.median
+      const rings = new Path2D()
+      for (const island of network.islands ?? []) addRing(rings, island.ring)
+      ctx.stroke(rings)
+    },
+  }
+
+  // --- Corners and islands set by hand (few, so drawn straight from the data) ---
+
+  const inView = (g: DrawContext, layer: 'corners' | 'islands', f: Feature) => {
+    const b = boxOf(layer, f)
+    return !!b && !store.hidden.has(key(layer, f.id)) && b.x1 >= g.lo.x && b.x0 <= g.hi.x && b.z1 >= g.lo.z && b.z0 <= g.hi.z
+  }
+  const islandsLayer: MapLayer = {
+    id: 'islands',
+    draw(g) {
+      if (!settings.islands) return
+      const { ctx } = g
+      const path = new Path2D()
+      for (const f of store.state.islands.features) if (inView(g, 'islands', f)) ringPath(path, roundRing(f.ring, f.r), true)
+      ctx.fillStyle = PALETTE.island.fill
+      ctx.fill(path)
+      ctx.lineWidth = 1.5 * g.px
+      ctx.strokeStyle = PALETTE.island.stroke
+      ctx.stroke(path)
+      // Roundabouts: the island, and the outer edge of the road round it.
+      for (const { id } of store.state.roadNodes.features) {
+        const n = store.get('roadNodes', id) as RoadNode | undefined
+        if (!n?.roundabout) continue
+        const { r, ring } = n.roundabout
+        if (n.x + r + ring < g.lo.x || n.x - r - ring > g.hi.x || n.z + r + ring < g.lo.z || n.z - r - ring > g.hi.z) continue
+        for (const [radius, dash] of [[r, 0], [r + ring, 6]]) {
+          ctx.beginPath()
+          ctx.arc(n.x, n.z, radius, 0, Math.PI * 2)
+          ctx.setLineDash(dash ? [dash * g.px, dash * g.px] : [])
+          ctx.stroke()
+        }
+        ctx.setLineDash([])
+      }
+    },
+  }
+  const cornersLayer: MapLayer = {
+    id: 'corners',
+    draw(g) {
+      if (!settings.corners) return
+      const { ctx } = g
+      const fine = new Path2D(),
+        lost = new Path2D()
+      for (const f of store.state.corners.features) if (inView(g, 'corners', f)) ringPath(ignored.has(f.id) ? lost : fine, cornerLine(f), false)
+      ctx.lineWidth = 1.2 * g.px
+      ctx.strokeStyle = PALETTE.corner
+      ctx.stroke(fine)
+      ctx.lineWidth = 2.5 * g.px
+      ctx.strokeStyle = PALETTE.issueError.stroke
+      ctx.stroke(lost)
     },
   }
 
@@ -598,9 +806,10 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       { name: 'green', ...PALETTE.cover.green, accept: (f) => f.kind === 'green' },
       { name: 'bare', ...PALETTE.cover.bare, accept: (f) => f.kind === 'bare' },
       { name: 'scrub', ...PALETTE.cover.scrub, accept: (f) => f.kind === 'scrub' },
-      { name: 'paved', ...PALETTE.cover.paved, accept: (f) => f.kind === 'paved' },
+      { name: 'concrete', ...PALETTE.cover.paved, accept: (f) => f.kind === 'paved' },
     ]),
     ringsLayer('water', grids.areas, [{ name: 'water', ...PALETTE.water, accept: (f) => f.kind === 'water' }]),
+    roadFill,
     ringsLayer('buildings', grids.buildings, [{ name: 'b', ...PALETTE.building, accept: () => true }]),
     ringsLayer('zones', grids.zones, [{ name: 'z', ...PALETTE.zone, accept: () => true, dash: 8 }]),
     trees,
@@ -611,6 +820,8 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     streets,
     roadLines,
     viaductSections,
+    islandsLayer,
+    cornersLayer,
     issues,
     {
       id: 'band',
@@ -679,10 +890,17 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
   return {
     layers,
     stats: () => `${chunkCount} chunks`,
-    /** Shows a freshly baked road network. */
+    /** Shows a freshly solved or baked road network. */
     setNetwork(next: RoadNetwork) {
       network = next
       edgeCells = null
+      pieces = null
+      gates = null
+      view.redraw()
+    },
+    /** Marks the corners that found no crossing. */
+    setIgnored(ids: readonly string[]) {
+      ignored = new Set(ids)
       view.redraw()
     },
     dispose() {

@@ -135,6 +135,23 @@ export type Site = {
   addBuilding(ring: Ring): void
 }
 
+/** A site as another one has it, with buildings added that the other does not get. */
+export function siteOver(base: Site): Site {
+  const extra = new SpatialHash()
+  const rings: Ring[] = []
+  return {
+    blocked(ring) {
+      const box = ringBox(ring)
+      return base.blocked(ring) || extra.query(box.x0, box.z0, box.x1, box.z1).some((k) => polygonsOverlap(ring, rings[Number(k)]))
+    },
+    onRoad: base.onRoad,
+    addBuilding(ring) {
+      extra.insert(String(rings.length), ringBox(ring))
+      rings.push(ring)
+    },
+  }
+}
+
 /**
  * The buildings and roads of the map as a Site. extra are building rings that are not in the state
  * yet. Roads count with their footpaths (a paired carriageway: its side and half the gap), the
@@ -170,10 +187,7 @@ export function makeSite(state: Layers, extra: Ring[] = []): Site {
       let span = road.spans[0]
       for (const s of road.spans) if (s.from <= i) span = s
       const preset = PRESETS[span.type] ?? PRESETS.residential
-      const g0 = road.sep?.[i],
-        g1 = road.sep?.[i + 1]
-      const gap = typeof g0 === 'number' && typeof g1 === 'number' ? (g0 + g1) / 2 : typeof g0 === 'number' ? g0 : g1
-      const half = typeof gap === 'number' ? preset.side + gap / 2 : preset.width / 2 + preset.foot
+      const half = (span.width ?? preset.width) / 2 + (span.foot ?? preset.foot)
       addSegment(line[2 * i], line[2 * i + 1], line[2 * i + 2], line[2 * i + 3], half)
     }
   }

@@ -7,6 +7,8 @@
 //   soil-color.webp,  soil-normal.webp
 //   grass-color.webp, grass-normal.webp
 //   dust-color.webp,  dust-normal.webp
+// The 'concrete' variant is one layer, with the roads' own concrete (public/materials/road/),
+// in the same scale but with less grain and with broad stains: it is seen over large yards.
 // Optional height maps (soil-height.webp, grass-height.webp, dust-height.webp) are read
 // into the normal array's alpha channel if present; otherwise a soft luminance height is derived.
 //
@@ -28,9 +30,10 @@ import { attachHotCompile, reloadShaderScope } from '../editor/shader-hot'
 import type { TerrainParams } from '../editor/schemas'
 import terrainDefaults from './params.json' with { type: 'json' }
 
-const LAYERS = ['soil', 'grass', 'dust'] as const
+const LAYERS: readonly string[] = ['soil', 'grass', 'dust']
+const CONCRETE: readonly string[] = ['../road/concrete']
 
-export type TerrainVariant = 'ground' | 'park' | 'bare' | 'scrub'
+export type TerrainVariant = 'ground' | 'park' | 'bare' | 'scrub' | 'concrete'
 
 /** The grass and dust bias of one variant, from the tunable parameters. */
 function biasOf(p: TerrainParams, variant: TerrainVariant | undefined): [number, number] {
@@ -41,7 +44,7 @@ function biasOf(p: TerrainParams, variant: TerrainVariant | undefined): [number,
 }
 
 export type TerrainMaterialOptions = {
-  /** 'ground' is dusty urban Dhaka earth with scattered grass; 'park' is grass-weighted; 'bare' is dust, 'scrub' rough grass. */
+  /** 'ground' is dusty urban Dhaka earth with scattered grass; 'park' is grass-weighted; 'bare' is dust, 'scrub' rough grass, 'concrete' plain concrete. */
   variant?: TerrainVariant
   /** Resolves `<layer>-{color,normal,height}.webp` to a URL. */
   url?: (file: string) => string
@@ -73,14 +76,16 @@ function seededRandom(seed: number) {
   }
 }
 
+const BASES: Record<string, readonly [number, number, number]> = {
+  soil: [116, 100, 81],
+  grass: [92, 108, 62],
+  dust: [136, 123, 104],
+  [CONCRETE[0]]: [136, 132, 123],
+}
+
 /** Fast neutral procedural fill used until the 1K WebP textures finish decoding (or in Node). */
-function fillFallback(layer: number, size: number, colour: Uint8Array, relief: Uint8Array) {
-  const bases: ReadonlyArray<[number, number, number]> = [
-    [116, 100, 81],  // soil
-    [92, 108, 62],   // grass
-    [136, 123, 104], // dust
-  ]
-  const [br, bg, bb] = bases[layer]
+function fillFallback(layer: number, base: readonly [number, number, number], size: number, colour: Uint8Array, relief: Uint8Array) {
+  const [br, bg, bb] = base
   const rand = seededRandom(401 + layer * 97)
   const at0 = layer * size * size * 4
   for (let i = 0; i < size * size; i++) {
@@ -110,17 +115,17 @@ function makeArrayTexture(data: Uint8Array, size: number, count: number, space: 
   return tex
 }
 
-function getTerrainTextures(urlPrefix: (file: string) => string, size: number, cacheKey: string): TerrainTextureBundle {
+function getTerrainTextures(urlPrefix: (file: string) => string, size: number, cacheKey: string, layers: readonly string[]): TerrainTextureBundle {
   const cached = bundleCache.get(cacheKey)
   if (cached) return cached
 
-  const count = LAYERS.length
+  const count = layers.length
   // Start with a tiny 32x32 fallback so startup takes <1 ms with zero stutter.
   const fbSize = 32
   const fbColour = new Uint8Array(fbSize * fbSize * 4 * count)
   const fbRelief = new Uint8Array(fbSize * fbSize * 4 * count)
   for (let layer = 0; layer < count; layer++) {
-    fillFallback(layer, fbSize, fbColour, fbRelief)
+    fillFallback(layer, BASES[layers[layer]], fbSize, fbColour, fbRelief)
   }
 
   const bundle: TerrainTextureBundle = {
@@ -143,7 +148,7 @@ function getTerrainTextures(urlPrefix: (file: string) => string, size: number, c
     const loadImg = (file: string) => loader.loadAsync(urlPrefix(file)).catch(() => null)
 
     const loaded = await Promise.all(
-      LAYERS.map(async (name) => {
+      layers.map(async (name) => {
         const [c, n, h] = await Promise.all([
           loadImg(`${name}-color.webp`),
           loadImg(`${name}-normal.webp`),
@@ -169,11 +174,6 @@ function getTerrainTextures(urlPrefix: (file: string) => string, size: number, c
 
     const colourData = new Uint8Array(targetSize * targetSize * 4 * count)
     const reliefData = new Uint8Array(targetSize * targetSize * 4 * count)
-    const bases: ReadonlyArray<[number, number, number]> = [
-      [116, 100, 81],
-      [92, 108, 62],
-      [136, 123, 104],
-    ]
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = targetSize
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!
@@ -184,7 +184,7 @@ function getTerrainTextures(urlPrefix: (file: string) => string, size: number, c
 
     loaded.forEach(({ name, c, n, h }, layer) => {
       const at = layer * targetSize * targetSize * 4
-      const [br, bg, bb] = bases[layer]
+      const [br, bg, bb] = BASES[name]
       for (let i = 0; i < targetSize * targetSize * 4; i += 4) {
         colourData[at + i] = br
         colourData[at + i + 1] = bg
@@ -256,6 +256,8 @@ uniform float uTerrainMacroVar;
 uniform float uTerrainGrassBias;
 uniform float uTerrainDustBias;
 uniform float uTerrainIsPark;
+uniform float uTerrainSingle;
+uniform float uTerrainGrain;
 uniform vec3 uTerrainSoilTint;
 uniform vec3 uTerrainGrassTint;
 uniform vec3 uTerrainDustTint;
@@ -340,9 +342,11 @@ TerrainStoch terrainBuildStoch(vec2 local, vec2 orig, float tileSize, float shar
   vec2 ddx = dFdx(local) / tileSize;
   vec2 ddy = dFdy(local) / tileSize;
 
-  float a1 = h1.z * 6.2831853;
-  float a2 = h2.z * 6.2831853;
-  float a3 = h3.z * 6.2831853;
+  // Concrete is only shifted, not turned: its stains all run one way, and turned they look like fur.
+  float turn = uTerrainSingle > 0.5 ? 0.0 : 6.2831853;
+  float a1 = h1.z * turn;
+  float a2 = h2.z * turn;
+  float a3 = h3.z * turn;
 
   TerrainStoch st;
   st.r1 = terrainRot(a1);
@@ -425,12 +429,23 @@ float terrainNormalFade = 0.0;
   weights *= step(vec3(0.025), weights);
   weights /= max(weights.x + weights.y + weights.z, 1e-4);
 
+  // A material of one layer.
+  if (uTerrainSingle > 0.5) weights = vec3(1.0, 0.0, 0.0);
+
   TerrainStoch st = terrainBuildStoch(tLocal, tOrig, max(uTerrainTileSize, 0.5), uTerrainAntiTiling);
 
   vec3 col = vec3(0.0);
   if (weights.x > 0.0) col += terrainSampleColor(st, 0.0) * uTerrainSoilTint * weights.x;
   if (weights.y > 0.0) col += terrainSampleColor(st, 1.0) * uTerrainGrassTint * weights.y;
   if (weights.z > 0.0) col += terrainSampleColor(st, 2.0) * uTerrainDustTint * weights.z;
+
+  // Concrete: a slab seen from above is nearly even, so the photograph's grain is faded towards its
+  // mean (the smallest mip) and broad soft stains take over.
+  if (uTerrainSingle > 0.5) {
+    vec3 mean = textureLod(uTerrainColor, vec3(0.5, 0.5, 0.0), 12.0).rgb * uTerrainSoilTint;
+    col = mix(mean, col, uTerrainGrain);
+    col *= 1.0 - 0.2 * smoothstep(0.5, 0.75, nWarp.g * 0.6 + nMid.r * 0.4);
+  }
 
   // Multi-scale albedo & subtle warm/cool variation breaks up high-altitude uniformity.
   float macroTone = 1.0 + uTerrainMacroVar * ((nMacro.r - 0.5) * 0.34 + (nMid.g - 0.5) * 0.14);
@@ -487,7 +502,9 @@ export function compileTerrain(shader: T.WebGLProgramParametersWithUniforms) {
 function applyTerrainParams(mat: T.MeshStandardMaterial, p: TerrainParams) {
   const u = mat.userData.uniforms
   const [grass, dust] = biasOf(p, mat.userData.variant)
-  u.uTerrainTileSize.value = p.tileSize
+  const single = mat.userData.variant === 'concrete'
+  u.uTerrainTileSize.value = single ? p.concreteTile : p.tileSize
+  u.uTerrainGrain.value = p.concreteGrain
   u.uTerrainMacroScale.value = p.macroScale
   u.uTerrainMidScale.value = p.midScale
   u.uTerrainDetailScale.value = p.detailScale
@@ -495,13 +512,13 @@ function applyTerrainParams(mat: T.MeshStandardMaterial, p: TerrainParams) {
   u.uTerrainMacroVar.value = p.macroVariation
   u.uTerrainGrassBias.value = grass
   u.uTerrainDustBias.value = dust
-  u.uTerrainSoilTint.value.set(p.soilColor)
+  u.uTerrainSoilTint.value.set(single ? p.concreteColor : p.soilColor)
   u.uTerrainGrassTint.value.set(p.grassColor)
   u.uTerrainDustTint.value.set(p.dustColor)
-  u.uTerrainNormalStr.value = p.normalStrength
+  u.uTerrainNormalStr.value = single ? p.concreteNormal : p.normalStrength
   u.uTerrainFadeStart.value = p.normalFadeStart
   u.uTerrainFadeEnd.value = p.normalFadeEnd
-  u.uTerrainRough.value.set(p.roughSoil, p.roughGrass, p.roughDust)
+  u.uTerrainRough.value.set(single ? p.roughConcrete : p.roughSoil, p.roughGrass, p.roughDust)
 }
 
 export function createTerrainMaterial(options: TerrainMaterialOptions = {}) {
@@ -515,8 +532,9 @@ export function createTerrainMaterial(options: TerrainMaterialOptions = {}) {
     polygonOffsetUnits = 8,
   } = options
 
-  const cacheKey = `${url('')}@${size}`
-  const bundle = getTerrainTextures(url, size, cacheKey)
+  const single = variant === 'concrete'
+  const cacheKey = `${url('')}@${size}${single ? '@concrete' : ''}`
+  const bundle = getTerrainTextures(url, size, cacheKey, single ? CONCRETE : LAYERS)
   const isPark = variant === 'park'
   const [grassBias, dustBias] = biasOf(terrainDefaults, variant)
 
@@ -524,7 +542,7 @@ export function createTerrainMaterial(options: TerrainMaterialOptions = {}) {
     uTerrainColor: { value: bundle.colours },
     uTerrainNormal: { value: bundle.reliefs },
     uTerrainNoise: { value: envNoise() },
-    uTerrainTileSize: { value: terrainDefaults.tileSize },
+    uTerrainTileSize: { value: single ? terrainDefaults.concreteTile : terrainDefaults.tileSize },
     uTerrainMacroScale: { value: terrainDefaults.macroScale },
     uTerrainMidScale: { value: terrainDefaults.midScale },
     uTerrainDetailScale: { value: terrainDefaults.detailScale },
@@ -533,13 +551,15 @@ export function createTerrainMaterial(options: TerrainMaterialOptions = {}) {
     uTerrainGrassBias: { value: grassBias },
     uTerrainDustBias: { value: dustBias },
     uTerrainIsPark: { value: isPark ? 1 : 0 },
-    uTerrainSoilTint: { value: new T.Color(terrainDefaults.soilColor) },
+    uTerrainGrain: { value: terrainDefaults.concreteGrain },
+    uTerrainSingle: { value: single ? 1 : 0 },
+    uTerrainSoilTint: { value: new T.Color(single ? terrainDefaults.concreteColor : terrainDefaults.soilColor) },
     uTerrainGrassTint: { value: new T.Color(terrainDefaults.grassColor) },
     uTerrainDustTint: { value: new T.Color(terrainDefaults.dustColor) },
-    uTerrainNormalStr: { value: terrainDefaults.normalStrength },
+    uTerrainNormalStr: { value: single ? terrainDefaults.concreteNormal : terrainDefaults.normalStrength },
     uTerrainFadeStart: { value: terrainDefaults.normalFadeStart },
     uTerrainFadeEnd: { value: terrainDefaults.normalFadeEnd },
-    uTerrainRough: { value: new T.Vector3(terrainDefaults.roughSoil, terrainDefaults.roughGrass, terrainDefaults.roughDust) },
+    uTerrainRough: { value: new T.Vector3(single ? terrainDefaults.roughConcrete : terrainDefaults.roughSoil, terrainDefaults.roughGrass, terrainDefaults.roughDust) },
   }
   bundle.uniformColorRefs.add(uniforms.uTerrainColor)
   bundle.uniformNormalRefs.add(uniforms.uTerrainNormal)

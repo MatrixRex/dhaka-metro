@@ -1,19 +1,18 @@
 // Pack the corridor layers into public/route/corridor.bin (gunzipped form), and the landmarks into
 // src/landmarks.data.ts. Layout (little endian): uint32 header length, JSON header padded to an
 // even number of bytes, then Int16 words. Each chunk is 200 m of chainage and holds features
-// [kind, param, height, rings, (points, x, z ...)...] in decimetres from the chunk origin.
-import { CLIP, CHUNK, START, chunkLayout, chunkOfArea, chunkOfBuilding, chunkOfStreet, chunkOfTree, nearTrack } from './layout.ts'
+// [kind, param, height, rings, (points, x, z ...)...] in decimetres from the chunk origin. A building with a
+// look of its own has it as one more ring of one point, and says so in its param (OWN_LOOK).
+import { CHUNK, START, chunkLayout, chunkOfStreet, chunkOfTree, nearTrack } from './layout.ts'
+import { OWN_LOOK, buildingFeature, lookWords } from './houses.ts'
+import { areaFeature, scatterParam, treeParam } from './land.ts'
 import { scatterTrees } from './scatter.ts'
 import { makeSite } from './site.ts'
-import { COVER, BUILDING_FAMILIES, TREE_SPECIES } from './types.ts'
 import type { Area, Building, Footbridge, Landmark, LayerFile, Layers, Ring, Road, RoadNode, Street, Tree, ViaductSection, Zone } from './types.ts'
 import { zoneLots } from './zones.ts'
 
 /** The kinds of src/corridor.ts. */
-const BUILDING = 0,
-  ROAD = 1,
-  WATER = 2,
-  GREEN = 3,
+const ROAD = 1,
   TREE = 4
 
 export type CorridorLayers = {
@@ -38,38 +37,7 @@ export type PackStats = {
   scatterTrees: number
   bytes: number
 }
-type Packed = { kind: number; param: number; height: number; rings: Ring[] }
-
-/** Sutherland-Hodgman against a square, so that coordinates stay within Int16 decimetres. */
-export function clipBox(ring: Ring, cx: number, cz: number, half: number): Ring {
-  let out = ring
-  for (const [k, sign] of [
-    [0, 1],
-    [0, -1],
-    [1, 1],
-    [1, -1],
-  ]) {
-    const limit = (k ? cz : cx) * sign + half,
-      next: number[] = []
-    const n = out.length / 2
-    for (let i = 0; i < n; i++) {
-      const j = (i + 1) % n
-      const ax = out[2 * i],
-        az = out[2 * i + 1],
-        bx = out[2 * j],
-        bz = out[2 * j + 1]
-      const va = (k ? az : ax) * sign,
-        vb = (k ? bz : bx) * sign
-      if (va <= limit) next.push(ax, az)
-      if (va <= limit !== vb <= limit) {
-        const f = (limit - va) / (vb - va)
-        next.push(ax + (bx - ax) * f, az + (bz - az) * f)
-      }
-    }
-    out = next
-  }
-  return out
-}
+type Packed = { kind: number; param: number; height: number; rings: Ring[]; look?: number }
 
 /** Pack the corridor layers: each feature goes to its chunk by the rules of layout.ts. */
 export function packCorridor(layers: CorridorLayers): { raw: Uint8Array; stats: PackStats } {
@@ -96,8 +64,8 @@ export function packCorridor(layers: CorridorLayers): { raw: Uint8Array; stats: 
     list.push(x, z)
   }
   for (const b of layers.buildings.features) {
-    const family = b.family === undefined ? 0 : BUILDING_FAMILIES.indexOf(b.family) + 1
-    chunks[chunkOfBuilding(b.rings)].buildings.push({ kind: BUILDING, param: b.style + 8 * b.tint + 128 * family, height: b.h, rings: b.rings })
+    const { chunk, feature } = buildingFeature(b)
+    chunks[chunk].buildings.push(feature)
     stats.buildings++
   }
   for (const s of layers.streets.features) {
@@ -105,17 +73,13 @@ export function packCorridor(layers: CorridorLayers): { raw: Uint8Array; stats: 
     stats.streets++
   }
   for (const a of layers.areas.features) {
-    const j = chunkOfArea(a.rings)
-    const chunk = chunks[j]
-    const [ox, oz] = origins[j]
-    const rings = a.rings.map((r) => clipBox(r, ox, oz, CLIP)).filter((r) => r.length >= 6)
-    if (!rings.length) continue
-    chunk.areas.push({ kind: a.kind === 'water' ? WATER : GREEN, param: a.kind === 'water' ? 0 : COVER[a.kind], height: 0, rings })
+    const made = areaFeature(a)
+    if (!made) continue
+    chunks[made.chunk].areas.push(made.feature)
     stats[a.kind === 'water' ? 'water' : 'green']++
   }
   for (const t of layers.trees.features) {
-    const species = t.species === undefined ? 0 : TREE_SPECIES.indexOf(t.species) + 1
-    plant(chunks[chunkOfTree(t.x, t.z)], (t.park ? 1 : 0) | (2 * species), t.x, t.z)
+    plant(chunks[chunkOfTree(t.x, t.z)], treeParam(t), t.x, t.z)
     stats[t.park ? 'parkTrees' : 'trees']++
   }
   // Generated features go after the mapped ones, and see them as obstacles.
@@ -131,13 +95,13 @@ export function packCorridor(layers: CorridorLayers): { raw: Uint8Array; stats: 
     } as unknown as Layers)
     for (const zone of zones)
       for (const lot of zoneLots(zone, site)) {
-        chunks[chunkOfBuilding(lot.rings)].buildings.push({ kind: BUILDING, param: lot.style + 8 * lot.tint, height: lot.h, rings: lot.rings })
+        const { chunk, feature } = buildingFeature(lot)
+        chunks[chunk].buildings.push(feature)
         stats.zoneBuildings++
       }
     for (const a of planted) {
-      const species = a.species === undefined ? 0 : TREE_SPECIES.indexOf(a.species) + 1
       const points = scatterTrees(a, site)
-      for (let i = 0; i < points.length; i += 2) plant(chunks[chunkOfTree(points[i], points[i + 1])], 1 | (2 * species), points[i], points[i + 1])
+      for (let i = 0; i < points.length; i += 2) plant(chunks[chunkOfTree(points[i], points[i + 1])], scatterParam(a), points[i], points[i + 1])
       stats.scatterTrees += points.length / 2
     }
   }
@@ -157,11 +121,11 @@ export function packCorridor(layers: CorridorLayers): { raw: Uint8Array; stats: 
       ...chunk.areas,
       ...[...chunk.trees.keys()].sort((a, b) => a - b).map((param) => ({ kind: TREE, param, height: 0, rings: [chunk.trees.get(param)!] })),
     ]
-    for (const { kind, param, height, rings } of features) {
+    for (const { kind, param, height, rings, look } of features) {
       word(kind)
-      word(param)
+      word(look === undefined ? param : param + OWN_LOOK)
       word(Math.round(height * 10))
-      word(rings.length)
+      word(rings.length + +(look !== undefined))
       for (const ring of rings) {
         word(ring.length / 2)
         for (let i = 0; i < ring.length; i += 2) {
@@ -169,6 +133,7 @@ export function packCorridor(layers: CorridorLayers): { raw: Uint8Array; stats: 
           word(Math.round((ring[i + 1] - oz) * 10))
         }
       }
+      if (look !== undefined) for (const v of [1, ...lookWords(look)]) word(v)
     }
     index.push([ox, oz, from, words.length - from])
   })
@@ -183,6 +148,51 @@ export function packCorridor(layers: CorridorLayers): { raw: Uint8Array; stats: 
   stats.bytes = raw.length
   return { raw, stats }
 }
+
+/** A landmark as the game has it (src/landmarks.data.ts). */
+export const landmarkSite = (f: Landmark) => ({ id: f.id, kind: f.kind, x: f.x, z: f.z, yaw: f.yaw, w: f.w, d: f.d, h: f.h, s: f.s, dist: f.dist })
+
+/** A footbridge as the game has it (src/footbridges.data.ts). */
+export function footbridgeSite(f: Footbridge) {
+  const s = Math.round(nearTrack(f.x, f.z).s)
+  if (f.kind === 'junction')
+    return {
+      id: f.id,
+      kind: 'junction' as const,
+      x: f.x,
+      z: f.z,
+      dir: f.dir,
+      width: f.width,
+      roof: f.roof,
+      footpath: f.footpath,
+      island: f.island,
+      arms: f.arms.map((a) => ({ angle: a.angle, length: a.length, stairs: a.stairs })),
+      s,
+      seed: f.seed,
+    }
+  return {
+    id: f.id,
+    x: f.x,
+    z: f.z,
+    dir: f.dir,
+    left: f.left,
+    right: f.right,
+    median: f.median,
+    footLeft: f.footLeft,
+    footRight: f.footRight,
+    width: f.width,
+    stairsLeft: f.stairsLeft,
+    stairsRight: f.stairsRight,
+    roof: f.roof,
+    road: f.road,
+    s,
+    seed: Number(/(\d+)$/.exec(f.id)?.[1]) || 0,
+  }
+}
+
+/** The viaduct sections as the game has them (src/viaduct.sections.data.ts), by start chainage. */
+export const viaductSites = (list: readonly ViaductSection[]) =>
+  [...list].sort((a, b) => a.start - b.start || a.end - b.end).map((f) => ({ id: f.id, type: f.type, start: f.start, end: f.end }))
 
 /** The text of src/landmarks.data.ts. */
 export function landmarksModule(list: Landmark[]): string {
@@ -201,12 +211,7 @@ export function landmarksModule(list: Landmark[]): string {
     '  dist: number',
     '}',
     'export const landmarkSites: LandmarkSite[] = [',
-    ...list.map(
-      (f) =>
-        '  ' +
-        JSON.stringify({ id: f.id, kind: f.kind, x: f.x, z: f.z, yaw: f.yaw, w: f.w, d: f.d, h: f.h, s: f.s, dist: f.dist }) +
-        ',',
-    ),
+    ...list.map((f) => '  ' + JSON.stringify(landmarkSite(f)) + ','),
     ']',
     '',
   ].join('\n')
@@ -254,45 +259,7 @@ export function footbridgesModule(list: Footbridge[]): string {
     '}',
     'export type FootbridgeSite = StraightSite | JunctionSite',
     'export const footbridgeSites: FootbridgeSite[] = [',
-    ...list.map((f) =>
-      f.kind === 'junction'
-        ? '  ' +
-          JSON.stringify({
-            id: f.id,
-            kind: 'junction',
-            x: f.x,
-            z: f.z,
-            dir: f.dir,
-            width: f.width,
-            roof: f.roof,
-            footpath: f.footpath,
-            island: f.island,
-            arms: f.arms.map((a) => ({ angle: a.angle, length: a.length, stairs: a.stairs })),
-            s: Math.round(nearTrack(f.x, f.z).s),
-            seed: f.seed,
-          }) +
-          ','
-        : '  ' +
-        JSON.stringify({
-          id: f.id,
-          x: f.x,
-          z: f.z,
-          dir: f.dir,
-          left: f.left,
-          right: f.right,
-          median: f.median,
-          footLeft: f.footLeft,
-          footRight: f.footRight,
-          width: f.width,
-          stairsLeft: f.stairsLeft,
-          stairsRight: f.stairsRight,
-          roof: f.roof,
-          road: f.road,
-          s: Math.round(nearTrack(f.x, f.z).s),
-          seed: Number(/(\d+)$/.exec(f.id)?.[1]) || 0,
-        }) +
-        ',',
-    ),
+    ...list.map((f) => '  ' + JSON.stringify(footbridgeSite(f)) + ','),
     ']',
     '',
   ].join('\n')
@@ -300,7 +267,7 @@ export function footbridgesModule(list: Footbridge[]): string {
 
 /** The text of src/viaduct.sections.data.ts: the sections by start chainage. */
 export function viaductSectionsModule(list: ViaductSection[]): string {
-  const sorted = [...list].sort((a, b) => a.start - b.start || a.end - b.end)
+  const sorted = viaductSites(list)
   return [
     '// Generated by scripts/map/bake.mjs from mapdata/viaduct-sections.json. Do not edit.',
     'export type ViaductSectionSite = {',
@@ -311,7 +278,7 @@ export function viaductSectionsModule(list: ViaductSection[]): string {
     '  end: number',
     '}',
     'export const viaductSections: ViaductSectionSite[] = [',
-    ...sorted.map((f) => '  ' + JSON.stringify({ id: f.id, type: f.type, start: f.start, end: f.end }) + ','),
+    ...sorted.map((f) => '  ' + JSON.stringify(f) + ','),
     ']',
     '',
   ].join('\n')

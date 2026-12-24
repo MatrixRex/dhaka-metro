@@ -4,6 +4,7 @@ import { DECK_HALF, DECK_UNDERSIDE, nearestOnViaduct } from './placement.ts'
 import { stationHeadroom } from './stationsite.ts'
 import { line6 } from './route.ts'
 import type { SpeciesId } from './treegen/types.ts'
+import { readLook, type Look } from './treeparam.ts'
 
 /** The deck's centre line runs this far right of the surveyed track. */
 const CENTRE = 2.15
@@ -55,6 +56,13 @@ export function planMedianBush(x: number, z: number, s: number, room: number, si
   return { model, scale, rot }
 }
 
+/** The look of a tree that has none of its own: it follows from the place. */
+export const lookAt = (x: number, z: number): Look => ({
+  variant: hash(x * 0.213 - 5, z * 0.377 + 9) < 0.5 ? 1 : 0,
+  size: hash(x * 0.37, z * 0.91),
+  rot: hash(x * 1.11 + 7, z * 0.53 - 4) * Math.PI * 2,
+})
+
 export function hash(x: number, z: number) {
   const n = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453
   return n - Math.floor(n)
@@ -75,7 +83,8 @@ export function treeFits(lateral: number, s: number, radius: number, top: number
 /**
  * The tree for the point (x, z) near chainage `hint`, or nothing where none fits. A `species` of 0 or more
  * (an index into SPECIES) is a fixed choice: it only shrinks to fit, and is skipped where it still does not.
- * On a road `median` the default is a bush (round or tall), planted smaller.
+ * On a road `median` the default is a bush (round or tall), planted smaller. A `look` of 0 or more
+ * (treeparam.ts) keeps its size, turn and model wherever it stands.
  */
 export function planTree(
   x: number,
@@ -85,6 +94,7 @@ export function planTree(
   sizes: TreeSize[],
   species = -1,
   median = false,
+  look = -1,
 ): Planting | null {
   const { s } = nearestOnViaduct(x, z, hint)
   const f = line6.frame(s)
@@ -94,9 +104,9 @@ export function planTree(
   let pick = 0
   while (pick < mix.length - 1 && r >= mix[pick]) r -= mix[pick++]
   const fixed = species >= 0 && species < SPECIES.length
-  const variant = +(hash(x * 0.213 - 5, z * 0.377 + 9) < 0.5)
-  const size = 0.85 + hash(x * 0.37, z * 0.91) * 0.3
-  const rot = hash(x * 1.11 + 7, z * 0.53 - 4) * Math.PI * 2
+  const own = look >= 0 ? readLook(look) : lookAt(x, z)
+  const { variant, rot } = own
+  const size = 0.85 + own.size * 0.3
   const round = SPECIES.indexOf('bush'),
     tall = SPECIES.indexOf('tallbush')
   // On a median: a bush, mostly the round one, then the other kind. Elsewhere: a smaller tree of the same kind

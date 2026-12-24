@@ -8,8 +8,7 @@ import { createTerrainMaterial } from './terrain/material'
 export const GROUND = -14
 const white = new T.Color('#ffffff'),
   marking = new T.Color('#d9d6c8'),
-  path = new T.Color('#aba392'),
-  concrete = new T.Color('#a29d92')
+  path = new T.Color('#aba392')
 
 /** A triangle list with its own vertex colours. */
 class Soup {
@@ -74,11 +73,15 @@ export function cityMeshes(
   const parkMat = createTerrainMaterial({ variant: 'park', depthWrite: false })
   const bareMat = createTerrainMaterial({ variant: 'bare', depthWrite: false })
   const scrubMat = createTerrainMaterial({ variant: 'scrub', depthWrite: false })
+  const concreteMat = createTerrainMaterial({ variant: 'concrete', depthWrite: false })
   let bankMesh: T.Mesh | undefined
-  const lakes: Polygon[] = []
-  for (let j = 0; j < corridor.count; j++)
-    for (const f of corridor.features(j)) if (f.kind === WATER) lakes.push(f.rings)
-  const shore = buildShore(lakes)
+  function lakeShore() {
+    const lakes: Polygon[] = []
+    for (let j = 0; j < corridor.count; j++)
+      for (const f of corridor.features(j)) if (f.kind === WATER) lakes.push(f.rings)
+    return buildShore(lakes)
+  }
+  const shore = lakeShore()
   const water = createWaterMaterial({ shore })
   // Blends while staying among the flat layers, which are drawn in order.
   const earth = new T.MeshLambertMaterial({
@@ -91,6 +94,25 @@ export function cityMeshes(
     blendDstAlpha: T.OneFactor,
   })
   if (shore) banks(shore.bank(7))
+
+  /** The water has changed (the Studio's live view): its shores and banks are made again. */
+  function reshore() {
+    const next = lakeShore()
+    const uniforms = water.userData.uniforms
+    if (!next) {
+      if (bankMesh) bankMesh.visible = false
+      return
+    }
+    ;(uniforms.uShoreMap.value as T.Texture).dispose()
+    uniforms.uShoreMap.value = next.texture
+    uniforms.uShoreRect.value = next.rect
+    const old = bankMesh
+    banks(next.bank(7))
+    if (!old) return
+    old.geometry.dispose()
+    old.parent?.add(bankMesh!)
+    old.removeFromParent()
+  }
 
   /** The strip of earth round every lake, one mesh for the whole map. */
   function banks(g: T.BufferGeometry) {
@@ -192,22 +214,22 @@ export function cityMeshes(
     const green = new Soup(),
       bare = new Soup(),
       scrub = new Soup(),
-      paved = new Soup(),
+      slab = new Soup(),
       blue = new Soup()
     for (let j = from; j < to; j++)
       for (const f of corridor.features(j))
         if (f.kind === GREEN) {
-          // The cover of a green area: 0 park, 1 bare earth, 2 scrub, 3 paved.
+          // The cover of a green area: 0 park, 1 bare earth, 2 scrub, 3 concrete.
           if (f.param === 1) bare.cap(f.rings, ox, oz, GROUND, white)
           else if (f.param === 2) scrub.cap(f.rings, ox, oz, GROUND, white)
-          else if (f.param === 3) paved.cap(f.rings, ox, oz, GROUND, concrete)
+          else if (f.param === 3) slab.cap(f.rings, ox, oz, GROUND, white)
           else green.cap(f.rings, ox, oz, GROUND, white)
         } else if (f.kind === WATER) blue.cap(f.rings, ox, oz, GROUND, white)
     for (const [soup, material, order] of [
       [green, parkMat, 2],
       [bare, bareMat, 1.8],
       [scrub, scrubMat, 1.9],
-      [paved, flat, 1.7],
+      [slab, concreteMat, 1.7],
     ] as const) {
       const patch = soup.mesh(g, material, order)
       if (patch) {
@@ -241,5 +263,15 @@ export function cityMeshes(
     return g
   }
 
-  return { areas, near, far, banks: bankMesh }
+  return {
+    areas,
+    near,
+    far,
+    reshore,
+    get banks() {
+      return bankMesh
+    },
+    /** What the land is drawn with. */
+    materials: [parkMat, bareMat, scrubMat, concreteMat, water, earth],
+  }
 }

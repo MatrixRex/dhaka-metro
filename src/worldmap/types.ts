@@ -8,6 +8,7 @@ export type Ring = number[]
 export const AREA_KINDS = ['green', 'water', 'bare', 'scrub', 'paved'] as const
 export type AreaKind = (typeof AREA_KINDS)[number]
 /** The param of a ground cover polygon in the corridor's green group (water has its own group). */
+/** `paved` is called concrete in the Studio. */
 export const COVER = { green: 0, bare: 1, scrub: 2, paved: 3 } as const
 /** In the order of SPECIES in src/treeplan.ts. */
 export const TREE_SPECIES = ['mango', 'krishnachura', 'raintree', 'debdaru', 'coconut', 'kathbadam', 'mehegani', 'bush', 'tallbush'] as const
@@ -30,6 +31,8 @@ export type Building = {
   tint: number
   /** Building family, when set by hand. */
   family?: BuildingFamily
+  /** What makes it look like no other (src/buildingspec.ts, lookAt): its first corner decides, until that is moved and it is written down here. */
+  look?: number
   rings: Ring[]
 }
 export type Area = {
@@ -42,11 +45,40 @@ export type Area = {
   rings: Ring[]
 }
 /** park: planted inside a park (bin param 1), otherwise a street tree (param 0). */
-export type Tree = { id: Id; x: number; z: number; park: boolean; species?: TreeSpecies }
+export type Tree = {
+  id: Id
+  x: number
+  z: number
+  park: boolean
+  species?: TreeSpecies
+  /** Its size, turn and model (src/treeparam.ts), kept when it is moved; without it they follow from the place. */
+  look?: number
+}
 /** A frozen corridor road piece: rank 0-4 and width in metres. Read only. */
 export type Street = { id: Id; rank: number; width: number; line: Ring }
 
-export type RoadNode = { id: Id; x: number; z: number }
+/** What a road span may be set to by hand, metres. */
+export const ROAD_WIDTH_RANGE = [2, 50] as const
+export const ROAD_FOOT_RANGE = [0, 8] as const
+export const ROAD_MEDIAN_RANGE = [0, 8] as const
+
+/** A roundabout: island radius, width of the road round it and of the footpath on the island's edge, metres. */
+export const ROUNDABOUT_RANGE = { r: [2, 60], ring: [4, 20], foot: [0, 8] } as const
+/** r is the island's radius to its kerb, ring the width of the road round it, foot the footpath on the island's edge (0 for none). */
+export type Roundabout = { r: number; ring: number; foot: number }
+
+export type RoadNode = {
+  id: Id
+  x: number
+  z: number
+  /**
+   * The opening in the median of the road that runs through here, in metres; 0 for none. Without it, the
+   * median is closed, and open only at a crossing: where main roads meet it from both sides.
+   */
+  gap?: number
+  /** The crossing here is a roundabout with its middle on this point. */
+  roundabout?: Roundabout
+}
 export type RoadSpan = {
   /** Index of the first point of the road this span covers. */
   from: number
@@ -55,6 +87,20 @@ export type RoadSpan = {
   metro?: boolean
   oneway?: boolean
   name?: string
+  /** Set by hand: kerb to kerb in metres, any median included. Without it the type and the buildings decide. */
+  width?: number
+  /** Set by hand: the footpath wanted on each side in metres (0 for none); buildings may still narrow it. */
+  foot?: number
+  /** The raised median in metres; without it the road has none, and is two-way all the same. Not used on the metro's own road. */
+  median?: number
+  /** A fence down the middle in place of a median. */
+  fence?: boolean
+  /** What the carriageway is made of; without it, asphalt. */
+  surface?: 'concrete'
+  /** A private road inside a compound (a shopping complex, say): without traffic. */
+  internal?: boolean
+  /** An internal road with a boom barrier at each entrance; without it the compound's own gates do. */
+  barrier?: boolean
 }
 /** pts are the interior points; the end points come from the nodes a and b. */
 export type Road = {
@@ -63,9 +109,21 @@ export type Road = {
   b: Id
   pts: Ring
   spans: RoadSpan[]
-  /** Gap to the paired carriageway at each point including the ends, or null. */
-  sep?: (number | null)[]
+  /** Drawn or bent by hand: the finished road stays on this line instead of being smoothed up to 2 m off it. */
+  hand?: boolean
 }
+
+/** Smallest and largest radius of a corner drawn by hand, and of the rounding of an island's points, metres. */
+export const CORNER_RADIUS_RANGE = [0.5, 150] as const
+export const ISLAND_ROUND_RANGE = [0, 20] as const
+/**
+ * The kerb of one corner of a crossing, set by hand: from a, on one road's kerb, round to b, on another's.
+ * adir and bdir (rad, as (cos, sin) in x, z) are the way the kerb runs at each end, both pointing into the
+ * curve. r is the radius, held to what fits between a and b (./corner.ts).
+ */
+export type Corner = { id: Id; ax: number; az: number; adir: number; bx: number; bz: number; bdir: number; r: number }
+/** A raised, kerbed island in the carriageway, like a median. Its points are rounded by r. */
+export type RoadIsland = { id: Id; r: number; ring: Ring }
 
 export type Landmark = {
   id: Id
@@ -169,6 +227,8 @@ export type Layers = {
   streets: LayerFile<Street>
   roadNodes: LayerFile<RoadNode>
   roads: LayerFile<Road>
+  corners: LayerFile<Corner>
+  islands: LayerFile<RoadIsland>
   landmarks: LayerFile<Landmark>
   zones: LayerFile<Zone>
   footbridges: LayerFile<Footbridge>
@@ -184,6 +244,8 @@ export const LAYERS: { [K in LayerName]: { file: string; layer: string; prefix: 
   streets: { file: 'streets.json', layer: 'streets', prefix: 's' },
   roadNodes: { file: 'road-nodes.json', layer: 'road-nodes', prefix: 'n' },
   roads: { file: 'roads.json', layer: 'roads', prefix: 'r' },
+  corners: { file: 'corners.json', layer: 'corners', prefix: 'c' },
+  islands: { file: 'islands.json', layer: 'islands', prefix: 'i' },
   landmarks: { file: 'landmarks.json', layer: 'landmarks', prefix: 'lm' },
   zones: { file: 'zones.json', layer: 'zones', prefix: 'z' },
   footbridges: { file: 'footbridges.json', layer: 'footbridges', prefix: 'f' },

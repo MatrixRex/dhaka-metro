@@ -12,6 +12,10 @@ import type { ViaductSection } from '../worldmap/types.ts'
 type Plan = ReturnType<typeof import('./plan.ts').planLine6>
 type Sections = ReturnType<typeof import('../roads/section.ts').createRoadSections>
 let planLine6: typeof import('./plan.ts').planLine6
+let remark: typeof import('./plan.ts').remark
+let marksOf: typeof import('./plan.ts').marksOf
+let moveBoundary: typeof import('../worldmap/viaduct.ts').moveBoundary
+let real: ViaductSection[]
 let seedSections: typeof import('../worldmap/viaduct.ts').seedSections
 let runSpans: typeof import('../worldmap/viaduct.ts').runSpans
 let sections: Sections
@@ -24,10 +28,11 @@ before(async () => {
   const out = join(dir, 'plan.mjs')
   await build({
     stdin: {
-      contents: `export { planLine6 } from './viaductgen/plan'
+      contents: `export { planLine6, remark, marksOf } from './viaductgen/plan'
+        export { viaductSections } from './viaduct.sections.data'
         export { createRoadSections } from './roads/section'
         export { decodeRoads } from './roads/network'
-        export { seedSections, runSpans } from './worldmap/viaduct'`,
+        export { seedSections, runSpans, moveBoundary } from './worldmap/viaduct'`,
       resolveDir: join(process.cwd(), 'src'),
       loader: 'ts',
     },
@@ -40,6 +45,10 @@ before(async () => {
   })
   const m = await import(pathToFileURL(out).href)
   planLine6 = m.planLine6
+  remark = m.remark
+  marksOf = m.marksOf
+  moveBoundary = m.moveBoundary
+  real = m.viaductSections
   seedSections = m.seedSections
   runSpans = m.runSpans
   const raw = gunzipSync(readFileSync('public/route/roads.bin.gz'))
@@ -120,4 +129,43 @@ test('a section with no support in it is reported; a pier that cannot stand clea
   const plan = planLine6(sections, marks)
   assert.equal(data(plan), data(base))
   assert.equal(plan.sectionIssues.filter((i) => /pier wanted/.test(i.msg)).length, portals.length)
+})
+
+test('remark gives the plan planLine6 gives, and plans only the segments the change is in', () => {
+  const whole = (p: Plan) => JSON.stringify(p)
+  const portal = real.find((f) => f.type === 'portal' && real.some((g) => g.start === f.end))!
+  const moved = (list: ViaductSection[], by: number) => {
+    const edits = moveBoundary(list, portal.id, 'end', portal.end + by)
+    assert.equal(edits.length, 2, 'the neighbour moves too')
+    return list.map((f) => edits.find((e) => e.id === f.id)?.after ?? f)
+  }
+  const [a, b] = runSpans()[5]
+  const edits: [string, ViaductSection[]][] = [
+    ['a boundary moved with its neighbour', moved(real, 70)],
+    ['moved on', moved(real, 95)],
+    ['a type changed', real.map((f) => (f.id === portal.id ? { ...f, type: 'heavy' as const } : f))],
+    ['one deleted', real.filter((f) => f.id !== portal.id)],
+    ['a bridge added', [...real, sec('new', 'bridge', a + 30, a + 90)]],
+    ['another id', real.map((f) => (f.id === portal.id ? { ...f, id: 'other' } : f))],
+    ['nothing marked in a whole run', real.filter((f) => f.end <= a || f.start >= b)],
+    ['none', []],
+    ['as it was', real],
+  ]
+  // each from the real sections, and from the edit before it
+  const first = planLine6(sections, real)
+  let last = first
+  for (const [name, marks] of edits) {
+    const want = whole(planLine6(sections, marks))
+    for (const from of [first, last]) {
+      const was = marksOf(from)
+      const got = remark(from, sections, marks, was)
+      assert.equal(whole(got), want, name)
+      got.segments.forEach((seg, i) => {
+        const near = (list: readonly ViaductSection[]) => JSON.stringify(list.filter((f) => f.end > seg.start && f.start < seg.end))
+        assert.equal(seg === from.segments[i], near(marks) === near(was), `${name}: segment ${i}`)
+      })
+      if (from === last) last = got
+    }
+  }
+  assert.equal(whole(first), whole(planLine6(sections, real)), 'the plan it starts from stays as it was')
 })

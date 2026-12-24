@@ -2,20 +2,33 @@
 // drag a selected feature to move everything selected, drag a corner (or an edge middle, which adds a
 // corner) to reshape it. Dragging only changes previews; letting go commits one undoable step.
 // Coordinates are rounded to 0.1 m; corners snap to other features unless Alt is held.
-import { footbridgeSpan, junctionLandings, pick, ringsOf, roadLine, withRings } from '../../../src/worldmap/spatial.ts'
+// A road is bent softly; a point of a crossing moves alone, its roads following (src/worldmap/roadedit.ts).
+import { cornerLine, roundRing } from '../../../src/worldmap/corner.ts'
+import { arcMiddle, cornerEnds, radiusAt } from '../../../src/worldmap/kerb.ts'
+import type { RoadNetwork } from '../../../src/roads/types.ts'
+import { area } from '../../../src/worldmap/layout.ts'
+import { SLIDE_REACH, dragBridgeEnd, skewOf, slideBridge } from '../../../src/worldmap/footbridge-edit.ts'
+import { MOST_FLOORS, floorsOf, heightOf } from '../../../src/buildingspec.ts'
+import { footbridgeSpan, junctionLandings, pick, ringsOf, withRings } from '../../../src/worldmap/spatial.ts'
+import { bendRoad, curveRoad, deleteRoads, lineOf, moveNodes, movePoint, pointNear, project, removePoint, settle, takeOut } from '../../../src/worldmap/roadedit.ts'
+import type { RoadEdit, RoadNet } from '../../../src/worldmap/roadedit.ts'
 import { moveBoundary } from '../../../src/worldmap/viaduct.ts'
 import type { Hit, Target } from '../../../src/worldmap/spatial.ts'
-import type { LayerName, Ring } from '../../../src/worldmap/types.ts'
+import type { Corner, LayerName, Ring, Road, RoadNode, StraightFootbridge, TreeSpecies } from '../../../src/worldmap/types.ts'
 import { EDITABLE, translate } from './clipboard'
+import { kerbEnd, radiusText, tracePath } from './corner-tools'
+import type { End } from './corner-tools'
 import { drawSnapMarker, snapAt } from './draw-tools'
 import type { Snapped } from './draw-tools'
 import { junctionShapes } from './footbridge-geom'
+import type { RoadIndex } from './footbridge-geom'
 import { PALETTE } from './palette'
+import { roadSettings } from './road-settings'
 import type { MapStore } from './store'
 import type { EditorTool, SnapState } from './toolbox'
 import { bandPath, centreAt, chainageOf, drawHandle, snapChainage } from './viaduct-draw'
 import type { ChainageSnap } from './viaduct-draw'
-import type { MapLayer, Point, WorldMapView } from './view'
+import type { DrawContext, MapLayer, Point, WorldMapView } from './view'
 
 export { EDITABLE }
 
@@ -27,14 +40,38 @@ const r1 = (v: number) => Math.round(v * 10) / 10
 const SNAP_LAYERS: LayerName[] = ['buildings', 'areas', 'zones']
 
 type Feature = { id: string } & Record<string, any>
+/** The layers as the locks in the panel name them; the road nodes go with the roads. */
+const LAYER: Partial<Record<LayerName, string>> = {
+  buildings: 'buildings',
+  areas: 'land cover and water',
+  trees: 'trees',
+  zones: 'building zones',
+  footbridges: 'footbridges',
+  viaductSections: 'viaduct sections',
+  roads: 'roads',
+  roadNodes: 'roads',
+  corners: 'corners',
+  islands: 'traffic islands',
+}
+
 type Handle = { ring: number; vertex: number; mid?: boolean }
 type Client = { x: number; y: number }
 type Drag =
-  | { kind: 'move'; at: Point; client: Client; active: boolean; clicked: Target; items: { target: Target; orig: Feature }[]; list: { target: Target; feature: Feature }[] | null }
-  | { kind: 'vertex'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; handle: Handle; preview: Feature | null; snap: Snapped | null }
+  /** `from` is what is moved: a tree takes the look it has with it. */
+  | { kind: 'move'; at: Point; client: Client; active: boolean; clicked: Target; items: { target: Target; orig: Feature; from: Feature }[]; list: { target: Target; feature: Feature }[] | null; dx: number; dz: number }
+  /** `scale`: pixels to a metre where it was pressed, for snapping. */
+  | { kind: 'vertex'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; handle: Handle; scale: number; preview: Feature | null; snap: Snapped | null }
+  /** The roof of a building, up and down. */
+  | { kind: 'height'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; preview: Feature | null }
   | { kind: 'landing'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; arm: number; preview: Feature | null }
-  | { kind: 'boundary'; at: Point; client: Client; active: boolean; target: Target; edge: 'start' | 'end'; list: { target: Target; feature: Feature }[] | null; snap: ChainageSnap | null }
+  | { kind: 'boundary'; at: Point; client: Client; active: boolean; target: Target; edge: 'start' | 'end'; /** Pixels to a metre where it was taken hold of in the 3D view. */ scale?: number; list: { target: Target; feature: Feature }[] | null; snap: ChainageSnap | null }
+  /** An end of the span of a straight footbridge: left -1, right 1. */
+  | { kind: 'span'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; side: -1 | 1; preview: Feature | null }
+  /** An end (a, b) or the radius handle (r) of the selected corner. */
+  | { kind: 'corner'; at: Point; client: Client; active: boolean; target: Target; orig: Corner; part: 'a' | 'b' | 'r'; preview: Corner | null; end: End | null }
   | { kind: 'box'; at: Point; client: Client; active: boolean; to: Point; additive: boolean }
+  /** A road (s: where it was grabbed) or a node being dragged; serial tells whether the data changed meanwhile. */
+  | { kind: 'road'; at: Point; client: Client; active: boolean; target: Target; s: number; serial: number; edits: RoadEdit[] | null; alt: boolean; moved: number }
 
 const same = (a: Target | null | undefined, b: Target | null | undefined) => !!a && !!b && a.layer === b.layer && a.id === b.id
 
@@ -49,6 +86,8 @@ const KIND: Record<LayerName, string> = {
   zones: 'zone',
   footbridges: 'footbridge',
   viaductSections: 'viaduct section',
+  corners: 'corner',
+  islands: 'island',
 }
 
 /** One line about a feature for the panel: id, kind, height, style. */
@@ -71,6 +110,10 @@ export function describe(store: MapStore, t: Target | null): string {
       return `${t.id} · ${f.type} section · ${f.start}-${f.end} m · ${(f.end - f.start).toFixed(1)} m long`
     case 'roads':
       return `${t.id} · road · ${[...new Set((f.spans as { type: string }[]).map((s) => s.type))].join('/')}${f.spans[0]?.name ? ' · ' + f.spans[0].name : ''}`
+    case 'corners':
+      return `${t.id} · corner · ${radiusText(f as unknown as Corner)}`
+    case 'islands':
+      return `${t.id} · traffic island · rounding ${f.r} m`
     case 'streets':
       return `${t.id} · street · rank ${f.rank} · ${f.width} m wide`
     default:
@@ -86,15 +129,26 @@ function describeAll(store: MapStore, list: readonly Target[]): string {
 }
 
 export type SelectEnv = {
-  /** Whether features of a layer can be picked: shown and not locked. */
+  /** Whether features of a layer can be picked on the map: shown there and not locked. */
   pickable: (layer: LayerName) => boolean
+  /** Whether what is selected may be changed: not locked, and shown on the map or in the 3D view. */
+  usable: (layer: LayerName) => boolean
+  /** The species and look of the tree standing in the 3D view at a place; null when none is shown there. */
+  treeLook?: (x: number, z: number) => { species: TreeSpecies; look: number } | null
   snap: SnapState
+  /** The finished roads as shown: a corner's ends snap to their kerbs. */
+  network: () => RoadNetwork
+  /** The finished roads by place: a footbridge that is moved stays on them. */
+  roads: RoadIndex
   say?: (text: string, bad?: boolean) => void
 }
 
 export function createSelectTool(view: WorldMapView, store: MapStore, env: SelectEnv) {
   let selection: Target[] = []
-  let activeVertex: { ring: number; vertex: number } | null = null
+  /** The corner that was clicked, with the text of its ring: once that changes, the corner may be another one. */
+  let activeVertex: { ring: number; vertex: number; shape: string } | null = null
+  /** Whether the last delete has told its outcome itself. */
+  let said = false
   let drag: Drag | null = null
   const listeners = new Set<(t: readonly Target[]) => void>()
 
@@ -109,16 +163,27 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       seen.add(k)
       return true
     })
-    if (sameList(clean, selection)) return
+    if (sameList(clean, selection)) {
+      // A click on it again lets go of its corner.
+      if (activeVertex) view.redraw()
+      activeVertex = null
+      return
+    }
     selection = clean.map((t) => ({ layer: t.layer, id: t.id }))
     activeVertex = null
     for (const fn of listeners) fn(selection)
     view.redraw()
   }
 
+  const ringText = (f: Feature | undefined, ring: number) => (f && selection.length ? String(ringsOf(selection[0].layer, f)[ring]) : '')
+
   // Features that are gone (undone creation, discard, deleted) cannot stay selected.
   store.subscribe(() => {
     if (!selection.length) return
+    if (activeVertex && ringText(store.get(selection[0].layer, selection[0].id) as Feature | undefined, activeVertex.ring) !== activeVertex.shape) {
+      activeVertex = null
+      view.redraw()
+    }
     const left = selection.filter((t) => store.get(t.layer, t.id))
     if (left.length !== selection.length) {
       if (drag) cancel()
@@ -126,7 +191,46 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     }
   })
 
-  const editable = (t: Target) => EDITABLE.has(t.layer) && env.pickable(t.layer)
+  const editable = (t: Target) => EDITABLE.has(t.layer) && env.usable(t.layer)
+  /** Why features of these layers cannot be changed now, naming the layers; '' when they can. */
+  function refusal(layers: Iterable<LayerName>): string {
+    const shut = [...new Set([...layers].filter((l) => !env.usable(l)).map((l) => LAYER[l] ?? KIND[l]))]
+    if (!shut.length) return ''
+    return `The ${shut.join(' and ')} ${shut.length > 1 ? 'layers are' : 'layer is'} locked or hidden: change that in Map data layers first.`
+  }
+  const isRoad = (t: Target) => t.layer === 'roads' || t.layer === 'roadNodes'
+  const serial = () => store.history.nextUndo?.serial ?? 0
+  /** The road graph with the dragged nodes where they are now. */
+  const shownNet: Pick<RoadNet, 'node'> = { node: (id) => (store.previewOf('roadNodes', id) as RoadNode | undefined) ?? store.net.node(id) }
+
+  function removeRoadPoint(id: string, at: Point, tol: number) {
+    const road = store.net.road(id)
+    const line = road && lineOf(store.net, road)
+    if (!road || !line) return
+    const k = pointNear(line, at.x, at.z, Math.max(2, tol))
+    if (k < 0) return void env.say?.('No point of the road there to remove. The ends are crossings and stay.', true)
+    store.commit(`Remove a point of ${id}`, [{ layer: 'roads', id, after: removePoint(road, k) }])
+  }
+
+  /** Takes the points out, as one step: roads on either side become one, points of a crossing become one. True when it did. */
+  function dissolveNodes(ids: string[]): boolean {
+    said = true
+    const { edits, kept, merged } = takeOut(store.net, ids)
+    const done = ids.length - kept.length
+    const notes = kept.length ? [kept.length === 1 ? `${kept[0].id} stays: ${kept[0].why}` : `${kept.length} points stay: they are ends, or far from any other point.`] : []
+    if (notes.length) env.say?.(notes[0], true)
+    if (!done || !store.commit(done === 1 ? `Dissolve point ${ids.find((id) => !kept.some((k) => k.id === id))}` : `Dissolve ${done} points`, edits)) return false
+    const point = ids.find((id) => store.net.node(id))
+    const road = edits.find((e) => e.layer === 'roads' && e.after)
+    const gone = ids.filter((id) => !store.net.node(id))
+    const dissolved = gone.length - merged
+    if (merged) select(point ? [{ layer: 'roadNodes', id: point }] : [])
+    else if (road) select([{ layer: 'roads', id: road.id }])
+    if (merged) notes.unshift(gone.length === 1 ? `Merged ${gone[0]} with the point beside it.` : `Merged ${merged} ${merged === 1 ? 'point' : 'points'} with the ones beside them.`)
+    if (dissolved > 0) notes.unshift(gone.length === 1 ? `Dissolved ${gone[0]}: the two roads there are one now${road ? `, ${road.id}` : ''}.` : `Dissolved ${dissolved} ${dissolved === 1 ? 'point' : 'points'}.`)
+    env.say?.(notes.join('\n'), kept.length > 0)
+    return true
+  }
 
   function cancel() {
     if (!drag) return
@@ -166,7 +270,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       const colon = k.indexOf(':')
       const layer = k.slice(0, colon) as LayerName
       // Sections are not boxed: deleting a boxed group must not delete them.
-      if (!EDITABLE.has(layer) || layer === 'viaductSections' || !env.pickable(layer)) continue
+      if (!EDITABLE.has(layer) || layer === 'viaductSections' || layer === 'corners' || !env.pickable(layer)) continue
       const id = k.slice(colon + 1)
       const f = store.get(layer, id)
       const b = f ? store.boxFor(layer, f) : null
@@ -177,12 +281,126 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     return found.length
   }
 
+  /** A tree with its species and look written down, as it stands in 3D: both follow from the place otherwise, and it would become another tree at every step. */
+  function withLook(t: Target, f: Feature): Feature {
+    if (t.layer !== 'trees' || (f.species && f.look !== undefined)) return f
+    const own = env.treeLook?.(f.x, f.z)
+    return own ? { ...f, species: f.species ?? own.species, look: f.look ?? own.look } : f
+  }
   function startMove(clicked: Target, at: Point, client: Client): Drag {
     const items = selection
-      .filter((t) => editable(t) && t.layer !== 'viaductSections')
+      .filter((t) => editable(t) && t.layer !== 'viaductSections' && t.layer !== 'corners')
       .map((target) => ({ target, orig: store.get(target.layer, target.id) as Feature }))
       .filter((i) => i.orig)
-    return { kind: 'move', at, client, active: false, clicked, items, list: null }
+      .map((i) => ({ ...i, from: withLook(i.target, i.orig) }))
+    return { kind: 'move', at, client, active: false, clicked, items, list: null, dx: 0, dz: 0 }
+  }
+
+  /**
+   * The left button goes down on a road or a round point, on the map or on its handle in the 3D view:
+   * Ctrl removes a point (within `tol` metres), otherwise a drag may follow. With `keep` the selection
+   * stays as it is until this proves to be a click.
+   */
+  function pressRoad(target: Target, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY' | 'ctrlKey'>, tol: number, keep = false) {
+    if (!keep && !selection.some((t) => same(t, target))) select([target])
+    if (ev.ctrlKey) {
+      if (target.layer === 'roads') removeRoadPoint(target.id, at, tol)
+      else dissolveNodes([target.id])
+      return
+    }
+    const road = target.layer === 'roads' ? store.net.road(target.id) : undefined
+    const line = road && lineOf(store.net, road)
+    drag = { kind: 'road', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, s: line ? project(line, at.x, at.z).s : 0, serial: serial(), edits: null, alt: false, moved: 0 }
+  }
+
+  /** The parts of a footbridge that can be taken hold of: all of it, a landing of a junction bridge, or an end of a straight one's span. */
+  type BridgePart = 'body' | { arm: number } | { side: -1 | 1 }
+  /** The left button goes down on the selected footbridge, on the map or in the 3D view. */
+  function pressBridge(target: Target, part: BridgePart, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
+    const client = { x: ev.clientX, y: ev.clientY }
+    const orig = store.get(target.layer, target.id) as Feature
+    if (part === 'body') drag = startMove(target, at, client)
+    else if ('arm' in part) drag = { kind: 'landing', at, client, active: false, target, orig, arm: part.arm, preview: null }
+    else drag = { kind: 'span', at, client, active: false, target, orig, side: part.side, preview: null }
+    view.redraw()
+  }
+  /** The left button goes down on something selected in the 3D view: a drag moves everything selected. */
+  function pressMove(clicked: Target, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
+    activeVertex = null
+    drag = startMove(clicked, at, { x: ev.clientX, y: ev.clientY })
+    view.redraw()
+  }
+  /** The left button goes down on a corner of a selected shape, or the middle of an edge, on the map or in the 3D view; Ctrl removes a corner. */
+  function pressVertex(target: Target, handle: Handle, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY' | 'ctrlKey'>, scale: number) {
+    if (ev.ctrlKey && !handle.mid) return void removeVertex(target, handle)
+    const orig = store.get(target.layer, target.id) as Feature
+    activeVertex = handle.mid ? null : { ring: handle.ring, vertex: handle.vertex, shape: ringText(orig, handle.ring) }
+    drag = { kind: 'vertex', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, orig, handle, scale, preview: null, snap: null }
+    view.redraw()
+  }
+  /** The left button goes down on an end of the selected viaduct section, on the map or in the 3D view (`scale`: pixels to a metre there). */
+  function pressBoundary(target: Target, edge: 'start' | 'end', at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>, scale?: number) {
+    drag = { kind: 'boundary', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, edge, scale, list: null, snap: null }
+    view.redraw()
+  }
+  /** The left button goes down on the point over the roof of a building in the 3D view: `raise` follows. */
+  function pressHeight(target: Target, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
+    activeVertex = null
+    drag = { kind: 'height', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, orig: store.get(target.layer, target.id) as Feature, preview: null }
+    view.redraw()
+  }
+  /** The roof that is held is this many metres higher now, or lower: whole floors, which is what is built. */
+  function raise(up: number, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
+    if (drag?.kind !== 'height') return
+    if (!drag.active && Math.hypot(ev.clientX - drag.client.x, ev.clientY - drag.client.y) < DRAG_PX) return
+    drag.active = true
+    const was = floorsOf(drag.orig.h)
+    const floors = Math.min(MOST_FLOORS, Math.max(1, was + Math.round(up / (heightOf(2) - heightOf(1)))))
+    const h = floors === was ? drag.orig.h : heightOf(floors)
+    if (drag.preview?.h === h) return
+    drag.preview = { ...drag.orig, h }
+    store.setPreviews([{ target: drag.target, feature: drag.preview }])
+    view.redraw()
+  }
+  /** The places of a footbridge that are handles, on the ground. */
+  function bridgeHandles(f: Feature): { x: number; z: number; part: Exclude<BridgePart, 'body'> }[] {
+    if (f.kind === 'junction') return junctionLandings(f as any).map((l, arm) => ({ x: l.x, z: l.z, part: { arm } }))
+    return footbridgeSpan(f as any).map(([x, z], i) => ({ x, z, part: { side: i ? 1 : -1 } }))
+  }
+  const fitAt = (p: { x: number; z: number }) => env.roads.fitAt(p.x, p.z, SLIDE_REACH)
+  const areaText = (rings: Ring[]) => {
+    const m2 = rings.reduce((sum, r, i) => sum + (i ? -1 : 1) * Math.abs(area(r)), 0)
+    return m2 < 5000 ? `${Math.round(m2)} m²` : `${(m2 / 10000).toFixed(2)} ha`
+  }
+  /** What a drag has done so far. */
+  function dragText(d: Drag): string {
+    if (d.kind === 'height') {
+      const h = (d.preview ?? d.orig).h
+      return `${floorsOf(h)} ${floorsOf(h) === 1 ? 'floor' : 'floors'}, ${h} m`
+    }
+    if (d.kind === 'boundary') {
+      const f = (d.list?.find((p) => p.target.id === d.target.id)?.feature ?? store.get(d.target.layer, d.target.id)) as Feature | undefined
+      if (!f) return ''
+      const met = !d.snap || Math.abs(d.snap.s - f[d.edge]) > 0.06 ? '' : d.snap.kind === 'station' ? ' (station edge)' : d.snap.kind === 'boundary' ? ' (boundary)' : ''
+      return `${(f.end - f.start).toFixed(1)} m, ${d.edge} at ${f[d.edge].toFixed(1)}${met}`
+    }
+    if (d.kind === 'vertex') return d.preview ? areaText(ringsOf(d.target.layer, d.preview)) : ''
+    if (d.kind === 'move' && d.list?.length && !(d.items.length === 1 && d.items[0].target.layer === 'footbridges')) return `${Math.hypot(d.dx, d.dz).toFixed(1)} m`
+    return bridgeText(d)
+  }
+  /** What a footbridge being dragged should say, by the pointer. */
+  function bridgeText(d: Drag): string {
+    if (d.kind === 'move' && d.list?.length === 1 && d.items[0].target.layer === 'footbridges') {
+      const [o, f] = [d.items[0].orig, d.list[0].feature]
+      return `${Math.hypot(f.x - o.x, f.z - o.z).toFixed(1)} m${f.kind !== 'junction' && !fitAt(f as any) ? ', not on a road' : ''}`
+    }
+    if (d.kind === 'landing' && d.preview) return `arm ${d.arm + 1}: ${d.preview.arms[d.arm].length} m`
+    if (d.kind === 'span' && d.preview) {
+      const f = d.preview as unknown as StraightFootbridge
+      const skew = skewOf(f, fitAt(f))
+      return `footpath ${(d.side < 0 ? f.footLeft : f.footRight).toFixed(1)} m${skew === null ? '' : skew ? `, ${skew}° from square` : ', square'}`
+    }
+    return ''
   }
 
   const tool: EditorTool = {
@@ -191,26 +409,29 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     key: 'v',
     cursor: 'default',
     pointerDown(at, ev) {
+      // A value typed in the panel but not entered is set now, before a drag takes a copy of the feature.
+      ;(document.activeElement as HTMLElement | null)?.blur()
       const sel = single()
       const hit: Hit | null = pick(store.state, store.hash, at.x, at.z, PICK_PX / view.cam.scale, { selected: sel, visible: env.pickable, get: (l, id) => store.get(l, id) })
       const client = { x: ev.clientX, y: ev.clientY }
-      // The landing squares of a selected junction footbridge are handles: drag one to move its arm.
+      // The landing squares of a selected footbridge are handles.
       if (sel?.layer === 'footbridges') {
-        const jf = store.get('footbridges', sel.id) as Feature | undefined
-        if (jf?.kind === 'junction') {
-          const reach = (HANDLE_PX * 1.5) / view.cam.scale
-          const lands = junctionLandings(jf as any)
-          let arm = -1,
-            best = reach
-          lands.forEach((l, i) => {
-            const d = Math.hypot(l.x - at.x, l.z - at.z)
-            if (d <= best) {
-              best = d
-              arm = i
-            }
-          })
-          if (arm >= 0) {
-            drag = { kind: 'landing', at, client, active: false, target: sel, orig: jf, arm, preview: null }
+        const f = store.get('footbridges', sel.id) as Feature | undefined
+        const near = (f ? bridgeHandles(f) : [])
+          .map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) }))
+          .filter((h) => h.d <= (HANDLE_PX * 1.5) / view.cam.scale)
+          .sort((a, b) => a.d - b.d)[0]
+        if (near) return pressBridge(sel, near.part, at, ev)
+      }
+      // A selected corner has a handle at each end and one for the radius.
+      if (sel?.layer === 'corners') {
+        const c = store.get('corners', sel.id) as unknown as Corner | undefined
+        if (c) {
+          const middle = arcMiddle(c)
+          const handles = [...(middle ? [{ part: 'r' as const, x: middle.x, z: middle.z }] : []), { part: 'a' as const, x: c.ax, z: c.az }, { part: 'b' as const, x: c.bx, z: c.bz }]
+          const near = handles.map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) })).filter((h) => h.d <= (HANDLE_PX * 1.6) / view.cam.scale).sort((a, b) => a.d - b.d)[0]
+          if (near) {
+            drag = { kind: 'corner', at, client, active: false, target: sel, orig: c, part: near.part, preview: null, end: null }
             view.redraw()
             return
           }
@@ -223,23 +444,16 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           const reach = (HANDLE_PX * 1.6) / view.cam.scale
           const ends = (['start', 'end'] as const).map((edge) => ({ edge, p: centreAt(sf[edge]) }))
           const near = ends.map((e) => ({ ...e, d: Math.hypot(e.p.x - at.x, e.p.z - at.z) })).filter((e) => e.d <= reach).sort((a, b) => a.d - b.d)[0]
-          if (near) {
-            drag = { kind: 'boundary', at, client, active: false, target: sel, edge: near.edge, list: null, snap: null }
-            view.redraw()
-            return
-          }
+          if (near) return pressBoundary(sel, near.edge, at, ev)
         }
       }
       if (hit?.handle && sel) {
-        const h = hit.handle
-        if (ev.ctrlKey && !h.mid) {
-          removeVertex(sel, h)
-          return
-        }
-        if (!h.mid) activeVertex = { ring: h.ring, vertex: h.vertex }
-        drag = { kind: 'vertex', at, client, active: false, target: sel, orig: store.get(sel.layer, sel.id) as Feature, handle: h, preview: null, snap: null }
-        view.redraw()
+        pressVertex(sel, hit.handle, at, ev, view.cam.scale)
         return
+      }
+      if (activeVertex) {
+        activeVertex = null
+        view.redraw()
       }
       if (hit) {
         const target = { layer: hit.layer, id: hit.id }
@@ -247,7 +461,9 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           select(selection.some((t) => same(t, target)) ? selection.filter((t) => !same(t, target)) : [...selection, target])
           return
         }
-        if (selection.some((t) => same(t, target)) && editable(target)) {
+        if (isRoad(target)) return pressRoad(target, at, ev, PICK_PX / view.cam.scale)
+        // A corner is not moved as a whole.
+        if (target.layer !== 'corners' && selection.some((t) => same(t, target)) && editable(target)) {
           drag = startMove(target, at, client)
           return
         }
@@ -267,6 +483,43 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         view.redraw()
         return
       }
+      if (drag.kind === 'road') {
+        const d = drag
+        const dx = at.x - d.at.x,
+          dz = at.z - d.at.z
+        const id = d.target.id
+        d.alt = ev.altKey
+        d.moved = Math.hypot(dx, dz)
+        if (d.target.layer === 'roadNodes') d.edits = moveNodes(store.net, [id], dx, dz, roadSettings.reach)
+        else {
+          const road = store.net.road(id)
+          if (!road) return
+          const next: Road = ev.altKey ? movePoint(store.net, road, d.s, dx, dz) : (roadSettings.curve ? curveRoad : bendRoad)(store.net, road, d.s, dx, dz, roadSettings.reach)
+          d.edits = next === road ? [] : [{ layer: 'roads', id, after: next }]
+        }
+        store.setPreviews(d.edits.map((e) => ({ target: { layer: e.layer, id: e.id }, feature: e.after as unknown as Feature })))
+        view.redraw()
+        return
+      }
+      if (drag.kind === 'corner') {
+        const d = drag
+        const o = d.orig
+        if (d.part === 'r') {
+          const r = radiusAt(o, at.x, at.z)
+          if (r === null) return
+          d.preview = { ...o, r }
+        } else {
+          const end = kerbEnd(env.network(), at, view.cam.scale, ev.altKey || !env.snap.on)
+          if (!end) return
+          d.end = end
+          const still = d.part === 'a' ? { x: o.bx, z: o.bz, dir: o.bdir } : { x: o.ax, z: o.az, dir: o.adir }
+          const ends = d.part === 'a' ? cornerEnds(end, still) : cornerEnds(still, end)
+          d.preview = { ...o, ...ends }
+        }
+        store.setPreviews([{ target: d.target, feature: d.preview as unknown as Feature }])
+        view.redraw()
+        return
+      }
       if (drag.kind === 'boundary') {
         const d = drag
         const all = store.state.viaductSections.features
@@ -278,7 +531,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         all.forEach((x, i) => {
           if (x === f || Math.abs((d.edge === 'start' ? x.end : x.start) - here) <= 0.06) skip.add(i)
         })
-        d.snap = snapChainage(chainageOf(at), view.cam.scale, ev.altKey, env.snap.on && !ev.altKey, all, skip)
+        d.snap = snapChainage(chainageOf(at), d.scale ?? view.cam.scale, ev.altKey, env.snap.on && !ev.altKey, all, skip)
         const edits = moveBoundary(all, f.id, d.edge, d.snap.s)
         d.list = edits.length ? edits.map((e) => ({ target: { layer: e.layer, id: e.id }, feature: e.after as unknown as Feature })) : null
         store.setPreviews(d.list)
@@ -305,14 +558,40 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         view.redraw()
         return
       }
+      if (drag.kind === 'span') {
+        const d = drag
+        const orig = d.orig as unknown as StraightFootbridge
+        // From where the end is, not from where it was grabbed.
+        const [x, z] = footbridgeSpan(orig)[d.side < 0 ? 0 : 1]
+        const to = { x: x + at.x - d.at.x, z: z + at.z - d.at.z }
+        d.preview = dragBridgeEnd(orig, d.side, to, fitAt(orig), ev.altKey || !env.snap.on) as unknown as Feature
+        store.setPreviews([{ target: d.target, feature: d.preview }])
+        view.redraw()
+        return
+      }
       if (drag.kind === 'move') {
         const dx = r1(at.x - drag.at.x),
           dz = r1(at.z - drag.at.z)
-        drag.list = drag.items.map((i) => ({ target: i.target, feature: translate(i.target.layer, i.orig, dx, dz) }))
+        const only = drag.items.length === 1 ? drag.items[0] : null
+        if (only?.target.layer === 'footbridges' && only.orig.kind !== 'junction' && env.snap.on && !ev.altKey) {
+          // One footbridge slides along its road, or on to the next one.
+          const orig = only.orig as unknown as StraightFootbridge
+          const to = { x: orig.x + at.x - drag.at.x, z: orig.z + at.z - drag.at.z }
+          const last = (drag.list?.[0].feature ?? only.orig) as unknown as StraightFootbridge
+          drag.list = [{ target: only.target, feature: slideBridge(orig, last, to, fitAt(to), fitAt(orig)) as unknown as Feature }]
+          store.setPreviews(drag.list)
+          view.redraw()
+          return
+        }
+        drag.dx = dx
+        drag.dz = dz
+        drag.list = drag.items.map((i) => ({ target: i.target, feature: dx || dz ? translate(i.target.layer, i.from, dx, dz) : i.orig }))
         store.setPreviews(drag.list)
         view.redraw()
         return
       }
+      // The roof is not moved over the ground: see raise.
+      if (drag.kind === 'height') return
       const { target, orig, handle } = drag
       const rings = ringsOf(target.layer, orig)
       let vertex = handle.vertex
@@ -328,7 +607,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         source = grown
         vertex += 1
       }
-      const s = snapAt(store, env.snap.on, view.cam.scale, at, ev, {
+      const s = snapAt(store, env.snap.on, drag.scale, at, ev, {
         vertex: true,
         edge: true,
         ortho: source.length / 2 >= 3,
@@ -371,6 +650,24 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         return
       }
       store.setPreviews(null)
+      if (d.kind === 'road') {
+        if (!d.active) {
+          if (selection.length > 1 || !same(selection[0], d.target)) select([d.target])
+        } else if (d.edits?.length && d.serial === serial()) {
+          const { layer, id } = d.target
+          const label =
+            layer === 'roads'
+              ? d.alt
+                ? `Move a point of ${id}`
+                : `Bend ${id}`
+              : `Move point ${id}`
+          const settled = settle(store.net, d.edits, { join: false })
+          store.commit(label, settled.edits)
+          if (settled.merged) env.say?.('Merged with the crossing close by. Undo brings it back.')
+        }
+        view.redraw()
+        return
+      }
       if (d.kind === 'boundary') {
         if (d.active && d.list?.length) {
           const edits = d.list.map((p) => ({ layer: p.target.layer, id: p.target.id, after: p.feature }))
@@ -379,11 +676,29 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         view.redraw()
         return
       }
+      if (d.kind === 'corner') {
+        if (d.preview && JSON.stringify(d.preview) !== JSON.stringify(d.orig))
+          store.commit(d.part === 'r' ? `Set the radius of ${d.target.id}` : `Move an end of ${d.target.id}`, [{ layer: 'corners', id: d.target.id, after: d.preview as unknown as Feature }])
+        view.redraw()
+        return
+      }
       if (d.kind === 'landing') {
         if (d.preview && JSON.stringify(d.preview) !== JSON.stringify(d.orig)) store.commit(`Move landing ${d.arm + 1} of ${d.target.id}`, [{ layer: d.target.layer, id: d.target.id, after: d.preview }])
         view.redraw()
         return
       }
+      if (d.kind === 'span') {
+        if (d.preview && JSON.stringify(d.preview) !== JSON.stringify(d.orig)) store.commit(`Move an end of ${d.target.id}`, [{ layer: d.target.layer, id: d.target.id, after: d.preview }])
+        view.redraw()
+        return
+      }
+      if (d.kind === 'height') {
+        if (d.preview && d.preview.h !== d.orig.h) store.commit(`Set the height of ${d.target.id}`, [{ layer: d.target.layer, id: d.target.id, after: d.preview }])
+        view.redraw()
+        return
+      }
+      // The corner that was dragged stays the one Delete removes.
+      if (d.preview && activeVertex) activeVertex.shape = ringText(d.preview, activeVertex.ring)
       if (d.preview && JSON.stringify(d.preview) !== JSON.stringify(d.orig))
         store.commit(d.handle.mid ? `Add a corner to ${d.target.id}` : `Move a corner of ${d.target.id}`, [{ layer: d.target.layer, id: d.target.id, after: d.preview }])
       view.redraw()
@@ -396,14 +711,49 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     hint: () => 'Click selects, Shift adds, drag a box to select more. ? shows all controls.',
     help: [
       'Click selects a feature; Shift-click adds it to the selection.',
+      'Drag a road to curve it: the stretch within reach (Properties) becomes one smooth curve, the crossings at its ends stay. Alt moves only one point. Properties has Smooth road for a bumpy one.',
+      'Drag a round point to move it, its roads following; the other points of the crossing stay. Dropped within 3 m of another it becomes that one.',
+      'Ctrl-click a point of a road removes it. On the round point between two roads, Ctrl-click or Delete dissolves it: the two become one road. On a point of a crossing it goes into the point beside it; with several selected (Shift-click) they become one. Delete removes selected roads and the points nothing uses.',
       'Drag empty ground to box-select (features fully inside).',
       'Drag a selection to move all of it (a viaduct section does not move: drag its end squares instead).',
+      'Footbridge: drag it along its road, or on to another: it stays square on the road and takes its widths. Alt moves it freely. Drag a white square at an end to move that landing out or in, or to turn the footbridge.',
       'Viaduct section: drag a white square at its start or end to move that boundary; a neighbour touching it moves too, in one step. Alt gives tenths of a metre.',
       'Drag a white square (corner) to reshape; drag a pale diamond (edge middle) to add a corner.',
       'Ctrl-click a corner, or Delete on a clicked corner, removes it (never below 3 points).',
+      'Corner: click its line, then drag a square end along the kerbs, or the round handle to change the radius. Delete removes it.',
       'Hold Alt to skip snapping for one drag.',
       'Ctrl+C / Ctrl+V / Ctrl+D copy, paste and duplicate; Ctrl+Z / Ctrl+Y undo and redo; Delete removes the selection.',
     ],
+  }
+
+  /** Dragged roads as they will be, with a dashed line where they were. */
+  function drawRoadPreviews(g: DrawContext) {
+    if (drag?.kind !== 'road' || !drag.active) return
+    const { ctx } = g
+    const was = new Path2D()
+    const now = new Path2D()
+    const trace = (path: Path2D, line: number[]) => {
+      for (let i = 0; i < line.length; i += 2) (i ? path.lineTo(line[i], line[i + 1]) : path.moveTo(line[i], line[i + 1]))
+    }
+    for (const p of store.previews.values()) {
+      if (p.target.layer !== 'roads') continue
+      const orig = store.net.road(p.target.id)
+      const before = orig && lineOf(store.net, orig)
+      const after = lineOf(shownNet, p.feature as unknown as Road)
+      if (after) trace(now, after)
+      if (before && after && before.join() !== after.join()) trace(was, before)
+    }
+    ctx.lineWidth = 1.5 * g.px
+    ctx.strokeStyle = '#ffffff'
+    ctx.setLineDash([5 * g.px, 4 * g.px])
+    ctx.stroke(was)
+    ctx.setLineDash([])
+    ctx.lineWidth = 1.8 * g.px
+    ctx.strokeStyle = PALETTE.roadLine
+    ctx.stroke(now)
+    const { at, moved, target } = drag
+    const to = view.cursor ?? at
+    g.label(`${moved.toFixed(1)} m`, to.x, to.z, { dy: -16, size: 11, fill: '#ffe08a' })
   }
 
   const layer: MapLayer = {
@@ -411,6 +761,15 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     draw(g) {
       const { ctx } = g
       const accent = PALETTE.selection.accent
+      drawRoadPreviews(g)
+      // Islands being dragged, as they will be.
+      for (const p of store.previews.values()) {
+        if (p.target.layer !== 'islands') continue
+        const path = new Path2D()
+        tracePath(path, roundRing(p.feature.ring as Ring, p.feature.r as number), true)
+        ctx.fillStyle = PALETTE.island.fill
+        ctx.fill(path)
+      }
       if (selection.length) {
         ctx.lineJoin = 'round'
         const shapes = new Path2D()
@@ -431,6 +790,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
               }
               shapes.closePath()
             }
+          } else if (t.layer === 'corners') {
+            tracePath(lines, cornerLine(f as unknown as Corner))
           } else if (t.layer === 'viaductSections') {
             if (f.start < f.end) bandPath(shapes, f.start, f.end)
           } else if (t.layer === 'footbridges' && f.kind === 'junction') {
@@ -454,7 +815,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
             shapes.lineTo(a[0] - nx, a[1] - nz)
             shapes.closePath()
           } else {
-            const line: ArrayLike<number> | null = t.layer === 'streets' ? f.line : t.layer === 'roads' ? roadLine(store.state, f as any, store.nodes) : null
+            const line: ArrayLike<number> | null = t.layer === 'streets' ? f.line : t.layer === 'roads' ? lineOf(shownNet, f as unknown as Road) : null
             if (line) {
               for (let i = 0; i < line.length; i += 2) {
                 if (i) lines.lineTo(line[i], line[i + 1])
@@ -482,16 +843,52 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         }
         const s = single()
         const pf = primary as Feature | null
-        if (s && pf && s.layer === 'footbridges' && pf.kind === 'junction') {
+        // The points of a single selected road, for Alt-drag and Ctrl-click, when close enough to tell apart.
+        if (selection.length === 1 && selection[0].layer === 'roads' && pf && g.cam.scale >= 2) {
+          const line = lineOf(shownNet, pf as unknown as Road) ?? []
+          ctx.fillStyle = PALETTE.handle.vertex
+          ctx.strokeStyle = PALETTE.handle.outline
+          ctx.lineWidth = g.px
+          for (let i = 2; i < line.length - 2; i += 2) {
+            ctx.beginPath()
+            ctx.arc(line[i], line[i + 1], 2.5 * g.px, 0, Math.PI * 2)
+            ctx.fill()
+            ctx.stroke()
+          }
+        }
+        if (s && pf && s.layer === 'footbridges') {
           const h = (HANDLE_PX * g.px) / 2
           ctx.lineWidth = g.px
           ctx.strokeStyle = PALETTE.handle.outline
-          junctionLandings(pf as any).forEach((l, i) => {
-            const active = drag?.kind === 'landing' && drag.arm === i
+          bridgeHandles(pf).forEach((l, i) => {
+            const active = (drag?.kind === 'landing' && drag.arm === i) || (drag?.kind === 'span' && drag.side === (i ? 1 : -1))
             ctx.fillStyle = active ? accent : PALETTE.handle.vertex
             ctx.fillRect(l.x - h, l.z - h, h * 2, h * 2)
             ctx.strokeRect(l.x - h, l.z - h, h * 2, h * 2)
           })
+          const text = drag?.active ? bridgeText(drag) : ''
+          if (text) g.label(text, view.cursor?.x ?? pf.x, view.cursor?.z ?? pf.z, { dy: -18, size: 12, fill: '#ffe08a' })
+        }
+        if (s && pf && s.layer === 'corners') {
+          const c = pf as unknown as Corner
+          const part = drag?.kind === 'corner' ? drag.part : null
+          drawHandle(g, { x: c.ax, z: c.az }, part === 'a', accent)
+          drawHandle(g, { x: c.bx, z: c.bz }, part === 'b', accent)
+          const middle = arcMiddle(c)
+          if (middle) {
+            ctx.beginPath()
+            ctx.arc(middle.x, middle.z, (HANDLE_PX / 1.6) * g.px, 0, Math.PI * 2)
+            ctx.fillStyle = part === 'r' ? accent : PALETTE.handle.vertex
+            ctx.fill()
+            ctx.lineWidth = g.px
+            ctx.strokeStyle = PALETTE.handle.outline
+            ctx.stroke()
+          }
+          if (drag?.kind === 'corner' && drag.active) {
+            const to = view.cursor ?? drag.at
+            g.label(radiusText(c), to.x, to.z, { dy: -18, size: 12, fill: '#ffe08a' })
+            if (drag.end) drawSnapMarker(g, { x: drag.end.x, z: drag.end.z, kind: drag.end.snapped ? 'edge' : 'none' })
+          }
         }
         if (s && pf && s.layer === 'viaductSections') {
           for (const edge of ['start', 'end'] as const) drawHandle(g, centreAt(pf[edge]), drag?.kind === 'boundary' && drag.edge === edge, accent)
@@ -561,22 +958,62 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     },
     select,
     cancel,
+    refusal,
+    pressRoad,
+    pressBridge,
+    pressMove,
+    pressVertex,
+    pressBoundary,
+    pressHeight,
+    raise,
+    bridgeHandles,
+    /** The button is down on something, dragged yet or not. */
+    get holding() {
+      return !!drag
+    },
+    /** What is being dragged, and how far or into what; null when nothing is. */
+    get dragged(): { target: Target; text: string } | null {
+      if (!drag?.active || drag.kind === 'box') return null
+      const target = drag.kind === 'move' ? drag.clicked : drag.target
+      return { target, text: drag.kind === 'road' ? `${drag.moved.toFixed(1)} m` : dragText(drag) }
+    },
+    /** True when the last deleteSelected has told its outcome itself, so that nothing more need be said. */
+    get said() {
+      return said
+    },
     describe: () => describeAll(store, selection),
     onSelect(fn: (t: readonly Target[]) => void) {
       listeners.add(fn)
       return () => void listeners.delete(fn)
     },
-    /** Deletes the active corner, or else everything selected that can be edited, as one step; true when it did. */
+    /**
+     * Deletes the active corner, or else everything selected that can be edited, as one step; true when it did.
+     * `said` then tells whether it has told so itself.
+     */
     deleteSelected(): boolean {
+      said = false
       const s = single()
       if (s && activeVertex) return removeVertex(s, activeVertex)
-      const targets = selection.filter(editable)
-      if (!targets.length) return false
+      const targets = selection.filter((t) => editable(t) || (t.layer === 'roads' && env.usable('roads')))
+      if (!targets.length) {
+        const nodes = selection.filter((t) => t.layer === 'roadNodes').map((t) => t.id)
+        if (!nodes.length || !env.usable('roads')) {
+          const why = refusal(selection.map((t) => t.layer))
+          if (why) {
+            said = true
+            env.say?.(why, true)
+          }
+          return false
+        }
+        cancel()
+        return dissolveNodes(nodes)
+      }
       cancel()
-      return store.commit(
-        targets.length === 1 ? `Delete ${KIND[targets[0].layer]} ${targets[0].id}` : `Delete ${targets.length} features`,
-        targets.map((t) => ({ layer: t.layer, id: t.id, after: null })),
-      )
+      const roads = targets.filter((t) => t.layer === 'roads').map((t) => t.id)
+      return store.commit(targets.length === 1 ? `Delete ${KIND[targets[0].layer]} ${targets[0].id}` : `Delete ${targets.length} features`, [
+        ...targets.filter((t) => t.layer !== 'roads').map((t) => ({ layer: t.layer, id: t.id, after: null })),
+        ...settle(store.net, deleteRoads(store.net, roads), { join: true }).edits,
+      ])
     },
   }
 }

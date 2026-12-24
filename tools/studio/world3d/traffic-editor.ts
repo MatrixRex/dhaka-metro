@@ -192,7 +192,7 @@ export function createTrafficEditor(
     const mark = selected ? store.markOf(selected) : undefined
     const off = new Map<RoadEdge, 'closed' | 'unseen'>()
     for (const e of network.edges) {
-      if (store.map.closed?.some(([x, z]) => onRoad(e, x, z))) off.set(e, 'closed')
+      if (e.profile.internal || store.map.closed?.some(([x, z]) => onRoad(e, x, z))) off.set(e, 'closed')
       else if (unseen.has(e.id)) off.set(e, 'unseen')
     }
     return (sceneCache = {

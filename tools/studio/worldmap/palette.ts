@@ -26,6 +26,13 @@ export const PALETTE = {
     bridge: { fill: 'rgba(179,136,255,0.45)', stroke: '#b388ff' },
   } as Record<'pier' | 'portal' | 'heavy' | 'bridge', FillStroke>,
   landmark: { fill: 'rgba(255,120,200,0.14)', stroke: '#ff8fd6' } as FillStroke,
+  /** The finished road, light enough to see the picture through. */
+  finished: { road: 'rgba(44,50,60,0.62)', foot: 'rgba(222,200,170,0.42)', median: 'rgba(176,108,74,0.75)', concrete: 'rgba(196,188,172,0.62)' },
+  /** Internal roads: the dashed centre line and the no-entry signs at their mouths. */
+  internal: { line: '#ff6a4d', sign: '#d8261c' },
+  /** A corner of a crossing set by hand: a thin line, so that the picture shows. */
+  corner: '#b6ff3b',
+  island: { fill: 'rgba(176,108,74,0.75)', stroke: '#f2f2f2' } as FillStroke,
   roadLine: '#4de3c4',
   roadNodeFill: '#0d1b18',
   track: '#3d8bfd',

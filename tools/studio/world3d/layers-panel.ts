@@ -3,8 +3,8 @@
 import type { FolderApi } from 'tweakpane'
 import { LAYERS, LAYER_IDS, TERRAIN, isLayerShown, onLayersChanged, setShownLayers, type LayerId } from './layers'
 
-export function addLayerFolder(panel: FolderApi, changed: () => void) {
-  const folder = panel.addFolder({ title: 'Layers', expanded: true })
+export function addLayerFolder(panel: FolderApi, changed: () => void, options = { title: 'Layers', expanded: true }) {
+  const folder = panel.addFolder(options)
   const model: Record<string, boolean> = { train: false }
   const read = () => {
     for (const id of LAYER_IDS) model[id] = isLayerShown(id)

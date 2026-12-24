@@ -1,0 +1,202 @@
+# Road editing in the World Map
+
+Goal: correct roads by hand over the satellite image in 2D, see the finished road at once, then (later) the same in 3D. Roads come first because footbridges, buildings, trees and viaduct supports depend on them.
+
+## Decisions (agreed with the user, 2026-12-23)
+
+- 2D lays the foundation against satellite imagery; 3D fine-tunes. 2D is built first. Both will edit one store.
+- Edits show without a bake. **Bake only publishes to the game.** No auto-bake. Traffic stays on the baked roads.
+- Order: 2D road tools + live solve, live 3D beside the map, road handles in 3D, then footbridges, trees, buildings, walls.
+
+## Design
+
+- Data: `mapdata/roads.json` + `road-nodes.json`. A span may carry `width` (kerb to kerb, median included) and `foot` (footpath each side), set by hand; without them the type and the buildings decide as before.
+- Points are about 4 m apart, so moving one point alone makes a spike: dragging is **soft** (neighbours along the road follow with a falloff). Alt moves only the one point.
+- A real junction is often several nodes within a few metres, joined by very short roads: dragging a node moves the whole cluster. Alt moves only the one node.
+- Drawn roads that cross existing ones get junction nodes at the crossings (the solver joins roads only at shared nodes).
+- Median gap: the stored `sep` is centre distance; the solver uses `median = clamp(sep - preset.side)`. The UI shows the median.
+- Live solve: the real solver (`scripts/map/roads-solve.mjs`) in a worker over the whole network, with cross-sections cached between rounds and between solves, so the result is exactly what Bake makes. Rejected: solving only near the edit (exact inside 150 m in tests, 0.2-0.5 s, but needs seams stitched).
+- Mock-up approved by the user (2026-12-23): 2D / Split / 3D switch, inspector docked on the **right** as in the Studio today, soft drag with an adjustable reach, dashed line where the road was, yellow dots for crossings.
+
+## 2D tools: spec
+
+Pure geometry in `src/worldmap/roadedit.ts` (no DOM, tested in `roadedit.test.ts`); every function returns `Edit[]`-shaped changes for one undo step and keeps `spans[].from` and `sep` (one entry per point, both ends included) in step with the points.
+
+- **Select (V)**: click a road or crossing. Drag a road anywhere: soft bend, reach from the Properties slider (default 45 m, 10-90, kept in localStorage), fading to nothing at its two end nodes. Drag a crossing point: only that point moves, attached roads follow softly (moving the whole cluster was dropped at the user's request). Alt = only that point / node. Ctrl-click a point removes it. Delete removes roads, then nodes nothing uses. A crossing point merges into the one beside it.
+- Roads are left out of box-select, copy, paste, duplicate and convert. They have a lock like the other layers. Near its line a road is picked before land cover and zones.
+- While dragging: the road as it will be, plus a dashed line where it was, and the distance moved.
+- **Draw road (D)**: click points, Enter or double-click finishes, Backspace, Esc. Ends snap to a crossing, else to a road (which is split there). Any crossing of an existing road gets a node, both roads split. Type from the "New" settings (default residential).
+- **Split (X)**: click a road to cut it into two at a new node, so that each part can have its own type and width.
+- **Properties**: type, width (0 = automatic), footpath (-1 = automatic), median (0 = none), one-way, name, length read-only, reach, "Simplify points" button. Edits apply to every span of every selected road.
+
+## Live solve: built (2026-12-23)
+
+- `scripts/map/roads-solve.mjs` takes a cache (`createSolveCache`). Output is byte-identical to the previous bake. Whole network: 15 s before, about 4.7 s with an empty cache, about 1.4-1.8 s after an edit. No Node-only calls left in it, so it runs in a browser worker.
+- Span fields `width`, `foot`, `median` win over the type, the overrides in `presets.ts`, `sep` and the building squeeze. `median` is its own field because the solver uses one median for a whole paired road. It is not used on the metro's road.
+- Where a hand-set width begins or ends on a road that runs on, the widths ease over (`handEase`).
+- With automatic width a road keeps one carriageway width from crossing to crossing (as before), so a type change on a split part alone may not widen it.
+- `tools/studio/worldmap/road-live.ts` + `road-solve.worker.ts` run it after an edit. Building edits re-solve too, later, because walls narrow the footpaths.
+- A road that was bent or drawn carries `hand: true`: the solver then stays within 0.5 m of its line (2 m otherwise, for the rough original data). Moving a crossing does not set it.
+- A crossing (for the median setting) is at most the nodes within 25 m of the one picked.
+- The viaduct planner's checks run in a worker too (`viaduct-plan.worker.ts`): on the main thread they froze the map for half a second after an edit.
+
+## Slow dragging and crossings that do not match the ground (2026-12-23)
+
+- World Map pauses the hidden 3D render while it is mounted (`stage.setRenderPaused`), and the zone preview no longer builds the site when there are no zones. Headless, dragging a road point: 136 → 26 ms a frame on average; idle 8 ms.
+- The spikes and small crossed triangles in crossings are in `mapdata/roads.json` since the import: 125 roads under 40 m turn back on themselves by more than 120°, and 166 pairs of nodes are joined more than once by such short roads. Dry run (nothing saved) on the 45 plain ones (one span, no `sep`): straightening them changes 9 of 1170 junction outlines; also dropping the twins changes 18.
+- Crossing kerbs are computed from arms, widths and corner radii, so centreline edits only approximate the real kerb. Agargaon (user's red marks) is out by several metres at the corners, and its triangular island and the median nose are missing.
+
+## Corners and islands (approved by the user, 2026-12-23)
+
+The user's words: smooth corners by default; a corner tool, "drag two points and just set radius", more precise than drawing by hand; islands are just like medians. Tracing kerbs freehand was dropped.
+
+**Data** (types.ts, format.ts, validate.ts: done). Two new layers, `corners` (`mapdata/corners.json`, ids `c1`...) and `islands` (`mapdata/islands.json`, ids `i1`...):
+- `Corner {id, ax, az, adir, bx, bz, bdir, r}`: the kerb from a on one road's kerb round to b on another's. `adir`/`bdir` are the headings of the kerb at each end, both pointing INTO the curve, stored when the end is placed, so the shape depends on nothing else.
+- `RoadIsland {id, r, ring}`: a raised kerbed island; its points are rounded by r.
+- `src/worldmap/corner.ts` has the shapes: `cornerLine(corner)`, `largestRadius(corner)`, `roundRing(ring, r)`. The solver and the Studio preview both use it. Never write a second version.
+
+**Solver** (`scripts/map/roads-solve.mjs`): `solveRoads(nodes, roads, corridor, cache, { corners, islands })`, the last argument optional, both `LayerFile`s. A corner replaces the kerb of the crossing between the two arms its ends lie on; crossing nodes and slip roads inside it become part of the crossing. Automatic corners stay curved when one corner fails (before: all went straight). The result has `ignored: string[]`, ids of corners that found no crossing.
+
+**Binary** (`roads.bin`): after the junctions, `header.islands` rings (absent = 0) in the same `line()` form. Rings are already rounded. Decoded as `RoadNetwork.islands: RoadIsland[]` with `RoadIsland = { ring: Float32Array }`. Includes the medians that go on into a crossing. Old files decode to `[]`.
+
+**3D**: an island is drawn as a kerbed, raised island (like those round the pillars), any simple ring (not only convex); `groundAt` gives `median` on it; no decals, puddles or props on it; the traffic steers round it.
+
+**Studio**: Corner tool (C) and Island tool (I), handles for both ends and the radius, shown live. Spec in the brief of 2026-12-23: see `docs` in `Docs/Systems/studio-editor.md` once built.
+
+### Solver: built (2026-12-23)
+
+- Automatic corners at wide crossings: straight kerbs and an arc of 1.5 x the road type's radius (`EASY`). Before, one long curve ran from mouth to mouth and cut across the real corner. If a corner's kerb crosses another, only that corner falls back: to the old wide curve, then to a straight line. This changes 458 of 1170 crossings in the next bake; the 27 biggest changes were looked at.
+- Medians run on into the crossing with a round nose, as islands, while the kerbs beside them stay straight, 2 m short of the turn (189 of them).
+- A corner by hand goes exactly through both ends. An end may stand up to 12 m beside the road's own kerb; the kerb eases over. An end further out moves the road's mouth out with it.
+- Fixed: where a slip road and a main road joined the same two crossings, the longer (the slip road) stayed and the main road went.
+- Traffic: 28 of 12487 paths through crossings still touch a median nose. Left alone; the live steering keeps off islands separately.
+- The game changes only after Save and Bake.
+
+## Merging close points (asked for by the user, 2026-12-23)
+
+- Cause of the kerb step at Agargaon: pieces drawn into the crossing were plain residential/secondary beside paired roads with a median. Merging points alone would not have fixed it; the piece has to take the road's settings.
+- `settle` in `roadedit.ts` runs after a draw, a drag and a delete: welds crossings within 3 m; after a draw or delete it joins stubs under 40 m to the longer road. Not after Split, and never a piece with values set by hand.
+- Tidy crossings does the joining for pieces drawn earlier.
+- Solver: a road drawn by hand eases into the one it joins, as a hand-set width does.
+- Best pattern for a crossing: one centre point, one arm per road, then corners (C).
+
+## Internal roads (2026-12-23)
+
+- Asked for: a road that is built but has no traffic, with its own look. The user's case is a road inside a shopping complex; its shape will not always be road-like.
+- A flag on the road (`internal`), not a mark in `src/traffic/map.json`: it stays with the road when that moves. The marks editor's Closed roads still works for public roads.
+- Look: asphalt like any road (the user's decision; concrete by default made a hard cut at the asphalt). The surface is a separate choice on every road, asphalt or concrete. Concrete is also a ground type like grass (kind `paved`, one-layer variant of the terrain material with the roads' concrete texture). The ground turned or at full contrast looked like fur and sand, so it is only shifted and its grain is faded (`concreteGrain`, `concreteNormal` in the terrain parameters). No blend between asphalt and concrete yet. No barrier unless ticked: the user's places have gates of their own (their correction, 2026-12-23). Irregular yards: areas of concrete ground, no new shape type for now.
+
+## Median and width (2026-12-23)
+
+- The user's decision: a road's width does not depend on its median. An automatic width is worked out as if no median were set by hand; the median then takes its room from the carriageways (`withMedian` in `roads-solve.mjs`), at least 2.5 m left on each side.
+- Roads that carry on into one another are joined from their mapped lines, not their smoothed ones: smoothing again at every join moved a road up to 2 m each time (6 m on the Agargaon link road once its connectors were deleted). Along a joined road the parts with and without a median are sized apart, and ease into one another; a part under 40 m takes after its neighbour (`steady`).
+
+## Curves and the internal type (2026-12-23)
+
+- A drag makes a smooth curve by default: shifting the old points kept every bump of earlier drags (the user's L-shaped road). Shifting stays as an option for traced roads.
+- Internal is an entry in the type list, not a checkbox (the user's wish). In the data it stays a flag beside the type, which still gives the size.
+
+## Rounding, and medians at T junctions (2026-12-23)
+
+- Round tool (`O`): `src/worldmap/round.ts` (pure) and `round-tool.ts`. An arc by a cubic between the two tangents; at a node of two roads the node moves to the middle of the arc.
+- The user's decision: a median is closed at every T unless it is given a gap by hand; a crossing stays open. Lanes on both sides count as two T's; open only where main roads (rank 0 or 1) come in from both sides. 253 close, 12 crossings with a median on both sides stay open.
+- A closed median is a `strip`: the first `header.strips.length` rings of the islands in `roads.bin`, left side then right side, so that its middle line and width can be read back. The mesh draws it with the cross-section of the medians it joins, their noses go, and railings, boards and planting run on through it (`src/roads/strips.ts`).
+- Traffic: a move whose path crosses a strip is left out (`barred` in `graph.ts`). Of 3708 links 53 more are outside the part of the graph where every place can be reached from every other.
+- An opening by hand moves the junction's mouths out when it is wider than the crossing.
+- A road that runs out and back over itself (New Colony Road, r2313, from the import) pinched to a point at its turn; the solver takes it as a dead end (`foldOf`).
+
+## Joints, dissolving points, footpath corners (2026-12-23)
+
+- Smooth joint (`smoothJoint` in `round.ts`): a cubic over the drag reach to either side of a node, for the straightest pair of roads there. A click of the Round tool does it where the roads turn less than 40 degrees.
+- Dissolve (`dissolve` in `roadedit.ts`): the two roads at a node become one; each part keeps its type and measures. Two one-way roads that meet head on stay apart.
+- Reset medians is a button and not an edit of the files, since the Studio tab may hold unsaved changes.
+- A footpath keeps its full width up to a side road and turns in with a small radius (the user's red line). Side roads are cut back behind the main road's footpath, and a corner with one end close to it gets a straight kerb and an arc instead of one long curve.
+
+## Fewer points in crossings (2026-12-23)
+
+- The import left 687 pairs of road points under 3 m apart and about 750 roads under 15 m inside crossings; the solver folds them together, so they only got in the way of editing.
+- Tidy crossings now makes them one (`mergeCrossings`): links up to 12 m, shortest first, only when each road that leads there stays within 2 m of its own line. Tried on the data in memory: 2402 to 2074 points, 3205 to 2616 roads, 2 pairs under 3 m left, 0.8% of the road surface changed. It is a button, not an edit of the files, since the Studio may hold unsaved changes. Longer links and larger shifts gave little and moved more.
+- Solver: an outline that crosses itself loses the small loop (`unlooped`) instead of all its corners, and no convex hull was needed any more in either case (4 before).
+- Corner tool: kerbs side by side (under about 20 degrees apart) get a rounded end (`capOf` in `corner.ts`); before, the tool drew an S and no radius. Kerb headings now point to the nearer end of the road, which tells the tool which way to close.
+
+## Same values, different width (2026-12-23)
+
+- Imported roads that were two one-way lines carry `sep`, which makes their automatic width two carriageways and a median (tertiary 14 m or more against 8 m drawn). Properties now shows it as *two carriageways*, with an *as built* line, and *Make like (first)* copies the shape of one road to others.
+- Drawn roads still start with one carriageway: the type alone does not say.
+- Merging: of two roads on top of one another the one with two carriageways stays.
+- Toolbox groups are Roads, Structures, Land and buildings (`GROUPS` in `toolbox.ts`).
+
+## Plain roads, no one-time buttons, roundabouts (2026-12-24)
+
+Replaces what is said above about `sep`, *two carriageways*, *Tidy crossings* and *Reset medians*.
+
+- The user's rule: every road is two-way unless it says otherwise, whatever is in its middle: a line, a fence or a median. Nothing hidden decides a width. `sep` is gone from the data and the code.
+- The map files were converted once: 338 roads got the width and median they were built with (rounded), 347 lost a false one-way flag left by the import's pairing. Roads r3240 and r3343, drawn thin between divided ones, got their neighbours' shape. The finished roads stayed the same: 119.55 ha against 119.60, 25.3 km of medians against 25.2.
+- Clean-ups of the map are done once on the files by whoever finds the need, not given to the user as buttons.
+- About 70 roads keep a genuine one-way flag. Nothing uses it yet: not the solver, not traffic.
+- A fence is a third kind of median (`MedianKind`), 0.3 m wide, so it runs on past side roads and keeps traffic from crossing without rules of its own.
+- During a drag the road in hand is not rebuilt when a result arrives, the others are (`src/worldmap/hold.ts`).
+- Roundabouts are a setting on the crossing's point and not a tool. A crossing with one replaces the fixed Mirpur 10 and Farmgate entries of `presets.ts` where they overlap.
+
+## Live 3D beside the map (2026-12-24)
+
+- The user's decisions: no auto-bake; Bake only publishes to the game and the traffic, which need not follow edits. 2D lays the foundation on the satellite picture, 3D fine-tunes.
+- The World Map hosts the 3D world itself instead of switching to the World 3D adapter: the same `scenery()`, from the map in memory. World 3D stays for the baked world and the traffic tools.
+- Everything heavy about roads is worked out in a worker; the page only swaps meshes. A chunk is built again when something in or within 24 m of it changed.
+- No traffic in the live view. Buildings, land, trees, zones, landmarks and streets are as when it was built and have an **Update 3D** button; following those live is a later step.
+- Loading: the first picture went from 27 s (World 3D) to 14-15 s and everything from 38 s to about 20 s. What helped: shaders built before the world is shown (`stage.prepare`) and, for roads, while the rest is being built (`LiveData.warm`); road sections, plan and islands in the worker; positions along the line remembered in `routePath`; junction arms skipped by their box.
+- Found by it: every straight footbridge stood turned by 90 degrees in the game. `placeOverbridge` wants the road's tangent and was given the bridge's own direction (`src/footbridges.ts`). The browser check now measures it.
+- `tsconfig.json` now covers `tools/studio` as well; before, `tsc` said nothing about errors there.
+- Next, in the agreed order: footbridges, trees and areas, buildings and viaduct sections; then walls.
+
+## Road handles in 3D (2026-12-24)
+
+- Select first, then drag: roads are everywhere under the camera, so a drag that starts on a road that is not selected must still orbit. Only the selected road's line (9 px) and ends (12 px) take the pointer.
+- No second editing code: 3D hands the select tool a place on the ground. Moves are counted from the handle, not from where the pointer met the ground, so nothing jumps on the first move.
+- Dragging an end keeps the road selected, so that one can go on with it; clicking the end selects the crossing.
+- The outline has the finished road's width (measured on it, or the values set by hand) and stays until the finished road is there: otherwise the road seems to jump back for the 3-5 s of the solve.
+- Solver: a road on the metro piers was evened out by up to 5 m even when bent by hand. It now stays within 0.5 m of its line like any other hand-bent road. This changed nothing in the map as it was.
+- Fixed with it: during a drag on the map, the outline in 3D stood still after the first move (`store.previewRev`).
+
+## Footbridges in 3D (2026-12-24)
+
+- Same pattern as roads: select first, then drag, and the select tool does the edit. The shared part of the handles is now `scene-handles.ts`; trees, buildings and sections can be further editors of it.
+- The model itself moves during the drag, not only an outline. Sliding moves it as it is; a new shape takes 25-30 ms to build (a junction 76 ms), so it is built at most every 120 ms.
+- A bridge stays on the road's middle and square to it within 15 m, and takes the road's widths. What was tuned by hand (turn, landing distances) is kept.
+- The map got the same moves; before, a straight bridge could only be moved freely there.
+- Measured while sliding: 40 ms a frame, against 20 ms for roads.
+- Open: placing a new bridge directly in 3D (now with `B` on the map); a bridge does not follow when its road is moved.
+
+## Trees and areas in 3D (2026-12-24)
+
+- Land cover, water and trees now follow every edit and every drag; only buildings, zones, landmarks and streets still need **Update 3D**.
+- The live world and the bake share one set of rules (`src/worldmap/land.ts`), tested against each other on the real map.
+- A tree's species, size and turn come from a hash of its place, so a dragged tree turned into another one at every step. A moved tree now gets them written down (`look`, new in `trees.json` and in the packed tree number). Trees that were never moved bake exactly as before.
+- The inside of an area does not take the pointer, only its corners and outline: a park fills the view, and a drag on it must still turn the camera.
+- In 3D a layer counts as shown even when the map hides it: trees are off on the map by default.
+- Measured while dragging: about 24 ms a frame for a tree or a corner of land; water has single frames of about 100 ms when its shore is made again.
+- Open: placing new things directly in 3D; the distant treeline does not follow water.
+
+## Buildings in 3D (2026-12-24)
+
+- Buildings and building zones follow every edit. **Update 3D** is left for landmarks and the old streets, which are not edited in the World Map.
+- The city is merged into blocks of about 160 buildings. A changed building is blanked out of its block (its triangles become points) and stands by itself, so a drag rebuilds one building, not a block. With more than 40 changed in a block, the block is built again behind them (`src/buildings.ts`, `refresh`).
+- The old copy stays until the new one is built, so nothing blinks. A plain move shifts the finished model; it is built again when let go, as its front may face another street.
+- It gets the detail its place has in the game (close, middle, or a box). Full detail everywhere looked better but was not what the train sees.
+- Details, colours and in part the family came from a hash of the first corner, so a moved building turned into another. `look` in `buildings.json` now keeps them, written by whatever changes the first corner (`withRings`). Packed as one more ring of one point, which older readers skip. Buildings never moved bake byte for byte as before.
+- Floors are dragged in whole storeys, since that is what is built.
+- Shadows and picking use the same simple blocks (`src/shadowproxy.ts`), made again per block. Lamps, tree crowns beside walls and the roads follow after letting go.
+- Measured: 16-19 ms a frame while dragging; 400 buildings changed at once settle in about 2 s.
+- Open: the entrances of a station are chosen when the world is built; no turning of a building as a whole; placing new things directly in 3D.
+
+## Viaduct sections in 3D (2026-12-24)
+
+- Same pattern as roads: a click on the viaduct (deck, girder or pillar) selects the section there, then a round handle at either end moves that boundary. The editor is `viaduct-handles.ts`; the rules are the map's (`moveBoundary`, `snapChainage`).
+- Pillar positions do not depend on the sections, only the type does. So `remark` (`src/viaductgen/plan.ts`) plans only the segments a change touches, from the spans they already have, and `GameViaduct.remark` swaps the pillars inside the meshes of the ~120 m chunks that changed (`replaceGroup` in `lod.ts`); deck and track stay. The result is the same as a full plan and build, tested. About 25 ms a frame while dragging, 60 ms at worst.
+- `split-view.ts` hands the world the sections on every preview and edit (`markViaduct`); from then on they win over the sections that come back with the roads. Any other caller has to do the same.
+- Known: after a road edit that leaves the pillars as they are, the planner's note in the 3D hint can be the old one until a section there changes; the checks in Properties are right.
+- The pillars change type during the drag. The hint line says why a type could not be honoured (the planner's notes).
+- Only the ends are dragged, so that a drag on the viaduct still turns the camera. New sections are still marked on the map (`M`).
+- Roads and pillar islands follow a few seconds after letting go, without a bake.
+- Check: `node tools/studio/verify-viaduct3d.mjs`.
+- Next, in the agreed order: walls.

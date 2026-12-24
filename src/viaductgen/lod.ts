@@ -157,6 +157,8 @@ export interface LineChunk {
   /** boxes along the chunk (≈ 15 m each): its distance is to the nearest of them */
   boxes: T.Box3[]
   box: T.Box3
+  /** the same boxes of each scene group alone, empty ones included */
+  groupBoxes: Map<string, T.Box3[]>
   triangles: number[]
   bytes: number[]
   /** level shown, -1 before the first update */
@@ -164,10 +166,13 @@ export interface LineChunk {
   distance: number
 }
 
+/** A scene group's part of a chunk mesh: a run of its index and the run of vertices only that uses. */
 interface Range {
   group: string
   start: number
   count: number
+  vertex: number
+  vertices: number
 }
 
 /** Which groups cast shadows at each level (wires never do: the buffer says so). */
@@ -180,6 +185,98 @@ const DEBUG_COLOURS = [
   ['#f2c230', '#c38f12'],
   ['#e5483d', '#a72a22'],
 ]
+
+/** Triangles (by their first index) of one buffer that go into a mesh. */
+type Part = { group: string; buf: VBuffer; tris: number[] }
+type Packed = { pos: Float32Array; nrm: Int16Array; uv: Float32Array; col: Uint16Array; part: Uint8Array; index: Uint32Array; ranges: Range[] }
+
+/** Puts triangles of several buffers together, each vertex once, and grows the chunk's boxes by them. */
+function pack(segs: Part[], ch: LineChunk, remaps: Map<VBuffer, Int32Array>): Packed {
+  let tri = 0
+  for (const s of segs) tri += s.tris.length
+  const index = new Uint32Array(tri * 3)
+  const olds: { group: string; buf: VBuffer; v: number[] }[] = []
+  const ranges: Range[] = []
+  let nv = 0,
+    k = 0
+  for (const s of segs) {
+    let remap = remaps.get(s.buf)
+    if (!remap) remaps.set(s.buf, (remap = new Int32Array(s.buf.count).fill(-1)))
+    const v: number[] = []
+    const start = k,
+      vertex = nv
+    for (const t of s.tris)
+      for (let j = 0; j < 3; j++) {
+        const o = s.buf.idx[t + j]
+        if (remap[o] < 0) {
+          remap[o] = nv++
+          v.push(o)
+        }
+        index[k++] = remap[o]
+      }
+    for (const o of v) remap[o] = -1
+    olds.push({ group: s.group, buf: s.buf, v })
+    const last = ranges[ranges.length - 1]
+    if (last && last.group === s.group) {
+      last.count += k - start
+      last.vertices += nv - vertex
+    } else ranges.push({ group: s.group, start, count: k - start, vertex, vertices: nv - vertex })
+  }
+  const pos = new Float32Array(nv * 3),
+    nrm = new Int16Array(nv * 3),
+    uv = new Float32Array(nv * 2),
+    col = new Uint16Array(nv * 3),
+    part = new Uint8Array(nv)
+  let w = 0
+  const p = new T.Vector3()
+  for (const { group, buf, v } of olds) {
+    let boxes = ch.groupBoxes.get(group)
+    if (!boxes) ch.groupBoxes.set(group, (boxes = Array.from({ length: Math.max(1, Math.round((ch.s1 - ch.s0) / 15)) }, () => new T.Box3())))
+    for (const o of v) {
+      for (let j = 0; j < 3; j++) {
+        pos[w * 3 + j] = buf.pos[o * 3 + j]
+        nrm[w * 3 + j] = Math.round(Math.max(-1, Math.min(1, buf.nrm[o * 3 + j])) * 32767)
+        col[w * 3 + j] = T.DataUtils.toHalfFloat(buf.col[o * 3 + j])
+      }
+      uv[w * 2] = buf.uv[o * 2]
+      uv[w * 2 + 1] = buf.uv[o * 2 + 1]
+      part[w] = buf.part[o]
+      const bi = Math.min(boxes.length - 1, Math.max(0, Math.floor(((buf.anc[o] - ch.s0) / (ch.s1 - ch.s0)) * boxes.length)))
+      boxes[bi].expandByPoint(p.fromArray(pos, w * 3))
+      w++
+    }
+  }
+  return { pos, nrm, uv, col, part, index, ranges }
+}
+
+function geometryOf({ pos, nrm, uv, col, part, index }: Packed) {
+  const geo = new T.BufferGeometry()
+  geo.setAttribute('position', new T.BufferAttribute(pos, 3))
+  geo.setAttribute('normal', new T.BufferAttribute(nrm, 3, true))
+  geo.setAttribute('uv', new T.BufferAttribute(uv, 2))
+  geo.setAttribute('color', new T.Float16BufferAttribute(col, 3))
+  geo.setAttribute('aPart', new T.BufferAttribute(part, 1))
+  geo.setIndex(part.length > 65535 ? new T.BufferAttribute(index, 1) : new T.BufferAttribute(Uint16Array.from(index), 1))
+  geo.addGroup(0, index.length, 0)
+  geo.computeBoundingSphere()
+  geo.computeBoundingBox()
+  return geo
+}
+
+/** Counts a mesh's triangles and memory in (sign 1) or out (-1). */
+function count(ch: LineChunk, L: number, geo: T.BufferGeometry, sign: 1 | -1) {
+  ch.triangles[L] += (sign * geo.index!.count) / 3
+  for (const a of [...Object.values(geo.attributes), geo.index!]) ch.bytes[L] += sign * (a as T.BufferAttribute).array.byteLength
+}
+
+/** The boxes the chunk's distance is measured to, from those of its groups. */
+function joinBoxes(ch: LineChunk) {
+  const all: T.Box3[] = []
+  for (const boxes of ch.groupBoxes.values()) boxes.forEach((b, i) => (all[i] ??= new T.Box3()).union(b))
+  ch.boxes = all.filter((b) => !b.isEmpty())
+  ch.box.makeEmpty()
+  for (const b of ch.boxes) ch.box.union(b)
+}
 
 /**
  * Cuts each level's buffers into chunks by vertex chainage and builds the meshes: one per chunk,
@@ -209,13 +306,11 @@ export function buildChunks(ctxs: VCtx[], bounds: number[], materials: Record<Ma
       g.add(lg)
       return lg
     })
-    const nb = Math.max(1, Math.round((bounds[c + 1] - bounds[c]) / 15))
-    chunks.push({ index: c, s0: bounds[c], s1: bounds[c + 1], group: g, levels, boxes: Array.from({ length: nb }, () => new T.Box3()), box: new T.Box3(), triangles: ctxs.map(() => 0), bytes: ctxs.map(() => 0), level: -1, distance: Infinity })
+    chunks.push({ index: c, s0: bounds[c], s1: bounds[c + 1], group: g, levels, boxes: [], box: new T.Box3(), groupBoxes: new Map(), triangles: ctxs.map(() => 0), bytes: ctxs.map(() => 0), level: -1, distance: Infinity })
   }
   ctxs.forEach((ctx, L) => {
     // triangles of every buffer, by chunk
-    type Seg = { group: string; buf: VBuffer; tris: number[] }
-    const buckets = new Map<string, Seg[]>()
+    const buckets = new Map<string, Part[]>()
     for (const [key, buf] of ctx.vb) {
       const [group, mat, sh] = key.split('|')
       if (buf.anc.length !== buf.count) throw new Error(`viaduct LOD: ${key} has ${buf.count} vertices but ${buf.anc.length} anchors`)
@@ -240,104 +335,160 @@ export function buildChunks(ctxs: VCtx[], bounds: number[], materials: Record<Ma
       const [cs, cls, mat] = bk.split('|')
       const ch = chunks[+cs]
       segs.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group))
-      let tri = 0
-      for (const s of segs) tri += s.tris.length
-      const index = new Uint32Array(tri * 3)
-      const olds: { buf: VBuffer; v: number[] }[] = []
-      const ranges: Range[] = []
-      let nv = 0,
-        k = 0
-      for (const s of segs) {
-        let remap = remaps.get(s.buf)
-        if (!remap) remaps.set(s.buf, (remap = new Int32Array(s.buf.count).fill(-1)))
-        const v: number[] = []
-        const start = k
-        for (const t of s.tris)
-          for (let j = 0; j < 3; j++) {
-            const o = s.buf.idx[t + j]
-            if (remap[o] < 0) {
-              remap[o] = nv++
-              v.push(o)
-            }
-            index[k++] = remap[o]
-          }
-        for (const o of v) remap[o] = -1
-        olds.push({ buf: s.buf, v })
-        const last = ranges[ranges.length - 1]
-        if (last && last.group === s.group) last.count += k - start
-        else ranges.push({ group: s.group, start, count: k - start })
-      }
-      const pos = new Float32Array(nv * 3),
-        nrm = new Int16Array(nv * 3),
-        uv = new Float32Array(nv * 2),
-        col = new Uint16Array(nv * 3),
-        part = new Uint8Array(nv)
-      let w = 0
-      const p = new T.Vector3()
-      for (const { buf, v } of olds)
-        for (const o of v) {
-          for (let j = 0; j < 3; j++) {
-            pos[w * 3 + j] = buf.pos[o * 3 + j]
-            nrm[w * 3 + j] = Math.round(Math.max(-1, Math.min(1, buf.nrm[o * 3 + j])) * 32767)
-            col[w * 3 + j] = T.DataUtils.toHalfFloat(buf.col[o * 3 + j])
-          }
-          uv[w * 2] = buf.uv[o * 2]
-          uv[w * 2 + 1] = buf.uv[o * 2 + 1]
-          part[w] = buf.part[o]
-          // the boxes the chunk's distance is measured to
-          const a = buf.anc[o]
-          const bi = Math.min(ch.boxes.length - 1, Math.max(0, Math.floor(((a - ch.s0) / (ch.s1 - ch.s0)) * ch.boxes.length)))
-          ch.boxes[bi].expandByPoint(p.fromArray(pos, w * 3))
-          w++
-        }
-      const geo = new T.BufferGeometry()
-      geo.setAttribute('position', new T.BufferAttribute(pos, 3))
-      geo.setAttribute('normal', new T.BufferAttribute(nrm, 3, true))
-      geo.setAttribute('uv', new T.BufferAttribute(uv, 2))
-      geo.setAttribute('color', new T.Float16BufferAttribute(col, 3))
-      geo.setAttribute('aPart', new T.BufferAttribute(part, 1))
-      geo.setIndex(nv > 65535 ? new T.BufferAttribute(index, 1) : new T.BufferAttribute(Uint16Array.from(index), 1))
-      geo.addGroup(0, index.length, 0)
-      geo.computeBoundingSphere()
-      geo.computeBoundingBox()
+      const packed = pack(segs, ch, remaps)
+      const geo = geometryOf(packed)
       const base = materials[mat as MatKey]
       const mesh = new T.Mesh(geo, [base])
       mesh.name = `${LOD_NAMES[L]}:${ch.index}:${cls}:${mat}`
       mesh.castShadow = cls === 'cast'
       mesh.receiveShadow = true
-      mesh.userData = { ranges, base, level: L, chunk: ch.index }
+      mesh.userData = { ranges: packed.ranges, base, level: L, chunk: ch.index }
       ch.levels[L].add(mesh)
-      ch.triangles[L] += index.length / 3
-      for (const a of Object.values(geo.attributes)) ch.bytes[L] += (a as T.BufferAttribute).array.byteLength
-      ch.bytes[L] += geo.index!.array.byteLength
+      count(ch, L, geo, 1)
     }
   })
   const out = chunks.filter((c) => c.triangles.some((t) => t > 0))
   for (const c of out) {
-    c.boxes = c.boxes.filter((b) => !b.isEmpty())
-    for (const b of c.boxes) c.box.union(b)
+    joinBoxes(c)
     c.index = out.indexOf(c)
   }
   return out
 }
 
+/** Draws a mesh without the hidden groups. */
+function cutGroups(m: T.Mesh, hidden: Set<string>) {
+  const geo = m.geometry
+  geo.clearGroups()
+  for (const r of m.userData.ranges as Range[]) {
+    if (hidden.has(r.group)) continue
+    const last = geo.groups[geo.groups.length - 1]
+    if (last && last.start + last.count === r.start) last.count += r.count
+    else geo.addGroup(r.start, r.count, 0)
+  }
+  m.visible = geo.groups.length > 0
+}
+
 /** Hides or shows one scene group (girder, piers, track, ohe) in every chunk mesh, by draw groups. */
 export function setGroupVisible(chunks: LineChunk[], hidden: Set<string>) {
-  for (const c of chunks)
-    for (const lg of c.levels)
-      for (const o of lg.children) {
-        const m = o as T.Mesh
-        const ranges = m.userData.ranges as Range[]
-        const geo = m.geometry
-        geo.clearGroups()
-        for (const r of ranges) {
-          if (hidden.has(r.group)) continue
-          const last = geo.groups[geo.groups.length - 1]
-          if (last && last.start + last.count === r.start) last.count += r.count
-          else geo.addGroup(r.start, r.count, 0)
+  for (const c of chunks) for (const lg of c.levels) for (const o of lg.children) cutGroups(o as T.Mesh, hidden)
+}
+
+const drawn = (geo: T.BufferGeometry, r: Range) => geo.groups.some((g) => r.start >= g.start && r.start + r.count <= g.start + g.count)
+
+/**
+ * Puts other geometry in place of one scene group of a chunk, at once and in every level (`ctxs`, one per
+ * level, hold that group alone). The rest of the chunk's meshes, the level shown, what is hidden
+ * and the debug colours stay. The group must lie in one mesh of each level, as the piers do.
+ */
+export function replaceGroup(ch: LineChunk, ctxs: VCtx[], group: string) {
+  ch.groupBoxes.delete(group)
+  ctxs.forEach((ctx, L) => {
+    const segs = [...ctx.vb.values()].map((buf): Part => ({ group, buf, tris: Array.from({ length: buf.idx.length / 3 }, (_, t) => t * 3) }))
+    const meshes = (ch.levels[L].children as T.Mesh[]).filter((m) => (m.userData.ranges as Range[]).some((r) => r.group === group))
+    if (meshes.length !== 1 || segs.length !== 1) throw new Error(`viaduct LOD: ${group} of chunk ${ch.index} is not in one mesh`)
+    const [mesh] = meshes
+    const old = mesh.geometry,
+      ranges = mesh.userData.ranges as Range[]
+    const next = pack(segs, ch, new Map())
+    const at = ranges.findIndex((r) => r.group === group)
+    const was = ranges[at],
+      now = next.ranges[0]
+    const more = now.count - was.count,
+      moreVertices = now.vertices - was.vertices
+    /** What stood before the group, the new group, and what stood after it. */
+    const splice = <A extends Float32Array | Int16Array | Uint16Array | Uint8Array | Uint32Array>(from: ArrayLike<number> & { subarray(a: number, b?: number): ArrayLike<number> }, by: A, size: number, start: number, length: number) => {
+      const out = new (by.constructor as new (n: number) => A)(from.length - length * size + by.length)
+      out.set(from.subarray(0, start * size))
+      out.set(by, start * size)
+      out.set(from.subarray((start + length) * size), start * size + by.length)
+      return out
+    }
+    const attribute = <A extends Float32Array | Int16Array | Uint16Array | Uint8Array>(name: string, by: A) => {
+      const a = old.getAttribute(name) as T.BufferAttribute
+      return splice(a.array as A, by, a.itemSize, was.vertex, was.vertices)
+    }
+    const index = splice(old.index!.array as Uint32Array, next.index, 1, was.start, was.count)
+    for (let i = was.start; i < was.start + now.count; i++) index[i] += was.vertex
+    for (let i = was.start + now.count; i < index.length; i++) index[i] += moreVertices
+    const hidden = new Set(ranges.filter((r) => !drawn(old, r)).map((r) => r.group))
+    mesh.userData.ranges = ranges.map((r, i): Range =>
+      i < at ? r : i === at ? { ...now, start: was.start, vertex: was.vertex } : { ...r, start: r.start + more, vertex: r.vertex + moreVertices },
+    )
+    mesh.geometry = geometryOf({
+      pos: attribute('position', next.pos),
+      nrm: attribute('normal', next.nrm),
+      uv: attribute('uv', next.uv),
+      col: attribute('color', next.col),
+      part: attribute('aPart', next.part),
+      index,
+      ranges: [],
+    })
+    cutGroups(mesh, hidden)
+    count(ch, L, old, -1)
+    count(ch, L, mesh.geometry, 1)
+    old.dispose()
+  })
+  joinBoxes(ch)
+}
+
+/**
+ * The distance along a ray (in the chunks' own space) to the first face turned to it of what is shown of the
+ * chunks, leaving out some groups; `far` when nothing is hit before that.
+ */
+export function rayDistance(chunks: Iterable<LineChunk>, ray: T.Ray, near: number, far: number, skip: ReadonlySet<string>) {
+  const { x: ox, y: oy, z: oz } = ray.origin,
+    { x: dx, y: dy, z: dz } = ray.direction
+  /** Where the ray enters a box; Infinity when it passes it. */
+  const enter = (b: T.Box3) => (b.containsPoint(ray.origin) ? 0 : (ray.intersectBox(b, _p)?.distanceTo(ray.origin) ?? Infinity))
+  const ahead = [...chunks]
+    .map((c) => ({ c, d: enter(c.box) === Infinity ? Infinity : Math.min(...c.boxes.map(enter)) }))
+    .filter(({ d }) => d < far)
+    .sort((a, b) => a.d - b.d)
+  let best = far
+  for (const { c, d } of ahead) {
+    if (d >= best) break
+    for (const m of (c.levels.find((l) => l.visible)?.children ?? []) as T.Mesh[]) {
+      const geo = m.geometry
+      const pos = geo.attributes.position.array,
+        idx = geo.index!.array
+      for (const r of m.userData.ranges as Range[]) {
+        if (skip.has(r.group) || !drawn(geo, r)) continue
+        for (let i = r.start; i < r.start + r.count; i += 3) {
+          const a = idx[i] * 3,
+            b = idx[i + 1] * 3,
+            e = idx[i + 2] * 3
+          const ax = pos[a],
+            ay = pos[a + 1],
+            az = pos[a + 2]
+          const e1x = pos[b] - ax,
+            e1y = pos[b + 1] - ay,
+            e1z = pos[b + 2] - az,
+            e2x = pos[e] - ax,
+            e2y = pos[e + 1] - ay,
+            e2z = pos[e + 2] - az
+          // Möller and Trumbore's test; faces turned away have det <= 0
+          const px = dy * e2z - dz * e2y,
+            py = dz * e2x - dx * e2z,
+            pz = dx * e2y - dy * e2x
+          const det = e1x * px + e1y * py + e1z * pz
+          if (det <= 0) continue
+          const tx = ox - ax,
+            ty = oy - ay,
+            tz = oz - az
+          const u = tx * px + ty * py + tz * pz
+          if (u < 0 || u > det) continue
+          const qx = ty * e1z - tz * e1y,
+            qy = tz * e1x - tx * e1z,
+            qz = tx * e1y - ty * e1x
+          const v = dx * qx + dy * qy + dz * qz
+          if (v < 0 || u + v > det) continue
+          const t = (e2x * qx + e2y * qy + e2z * qz) / det
+          if (t >= near && t < best) best = t
         }
-        m.visible = geo.groups.length > 0
       }
+    }
+  }
+  return best
 }
 
 const _p = new T.Vector3(),

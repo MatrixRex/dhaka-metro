@@ -6,9 +6,10 @@ import { mergeSteps, type Part } from './merge'
 import { stations } from './sim'
 import { loadCorridor } from './corridor'
 import { cityStream } from './stream'
-import { createGameRoads, getRoadsMode, type GameRoads, type RoadsMode } from './roads/game'
+import { createGameRoads, getRoadsMode, type GameRoads, type RoadSource, type RoadsMode } from './roads/game'
 import { loadRoads } from './roads/network'
-import { createRoadSections } from './roads/section'
+import { createRoadSections, type RoadSections } from './roads/section'
+import type { RoadNetwork } from './roads/types'
 import { createGameViaduct, getViaductMode, type GameViaduct, type ViaductMode } from './viaductgen/game'
 import { planLine6 } from './viaductgen/plan'
 import { viaductSections } from './viaduct.sections.data'
@@ -267,6 +268,16 @@ function stream(scene: T.Object3D, includeLegacyGuideway = true) {
   return { built, update, pending }
 }
 
+/** An edited map to show in place of the baked one: no traffic, and the roads worked out elsewhere. */
+export type LiveData = {
+  corridor: Corridor
+  network: RoadNetwork
+  sections: RoadSections
+  roads: RoadSource
+  /** Materials whose meshes come later: their shaders can be built meanwhile. */
+  warm(materials: T.Material[]): void
+}
+
 export async function scenery(
   scene: T.Scene,
   world: T.Object3D,
@@ -282,11 +293,13 @@ export async function scenery(
    * meshes) and leaves the rest to updateScene. For the Studio; the game builds it all.
    */
   nearOnly = false,
+  /** The world's data from somewhere else than the baked files (the Studio's live view). */
+  live?: LiveData,
 ) {
   const timed = <V>(step: string, work: Promise<V>) => work.then((value) => (mark(step, true), value))
   const [surfaces, lineData, vehicles] = await Promise.all([
     timed('surface textures', loadSurfaces()),
-    timed('corridor data', loadCorridor()),
+    timed('corridor data', live ? Promise.resolve(live.corridor) : loadCorridor()),
     fleet,
   ])
   mark('scenery: surfaces + corridor')
@@ -298,9 +311,9 @@ export async function scenery(
   let sharedSections: ReturnType<typeof createRoadSections> | undefined
   if (roadsMode !== 'old' || viaductMode === 'new') {
     await stage(43, 'Loading road network…', roadsMode === 'mirpur' ? 'Mirpur 10' : 'MRT Line 6')
-    sharedNetwork = await loadRoads('./route/roads.bin.gz')
+    sharedNetwork = live?.network ?? (await loadRoads('./route/roads.bin.gz'))
     mark('loadRoads (fetch + decode)')
-    sharedSections = createRoadSections(sharedNetwork)
+    sharedSections = live?.sections ?? createRoadSections(sharedNetwork)
     mark('createRoadSections')
   }
   const viaductPlan = viaductMode === 'new' ? planLine6(sharedSections, viaductSections) : undefined
@@ -312,7 +325,9 @@ export async function scenery(
       network: sharedNetwork,
       sections: sharedSections,
       pillars: viaductPlan?.footprints,
+      source: live?.roads,
     })
+    live?.warm(roads.materials)
     mark('createGameRoads (islands, split, road textures)')
   }
   let viaduct: GameViaduct | undefined
@@ -327,7 +342,9 @@ export async function scenery(
     roads?.mode === 'new'
       ? { network: roads.network, groundAt: roads.sections.groundAt, islands: roads.islands, medianBushes: roads.medianBushes }
       : undefined
-  const city = cityStream(world, corridor, surfaces.asphalt, vehicles, skipRoad, roadData, clock)
+  const city = cityStream(world, corridor, surfaces.asphalt, vehicles, skipRoad, roadData, clock, !live)
+  // Kinds of land the map has none of yet may be drawn on it.
+  live?.warm(city.landMaterials)
   // Merged chunks carry their tints per vertex.
   for (const m of [solid, bulbs, concrete, platform, trackBed, surfaces.asphalt])
     (m as T.MeshLambertMaterial).vertexColors = true
@@ -420,6 +437,8 @@ export async function scenery(
     traffic: city.traffic,
     trafficDebug: city.trafficDebug,
     trees: city.trees,
+    setLand: city.setLand,
+    footbridges: city.footbridges,
     buildings: city.buildings,
     steel: surfaces.steel,
     /** Station and guideway sections still to be built around chainage `at`. */

@@ -137,6 +137,8 @@ export function createWorldMapView(host: HTMLElement, initial: Camera) {
   }
 
   function resize() {
+    // Hidden (the 3D view alone): nothing to fit.
+    if (!host.clientWidth) return
     ratio = Math.min(devicePixelRatio || 1, 2)
     width = host.clientWidth || 1
     height = host.clientHeight || 1
@@ -247,6 +249,10 @@ export function createWorldMapView(host: HTMLElement, initial: Camera) {
     layers,
     host,
     world,
+    /** The left button is down in a tool: a drag or a click is under way. */
+    get dragging(): boolean {
+      return toolDown
+    },
     /** Where the pointer is over the map in metres, null when it is outside. */
     get cursor(): Point | null {
       return cursor

@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { gunzipSync } from 'node:zlib'
 import { line6 } from '../route.ts'
 import { carriageways, medianOf } from '../viaductgen/road.ts'
-import { crossbeams, pillarIslands } from './islands.ts'
+import { crossbeams, islandCircles, pillarIslands, roadIslands } from './islands.ts'
 import { decodeRoads } from './network.ts'
 import { createRoadSections, lineToWorld } from './section.ts'
 import type { Profile, RoadEdge, RoadNetwork } from './types.ts'
@@ -34,7 +34,7 @@ function road(from: number, to: number, u: number, profile: Partial<Profile>, ra
     profile: { median: 0, medianType: 'none', left: 3.5, right: 3.5, paintedKerb: true, marked: true, ...profile },
   }
 }
-const network = (...edges: RoadEdge[]): RoadNetwork => ({ edges, junctions: [] })
+const network = (...edges: RoadEdge[]): RoadNetwork => ({ edges, junctions: [], islands: [] })
 const metro: Partial<Profile> = { median: 3, medianType: 'metro-rail', left: 11, right: 11 }
 
 test('the line centre is 2.15 m right of the surveyed track', () => {
@@ -152,4 +152,78 @@ test('over the baked roads the section is sound and quick', () => {
   const started = performance.now()
   for (let i = 0; i < 1e5; i++) roads.roadSectionAt(i % 18900)
   assert.ok(performance.now() - started < 200)
+})
+
+/** A bent island 2 m wide along the road: an arc, so concave. */
+function bent(): Float32Array {
+  const at = (i: number, u: number) => {
+    const p = lineToWorld(6680 + i * 2, u + 3 * Math.sin((i / 20) * Math.PI))
+    return [p.x, p.z]
+  }
+  const side = (u: number) => Array.from({ length: 21 }, (_, i) => at(i, u))
+  return Float32Array.from([...side(6), ...side(8).reverse()].flat())
+}
+
+/** A road.bin with no edges or junctions and, when given, one island (cm). */
+function binary(ring?: [number, number][]) {
+  let header = JSON.stringify({ version: 2, edges: 0, junctions: 0, profiles: [], ...(ring && { islands: 1 }) })
+  while (header.length % 4) header += ' '
+  const words: number[] = []
+  if (ring) {
+    words.push(ring.length)
+    ring.forEach(([x, z], i) => {
+      if (i) words.push(x - ring[i - 1][0], z - ring[i - 1][1])
+      else words.push(x >> 16, x & 0xffff, z >> 16, z & 0xffff)
+    })
+  }
+  const out = new Uint8Array(4 + header.length + words.length * 2)
+  new DataView(out.buffer).setUint32(0, header.length, true)
+  out.set(new TextEncoder().encode(header), 4)
+  new Int16Array(out.buffer, 4 + header.length).set(words)
+  return out.buffer
+}
+
+test('island rings are decoded after the junctions; old files have none', () => {
+  assert.deepEqual(decodeRoads(binary()).islands, [])
+  const { islands } = decodeRoads(binary([[100000, -500], [100200, -500], [100200, -300]]))
+  assert.deepEqual([...islands[0].ring], [1000, -5, 1002, -5, 1002, -3])
+})
+
+test('a road island is median ground, and a pillar wholly on it gets no island of its own', () => {
+  const net = { ...network(road(6600, 6800, 0, { left: 11, right: 11 })), islands: [{ ring: bent() }] }
+  const roads = createRoadSections(net)
+  const on = lineToWorld(6700, 10),
+    inBend = lineToWorld(6700, 7)
+  assert.equal(roads.groundAt(on.x, on.z), 'median')
+  assert.equal(roads.groundAt(inBend.x, inBend.z), 'carriageway')
+  assert.equal(pillarIslands(net, roads, [{ s: 6700, u: 10, width: 1, length: 1 }]).length, 0)
+  assert.equal(pillarIslands(net, roads, [{ s: 6700, u: 9, width: 2, length: 2 }]).length, 1)
+  const [island] = roadIslands(net)
+  assert.equal(roads.groundAt(island.x, island.z), 'median')
+})
+
+test('the traffic circles of a bent island cover its kerb and hardly stick out', () => {
+  const ring = bent()
+  const circles = islandCircles(roadIslands({ ...network(), islands: [{ ring }] }))
+  assert.ok(circles.length > 5 && circles.length < 80, `${circles.length} circles`)
+  const toKerb = (x: number, z: number) => {
+    let best = Infinity
+    for (let i = 0; i < ring.length; i += 2) {
+      const j = (i + 2) % ring.length,
+        dx = ring[j] - ring[i],
+        dz = ring[j + 1] - ring[i + 1]
+      const t = Math.max(0, Math.min(1, ((x - ring[i]) * dx + (z - ring[i + 1]) * dz) / (dx * dx + dz * dz || 1)))
+      best = Math.min(best, Math.hypot(x - ring[i] - dx * t, z - ring[i + 1] - dz * t))
+    }
+    return best
+  }
+  for (const c of circles) assert.ok(c.radius - toKerb(c.x, c.z) <= 0.26)
+  for (let i = 0; i < ring.length; i += 2) assert.ok(circles.some((c) => Math.hypot(ring[i] - c.x, ring[i + 1] - c.z) <= c.radius + 1e-6))
+})
+
+test('a section table worked out elsewhere (a worker) gives the same sections', () => {
+  const roads = network(road(1000, 1400, 0, metro), road(1000, 1400, 20, {}))
+  const here = createRoadSections(roads)
+  const there = createRoadSections(roads, structuredClone(here.table))
+  for (let s = 1000; s <= 1400; s += 37) assert.deepEqual(there.roadSectionAt(s), here.roadSectionAt(s))
 })

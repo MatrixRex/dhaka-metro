@@ -17,6 +17,8 @@ const empty = (): Layers => ({
   landmarks: file('landmarks', []),
   zones: file('zones', []),
   footbridges: file('footbridges', []),
+  corners: file('corners', []),
+  islands: file('islands', []),
   viaductSections: file('viaduct-sections', []),
 })
 function beside(s: number, off: number): [number, number] {

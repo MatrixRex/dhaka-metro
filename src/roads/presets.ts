@@ -44,6 +44,9 @@ export const METRO = {
   reach: 22,
 }
 
+/** How wide the footing of a fence down the middle of a road is, metres. */
+export const FENCE = 0.3
+
 /** Widest and narrowest median between paired carriageways away from the metro. */
 export const MEDIAN = { min: 0.8, max: 8 }
 

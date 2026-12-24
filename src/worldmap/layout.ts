@@ -157,3 +157,9 @@ export function chunkOfArea(rings: Ring[]): number {
 export function chunkOfTree(x: number, z: number): number {
   return chunkOf(nearTrack(x, z).s)
 }
+
+/** x, z pairs as they come back from the packed file, which has decimetres from the chunk's origin. */
+export function asPacked(chunk: number, ring: ArrayLike<number>): Float32Array {
+  const origin = chunkLayout().origins[chunk]
+  return Float32Array.from({ length: ring.length }, (_, i) => origin[i % 2] + Math.round((ring[i] - origin[i % 2]) * 10) / 10)
+}

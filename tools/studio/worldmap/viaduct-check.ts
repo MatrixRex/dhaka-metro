@@ -1,20 +1,19 @@
 // The planner's notes on the viaduct sections, shown on the map as warnings. The planner (planLine6)
-// needs the road sections of the baked roads, which take about a second to build, so they are built
-// once a moment after the map has mounted and again when a bake changes the roads. The plan is run
-// again 250 ms after a section changes and publishes its sectionIssues to the store.
-import { createRoadSections, lineToWorld } from '../../../src/roads/section.ts'
-import type { RoadSections } from '../../../src/roads/section.ts'
+// needs the road sections of the finished roads and takes about half a second, so it runs in a worker:
+// a moment after the map has mounted, when the finished roads change, and 250 ms after a section
+// changes. Its sectionIssues are published to the store.
+import { lineToWorld } from '../../../src/roads/section.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
-import { planLine6 } from '../../../src/viaductgen/plan.ts'
 import type { Issue } from '../../../src/worldmap/validate.ts'
-import { sectionAt } from '../../../src/worldmap/viaduct.ts'
 import type { MapStore } from './store'
+import type { PlanReply, PlanRequest } from './viaduct-plan.worker'
 
 const EDIT_DELAY = 250
 const FIRST_DELAY = 400
 
 export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwork) {
-  let sections: RoadSections | null = null
+  /** The worker does not have the present network yet. */
+  let stale = true
   let timer = 0
   let disposed = false
   /** What the last run said: how many issues, or the error. */
@@ -23,35 +22,34 @@ export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwor
   let counts = new Map<string, { supports: number; asMarked: number }>()
   const listeners = new Set<() => void>()
 
+  const worker = new Worker(new URL('./viaduct-plan.worker.ts', import.meta.url), { type: 'module' })
+  let sent = 0
   function run() {
     timer = 0
     if (disposed) return
-    try {
-      sections ??= createRoadSections(getNetwork())
-      const marks = store.state.viaductSections.features.filter((f) => Number.isFinite(f.start) && Number.isFinite(f.end) && f.start < f.end)
-      const plan = planLine6(sections, marks)
-      const list: Issue[] = plan.sectionIssues.map((i) => {
+    const marks = store.state.viaductSections.features.filter((f) => Number.isFinite(f.start) && Number.isFinite(f.end) && f.start < f.end)
+    const request: PlanRequest = { id: ++sent, marks }
+    if (stale) request.network = getNetwork()
+    stale = false
+    worker.postMessage(request)
+  }
+  worker.onmessage = ({ data }: MessageEvent<PlanReply>) => {
+    // A newer run is on its way.
+    if (disposed || data.id !== sent) return
+    if ('error' in data) {
+      status = `the planner failed: ${data.error}`
+      console.error('viaduct check', data.error)
+      return
+    }
+    counts = new Map(data.counts)
+    status = `${data.issues.length} notes from the planner`
+    store.setExtraIssues(
+      data.issues.map((i): Issue => {
         const at = lineToWorld(i.s)
         return { level: 'warning', layer: 'viaductSections', id: i.id, msg: `${i.msg} (s ${Math.round(i.s)})`, x: at.x, z: at.z }
-      })
-      const next = new Map<string, { supports: number; asMarked: number }>()
-      for (const seg of plan.segments)
-        for (const p of seg.plans) {
-          const m = sectionAt(marks, p.s)
-          if (!m) continue
-          const c = next.get(m.id) ?? { supports: 0, asMarked: 0 }
-          c.supports++
-          if (m.type !== 'bridge' && (p.plan.type === m.type || (m.type === 'heavy' && p.kind === 'heavy'))) c.asMarked++
-          next.set(m.id, c)
-        }
-      counts = next
-      status = `${list.length} notes from the planner`
-      store.setExtraIssues(list)
-      for (const fn of listeners) fn()
-    } catch (err) {
-      status = `the planner failed: ${err instanceof Error ? err.message : String(err)}`
-      console.error('viaduct check', err)
-    }
+      }),
+    )
+    for (const fn of listeners) fn()
   }
   const schedule = (delay: number) => {
     window.clearTimeout(timer)
@@ -76,15 +74,16 @@ export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwor
       listeners.add(fn)
       return () => void listeners.delete(fn)
     },
-    /** A bake changed the roads: build the road sections again and re-run. */
+    /** The finished roads changed: build the road sections again and re-run. */
     networkChanged() {
-      sections = null
+      stale = true
       schedule(EDIT_DELAY)
     },
     dispose() {
       disposed = true
       window.clearTimeout(timer)
       unsubscribe()
+      worker.terminate()
       store.setExtraIssues([])
     },
   }

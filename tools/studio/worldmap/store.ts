@@ -4,10 +4,11 @@
 import { History, applyDraft, applyEdits, applyOps, diffSinceSave, invertOps } from '../../../src/worldmap/edits.ts'
 import type { Draft, Op } from '../../../src/worldmap/edits.ts'
 import { formatLayer, parseLayer } from '../../../src/worldmap/format.ts'
+import type { Box as NetBox, RoadNet } from '../../../src/worldmap/roadedit.ts'
 import { SpatialHash, boxOf, fillHash, key } from '../../../src/worldmap/spatial.ts'
 import type { Box, Target } from '../../../src/worldmap/spatial.ts'
 import { LAYERS, LAYER_NAMES } from '../../../src/worldmap/types.ts'
-import type { Layers, LayerName } from '../../../src/worldmap/types.ts'
+import type { Layers, LayerName, Road, RoadNode } from '../../../src/worldmap/types.ts'
 import { makeSite } from '../../../src/worldmap/site.ts'
 import type { Site } from '../../../src/worldmap/site.ts'
 import { validateAll } from '../../../src/worldmap/validate.ts'
@@ -60,7 +61,27 @@ export async function createMapStore() {
 
   const index = {} as Record<LayerName, Map<string, AnyFeature>>
   for (const name of LAYER_NAMES) index[name] = new Map((state[name].features as AnyFeature[]).map((f) => [f.id, f]))
-  const nodes = new Map(state.roadNodes.features.map((n) => [n.id, n]))
+  /** The road nodes by id: the index itself, which is always changed in place. */
+  const nodes = index.roadNodes as unknown as Map<string, RoadNode>
+  const reindex = (name: LayerName) => {
+    index[name].clear()
+    for (const f of state[name].features as AnyFeature[]) index[name].set(f.id, f)
+  }
+  /** The ids of the roads at each node. */
+  const roadsAt = new Map<string, Set<string>>()
+  const link = (road: Road, on: boolean) => {
+    for (const id of [road.a, road.b]) {
+      let set = roadsAt.get(id)
+      if (on) {
+        if (!set) roadsAt.set(id, (set = new Set()))
+        set.add(road.id)
+      } else if (set?.delete(road.id) && !set.size) roadsAt.delete(id)
+    }
+  }
+  const linkAll = () => {
+    roadsAt.clear()
+    for (const road of state.roads.features) link(road, true)
+  }
   const boxFor = (layer: LayerName, f: unknown) => boxOf(layer, f, nodes)
 
   const hash: SpatialHash = new SpatialHash()
@@ -77,6 +98,8 @@ export async function createMapStore() {
   let siteRev = 0
   let restored = ''
   let draftError = ''
+  /** Counts the discards, so that a save can tell that one came while it was on its way. */
+  let discards = 0
 
   const emit = (c: Change) => {
     for (const fn of listeners) fn(c)
@@ -125,12 +148,30 @@ export async function createMapStore() {
           restored += ` ${moved.join(', ')} changed on disk since${skipped ? `, so ${skipped} ${skipped === 1 ? 'edit was' : 'edits were'} dropped` : ''}.`
         else if (skipped) restored += ` ${skipped} ${skipped === 1 ? 'edit' : 'edits'} no longer applied and ${skipped === 1 ? 'was' : 'were'} dropped.`
       }
-      for (const name of LAYER_NAMES) index[name] = new Map((state[name].features as AnyFeature[]).map((f) => [f.id, f]))
+      for (const name of LAYER_NAMES) reindex(name)
     }
   } catch {
     // A broken draft is ignored.
   }
   fillHash(hash, state)
+  linkAll()
+
+  /** The road graph as the road editing looks it up. */
+  const inBox = <T>(layer: LayerName, box: NetBox): T[] => {
+    const prefix = layer + ':'
+    return hash
+      .query(box.x0, box.z0, box.x1, box.z1)
+      .filter((k) => k.startsWith(prefix))
+      .map((k) => index[layer].get(k.slice(prefix.length)) as unknown as T)
+      .filter(Boolean)
+  }
+  const net: RoadNet = {
+    node: (id) => nodes.get(id),
+    road: (id) => index.roads.get(id) as unknown as Road | undefined,
+    at: (id) => [...(roadsAt.get(id) ?? [])].map((r) => index.roads.get(r) as unknown as Road),
+    roadsIn: (box) => inBox<Road>('roads', box),
+    nodesIn: (box) => inBox<RoadNode>('roadNodes', box),
+  }
 
   // --- Issues ---
 
@@ -156,16 +197,43 @@ export async function createMapStore() {
   function applied(ops: readonly Op[]) {
     const touched: Touched[] = []
     const ids = new Set<string>()
+    // Boxes as they were, all taken before anything moves: a road's box depends on its nodes.
+    const befores = ops.map((op) => (op.before ? boxFor(op.layer, op.before) : null))
+    // Roads on a changed node move with it, even when they were not edited themselves.
+    const edited = new Set(ops.filter((op) => op.layer === 'roads').map((op) => op.id))
+    const attached = new Map<string, Box | null>()
+    const attach = (nodeId: string) => {
+      for (const id of roadsAt.get(nodeId) ?? []) {
+        const road = index.roads.get(id)
+        if (!edited.has(id) && road && !attached.has(id)) attached.set(id, boxFor('roads', road))
+      }
+    }
+    for (const op of ops) if (op.layer === 'roadNodes') attach(op.id)
     for (const op of ops) {
-      const k = key(op.layer, op.id)
-      const before = op.before ? boxFor(op.layer, op.before) : null
-      const after = op.after ? boxFor(op.layer, op.after) : null
+      if (op.layer === 'roads') {
+        if (op.before) link(op.before as Road, false)
+        if (op.after) link(op.after as Road, true)
+      }
       if (op.after) index[op.layer].set(op.id, op.after as AnyFeature)
       else index[op.layer].delete(op.id)
+    }
+    for (const op of ops) if (op.layer === 'roadNodes') attach(op.id)
+    ops.forEach((op, i) => {
+      const k = key(op.layer, op.id)
+      const after = op.after ? boxFor(op.layer, op.after) : null
       if (after) hash.insert(k, after)
       else hash.remove(k)
       ids.add(op.id)
-      touched.push({ layer: op.layer, id: op.id, before, after })
+      touched.push({ layer: op.layer, id: op.id, before: befores[i], after })
+    })
+    for (const [id, before] of attached) {
+      const road = index.roads.get(id)
+      if (!road) continue
+      const after = boxFor('roads', road)
+      if (after) hash.insert(key('roads', id), after)
+      else hash.remove(key('roads', id))
+      ids.add(id)
+      touched.push({ layer: 'roads', id, before, after })
     }
     // Overlaps and gaps name other sections too, so a change to one section checks them all.
     if (ops.some((op) => op.layer === 'viaductSections')) for (const s of state.viaductSections.features) ids.add(s.id)
@@ -194,8 +262,20 @@ export async function createMapStore() {
    * Shows features as these copies instead of what is in the data (null clears). The layers are only
    * told when the set of features changes; moving the copies is left to the caller's own redraw.
    */
+  /** Counts every change of a preview; subscribers are only told when other features are dragged. */
+  let previewRev = 0
   function setPreviews(list: { target: Target; feature: AnyFeature }[] | null) {
     const next = new Map((list ?? []).map((p) => [key(p.target.layer, p.target.id), p]))
+    // A node that is being dragged takes its roads with it, so they are drawn as previews too.
+    for (const p of list ?? []) {
+      if (p.target.layer !== 'roadNodes') continue
+      for (const id of roadsAt.get(p.target.id) ?? []) {
+        const k = key('roads', id)
+        const road = index.roads.get(id)
+        if (road && !next.has(k)) next.set(k, { target: { layer: 'roads', id }, feature: road })
+      }
+    }
+    previewRev++
     let changed = next.size !== previews.size
     if (!changed) for (const k of next.keys()) if (!previews.has(k)) changed = true
     const involved = changed ? [...previews.values(), ...next.values()].map((p) => p.target) : []
@@ -226,6 +306,9 @@ export async function createMapStore() {
     history,
     index,
     nodes,
+    net,
+    /** The previews being shown, by key. */
+    previews: previews as ReadonlyMap<string, { target: Target; feature: AnyFeature }>,
     get(layer: LayerName, id: string) {
       return index[layer].get(id)
     },
@@ -248,6 +331,9 @@ export async function createMapStore() {
     },
     get previewCount() {
       return previews.size
+    },
+    get previewRev() {
+      return previewRev
     },
     hidden,
     boxFor,
@@ -320,10 +406,12 @@ export async function createMapStore() {
     /** Throws away every unsaved change. */
     discard() {
       const layers = dirtyLayers()
+      discards++
       for (const name of layers) {
         ;(state as Record<string, unknown>)[name] = parseLayer(formatLayer(base[name]), name)
-        index[name] = new Map((state[name].features as AnyFeature[]).map((f) => [f.id, f]))
+        reindex(name)
       }
+      linkAll()
       history.clear()
       restoredLayers.clear()
       previews.clear()
@@ -338,10 +426,15 @@ export async function createMapStore() {
       emit({ touched: [], reset: true })
     },
 
-    /** Sends the unsaved layers; false when there was nothing to save. Throws SaveError when refused. */
+    /**
+     * Sends the unsaved layers; false when there was nothing to save. Throws SaveError when refused.
+     * What is edited while it is on its way stays unsaved.
+     */
     async save(): Promise<boolean> {
       const layers = dirtyLayers()
       if (!layers.length) return false
+      const sent = layers.map((name) => ({ name, text: formatLayer(state[name]), serial: history.applied(name) }))
+      const before = discards
       const body = { layers: Object.fromEntries(layers.map((name) => [name, { base: revs[name], file: state[name] }])) }
       let res: Response
       try {
@@ -354,12 +447,15 @@ export async function createMapStore() {
         const fallback = res.status === 409 ? 'busy or changed on disk' : `HTTP ${res.status}`
         throw new SaveError(reply?.error ?? `Save failed: ${fallback}`, reply?.issues ?? [])
       }
-      for (const name of layers) {
+      for (const { name, text, serial } of sent) {
         revs[name] = reply.revs?.[name] ?? revs[name]
-        ;(base as Record<string, unknown>)[name] = parseLayer(formatLayer(state[name]), name)
+        ;(base as Record<string, unknown>)[name] = parseLayer(text, name)
         restoredLayers.delete(name)
+        // Saved is what was sent, not what is applied by now.
+        history.markSaved([name], serial)
+        // Discarded meanwhile: what is shown is older than the disk and has no undo history.
+        if (discards !== before) restoredLayers.add(name)
       }
-      history.markSaved(layers)
       window.clearTimeout(draftTimer)
       writeDraft()
       return true

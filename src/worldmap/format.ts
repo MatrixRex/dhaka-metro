@@ -18,14 +18,14 @@ const rings = (v: number[][], dp: number) => '[' + v.map((r) => list(r, dp)).joi
 type Writer = (f: any) => string
 const writers: Record<string, Writer> = {
   buildings: (f) =>
-    `{"id":${str(f.id)},"h":${num(f.h, 1)},"style":${raw(f.style)},"tint":${raw(f.tint)}${f.family === undefined ? '' : ',"family":' + str(f.family)},"rings":${rings(f.rings, 1)}}`,
+    `{"id":${str(f.id)},"h":${num(f.h, 1)},"style":${raw(f.style)},"tint":${raw(f.tint)}${f.family === undefined ? '' : ',"family":' + str(f.family)}${f.look === undefined ? '' : ',"look":' + raw(f.look)},"rings":${rings(f.rings, 1)}}`,
   areas: (f) =>
     `{"id":${str(f.id)},"kind":${str(f.kind)}${f.trees === undefined ? '' : ',"trees":' + raw(f.trees)}${f.species === undefined ? '' : ',"species":' + str(f.species)}${f.seed === undefined ? '' : ',"seed":' + raw(f.seed)},"rings":${rings(f.rings, 1)}}`,
   trees: (f) =>
-    `{"id":${str(f.id)},"x":${num(f.x, 1)},"z":${num(f.z, 1)},"park":${f.park === true}${f.species === undefined ? '' : ',"species":' + str(f.species)}}`,
+    `{"id":${str(f.id)},"x":${num(f.x, 1)},"z":${num(f.z, 1)},"park":${f.park === true}${f.species === undefined ? '' : ',"species":' + str(f.species)}${f.look === undefined ? '' : ',"look":' + raw(f.look)}}`,
   streets: (f) =>
     `{"id":${str(f.id)},"rank":${raw(f.rank)},"width":${num(f.width, 1)},"line":${list(f.line, 1)}}`,
-  'road-nodes': (f) => `{"id":${str(f.id)},"x":${num(f.x, 3)},"z":${num(f.z, 3)}}`,
+  'road-nodes': (f) => `{"id":${str(f.id)},"x":${num(f.x, 3)},"z":${num(f.z, 3)}${f.gap === undefined ? '' : `,"gap":${num(f.gap, 1)}`}${f.roundabout ? `,"roundabout":{"r":${num(f.roundabout.r, 1)},"ring":${num(f.roundabout.ring, 1)},"foot":${num(f.roundabout.foot, 1)}}` : ''}}`,
   roads: (f) => {
     const spans = f.spans.map((s: any) => {
       let t = `{"from":${raw(s.from)},"type":${str(s.type)}`
@@ -33,12 +33,22 @@ const writers: Record<string, Writer> = {
       if (s.metro) t += ',"metro":true'
       if (s.oneway) t += ',"oneway":true'
       if (s.name) t += ',"name":' + str(s.name)
+      if (s.width !== undefined) t += ',"width":' + num(s.width, 1)
+      if (s.foot !== undefined) t += ',"foot":' + num(s.foot, 1)
+      if (s.median !== undefined) t += ',"median":' + num(s.median, 1)
+      if (s.fence) t += ',"fence":true'
+      if (s.surface) t += ',"surface":' + str(s.surface)
+      if (s.internal) t += ',"internal":true'
+      if (s.barrier) t += ',"barrier":true'
       return t + '}'
     })
     let t = `{"id":${str(f.id)},"a":${str(f.a)},"b":${str(f.b)},"pts":${list(f.pts, 3)},"spans":[${spans.join(',')}]`
-    if (f.sep) t += ',"sep":[' + f.sep.map((v: number | null) => (v === null ? 'null' : num(v, 3))).join(',') + ']'
+    if (f.hand) t += ',"hand":true'
     return t + '}'
   },
+  corners: (f) =>
+    `{"id":${str(f.id)},"ax":${num(f.ax, 2)},"az":${num(f.az, 2)},"adir":${num(f.adir, 4)},"bx":${num(f.bx, 2)},"bz":${num(f.bz, 2)},"bdir":${num(f.bdir, 4)},"r":${num(f.r, 1)}}`,
+  islands: (f) => `{"id":${str(f.id)},"r":${num(f.r, 1)},"ring":${list(f.ring, 2)}}`,
   landmarks: (f) =>
     `{"id":${str(f.id)},"kind":${str(f.kind)},"x":${num(f.x, 1)},"z":${num(f.z, 1)},"yaw":${num(f.yaw, 3)},"w":${num(f.w, 1)},"d":${num(f.d, 1)},"h":${num(f.h, 1)},"s":${num(f.s, 0)},"dist":${num(f.dist, 0)}}`,
   zones: (f) =>

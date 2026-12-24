@@ -1,7 +1,8 @@
 // Studio Workbench adapter: World Map editor. Esri satellite imagery as a tracing backdrop with
 // the game's map data (mapdata/*.json) outlined on top. Buildings, areas, trees, zones and footbridges
-// are drawn, moved, reshaped, copied and deleted with undo; saving writes the files and Bake packs
-// them for the game.
+// are drawn, moved, reshaped, copied and deleted with undo; roads are bent, drawn, split and set up.
+// A live 3D view of the same data stands beside the map (../worldmap/split-view.ts).
+// Saving writes the files and Bake packs them for the game.
 import { loadRoads } from '../../../src/roads/network.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { line6 } from '../../../src/route'
@@ -10,13 +11,18 @@ import { boxOf } from '../../../src/worldmap/spatial.ts'
 import { MAX_ZOOM } from '../../../src/worldmap/tiles.ts'
 import { SaveError, createMapStore } from '../worldmap/store'
 import { createClipboard } from '../worldmap/clipboard'
+import { createCornerTool } from '../worldmap/corner-tools'
 import { createFactory } from '../worldmap/factory'
 import type { FeatureType } from '../worldmap/factory'
 import { createJunctionIndex, createRoadIndex } from '../worldmap/footbridge-geom'
 import { createFootbridgeTool } from '../worldmap/footbridge-tool'
 import { createPreviews } from '../worldmap/previews'
+import { createRoadLive } from '../worldmap/road-live'
+import { createRoadTools } from '../worldmap/road-tools'
+import { createRoundTool } from '../worldmap/round-tool'
 import { createProperties } from '../worldmap/properties'
 import { createSelectTool } from '../worldmap/select-tool'
+import { createSplitView, type SplitSettings } from '../worldmap/split-view'
 import { createToolbox } from '../worldmap/toolbox'
 import { createLegend } from '../worldmap/legend'
 import { createViaductCheck } from '../worldmap/viaduct-check'
@@ -25,7 +31,9 @@ import { createViaductTool } from '../worldmap/viaduct-tool'
 import { createImagery, type ImagerySettings } from '../worldmap/tiles'
 import { DEFAULT_OUTLINES, OUTLINE_HINTS, OUTLINE_IDS, OUTLINE_LABELS, createOutlines, type OutlineId, type OutlineSettings } from '../worldmap/layers'
 import { createWorldMapView, type Camera } from '../worldmap/view'
-import { openWorld3d, takeMapView } from '../world3d/target'
+import { addLayerFolder } from '../world3d/layers-panel'
+import { takeMapView } from '../world3d/target'
+import type { World3d } from '../world3d/world'
 import type { LayerName } from '../../../src/worldmap/types.ts'
 import type { StudioAdapter } from './types'
 
@@ -37,7 +45,7 @@ let cachedRoads: RoadNetwork | null = null
 let unbaked = false
 
 /** Layers that can be locked so that clicks and boxes pass over them. */
-const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges', 'viaductSections'] as const
+const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges', 'viaductSections', 'roads', 'corners', 'islands'] as const
 const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   buildings: 'Lock buildings',
   areas: 'Lock land cover and water',
@@ -45,7 +53,12 @@ const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   zones: 'Lock building zones',
   footbridges: 'Lock footbridges',
   viaductSections: 'Lock viaduct sections',
+  roads: 'Lock roads',
+  corners: 'Lock corners',
+  islands: 'Lock traffic islands',
 }
+/** What is edited in the 3D view. */
+const IN_3D: ReadonlySet<LayerName> = new Set<LayerName>(['roads', 'roadNodes', 'footbridges', 'buildings', 'zones', 'trees', 'areas', 'viaductSections'])
 type Locks = Record<(typeof LOCKABLE)[number], boolean>
 
 function read<T>(key: string): Partial<T> | null {
@@ -89,15 +102,21 @@ export const adapter: StudioAdapter = {
     // World 3D's "View on map": centre there, close enough to see what was looked at.
     const asked = takeMapView()
     if (asked) Object.assign(start, asked, { scale: Math.max(start.scale, 1) })
-    const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean }>(SETTINGS_KEY)
+    const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean; split: Partial<SplitSettings> }>(SETTINGS_KEY)
     const outlines: OutlineSettings = { ...DEFAULT_OUTLINES, ...saved?.layers }
     const imagerySettings: ImagerySettings = { on: true, opacity: 0.85, maxZoom: 18, ...saved?.imagery }
-    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, viaductSections: false, ...saved?.locks }
+    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, viaductSections: false, roads: false, corners: false, islands: false, ...saved?.locks }
     const snap = { on: saved?.snap !== false }
-    const persist = () => write(SETTINGS_KEY, { layers: outlines, imagery: imagerySettings, locks, snap: snap.on })
+    const splitSettings: SplitSettings = { mode: '2d', share: 0.5, follow: true, ...saved?.split }
+    const persist = () => write(SETTINGS_KEY, { layers: outlines, imagery: imagerySettings, locks, snap: snap.on, split: splitSettings })
 
-    const host = stage.renderer.domElement.parentElement!
+    const viewport = stage.renderer.domElement.parentElement!
+    const host = document.createElement('div')
+    host.className = 'worldmap-pane'
+    viewport.append(host)
     const view = createWorldMapView(host, start)
+    // The map covers the 3D view, so it is not rendered meanwhile (split-view.ts); the Studio turns it back on when switching tools.
+    stage.setRenderPaused(true)
     const imagery = createImagery(view, imagerySettings)
     const outline = createOutlines(view, store, network, outlines)
     let layersFolder: { refresh(): void } | null = null
@@ -116,16 +135,23 @@ export const adapter: StudioAdapter = {
                   ? outlines.landmarks
                   : layer === 'viaductSections'
                     ? outlines.viaductSections
-                    : layer === 'streets'
+                    : layer === 'corners' || layer === 'islands'
+                      ? outlines[layer]
+                      : layer === 'streets'
                       ? outlines.roads
                       : outlines.roadLines
     /** Shown and not locked: what clicks, boxes and snapping may find. */
-    const pickable = (layer: LayerName) => visible(layer) && !(locks as Partial<Record<LayerName, boolean>>)[layer]
+    const pickable = (layer: LayerName) => visible(layer) && !locked(layer)
+    const locked = (layer: LayerName) => !!(locks as Partial<Record<LayerName, boolean>>)[layer === 'roadNodes' ? 'roads' : layer]
+    /** Not locked, and shown on the map or, if it is edited there, in the 3D view. */
+    const usable = (layer: LayerName) => !locked(layer) && (visible(layer) || (IN_3D.has(layer) && split3d.shown()))
+    /** What the select tool asks the 3D view, which is made after it. */
+    const split3d: { shown(): boolean; treeLook(x: number, z: number): ReturnType<World3d['treeLook']> } = { shown: () => false, treeLook: () => null }
     /** Why the drawing tools cannot make this type now (its layer is locked); '' when they can. A hidden layer is shown instead. */
     const blocked = (type: FeatureType) => {
       const layer = type.layer as (typeof LOCKABLE)[number]
       if (locks[layer]) return `${LOCK_LABELS[layer].replace('Lock', 'The')} layer is locked: unlock it in Map data layers first.`
-      const id: OutlineId = type.layer === 'areas' ? (type.kind === 'water' ? 'water' : 'green') : (type.layer as OutlineId)
+      const id: OutlineId = type.layer === 'areas' ? (type.kind === 'water' ? 'water' : 'green') : type.layer === 'roads' ? 'roadLines' : (type.layer as OutlineId)
       if (!outlines[id]) {
         outlines[id] = true
         change()
@@ -176,7 +202,7 @@ export const adapter: StudioAdapter = {
     }
 
     const factory = createFactory(store)
-    const select = createSelectTool(view, store, { pickable, snap, say })
+    const select = createSelectTool(view, store, { pickable, usable, treeLook: (x, z) => split3d.treeLook(x, z), snap, say, network: () => cachedRoads!, roads })
     const clipboard = createClipboard(
       store,
       select,
@@ -187,7 +213,10 @@ export const adapter: StudioAdapter = {
     const toolbox = createToolbox({ view, store, select, factory, clipboard, snap, blocked, say, onSnapChange: persist })
     toolbox.register(createFootbridgeTool({ view, store, index: roads, junctions, blocked, commit: toolbox.commit, say }))
     toolbox.register(createViaductTool({ view, store, select, snap, blocked, say }))
-    const properties = createProperties(panel, store, select, factory, { previews, roads, junctions, reveal: blocked, supportsOf: (id) => check?.supportsOf(id) ?? null, say })
+    for (const tool of createRoadTools({ view, store, select, factory, snap, blocked, say })) toolbox.register(tool)
+    toolbox.register(createCornerTool({ view, store, snap, network: () => cachedRoads!, blocked, commit: toolbox.commit, say }))
+    toolbox.register(createRoundTool({ view, store, pickable, say }))
+    const properties = createProperties(panel, store, select, factory, { previews, roads, junctions, network: () => cachedRoads!, reveal: blocked, supportsOf: (id) => check?.supportsOf(id) ?? null, say })
 
     const undoBtn = data.addButton({ title: 'Undo' })
     const redoBtn = data.addButton({ title: 'Redo' })
@@ -198,13 +227,13 @@ export const adapter: StudioAdapter = {
     const showBtn = data.addButton({ title: 'Show where' })
     showBtn.hidden = true
     const studioBtn = data.addButton({ title: 'View in 3D (G)' })
-    studioBtn.element.title = 'Opens World 3D, the baked world in this Studio, at the selection (or the middle of the view) from this button, or at the cursor with the hotkey G. It shows the last baked map.'
+    studioBtn.element.title = 'Shows the map as edited in 3D beside the map, at the selection (or the middle of the view) from this button, or at the cursor with the hotkey G. Nothing needs saving or baking.'
     const gameBtn = data.addButton({ title: 'View in game (Shift+G)' })
     gameBtn.element.title = 'Opens the real game in a new tab at the cursor (hotkey Shift+G), or at the middle of the view from this button. The game shows the last baked map.'
     const gameBakeBtn = data.addButton({ title: 'Save + bake, then view' })
     const gameStaleBtn = data.addButton({ title: 'View the last bake anyway' })
     gameBakeBtn.hidden = gameStaleBtn.hidden = true
-    let gameTarget: { s: number; x: number; z: number; span?: number; to: 'studio' | 'game' } | null = null
+    let gameTarget: { s: number; x: number; z: number } | null = null
     let showAt: { x: number; z: number } | null = null
     let baking = false
     let issueAt = -1
@@ -235,7 +264,7 @@ export const adapter: StudioAdapter = {
       discardBtn.disabled = !store.dirty
       nextBtn.disabled = !store.issues.some((i) => Number.isFinite(i.x))
       bakeBtn.disabled = baking || store.dirty || errors > 0
-      gameBtn.disabled = studioBtn.disabled = baking
+      gameBtn.disabled = baking
       bakeBtn.title = baking ? 'Baking…' : errors ? 'Bake (fix the errors first)' : store.dirty ? 'Bake (save first)' : 'Bake'
       panel.refresh()
     }
@@ -248,26 +277,65 @@ export const adapter: StudioAdapter = {
       uiStale = true
     })
 
+    // The finished roads follow the map data as edited; the planner, which is slower, when it is quiet.
+    let planTimer = 0
+    const roadLine = text('color:#9aa3ae')
+    /** The planner may wait for the end of a drag. */
+    const plan = () => {
+      window.clearTimeout(planTimer)
+      planTimer = window.setTimeout(() => (store.previewCount ? plan() : check?.networkChanged()), 2500)
+    }
+    const live = createRoadLive(store, {
+      shown: () => cachedRoads!,
+      network(net) {
+        cachedRoads = net
+        outline.setNetwork(net)
+        split.networkChanged()
+        properties.refreshInfo()
+        plan()
+      },
+      state(s) {
+        roadLine.style.color = s.error ? '#ff6b61' : '#9aa3ae'
+        roadLine.textContent = s.busy ? 'Finished roads: working…' : s.error ? `Finished roads are not up to date: ${s.error}` : `Finished roads: up to date (${(s.ms / 1000).toFixed(1)} s)`
+        if (!s.busy && !s.error && s.ignored.length) {
+          const n = s.ignored.length
+          roadLine.style.color = '#ffc247'
+          roadLine.textContent += `\n${n === 1 ? '1 corner does' : `${n} corners do`} not reach a crossing: ${s.ignored.join(', ')}`
+        }
+        outline.setIgnored(s.ignored)
+        showAt = s.error ? s.where : null
+        showBtn.hidden = !showAt
+      },
+    })
+
+    // An undo in the middle of a drag would be undone in turn by letting go.
     const undo = () => {
+      if (view.dragging || split.dragging) return
       const label = store.undo()
       if (label) say(`Undid: ${label}`)
     }
     const redo = () => {
+      if (view.dragging || split.dragging) return
       const label = store.redo()
       if (label) say(`Redid: ${label}`)
     }
     undoBtn.on('click', undo)
     redoBtn.on('click', redo)
-    saveBtn.on('click', async () => {
+    /** Every way of saving: the button, Ctrl+S and before a bake. */
+    async function save() {
       try {
         const saved = await store.save()
         if (saved) unbaked = true
         say(saved ? 'Saved.' : 'Nothing to save.')
+        return saved
       } catch (err) {
         say(err instanceof SaveError || err instanceof Error ? err.message : String(err), true)
+        throw err
+      } finally {
+        uiStale = true
       }
-      uiStale = true
-    })
+    }
+    saveBtn.on('click', () => void save().catch(() => undefined))
     discardBtn.on('click', () => {
       if (store.dirty && !window.confirm('Throw away every unsaved change to the map data?')) return
       select.cancel()
@@ -318,6 +386,7 @@ export const adapter: StudioAdapter = {
           if (report.roads?.changed) {
             cachedRoads = await loadRoads(`/route/roads.bin.gz?t=${Date.now()}`)
             outline.setNetwork(cachedRoads)
+            split.networkChanged()
             check?.networkChanged()
           }
           unbaked = false
@@ -344,14 +413,6 @@ export const adapter: StudioAdapter = {
       else window.open(url, '_blank')
       say(`Opened the game at ${Math.round(t.s)} m (the last baked map).`)
     }
-    /** Switches to World 3D at the point. After a bake the file watcher is given a moment, so that it does not raise its "updated on disk" notice. */
-    function open3d(t: { s: number; x: number; z: number; span?: number }, afterBake = false) {
-      gameBakeBtn.hidden = gameStaleBtn.hidden = true
-      say(`Opening World 3D at ${Math.round(t.s)} m (the last baked map).`)
-      const go = () => openWorld3d({ x: t.x, z: t.z, chainage: t.s, span: t.span })
-      if (afterBake) setTimeout(go, 600)
-      else go()
-    }
     /** The middle (and size) of what is selected, or null when nothing selected has a place. */
     function selectionCentre() {
       let x0 = Infinity,
@@ -359,7 +420,8 @@ export const adapter: StudioAdapter = {
         x1 = -Infinity,
         z1 = -Infinity
       for (const t of select.selection) {
-        const box = boxOf(t.layer, store.get(t.layer, t.id))
+        const f = store.get(t.layer, t.id)
+        const box = f ? boxOf(t.layer, f, store.nodes) : null
         if (!box) continue
         x0 = Math.min(x0, box.x0)
         z0 = Math.min(z0, box.z0)
@@ -368,14 +430,20 @@ export const adapter: StudioAdapter = {
       }
       return Number.isFinite(x0) ? { x: (x0 + x1) / 2, z: (z0 + z1) / 2, span: Math.max(x1 - x0, z1 - z0) } : null
     }
-    /**
-     * Opens World 3D or the real game where the cursor is (hotkey), or at the selection or the middle
-     * of the view (button). Both show the last bake, so unsaved or unbaked changes are offered a bake first.
-     */
-    function viewIn(to: 'studio' | 'game', useCursor: boolean) {
-      const chosen = !useCursor && to === 'studio' ? selectionCentre() : null
+    /** The live 3D view, at the cursor (hotkey), or at the selection or the middle of the map (button). */
+    function view3d(useCursor: boolean) {
+      if (split.mode === '3d') return split.setMode('split')
+      const chosen = useCursor ? null : selectionCentre()
       const p = chosen ?? (useCursor ? view.cursor : null) ?? { x: view.cam.x, z: view.cam.z }
-      const t = { x: p.x, z: p.z, s: nearestChainage(p.x, p.z), span: chosen?.span, to }
+      split.goTo(p.x, p.z, chosen?.span)
+    }
+    /**
+     * Opens the real game where the cursor is (hotkey), or at the middle of the view (button). It shows
+     * the last bake, so unsaved or unbaked changes are offered a bake first.
+     */
+    function viewInGame(useCursor: boolean) {
+      const p = (useCursor ? view.cursor : null) ?? { x: view.cam.x, z: view.cam.z }
+      const t = { x: p.x, z: p.z, s: nearestChainage(p.x, p.z) }
       const errors = store.errors.length
       if (store.dirty || unbaked) {
         gameTarget = t
@@ -384,48 +452,41 @@ export const adapter: StudioAdapter = {
         gameStaleBtn.hidden = false
         gameBakeBtn.disabled = errors > 0
         say(
-          `${why}: ${to === 'studio' ? 'World 3D' : 'the game'} shows the last baked map, without them.` +
+          `${why}: the game shows the last baked map, without them.` +
             (errors ? `\n${plural(errors, 'error')} stop the bake: fix them first.` : '\nSave + bake first, or view the old bake.'),
           errors > 0,
         )
         return
       }
-      if (to === 'studio') open3d(t)
-      else openGame(t)
+      openGame(t)
     }
-    studioBtn.on('click', () => viewIn('studio', false))
-    gameBtn.on('click', () => viewIn('game', false))
-    gameStaleBtn.on('click', () => {
-      if (!gameTarget) return
-      if (gameTarget.to === 'studio') open3d(gameTarget)
-      else openGame(gameTarget)
-    })
+    studioBtn.on('click', () => view3d(false))
+    gameBtn.on('click', () => viewInGame(false))
+    gameStaleBtn.on('click', () => gameTarget && openGame(gameTarget))
     gameBakeBtn.on('click', async () => {
       const t = gameTarget
       if (!t) return
       if (store.errors.length) return say(`${plural(store.errors.length, 'error')} stop the bake: fix them first.`, true)
       // The game opens in a window made now, while the click still counts, and pointed at the game once the bake is done.
-      const win = t.to === 'game' ? window.open('about:blank', '_blank') : null
+      const win = window.open('about:blank', '_blank')
       try {
-        if (store.dirty) {
-          await store.save()
-          unbaked = true
-        }
-      } catch (err) {
+        if (store.dirty) await save()
+      } catch {
         win?.close()
-        say(err instanceof Error ? err.message : String(err), true)
         return
       }
-      if (await bake()) {
-        if (t.to === 'studio') open3d(t, true)
-        else openGame(t, win)
-      } else win?.close()
+      if (await bake()) openGame(t, win)
+      else win?.close()
     })
 
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
       if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return
-      if (toolbox.keyDown(e)) {
+      // W, A, S, D, Q and E fly while the right button is held in the 3D view.
+      if (stage.isNavigating()) return
+      // The drawing tools work on the map, which is not shown in 3D alone; there roads and footbridges are edited.
+      const mapShown = split.mode !== '3d'
+      if (mapShown && toolbox.keyDown(e)) {
         e.preventDefault()
         return
       }
@@ -438,12 +499,16 @@ export const adapter: StudioAdapter = {
         e.preventDefault()
       } else if (e.altKey) return
       else if (k === 'g') {
-        viewIn(e.shiftKey ? 'game' : 'studio', true)
+        if (e.shiftKey) viewInGame(true)
+        else view3d(true)
         e.preventDefault()
-      } else if (k === 'delete' || k === 'backspace') {
+      }
+      // Backspace takes back a point while drawing: one too many must not delete what is selected.
+      else if (k === 'delete' || (k === 'backspace' && !e.repeat && toolbox.active === select.tool)) {
+        if (!mapShown && !select.selection.every((t) => IN_3D.has(t.layer))) return
         if (select.deleteSelected()) {
           e.preventDefault()
-          say(`Deleted: ${store.history.nextUndo.label.replace(/^Delete /, '')}`)
+          if (!select.said) say(`Deleted: ${store.history.nextUndo.label.replace(/^Delete /, '')}`)
         }
       } else if (k === 'escape') {
         select.cancel()
@@ -451,10 +516,43 @@ export const adapter: StudioAdapter = {
       }
     }
     window.addEventListener('keydown', onKey)
+
+    let layers3d = false
+    const split = createSplitView({
+      stage,
+      viewport,
+      pane: host,
+      view,
+      store,
+      settings: splitSettings,
+      network: () => cachedRoads!,
+      roadState: () => live.state,
+      select,
+      pickable: usable,
+      selecting: () => toolbox.active === select.tool,
+      onMode(mode) {
+        // The palette goes with the map: in 3D alone only the select tool has something to work on.
+        if (mode === '3d') toolbox.setActive('select')
+      },
+      onSettings: persist,
+      onWorld() {
+        if (layers3d) return
+        layers3d = true
+        closeLayers3d = addLayerFolder(panel, () => split.world?.applyLayers(), { title: '3D layers', expanded: false })
+      },
+      say,
+    })
+    split3d.shown = () => split.mode !== '2d' && !!split.world
+    split3d.treeLook = (x, z) => (split.mode === '2d' ? null : (split.world?.treeLook(x, z) ?? null))
+    let closeLayers3d: (() => void) | null = null
+    select.onSelect(() => split.selected())
+    view.layers.push(split.layer)
     const onHide = () => store.flush()
     window.addEventListener('pagehide', onHide)
     window.addEventListener('beforeunload', onHide)
     refreshUi()
+    // For the browser check (tools/studio/verify-road-edit.mjs).
+    Object.assign(window, { __worldmap: { store, view, live, split, stage, select, roads: () => cachedRoads } })
 
     const goto = panel.addFolder({ title: 'Jump to', expanded: true })
     goto
@@ -511,9 +609,13 @@ export const adapter: StudioAdapter = {
     }
 
     return {
-      save: () => store.save(),
-      update(_dt, elapsed) {
-        view.frame()
+      save,
+      // Above the map; it is only seen once the 3D view is opened.
+      pose: stage.getPose(),
+      onHourChange: () => split.setLight(),
+      update(dt, elapsed) {
+        split.update(dt)
+        if (split.mode !== '3d') view.frame()
         toolbox.update()
         if (uiStale && elapsed - uiShown > 0.2) {
           uiShown = elapsed
@@ -525,9 +627,10 @@ export const adapter: StudioAdapter = {
         }
       },
       stats() {
-        return `${imagery.stats() || 'no imagery'} · ${outline.stats()}${store.dirty ? ' · unsaved' : ''}`
+        return `${split.stats() || `${imagery.stats() || 'no imagery'} · ${outline.stats()}`}${store.dirty ? ' · unsaved' : ''}`
       },
       dispose() {
+        delete (window as { __worldmap?: unknown }).__worldmap
         saveView()
         persist()
         store.flush()
@@ -535,6 +638,8 @@ export const adapter: StudioAdapter = {
         window.removeEventListener('pagehide', onHide)
         window.removeEventListener('beforeunload', onHide)
         unsubscribe()
+        window.clearTimeout(planTimer)
+        live.dispose()
         check?.dispose()
         outline.dispose()
         properties.dispose()
@@ -542,8 +647,11 @@ export const adapter: StudioAdapter = {
         toolbox.dispose()
         select.cancel()
         view.setTool(null)
+        closeLayers3d?.()
+        split.dispose()
         imagery.dispose()
         view.dispose()
+        host.remove()
       },
     }
   },

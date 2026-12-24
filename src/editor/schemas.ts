@@ -50,12 +50,17 @@ export interface TerrainParams {
   soilColor: string
   grassColor: string
   dustColor: string
+  concreteNormal: number
+  concreteTile: number
+  concreteGrain: number
+  concreteColor: string
   normalStrength: number
   normalFadeStart: number
   normalFadeEnd: number
   roughSoil: number
   roughGrass: number
   roughDust: number
+  roughConcrete: number
 }
 
 export interface ArchitectureParams {
@@ -462,6 +467,7 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
     defaults: deepClone(terrainDefaults) as TerrainParams,
     params: [
       { path: 'tileSize', label: 'Tile Size', folder: 'Scale & Anti-Tiling', type: 'number', min: 1.5, max: 24, step: 0.25, unit: 'm' },
+      { path: 'concreteTile', label: 'Concrete Tile', folder: 'Scale & Anti-Tiling', type: 'number', min: 1, max: 12, step: 0.25, unit: 'm' },
       { path: 'macroScale', label: 'Macro Mask', folder: 'Scale & Anti-Tiling', type: 'number', min: 30, max: 450, step: 5, unit: 'm' },
       { path: 'midScale', label: 'Mid Mask', folder: 'Scale & Anti-Tiling', type: 'number', min: 10, max: 120, step: 1, unit: 'm' },
       { path: 'detailScale', label: 'Patch Edge Breakup', folder: 'Scale & Anti-Tiling', type: 'number', min: 2, max: 30, step: 0.5, unit: 'm' },
@@ -478,12 +484,16 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'soilColor', label: 'Soil Tint', folder: 'Tints', type: 'color' },
       { path: 'grassColor', label: 'Grass Tint', folder: 'Tints', type: 'color' },
       { path: 'dustColor', label: 'Dust Tint', folder: 'Tints', type: 'color' },
+      { path: 'concreteColor', label: 'Concrete Tint', folder: 'Tints', type: 'color' },
       { path: 'normalStrength', label: 'Normal Strength', folder: 'Surface & Normals', type: 'number', min: 0, max: 2.5, step: 0.05 },
       { path: 'normalFadeStart', label: 'Normal Fade Start', folder: 'Surface & Normals', type: 'number', min: 5, max: 150, step: 1, unit: 'm' },
       { path: 'normalFadeEnd', label: 'Normal Fade End', folder: 'Surface & Normals', type: 'number', min: 15, max: 300, step: 5, unit: 'm' },
       { path: 'roughSoil', label: 'Soil Roughness', folder: 'Surface & Normals', type: 'number', min: 0.5, max: 1, step: 0.01 },
       { path: 'roughGrass', label: 'Grass Roughness', folder: 'Surface & Normals', type: 'number', min: 0.5, max: 1, step: 0.01 },
+      { path: 'concreteGrain', label: 'Concrete Grain', folder: 'Surface & Normals', type: 'number', min: 0, max: 1, step: 0.05 },
+      { path: 'concreteNormal', label: 'Concrete Normal', folder: 'Surface & Normals', type: 'number', min: 0, max: 2.5, step: 0.05 },
       { path: 'roughDust', label: 'Dust Roughness', folder: 'Surface & Normals', type: 'number', min: 0.5, max: 1, step: 0.01 },
+      { path: 'roughConcrete', label: 'Concrete Roughness', folder: 'Surface & Normals', type: 'number', min: 0.5, max: 1, step: 0.01 },
     ],
   },
   architecture: {

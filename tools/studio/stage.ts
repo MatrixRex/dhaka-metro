@@ -97,6 +97,8 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
   const post = createPost(renderer, scene, camera)
   let gamePost = true
   let renderPaused = false
+  /** Share of the viewport's width, from the left, that something else takes (the World Map beside its 3D view). */
+  let viewLeft = 0
   let quality: StudioQuality = 'Balanced'
 
   // Lights driven by createDayNight + game's cascaded shadow maps (CSM).
@@ -285,7 +287,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     const w = canvas.clientWidth || 1
     const h = canvas.clientHeight || 1
     if (mode === 'crosshair') {
-      options.onPivot({ visible: true, x: w * 0.5, y: h * 0.5, mode })
+      options.onPivot({ visible: true, x: canvas.offsetLeft + w * 0.5, y: h * 0.5, mode })
       return
     }
     tmpProj.copy(pivot).project(camera)
@@ -295,7 +297,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     }
     options.onPivot({
       visible: true,
-      x: (tmpProj.x * 0.5 + 0.5) * w,
+      x: canvas.offsetLeft + (tmpProj.x * 0.5 + 0.5) * w,
       y: (-tmpProj.y * 0.5 + 0.5) * h,
       mode,
     })
@@ -771,7 +773,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
 
   function resize() {
     const host = canvas.parentElement
-    const w = Math.max(1, host?.clientWidth || window.innerWidth || 1280)
+    const w = Math.max(1, Math.round((host?.clientWidth || window.innerWidth || 1280) * (1 - viewLeft)))
     const h = Math.max(1, host?.clientHeight || window.innerHeight || 720)
     camera.aspect = w / h
     camera.updateProjectionMatrix()
@@ -779,6 +781,14 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     post.setSize()
   }
   resize()
+
+  /** Leaves that share of the viewport, from the left, to something else. */
+  function setViewLeft(share: number) {
+    viewLeft = Math.min(0.95, Math.max(0, share))
+    canvas.style.marginLeft = viewLeft ? `${viewLeft * 100}%` : ''
+    canvas.style.width = viewLeft ? `${(1 - viewLeft) * 100}%` : ''
+    resize()
+  }
 
   const resizeObserver =
     typeof ResizeObserver !== 'undefined' && canvas.parentElement
@@ -846,6 +856,13 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     /** Stops drawing the 3D view while something covers it; the adapter's update still runs. */
     setRenderPaused(on: boolean) {
       renderPaused = on
+    },
+    setViewLeft,
+    /** Flying or orbiting with the mouse: the keys belong to the camera. */
+    isNavigating: () => dragKind !== 'none',
+    /** Builds the shaders of something that is not in the scene yet, without holding up the page where the browser can. */
+    async prepare(root: T.Object3D) {
+      await post.compile(() => renderer.compileAsync(root, camera, scene))
     },
     getGamePost: () => gamePost,
     setQuality,

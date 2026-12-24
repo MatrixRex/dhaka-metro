@@ -9,23 +9,29 @@ import { patch } from '../nightlight'
 import { lineToWorld, type RoadSections } from '../roads/section'
 import { line6 } from '../route'
 import { spotless } from '../spotless'
+import type { ViaductSection } from '../worldmap/types'
+import { chainageAt } from '../worldmap/viaduct'
 import { crossover } from './crossover'
 import { girders } from './girder'
-import { LineLod, VCtx, buildChunks, chunkBounds, type Detail } from './lod'
+import { LineLod, VCtx, buildChunks, chunkBounds, rayDistance, replaceGroup, type Detail, type LineChunk } from './lod'
 import { createViaductMaterials } from './materials'
 import { crossoverWires, mast, mastPoints, wires } from './ohe'
-import { routePath } from './path'
+import { routePath, type Path } from './path'
 import { support } from './piers'
-import { planLine6, type Line6ViaductPlan, type ViaductSegmentPlan } from './plan'
+import { marksOf, planLine6, remark as remarkPlan, segmentKey, type Line6ViaductPlan, type ViaductSegmentPlan } from './plan'
 import { viaductSections } from '../viaduct.sections.data'
 import { loadViaductTextures } from './textures'
 import { trackway } from './track'
+import type { Support } from './types'
 import { LOD_CONFIG, getActiveProfile, scaleStreamWindow } from '../lod/index.ts'
 
 export type ViaductMode = 'new' | 'old'
 
 const GROUPS = ['girder', 'piers', 'track', 'ohe'] as const
 const CHUNK_METRES = 120
+const LEVELS: Detail[] = [0, 1, 2]
+/** Not hit by a ray: masts and wires. */
+const UNPICKED = new Set(['ohe'])
 const streamWin = () => scaleStreamWindow(LOD_CONFIG.overrides.viaduct.stream, getActiveProfile(), 120)
 
 /** Reads `?viaduct=new|old` from the page URL. */
@@ -41,8 +47,16 @@ type BuiltSegment = {
   group: T.Group
   origin: T.Vector3
   lod: LineLod
-  triangles: number
+  /** Made when its supports are first changed. */
+  path?: Path
 }
+
+const segmentPath = (seg: ViaductSegmentPlan) => routePath(line6, seg.start, () => 0, 0, 0)
+/** Whether a support is drawn: those of a segment's pieces that are, in order, go with its `plans`. */
+const stands = (sup: Support) => sup.kind !== 'none' && sup.bearings.length > 0
+/** Whether two plans of a segment can differ in what holds it up only. */
+const sameDeck = (a: ViaductSegmentPlan, b: ViaductSegmentPlan) =>
+  a.start === b.start && a.end === b.end && (a.specs === b.specs || JSON.stringify(a.specs) === JSON.stringify(b.specs))
 
 export type GameViaduct = {
   mode: ViaductMode
@@ -56,6 +70,12 @@ export type GameViaduct = {
   /** Number of segments still needing to be built around `at`. */
   pending: (at: number) => number
   stats: () => { segments: number; chunks: number; warnings: number }
+  /** Puts another plan in place of this one: the segments that differ are built again, and shown as before until then. */
+  replan: (next: Line6ViaductPlan, sections: RoadSections) => void
+  /** Plans with other viaduct sections and puts the supports that changes in place at once, whatever is still being built. */
+  remark: (marks: readonly ViaductSection[]) => void
+  /** Where a ray in render space first meets the girders, supports or track as they are shown; `s` is the surveyed chainage there. */
+  pick: (rays: T.Raycaster) => { s: number; point: T.Vector3; distance: number } | null
   setDebug: (on: boolean) => void
   lodCounts: () => { near: number; mid: number; far: number }
   dispose: () => void
@@ -66,7 +86,7 @@ export async function createGameViaduct(
   sections?: RoadSections,
   preplanned?: Line6ViaductPlan,
 ): Promise<GameViaduct> {
-  const plan = preplanned ?? planLine6(sections, viaductSections)
+  let plan = preplanned ?? planLine6(sections, viaductSections)
   const textures = await loadViaductTextures(
     (layer, map) => assetUrl(`./materials/viaduct/${layer}-${map}.webp`),
     512,
@@ -83,7 +103,11 @@ export async function createGameViaduct(
   parent.add(root)
 
   const built = new Map<number, BuiltSegment>()
+  /** Built from a plan that has changed since. */
+  const stale = new Set<number>()
   const _offset = new T.Vector3()
+  const _root = new T.Vector3()
+  const _ray = new T.Ray()
   let job: { seg: ViaductSegmentPlan; work: Generator<void, BuiltSegment> } | undefined
 
   let debugOn = false
@@ -96,20 +120,49 @@ export async function createGameViaduct(
     root.remove(seg.group)
     seg.lod.dispose()
     built.delete(seg.plan.id)
+    stale.delete(seg.plan.id)
+  }
+
+  function drawSupport(ctx: VCtx, path: Path, seg: ViaductSegmentPlan, sup: Support) {
+    const road = sections?.roadSectionAt(seg.start + sup.s) ?? null
+    ctx.anchor = sup.s
+    support(ctx, path, sup, road, sup.choice)
+  }
+
+  /** Turns a built segment into another plan of the same deck: the supports of the chunks where one changed are drawn again. */
+  function refit(b: BuiltSegment, next: ViaductSegmentPlan) {
+    const was = b.plan
+    if (was === next) return
+    b.plan = next
+    const { chunks } = b.lod
+    const chunkOf = (sup: Support) => chunks.filter((c) => c.s0 <= sup.s).at(-1) ?? chunks[0]
+    const supports = next.pieces.flatMap((p) => (p.spec.type === 'station' ? [] : p.supports.filter(stands)))
+    const changed = new Set<LineChunk>()
+    supports.forEach((sup, i) => {
+      if (JSON.stringify(next.plans[i].plan) !== JSON.stringify(was.plans[i].plan)) changed.add(chunkOf(sup))
+    })
+    for (const c of changed) {
+      const path = (b.path ??= segmentPath(next))
+      const ctxs = LEVELS.map((lod) => {
+        const ctx = new VCtx(lod)
+        for (const sup of supports) if (chunkOf(sup) === c) drawSupport(ctx, path, next, sup)
+        return ctx
+      })
+      replaceGroup(c, ctxs, 'piers')
+    }
   }
 
   function* buildSegment(seg: ViaductSegmentPlan): Generator<void, BuiltSegment> {
     const startWorld = lineToWorld(seg.start, 0)
     const origin = new T.Vector3(startWorld.x, 0, startWorld.z)
-    const path = routePath(line6, seg.start, () => 0, 0, 0)
+    const path = segmentPath(seg)
     const drawnPieces = seg.pieces.filter((p) => p.spec.type !== 'station')
     const bounds = chunkBounds(drawnPieces, CHUNK_METRES)
-    const levels: Detail[] = [0, 1, 2]
     const masts = mastPoints(path, seg.pieces)
     const n = seg.pieces.length
 
     const ctxs: VCtx[] = []
-    for (const lod of levels) {
+    for (const lod of LEVELS) {
       const ctx = new VCtx(lod, bounds.slice(1, -1))
       for (const p of seg.pieces) {
         if (p.spec.type === 'station') continue
@@ -124,12 +177,7 @@ export async function createGameViaduct(
             mast(ctx, path, m)
           }
         }
-        for (const sup of p.supports) {
-          if (sup.kind === 'none' || !sup.bearings.length) continue
-          const road = sections?.roadSectionAt(seg.start + sup.s) ?? null
-          ctx.anchor = sup.s
-          support(ctx, path, sup, road, sup.choice)
-        }
+        for (const sup of p.supports) if (stands(sup)) drawSupport(ctx, path, seg, sup)
         yield
       }
       if (lod < 2) {
@@ -150,17 +198,16 @@ export async function createGameViaduct(
     group.updateMatrix()
     for (const c of chunks) group.add(c.group)
 
-    const lod = new LineLod(chunks, levels.length)
+    const lod = new LineLod(chunks, LEVELS.length)
     if (debugOn) lod.setDebug(true)
-    const triangles = chunks.reduce((sum, c) => sum + c.triangles[0], 0)
-    return { plan: seg, group, origin, lod, triangles }
+    return { plan: seg, group, origin, lod }
   }
 
   function nextMissing(at: number): ViaductSegmentPlan | undefined {
     let best: ViaductSegmentPlan | undefined
     let bestGap = Infinity
     for (const seg of plan.segments) {
-      if (built.has(seg.id) || !near(seg, at, 0)) continue
+      if ((built.has(seg.id) && !stale.has(seg.id)) || !near(seg, at, 0)) continue
       const gap = Math.max(0, seg.start - at, at - seg.end)
       if (gap < bestGap) {
         bestGap = gap
@@ -172,14 +219,14 @@ export async function createGameViaduct(
 
   function pending(at: number) {
     let n = 0
-    for (const seg of plan.segments) if (!built.has(seg.id) && near(seg, at, 0)) n++
+    for (const seg of plan.segments) if ((!built.has(seg.id) || stale.has(seg.id)) && near(seg, at, 0)) n++
     return n
   }
 
   function update(at: number, far: number, budgetMs: number) {
     const keep = streamWin()[2]
     for (const seg of [...built.values()]) {
-      if (!near(seg.plan, at, keep)) disposeSegment(seg)
+      if (!near(seg.plan, at, stale.has(seg.plan.id) ? 0 : keep)) disposeSegment(seg)
     }
     if (job && !near(job.seg, at, keep)) job = undefined
 
@@ -192,7 +239,12 @@ export async function createGameViaduct(
       }
       const res = job.work.next()
       if (res.done) {
-        const seg = res.value
+        const seg = res.value,
+          old = built.get(seg.plan.id)
+        if (old) disposeSegment(old)
+        // The viaduct sections may have changed while it was built.
+        const now = plan.segments.find((s) => s.id === seg.plan.id)
+        if (now) refit(seg, now)
         root.add(seg.group)
         built.set(seg.plan.id, seg)
         job = undefined
@@ -217,7 +269,43 @@ export async function createGameViaduct(
 
   return {
     mode: 'new',
-    plan,
+    get plan() {
+      return plan
+    },
+    replan(next, nextSections) {
+      const before = new Map(plan.segments.map((seg) => [seg.id, segmentKey(seg)]))
+      plan = next
+      sections = nextSections
+      for (const seg of plan.segments) {
+        if (before.get(seg.id) === segmentKey(seg)) continue
+        if (built.has(seg.id)) stale.add(seg.id)
+        if (job?.seg.id === seg.id) job = undefined
+      }
+    },
+    remark(marks) {
+      plan = remarkPlan(plan, sections, marks, marksOf(plan))
+      for (const seg of plan.segments) {
+        const b = built.get(seg.id)
+        // One that waits to be built again for another deck gets its supports with that.
+        if (!b || b.plan === seg || !sameDeck(b.plan, seg)) continue
+        refit(b, seg)
+        stale.delete(seg.id)
+      }
+    },
+    pick(rays) {
+      root.updateWorldMatrix(true, false)
+      _root.setFromMatrixPosition(root.matrixWorld)
+      let best = rays.far
+      for (const seg of built.values()) {
+        if (!seg.group.visible) continue
+        _ray.copy(rays.ray)
+        _ray.origin.sub(_root).sub(seg.origin)
+        best = rayDistance(seg.lod.chunks, _ray, rays.near, best, UNPICKED)
+      }
+      if (best === rays.far) return null
+      const point = rays.ray.at(best, new T.Vector3())
+      return { s: chainageAt(point.x - _root.x, point.z - _root.z), point, distance: best }
+    },
     root,
     setOrigin(origin) {
       materials.setOrigin(origin)

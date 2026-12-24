@@ -16,6 +16,7 @@ import {
   RAILING,
   advertBoard,
   bollard,
+  boomBarrier,
   drainGrate,
   guardBay,
   lampPost,
@@ -27,7 +28,8 @@ import {
   wire,
   type PropLod,
 } from './props-models.ts'
-import { type RoadEdge, type RoadNetwork, widthsAlong, widthsAt } from './types.ts'
+import { stripAtEnd, stripEdge } from './strips.ts'
+import { type RoadEdge, type RoadNetwork, type Widths, widthsAlong, widthsAt } from './types.ts'
 
 export type { PropGeometry } from './props-kit.ts'
 
@@ -339,19 +341,30 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
   const pieces: Piece[] = []
   const spots: MedianSpot[] = []
   const clear = clearance(network, obstacles, islands, everyJunction)
+  // For what stands in a median that runs on through a junction: that junction does not count.
+  const strips = islands.flatMap((island, index) => (island.strip ? [{ index, edge: stripEdge(island) }] : []))
+  const inBed = strips.length
+    ? clearance({ edges: [], junctions: [], islands: [] }, obstacles, islands.filter((i) => !i.strip), everyJunction)
+    : clear
   const rand = (...keys: number[]) => hash01(seed, ...keys)
   const jitter = (c: Rgb, k: number, amount = 0.08) => shade(c, 1 - amount / 2 + amount * k)
   const nearJunctions = junctionGrid(network, 1.5, everyJunction, false)
   const atJunction = (x: number, z: number) => nearJunctions(x, z, 1.5)
 
-  network.edges.forEach((edge, e) => {
-    if (edge.rank > 2) return
+  /** Places what stands along an edge, or (`strip`, the number of its island) in a median inside a junction. */
+  const along = (edge: RoadEdge, e: number, strip?: number) => {
+    // A service road has nothing beside it, but may have a fence down its middle.
+    const minor = edge.rank > 2
+    if (minor && edge.profile.medianType !== 'fence') return
     const p = edge.points,
       n = p.length / 2
     if (n < 2) return
     const chain = chainOf(edge),
       length = chain[n - 1]
     const ends = [atJunction(p[0], p[1]), atJunction(p[n * 2 - 2], p[n * 2 - 1])]
+    /** Ends where the median goes on into the junction or, of a strip, out of it. */
+    const onward = [0, 1].map((end) => strip !== undefined || (strips.length > 0 && !!stripAtEnd(network, edge, end)))
+    let gaps = ends
     const pr = edge.profile
     /** The widths at chainage c, and from them where the kerbs are. */
     const at = (c: number) => widthsAt(pr, c, length)
@@ -360,14 +373,14 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
       const first = Math.ceil((edge.along - phase * step) / step)
       for (let k = first; (k + phase) * step - edge.along <= length; k++) {
         const c = (k + phase) * step - edge.along
-        const gap0 = ends[0] ? keep + 2 : keep,
-          gap1 = ends[1] ? keep + 2 : keep
+        const gap0 = gaps[0] ? keep + 2 : keep,
+          gap1 = gaps[1] ? keep + 2 : keep
         if (c < gap0 || c > length - gap1) continue
         yield { k, c }
       }
     }
     const push = (seg: number, lods: number, emit: Piece['emit'], run?: Piece['run']) =>
-      pieces.push({ edge: e, seg, junction: -1, lods, run, emit })
+      pieces.push(strip === undefined ? { edge: e, seg, junction: -1, lods, run, emit } : { edge: -1, seg: -1, junction: -1, island: strip, lods, run, emit })
     /**
      * One bay of a rail, starting on segment `seg`. It draws its far post too where the run ends
      * there, or goes on (from segment `next`) in another chunk, which may be at another LOD or absent.
@@ -398,7 +411,7 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
       })
 
     // ------------------------------------------------ footpath sides
-    for (const side of [1, -1] as const) {
+    for (const side of strip === undefined && !minor ? ([1, -1] as const) : []) {
       const halfAt = (c: number) => {
         const w = at(c)
         return w.median / 2 + (side > 0 ? w.left : w.right)
@@ -551,10 +564,19 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
 
     // ------------------------------------------------ median
     // Everything in a median stays on its straight part, behind the rounded ends.
-    const median = medianRun(network, e)
+    gaps = ends.map((open, end) => open && !onward[end])
+    const median = strip === undefined ? medianRun(network, e) : { c0: 0, c1: length, nose: [false, false] }
+    const free = (c: number, x: number, z: number, margin: number) =>
+      (strip !== undefined || (onward[0] && c < 4) || (onward[1] && c > length - 4) ? inBed : clear)(x, z, margin, e)
     const onMedian = (c: number, margin: number) =>
       (!median.nose[0] || c >= median.c0 + margin) && (!median.nose[1] || c <= median.c1 - margin)
-    const posts = () => [...grid(RAILING.bay, 0, 0.6)].filter(({ c }) => onMedian(c, 0.1))
+    /** The rail's posts; where the median goes on past the edge's end one stands right there, and is the next one's first. */
+    const posts = () => {
+      const list = [...grid(RAILING.bay, 0, 0.6)].filter(({ c }) => onMedian(c, 0.1))
+      if (onward[0]) list.unshift({ k: -1, c: 0 })
+      if (onward[1]) list.push({ k: -1, c: length })
+      return list
+    }
     /** A loose row of bush spots down the bed, `room(c)` metres either side of the middle, soil `base` high. */
     const bushRow = (room: (c: number) => number, base: number) => {
       for (const { k, c: c0 } of grid(SPACING.bush, 0.25, 1.5)) {
@@ -565,10 +587,32 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
         if (r < 0.35) continue
         const a = sampleAt(edge, chain, c)
         const l = lateral(a, (rand(KIND.bush, k, 2) - 0.5) * Math.max(0, r - 0.4))
-        if (!clear(l.x, l.z, 0.5, e)) continue
+        if (!free(c, l.x, l.z, 0.5)) continue
         spots.push({ x: l.x, z: l.z, y: a.y + base, room: r })
       }
     }
+    /** A rail with posts every two metres, `offAt(c)` to one side of the middle and `base` high; broken where a pier is. */
+    const rail = (offAt: (c: number) => number, base: number) => {
+      let last: { q: T.Vector3; seg: number } | undefined
+      const list = posts()
+      list.forEach(({ c }, i) => {
+        const a = sampleAt(edge, chain, c)
+        const l = lateral(a, offAt(c))
+        if (!free(c, l.x, l.z, 0.04)) {
+          last = undefined
+          return
+        }
+        const q = new T.Vector3(l.x, a.y + base, l.z)
+        if (last) {
+          const next = list[i + 1]
+          const b = next && lateral(sampleAt(edge, chain, next.c), offAt(next.c))
+          const onward = b && free(next.c, b.x, b.z, 0.04)
+          bay(last.seg, last.q, q, onward ? a.seg : undefined, (out, from, to, lod, post) => railingBay(out, from, to, lod, post))
+        }
+        last = { q, seg: a.seg }
+      })
+    }
+    if (pr.median > 0 && pr.medianType === 'fence') rail(() => 0, MEDIAN.fence.top)
     if (pr.median > 0 && pr.medianType === 'metro-rail') {
       const { width, soil } = MEDIAN['metro-rail']
       /** How far from the middle the railing stands at chainage c. */
@@ -576,37 +620,18 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
       const widest = Math.max(offAt(0), offAt(length))
       const bed = pr.median >= width * 2 + 0.1
       if (bed && widest > 0.3) {
-        // Stainless railing inside each kerb, posts every two metres; broken where a pier is.
-        for (const side of [1, -1]) {
-          let last: { q: T.Vector3; seg: number } | undefined
-          const list = posts()
-          list.forEach(({ c }, i) => {
-            const a = sampleAt(edge, chain, c)
-            const l = lateral(a, side * offAt(c))
-            if (!clear(l.x, l.z, 0.04, e)) {
-              last = undefined
-              return
-            }
-            const q = new T.Vector3(l.x, a.y + soil, l.z)
-            if (last) {
-              const next = list[i + 1]
-              const b = next && lateral(sampleAt(edge, chain, next.c), side * offAt(next.c))
-              const onward = b && clear(b.x, b.z, 0.04, e)
-              bay(last.seg, last.q, q, onward ? a.seg : undefined, (out, from, to, lod, post) => railingBay(out, from, to, lod, post))
-            }
-            last = { q, seg: a.seg }
-          })
-        }
+        // Stainless railing inside each kerb.
+        for (const side of [1, -1]) rail((c) => side * offAt(c), soil)
         // Closed across at the median's ends.
         for (const end of [0, 1]) {
-          if (!ends[end] && !median.nose[end]) continue
+          if (onward[end] || (!ends[end] && !median.nose[end])) continue
           const list = posts()
           const c = end ? list[list.length - 1]?.c : list[0]?.c
           if (c === undefined) continue
           const a = sampleAt(edge, chain, c)
           const l = lateral(a, offAt(c)),
             r = lateral(a, -offAt(c))
-          if (!clear(l.x, l.z, 0.04, e) || !clear(r.x, r.z, 0.04, e) || !clear(a.x, a.z, 0.04, e)) continue
+          if (!free(c, l.x, l.z, 0.04) || !free(c, r.x, r.z, 0.04) || !free(c, a.x, a.z, 0.04)) continue
           const from = new T.Vector3(l.x, a.y + soil, l.z),
             to = new T.Vector3(r.x, a.y + soil, r.z)
           bay(a.seg, from, to, undefined, (out, p, q, lod, post) => railingBay(out, p, q, lod, post))
@@ -620,7 +645,7 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
           const a = sampleAt(edge, chain, c)
           const s = (rand(KIND.sapling, k, 2) - 0.5) * 2 * Math.max(0, offAt(c) - 0.3)
           const l = lateral(a, s)
-          if (!clear(l.x, l.z, 0.35, e)) continue
+          if (!free(c, l.x, l.z, 0.35)) continue
           const variant = Math.floor(rand(KIND.sapling, k, 3) * 6),
             size = Math.floor(rand(KIND.sapling, k, 4) * 3)
           const turn = rand(KIND.sapling, k, 5) * Math.PI * 2
@@ -640,7 +665,7 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
         const c = c0 + (rand(KIND.board, k, 1) - 0.5) * 20
         if (c < 4 || c > length - 4 || !onMedian(c, 0.8)) continue
         const a = sampleAt(edge, chain, c)
-        if (!clear(a.x, a.z, 0.2, e)) continue
+        if (!free(c, a.x, a.z, 0.2)) continue
         const variant = Math.floor(rand(KIND.board, k, 2) * PRINTS.boards)
         const w = Math.round(Math.min(1.3, pr.median + 0.3) * 10) / 10
         const m = frame(a.x, a.y + base, a.z, a.tz, -a.tx)
@@ -659,7 +684,7 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
           const room = Math.max(0, at(c).median / 2 - width - 0.3)
           const s = (rand(KIND.shrub, k, 2) - 0.5) * room
           const l = lateral(a, s)
-          if (!clear(l.x, l.z, 0.3, e)) continue
+          if (!free(c, l.x, l.z, 0.3)) continue
           const variant = Math.floor(rand(KIND.shrub, k, 3) * 5)
           // Now and then a big one, as in the reference.
           const size = rand(KIND.shrub, k, 4) < 0.12 ? 2 : rand(KIND.shrub, k, 4) < 0.6 ? 1 : 0
@@ -669,10 +694,13 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
           instance(`shrub-${variant}-${size}`, () => shrub(variant, size / 2), NEAR, a.seg, m, jitter([1, 1, 1], rand(KIND.shrub, k, 6), 0.2))
         }
     }
-  })
+  }
+  network.edges.forEach((edge, e) => along(edge, e))
+  for (const { index, edge } of strips) along(edge, -1, index)
 
   // ------------------------------------------------ railings round the pillar islands
   islands.forEach((island, index) => {
+    if (!island.rails.length) return
     const y = heightNear(network, island.x, island.z) + ISLAND
     for (const line of island.rails) {
       const points = Array.from({ length: line.length / 2 }, (_, i) => new T.Vector3(line[i * 2], y, line[i * 2 + 1]))
@@ -700,6 +728,35 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
           },
         })
       }
+    }
+  })
+
+  // ------------------------------------------------ barriers at the entrances of the internal roads that have them
+  barrierSpots(network).forEach(({ edge: e, at: a, widths: w }) => {
+    const edge = network.edges[e]
+    const raised = w.median > 0 && edge.profile.medianType !== 'none'
+    for (const side of [1, -1] as const) {
+      const outer = w.median / 2 + (side > 0 ? w.left : w.right),
+        across = w.left + w.right + w.median
+      // One arm shuts a narrow road; a wide one has an arm from each side, and so has each side of a median.
+      const single = !raised && across <= 7.5
+      if (single && side < 0) continue
+      const reach = single ? across : raised ? outer - w.median / 2 : outer
+      const size = Math.round((reach + (single ? 0.5 : 0.1)) * 10) / 10
+      const post = lateral(a, side * (outer + 0.25))
+      const m = frame(post.x, a.y, post.z, -side * a.tz, side * a.tx)
+      pieces.push({
+        edge: e,
+        seg: a.seg,
+        junction: -1,
+        lods: NEAR | MID,
+        emit(out, lod, ox, oz) {
+          const mm = m.clone()
+          mm.elements[12] -= ox
+          mm.elements[14] -= oz
+          out.append(model(`barrier-${lod}-${size}`, () => boomBarrier(lod, size)), mm)
+        },
+      })
     }
   })
 
@@ -754,18 +811,62 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
   return pieces
 }
 
-/** Height of the nearest road point: junctions take theirs from the arms. */
+/** How far in from an internal road's mouth its barrier stands, metres. */
+const GATE_IN = 1.5
+
+/** Where the internal roads that have barriers open on the public ones: the edge, and the place on its centreline. */
+export function barrierSpots(network: RoadNetwork) {
+  const out: { edge: number; at: Sample; widths: Widths }[] = []
+  network.edges.forEach((edge, e) => {
+    if (!edge.profile.internal || !edge.profile.barrier || edge.rank > 3 || edge.points.length < 4) return
+    const chain = chainOf(edge),
+      length = chain[chain.length - 1]
+    for (const end of [0, 1]) {
+      if (!meetsPublicRoad(network, edge, end)) continue
+      const c = end ? Math.max(length / 2, length - GATE_IN) : Math.min(length / 2, GATE_IN)
+      out.push({ edge: e, at: sampleAt(edge, chain, c), widths: widthsAt(edge.profile, c, length) })
+    }
+  })
+  return out
+}
+
+/** Whether an end of an internal road opens on a road that is not one, at a crossing or end to end. */
+function meetsPublicRoad(network: RoadNetwork, edge: RoadEdge, end: number) {
+  const at = (e: RoadEdge, k: number) => [e.points[k ? e.points.length - 2 : 0], e.points[k ? e.points.length - 1 : 1]] as const
+  const [x, z] = at(edge, end)
+  const near = network.junctions.filter(({ outline }) => inside(x, z, outline) || distanceToRing(x, z, outline) < 1.5)
+  return network.edges.some(
+    (o) =>
+      o !== edge &&
+      !o.profile.internal &&
+      o.rank <= 3 &&
+      [0, 1].some((k) => {
+        const [ox, oz] = at(o, k)
+        return Math.hypot(ox - x, oz - z) < 0.6 || near.some(({ outline }) => inside(ox, oz, outline) || distanceToRing(ox, oz, outline) < 1.5)
+      }),
+  )
+}
+
+/** x, z and height of both ends of every edge. */
+const endsOf = new WeakMap<RoadNetwork, Float64Array>()
+/** Height of the nearest road end: junctions take theirs from the arms. */
 function heightNear(network: RoadNetwork, x: number, z: number) {
+  let ends = endsOf.get(network)
+  if (!ends) {
+    endsOf.set(
+      network,
+      (ends = Float64Array.from(
+        network.edges.flatMap(({ points: p, heights }) => [p[0], p[1], heights[0], p[p.length - 2], p[p.length - 1], heights[(p.length - 2) / 2]]),
+      )),
+    )
+  }
   let best = Infinity,
     h = 0
-  for (const edge of network.edges) {
-    const p = edge.points
-    for (const i of [0, p.length - 2]) {
-      const d = (p[i] - x) ** 2 + (p[i + 1] - z) ** 2
-      if (d < best) {
-        best = d
-        h = edge.heights[i / 2]
-      }
+  for (let i = 0; i < ends.length; i += 3) {
+    const d = (ends[i] - x) ** 2 + (ends[i + 1] - z) ** 2
+    if (d < best) {
+      best = d
+      h = ends[i + 2]
     }
   }
   return h

@@ -1,0 +1,148 @@
+// The live 3D view's side of live-roads.worker.ts: hands it every new network, and what comes back to
+// the world. A network that arrives while one is being worked out waits; only the latest is kept.
+import type { RoadSource } from '../../../src/roads/game'
+import { createRoadSections, type RoadSections } from '../../../src/roads/section.ts'
+import type { MedianSpot } from '../../../src/roads/props.ts'
+import type { RoadLayout } from '../../../src/roads/chunks'
+import type { RoadNetwork } from '../../../src/roads/types.ts'
+import type { Lamp } from '../../../src/placement.ts'
+import type { ViaductSection } from '../../../src/worldmap/types.ts'
+import type { LiveReply, LiveRequest } from './live-roads.worker'
+
+/** Chunks asked for and not answered yet, at most: a new network should not wait behind many. */
+const AT_ONCE = 2
+
+export type LiveNetwork = { network: RoadNetwork; sections: RoadSections; layout: RoadLayout; changed: Set<number>; marks: ViaductSection[]; planKey: string }
+/** Bushes and lamps follow when the roads are up; `changed` are the road chunks touched since the last ones. */
+export type LiveExtras = { sections: RoadSections; bushes: MedianSpot[]; lamps: Lamp[]; changed: Set<number> }
+
+export type LiveListener = {
+  network(next: LiveNetwork): void
+  meshes: (id: number, lod: 'near' | 'mid' | 'far', meshes?: Parameters<import('../../../src/roads/game').GameRoads['supply']>[2]) => void
+  extras(next: LiveExtras): void
+}
+
+export function createLiveRoads(first: { network: RoadNetwork; marks: ViaductSection[]; houses: Float32Array[] }, onError: (message: string) => void) {
+  const worker = new Worker(new URL('./live-roads.worker.ts', import.meta.url), { type: 'module' })
+  const post = (request: LiveRequest) => worker.postMessage(request)
+  let listener: LiveListener | undefined
+  let version = 0
+  let sent: { network: RoadNetwork; marks: ViaductSection[] } | undefined
+  let waiting: { network: RoadNetwork; marks: ViaductSection[] } | undefined
+  let current: LiveNetwork | undefined
+  let chunks = 0
+  /** Touched since the last extras. */
+  let since = new Set<number>()
+  let extrasDue = false,
+    extrasAsked = false
+  let ready!: (first: LiveNetwork) => void, failed!: (e: Error) => void
+  const started = new Promise<LiveNetwork>((resolve, reject) => {
+    ready = resolve
+    failed = reject
+  })
+  started.catch(() => undefined)
+
+  function send(next: { network: RoadNetwork; marks: ViaductSection[] }, houses?: Float32Array[]) {
+    sent = next
+    post({ kind: 'network', version: ++version, network: next.network, marks: next.marks, houses })
+  }
+  function askExtras() {
+    if (!extrasDue || extrasAsked || chunks || sent || !listener) return
+    extrasDue = false
+    extrasAsked = true
+    post({ kind: 'extras', version })
+  }
+
+  /** What came back while the world was still being built, in order. */
+  const backlog: LiveReply[] = []
+  worker.onmessage = ({ data }: MessageEvent<LiveReply>) => {
+    if (current && !listener) backlog.push(data)
+    else take(data)
+  }
+  function take(data: LiveReply) {
+    if (data.kind === 'network') {
+      const { network, marks } = sent!
+      sent = undefined
+      current = { network, marks, sections: createRoadSections(network, data.table), layout: data.layout, changed: new Set(data.changed), planKey: data.planKey }
+      for (const id of data.changed) since.add(id)
+      if (data.changed.length) extrasDue = true
+      ready(current)
+      listener?.network(current)
+      if (waiting) {
+        const next = waiting
+        waiting = undefined
+        send(next)
+      }
+    } else if (data.kind === 'chunk') {
+      chunks--
+      listener?.meshes(data.id, data.lod, data.meshes)
+    } else if (data.kind === 'extras') {
+      extrasAsked = false
+      // Worked out for roads that have been replaced since: those bring their own.
+      if (current && data.version === version && !sent) {
+        const changed = since
+        since = new Set()
+        listener?.extras({ sections: current.sections, bushes: data.bushes, lamps: data.lamps, changed })
+      } else extrasDue = true
+    } else {
+      onError(data.error)
+      if (data.of === 'network') {
+        sent = undefined
+        failed(new Error(data.error))
+        if (waiting) {
+          const next = waiting
+          waiting = undefined
+          send(next)
+        }
+      } else if (data.of === 'extras') extrasAsked = false
+    }
+  }
+  worker.onerror = (e) => {
+    const message = e.message || 'The live road worker stopped.'
+    failed(new Error(message))
+    onError(message)
+  }
+  send(first, first.houses)
+
+  const request: RoadSource['request'] = (id, lod) => {
+    // Not for roads that are about to be replaced: a reply in the old layout would only be thrown away.
+    if (chunks >= AT_ONCE || sent) return false
+    chunks++
+    post({ kind: 'chunk', id, lod })
+    return true
+  }
+
+  return {
+    /** The first network, worked out. */
+    started,
+    request,
+    listen(next: LiveListener) {
+      listener = next
+      extrasDue = true
+      for (const data of backlog.splice(0)) take(data)
+    },
+    /** Shows another network (or other viaduct sections) as soon as it is worked out. */
+    set(network: RoadNetwork, marks: ViaductSection[]) {
+      if (sent) waiting = { network, marks }
+      else send({ network, marks })
+    },
+    /** The buildings changed: the lamps keep off them. */
+    setHouses(houses: Float32Array[]) {
+      post({ kind: 'houses', houses })
+      extrasDue = true
+    },
+    /** Call every frame: bushes and lamps are asked for when nothing else is under way. */
+    update: askExtras,
+    get busy() {
+      return !!sent || !!waiting
+    },
+    get pending() {
+      return chunks
+    },
+    dispose() {
+      failed(new Error('closed'))
+      worker.terminate()
+    },
+  }
+}
+export type LiveRoads = ReturnType<typeof createLiveRoads>

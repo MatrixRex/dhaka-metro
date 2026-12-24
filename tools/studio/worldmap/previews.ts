@@ -38,8 +38,10 @@ export function createPreviews(view: WorldMapView, store: MapStore, settings: Ou
 
   /** The lots of every zone, in order, each zone seeing the lots of those before it as buildings, as the bake does. */
   function lotsOf(): Map<string, ZoneEntry> {
-    const site = makeSite(store.state)
     const out = new Map<string, ZoneEntry>()
+    // Building the site takes ~0.1 s, so not without a zone that needs it.
+    if (!store.state.zones.features.length) return out
+    const site = makeSite(store.state)
     for (const zone of store.state.zones.features) {
       let lots: Lot[] = []
       try {

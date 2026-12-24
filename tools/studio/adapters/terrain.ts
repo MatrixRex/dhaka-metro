@@ -8,6 +8,7 @@ const PRESETS: CameraPreset[] = [
   { label: 'Street Level', eye: [0, 1.8, 18], target: [0, 0.2, -16], fov: 48 },
   { label: 'Aerial 60 m', eye: [36, 62, 74], target: [0, 0, -10], fov: 45 },
   { label: 'Park Edge', eye: [-24, 9, 26], target: [16, 0, 8], fov: 45 },
+  { label: 'Concrete', eye: [-40, 20, 26], target: [-62, 0, 0], fov: 45 },
   { label: 'Low Grazing', eye: [-4, 1.0, 26], target: [12, 0.2, -16], fov: 46 },
   { label: 'Horizon 300 m', eye: [0, 110, 290], target: [0, 0, -140], fov: 46 },
 ]
@@ -53,6 +54,12 @@ export const adapter: StudioAdapter = {
       depthWrite: false,
     })
 
+    const concreteMat = createTerrainMaterial({
+      variant: 'concrete',
+      url: (file) => '/materials/terrain/' + file,
+      depthWrite: false,
+    })
+
     // Organic polygons lying level on the ground (depthWrite false), matching src/city.ts.
     const patch = (name: string, material: T.Material, order: number, cx: number, cz: number, size: number) => {
       const shape = new T.Shape()
@@ -73,6 +80,7 @@ export const adapter: StudioAdapter = {
       stage.adapterRoot.add(mesh)
     }
     patch('terrain-park', parkMat, 2, 44, -8, 1)
+    patch('terrain-concrete', concreteMat, 1.7, -62, 0, 0.6)
     patch('terrain-bare', bareMat, 1.8, 60, -130, 0.6)
     patch('terrain-scrub', scrubMat, 1.9, -90, -130, 0.6)
 
@@ -121,7 +129,7 @@ export const adapter: StudioAdapter = {
 
     return {
       presets: PRESETS,
-      stats: () => `ground + park + bare + scrub · 3 layers · ${loadedLabel}`,
+      stats: () => `ground + park + bare + scrub + concrete · 4 layers · ${loadedLabel}`,
       dispose() {
         configFolder.dispose()
       },

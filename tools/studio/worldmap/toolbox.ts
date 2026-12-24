@@ -3,7 +3,7 @@
 // Tools are registered here (`register`), so a later tool, such as the footbridge tool on B, adds
 // itself with one call and gets its button, hotkey and overlay.
 import type { Target } from '../../../src/worldmap/spatial.ts'
-import type { Clipboard } from './clipboard'
+import type { Clipboard, Put } from './clipboard'
 import { createDrawTools } from './draw-tools'
 import { TYPES } from './factory'
 import type { Factory, FeatureType, Shape } from './factory'
@@ -47,7 +47,14 @@ export type ToolboxEnv = {
 }
 
 /** The shape of feature each drawing tool makes. */
-const TOOL_SHAPE: Record<string, Shape> = { polygon: 'polygon', rectangle: 'polygon', point: 'point', line: 'line' }
+const TOOL_SHAPE: Record<string, Shape> = { polygon: 'polygon', rectangle: 'polygon', point: 'point', line: 'line', road: 'road' }
+
+/** The palette's groups, by tool id, in order; Select stands above them and a tool named nowhere goes last. */
+const GROUPS: { title: string; tools: string[] }[] = [
+  { title: 'Roads', tools: ['road', 'split', 'corner', 'round', 'island'] },
+  { title: 'Structures', tools: ['footbridge', 'viaduct'] },
+  { title: 'Land and buildings', tools: ['polygon', 'rectangle', 'point', 'line'] },
+]
 
 export function createToolbox(env: ToolboxEnv) {
   const { view, store, select, factory, clipboard, snap } = env
@@ -106,6 +113,24 @@ export function createToolbox(env: ToolboxEnv) {
   })
 
   const buttonOf = new Map<string, HTMLButtonElement>()
+  const groupEls = GROUPS.map(({ title, tools: ids }) => {
+    const el = document.createElement('div')
+    el.className = 'wm-group'
+    el.setAttribute('role', 'group')
+    el.setAttribute('aria-label', title)
+    el.hidden = true
+    el.appendChild(Object.assign(document.createElement('div'), { className: 'wm-group-title', textContent: title }))
+    buttons.appendChild(el)
+    return { el, ids }
+  })
+  /** Puts the button in its group, in the order of the group's list. */
+  function place(id: string, b: HTMLButtonElement) {
+    const group = groupEls.find((g) => g.ids.includes(id))
+    if (!group) return void (id === 'select' ? buttons.prepend(b) : buttons.append(b))
+    const after = group.ids.slice(group.ids.indexOf(id) + 1).map((v) => buttonOf.get(v)).find(Boolean)
+    group.el.insertBefore(b, after ?? null)
+    group.el.hidden = false
+  }
   function register(tool: EditorTool) {
     tools.push(tool)
     const b = document.createElement('button')
@@ -118,7 +143,7 @@ export function createToolbox(env: ToolboxEnv) {
       setActive(tool)
       b.blur()
     })
-    buttons.appendChild(b)
+    place(tool.id, b)
     buttonOf.set(tool.id, b)
     syncUi()
   }
@@ -219,6 +244,15 @@ export function createToolbox(env: ToolboxEnv) {
   if (at >= 0) view.layers.splice(at + 1, 0, layer)
   else view.layers.push(layer)
 
+  /** True, with a message, when only roads are selected: they cannot be copied. */
+  function onlyRoads(): boolean {
+    const sel = select.selection
+    if (!sel.length || !sel.every((t) => t.layer === 'roads' || t.layer === 'roadNodes')) return false
+    env.say('Roads cannot be copied. Draw a new one (D); "Make like" in Properties gives it the shape of another.', true)
+    return true
+  }
+  const report = (done: Put) => ('error' in done ? env.say(done.error, true) : env.say(`${done.label}.`))
+
   let shownHint = ''
   let shownMode = active.mode
 
@@ -252,15 +286,14 @@ export function createToolbox(env: ToolboxEnv) {
       if (e.ctrlKey || e.metaKey) {
         if (e.altKey || e.shiftKey) return false
         if (k === 'c') {
+          if (onlyRoads()) return true
           const n = clipboard.copy()
           if (!n) return false
           env.say(`Copied ${n} ${n === 1 ? 'feature' : 'features'}.`)
         } else if (k === 'v') {
-          const label = clipboard.paste()
-          env.say(label ? `${label}.` : 'Nothing to paste.', !label)
+          report(clipboard.paste())
         } else if (k === 'd') {
-          const label = clipboard.duplicate()
-          env.say(label ? `${label}.` : 'Nothing selected to duplicate.', !label)
+          if (!onlyRoads()) report(clipboard.duplicate())
         } else return false
         return true
       }

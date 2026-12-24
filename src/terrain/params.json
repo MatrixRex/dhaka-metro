@@ -16,10 +16,15 @@
   "soilColor": "#ffffff",
   "grassColor": "#ffffff",
   "dustColor": "#ece9e6",
+  "concreteTile": 3,
+  "concreteGrain": 0.35,
+  "concreteColor": "#ffffff",
   "normalStrength": 0.6,
+  "concreteNormal": 0.15,
   "normalFadeStart": 26,
   "normalFadeEnd": 75,
   "roughSoil": 0.88,
   "roughGrass": 0.94,
-  "roughDust": 0.97
+  "roughDust": 0.97,
+  "roughConcrete": 0.88
 }

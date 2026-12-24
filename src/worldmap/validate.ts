@@ -1,6 +1,7 @@
 // Checks of the map data. Errors stop the bake; warnings are shown and left alone.
 import { PRESETS } from '../roads/presets.ts'
 import { line6 } from '../route.ts'
+import { LOOKS } from '../treeparam.ts'
 import {
   CLEAR,
   CLIP,
@@ -16,7 +17,7 @@ import {
   nearTrack,
 } from './layout.ts'
 import { clearance, crosses, inRange, makeSite, treeOnLine } from './site.ts'
-import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, JUNCTION_LIMITS, STAIRS, TREE_SPECIES, VIADUCT_TYPES } from './types.ts'
+import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, CORNER_RADIUS_RANGE, ISLAND_ROUND_RANGE, JUNCTION_LIMITS, ROAD_FOOT_RANGE, ROAD_MEDIAN_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, TREE_SPECIES, VIADUCT_TYPES } from './types.ts'
 import type { Layers, LayerFile, LayerName, Ring } from './types.ts'
 import { BRIDGE_RANGE, EDGE, MIN_SECTION, runSpans, stationRanges } from './viaduct.ts'
 import { zoneLots } from './zones.ts'
@@ -117,6 +118,7 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
         if (!Number.isInteger(f.style) || f.style < 0 || f.style > 6) r.error(id, `style ${f.style} is not 0-6`)
         if (!Number.isInteger(f.tint) || f.tint < 0 || f.tint > 9) r.error(id, `tint ${f.tint} is not 0-9`)
         if (f.family !== undefined && !oneOf(BUILDING_FAMILIES, f.family)) r.error(id, `family ${JSON.stringify(f.family)} is not one of ${BUILDING_FAMILIES.join(', ')}`)
+        if (f.look !== undefined && !(Number.isInteger(f.look) && f.look >= 0 && f.look < 2 ** 31)) r.error(id, `look ${f.look} is not a whole number from 0 to 2147483647`)
         if (!Array.isArray(f.rings) || !f.rings.length) {
           r.error(id, 'no rings')
           break
@@ -149,6 +151,7 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
       case 'trees':
         if (!finite(f.x) || !finite(f.z)) r.error(id, 'x or z is not a finite number')
         if (typeof f.park !== 'boolean') r.error(id, 'park is not true or false')
+        if (f.look !== undefined && !(Number.isInteger(f.look) && f.look >= 0 && f.look < LOOKS)) r.error(id, `look ${f.look} is not a whole number from 0 to ${LOOKS - 1}`)
         if (f.species !== undefined && !oneOf(TREE_SPECIES, f.species)) r.error(id, `species ${JSON.stringify(f.species)} is not one of ${TREE_SPECIES.join(', ')}`)
         break
       case 'streets': {
@@ -159,6 +162,12 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
       }
       case 'roadNodes':
         if (!finite(f.x) || !finite(f.z)) r.error(id, 'x or z is not a finite number')
+        if (f.gap !== undefined && (!finite(f.gap) || f.gap < 0 || f.gap > 60)) r.error(id, `median gap ${f.gap} is outside [0, 60]`)
+        if (f.roundabout !== undefined)
+          for (const [k, [lo, hi]] of Object.entries(ROUNDABOUT_RANGE)) {
+            const v = f.roundabout?.[k]
+            if (!finite(v) || v < lo || v > hi) r.error(id, `roundabout ${k} ${v} is outside ${lo}-${hi} m`, f.x, f.z)
+          }
         break
       case 'roads': {
         if (typeof f.a !== 'string' || typeof f.b !== 'string') r.error(id, 'a or b is not a node id')
@@ -173,14 +182,35 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
         }
         f.spans.forEach((s: any, k: number) => {
           if (!PRESETS[s?.type]) r.error(id, `unknown road type ${JSON.stringify(s?.type)}`, f.pts[0], f.pts[1])
+          for (const [k2, [lo, hi]] of [['width', ROAD_WIDTH_RANGE], ['foot', ROAD_FOOT_RANGE], ['median', ROAD_MEDIAN_RANGE]] as const)
+            if (s?.[k2] !== undefined && (!finite(s[k2]) || s[k2] < lo || s[k2] > hi)) r.error(id, `${k2} ${s[k2]} is outside ${lo}-${hi} m`, f.pts[0], f.pts[1])
+          if (s?.surface !== undefined && s.surface !== 'concrete') r.error(id, `unknown surface ${JSON.stringify(s.surface)}`, f.pts[0], f.pts[1])
+          for (const k2 of ['internal', 'barrier', 'fence'] as const)
+            if (s?.[k2] !== undefined && typeof s[k2] !== 'boolean') r.error(id, `${k2} is not true or false`, f.pts[0], f.pts[1])
+          if (s?.fence && s.median) r.error(id, 'has a fence and a median', f.pts[0], f.pts[1])
           if (!Number.isInteger(s?.from) || s.from < 0 || s.from >= count) r.error(id, `span ${k} starts at ${s?.from}, outside the ${count} points`, f.pts[0], f.pts[1])
           else if (k === 0 && s.from !== 0) r.error(id, 'first span does not start at 0', f.pts[0], f.pts[1])
           else if (k > 0 && !(s.from > f.spans[k - 1].from)) r.error(id, `span ${k} is not after span ${k - 1}`, f.pts[0], f.pts[1])
         })
-        if (f.sep !== undefined) {
-          if (!Array.isArray(f.sep) || f.sep.length !== count) r.error(id, `sep has ${f.sep?.length} entries for ${count} points`, f.pts[0], f.pts[1])
-          else if (f.sep.some((v: unknown) => v !== null && !finite(v))) r.error(id, 'sep holds something other than numbers and null', f.pts[0], f.pts[1])
+        if (f.hand !== undefined && typeof f.hand !== 'boolean') r.error(id, 'hand is not true or false', f.pts[0], f.pts[1])
+        break
+      }
+      case 'corners': {
+        if (![f.ax, f.az, f.adir, f.bx, f.bz, f.bdir].every(finite)) {
+          r.error(id, 'an end is not a finite point and direction')
+          break
         }
+        const x = (f.ax + f.bx) / 2,
+          z = (f.az + f.bz) / 2,
+          [lo, hi] = CORNER_RADIUS_RANGE
+        if (Math.hypot(f.ax - f.bx, f.az - f.bz) < 1) r.error(id, 'the two ends of the corner are on one spot', x, z)
+        if (!finite(f.r) || f.r < lo || f.r > hi) r.error(id, `radius ${f.r} is outside ${lo}-${hi} m`, x, z)
+        break
+      }
+      case 'islands': {
+        if (!checkRing(r, id, f.ring, 'ring')) break
+        const [lo, hi] = ISLAND_ROUND_RANGE
+        if (!finite(f.r) || f.r < lo || f.r > hi) r.error(id, `rounding ${f.r} is outside ${lo}-${hi} m`, f.ring[0], f.ring[1])
         break
       }
       case 'landmarks':
@@ -444,7 +474,7 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
       }
       if (b - at > EDGE) gaps.push([at, b])
       for (const [g0, g1] of gaps) {
-        if (changedIds && !secs.some((f) => changedIds.has(f.id) && f.start <= g1 + EDGE && f.end >= g0 - EDGE)) continue
+        // Not of any one feature, so always given: the editor replaces these after every edit.
         const [x, z] = sectionMiddle({ start: g0, end: g1 })
         vs.warn('-', `${g0.toFixed(1)}-${g1.toFixed(1)} m has no section: automatic supports`, x, z)
       }

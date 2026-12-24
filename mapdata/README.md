@@ -12,9 +12,9 @@ Derived from OpenStreetMap contributors, ODbL; frozen, never updated from the so
 
 | File | One feature |
 |---|---|
-| buildings.json | footprint rings (outer clockwise, holes counter-clockwise), height `h`, `style` 0-6, `tint` 0-9 |
+| buildings.json | footprint rings (outer clockwise, holes counter-clockwise), height `h`, `style` 0-6, `tint` 0-9; optional `family`, and `look` for its details, set when it is moved (otherwise its first corner decides) |
 | areas.json | green or water polygon |
-| trees.json | a point, `park` true inside a park |
+| trees.json | a point, `park` true inside a park; optional `species`, and `look` (0-511) for its size, turn and model, set when it is moved |
 | streets.json | a frozen corridor road piece: `rank`, `width`, `line`. Read only |
 | road-nodes.json | a road junction or end, `x`, `z` |
 | roads.json | a centreline from node `a` to node `b` with interior points `pts`, `spans` of road type and `sep` (gap to the paired carriageway) |

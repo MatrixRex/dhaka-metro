@@ -255,6 +255,20 @@ export function createShadowScene(renderer: T.WebGLRenderer, scene: T.Scene, wor
     return changed
   }
 
+  /** The buildings of these chunks have changed (the Studio's live view). */
+  function refresh(chunks: Iterable<number>) {
+    for (const j of chunks) {
+      const old = built.get(j)
+      if (!old) continue
+      root.remove(old)
+      for (const mesh of old.children) (mesh as T.Mesh).geometry.dispose()
+      const group = blocks(corridor, j, material)
+      built.set(j, group)
+      root.add(group)
+      group.updateMatrixWorld(true)
+    }
+  }
+
   /** For a world that is thrown away: the warm-up meshes are never in its tree, so nothing else frees them. */
   function dispose() {
     const maps = new Set<T.Texture>()
@@ -270,5 +284,5 @@ export function createShadowScene(renderer: T.WebGLRenderer, scene: T.Scene, wor
     for (const map of maps) map.dispose()
   }
 
-  return { update, dispose }
+  return { update, refresh, dispose }
 }

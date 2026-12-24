@@ -1,10 +1,12 @@
-// The road's protection round the viaduct's pillars: from a list of footprints, the kerbed island
+// Kerbed islands: those placed by hand (roads.bin), and the road's protection round the viaduct's
+// pillars: from a list of footprints, the kerbed island
 // each one stands on and the railing round it. mesh.ts draws the islands (BuildOptions.islands),
 // props.ts the railings and keeps everything else out (PropOptions.islands), decals.ts keeps its
 // litter off them. No road is made wider or narrower: an island in a carriageway is reported
 // (`intrudes`). Pure data.
+import type { IslandObstacle } from '../traffic/types.ts'
 import { lineToWorld, type RoadSections } from './section.ts'
-import { type RoadEdge, type RoadNetwork, widthsAlong } from './types.ts'
+import { type RoadEdge, type RoadIsland, type RoadNetwork, widthsAlong } from './types.ts'
 
 /** One pillar foot at chainage s, its centre u metres right of the line centre. */
 export type PillarFootprint = {
@@ -16,20 +18,25 @@ export type PillarFootprint = {
 }
 
 export type Island = {
-  pillar: PillarFootprint
-  /** Centre of the footprint, and the direction of increasing chainage, in the corridor's frame. */
+  /** Absent on a hand-placed road island. */
+  pillar?: PillarFootprint
+  /** Centre of the footprint (of a road island: a point inside it), and the direction of increasing chainage, in the corridor's frame. */
   x: number
   z: number
   dx: number
   dz: number
   /** What the footprint stands on. */
   ground: 'carriageway' | 'median' | 'footpath' | 'open'
-  /** The kerb line, x, z pairs, convex, either way round. */
+  /** The kerb line, x, z pairs, either way round; convex round a pillar, any simple ring otherwise. */
   ring: Float32Array
   /** Lines the railing follows, x, z pairs, just inside the kerb. */
   rails: Float32Array[]
   /** Metres of carriageway width the island takes, 0 for none. */
   intrudes: number
+  /** A median that runs on through a junction: drawn as one. */
+  strip?: RoadIsland['strip']
+  /** The island of a roundabout. */
+  circle?: RoadIsland['circle']
 }
 
 /** Kerb round the footprint; on a footpath only a slim surround. */
@@ -87,10 +94,179 @@ function inset(ring: [number, number][], d: number) {
   })
 }
 
+/** Whether x, z is inside a ring of x, z pairs, convex or not. */
+function within(x: number, z: number, ring: ArrayLike<number>) {
+  let yes = false
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2)
+    if (ring[i + 1] > z !== ring[j + 1] > z && x < ((ring[j] - ring[i]) * (z - ring[i + 1])) / (ring[j + 1] - ring[i + 1]) + ring[i]) yes = !yes
+  return yes
+}
+
+/** Metres from x, z to the nearest side of a ring. */
+function toRing(x: number, z: number, ring: ArrayLike<number>) {
+  let best = Infinity
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+    const ax = ring[j],
+      az = ring[j + 1],
+      dx = ring[i] - ax,
+      dz = ring[i + 1] - az
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)))
+    best = Math.min(best, Math.hypot(x - ax - dx * t, z - az - dz * t))
+  }
+  return best
+}
+
+/** A point well inside a ring: the middle of the widest run of it on a few lines across. */
+function interior(ring: Float32Array): [number, number] {
+  let z0 = Infinity,
+    z1 = -Infinity
+  for (let i = 1; i < ring.length; i += 2) {
+    z0 = Math.min(z0, ring[i])
+    z1 = Math.max(z1, ring[i])
+  }
+  let best: [number, number] = [ring[0], ring[1]],
+    wide = 0
+  for (let k = 1; k < 8; k++) {
+    const z = z0 + ((z1 - z0) * k) / 8
+    const xs: number[] = []
+    for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2)
+      if (ring[i + 1] > z !== ring[j + 1] > z) xs.push(((ring[j] - ring[i]) * (z - ring[i + 1])) / (ring[j + 1] - ring[i + 1]) + ring[i])
+    xs.sort((a, b) => a - b)
+    for (let i = 0; i + 1 < xs.length; i += 2)
+      if (xs[i + 1] - xs[i] > wide) {
+        wide = xs[i + 1] - xs[i]
+        best = [(xs[i] + xs[i + 1]) / 2, z]
+      }
+  }
+  return best
+}
+
+/** The hand-placed islands of the network. */
+export function roadIslands(network: RoadNetwork): Island[] {
+  return (network.islands ?? []).flatMap(({ ring, strip, circle }) => {
+    // No point twice in a row, the last and first included.
+    const points: number[] = []
+    for (let i = 0; i < ring.length; i += 2) {
+      const n = points.length
+      if (!n || Math.hypot(ring[i] - points[n - 2], ring[i + 1] - points[n - 1]) > 0.011) points.push(ring[i], ring[i + 1])
+    }
+    while (points.length > 2 && Math.hypot(points[0] - points[points.length - 2], points[1] - points[points.length - 1]) <= 0.011) points.length -= 2
+    if (points.length < 6) return []
+    const clean = new Float32Array(points)
+    const [x, z] = interior(clean)
+    return [{ x, z, dx: 1, dz: 0, ground: 'carriageway' as const, ring: clean, rails: [], intrudes: 0, ...(strip ? { strip } : {}), ...(circle ? { circle } : {}) }]
+  })
+}
+
+/** Metres the circles of a road island may stick out beyond its kerb. */
+const SLACK = 0.25
+
+/**
+ * Circles that cover the outline of any ring and stick out at most SLACK: the biggest that fit,
+ * the one covering most of what is left first. Returned as a chain, neighbour after neighbour.
+ */
+function cover(ring: Float32Array): IslandObstacle[] {
+  let x0 = Infinity,
+    z0 = Infinity,
+    x1 = -Infinity,
+    z1 = -Infinity
+  for (let i = 0; i < ring.length; i += 2) {
+    x0 = Math.min(x0, ring[i])
+    x1 = Math.max(x1, ring[i])
+    z0 = Math.min(z0, ring[i + 1])
+    z1 = Math.max(z1, ring[i + 1])
+  }
+  // What has to be covered: the kerb every half metre, and the inside coarsely.
+  const targets: [number, number][] = []
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+    const steps = Math.max(1, Math.ceil(Math.hypot(ring[i] - ring[j], ring[i + 1] - ring[j + 1]) / 0.5))
+    for (let k = 0; k < steps; k++) targets.push([ring[j] + ((ring[i] - ring[j]) * k) / steps, ring[j + 1] + ((ring[i + 1] - ring[j + 1]) * k) / steps])
+  }
+  for (let x = x0 + 0.75; x < x1; x += 1.5) for (let z = z0 + 0.75; z < z1; z += 1.5) if (within(x, z, ring)) targets.push([x, z])
+  // Where a circle may be centred: a fine grid inside, coarser for a big island.
+  const step = Math.max(0.25, Math.min(0.6, Math.sqrt(((x1 - x0) * (z1 - z0)) / 6000)))
+  const spots: IslandObstacle[] = []
+  for (let x = x0 + step / 2; x < x1; x += step)
+    for (let z = z0 + step / 2; z < z1; z += step) if (within(x, z, ring)) spots.push({ x, z, radius: toRing(x, z, ring) + SLACK })
+
+  let left = targets
+  const covers = (c: IslandObstacle, [x, z]: [number, number]) => (x - c.x) ** 2 + (z - c.z) ** 2 <= c.radius * c.radius
+  const count = (c: IslandObstacle) => left.reduce((n, t) => n + (covers(c, t) ? 1 : 0), 0)
+  // Gains only fall, so a spot is counted again only when it could be the best.
+  const queue = spots.map((spot) => ({ spot, gain: count(spot) })).sort((a, b) => a.gain - b.gain)
+  const chosen: IslandObstacle[] = []
+  while (left.length && queue.length) {
+    const best = queue.pop()!
+    best.gain = count(best.spot)
+    if (!best.gain) continue
+    if (queue.length && best.gain < queue[queue.length - 1].gain) {
+      let lo = 0,
+        hi = queue.length
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1
+        if (queue[mid].gain < best.gain) lo = mid + 1
+        else hi = mid
+      }
+      queue.splice(lo, 0, best)
+      continue
+    }
+    chosen.push(best.spot)
+    left = left.filter((t) => !covers(best.spot, t))
+  }
+  // A ring too thin for the grid: one small circle where it is widest.
+  if (!chosen.length) {
+    const [x, z] = interior(ring)
+    return [{ x, z, radius: toRing(x, z, ring) + SLACK }]
+  }
+  // As a chain, so that the traffic can join a straight run of equal circles (../traffic/sim.ts).
+  const chain = [chosen.shift()!]
+  while (chosen.length) {
+    const last = chain[chain.length - 1]
+    let next = 0
+    for (let i = 1; i < chosen.length; i++)
+      if (Math.hypot(chosen[i].x - last.x, chosen[i].z - last.z) < Math.hypot(chosen[next].x - last.x, chosen[next].z - last.z)) next = i
+    chain.push(...chosen.splice(next, 1))
+  }
+  return chain
+}
+
+/**
+ * The islands as circles, for the traffic: a row as wide as the island down the length of a
+ * pillar's, a chain fitted to the outline of a road island.
+ */
+export function islandCircles(islands: Island[]): IslandObstacle[] {
+  return islands.flatMap(({ pillar, x, z, dx, dz, ring, strip, circle }) => {
+    // No path crosses a closed median (traffic/graph.ts), and beside one a vehicle keeps its lane.
+    if (strip) return []
+    if (circle) return [{ x: circle.x, z: circle.z, radius: circle.r }]
+    if (!pillar) return cover(ring)
+    let a0 = Infinity,
+      a1 = -Infinity,
+      b0 = Infinity,
+      b1 = -Infinity
+    for (let i = 0; i < ring.length; i += 2) {
+      const a = (ring[i] - x) * dx + (ring[i + 1] - z) * dz,
+        b = (ring[i + 1] - z) * dx - (ring[i] - x) * dz
+      a0 = Math.min(a0, a)
+      a1 = Math.max(a1, a)
+      b0 = Math.min(b0, b)
+      b1 = Math.max(b1, b)
+    }
+    const radius = (b1 - b0) / 2,
+      across = (b0 + b1) / 2,
+      span = Math.max(0, a1 - a0 - 2 * radius),
+      steps = Math.ceil(span / radius)
+    return Array.from({ length: steps + 1 }, (_, i) => {
+      const along = steps ? a0 + radius + (span * i) / steps : (a0 + a1) / 2
+      return { x: x + dx * along - dz * across, z: z + dz * along + dx * across, radius }
+    })
+  })
+}
+
 /** The islands round a list of pillar footprints. */
 export function pillarIslands(network: RoadNetwork, sections: RoadSections, pillars: PillarFootprint[]): Island[] {
   const medians = network.edges.filter((e) => e.profile.median > 0 && e.profile.medianType !== 'none')
-  return pillars.map((pillar) => {
+  return pillars.flatMap((pillar) => {
     const { x, z, dirX, dirZ } = lineToWorld(pillar.s, pillar.u)
     const nx = -dirZ,
       nz = dirX
@@ -98,14 +274,18 @@ export function pillarIslands(network: RoadNetwork, sections: RoadSections, pill
     const hl = pillar.length / 2,
       hw = pillar.width / 2
     // The worst ground under the footprint, sampled every half metre or so.
-    let ground: Island['ground'] = 'open'
+    let ground: Island['ground'] = 'open',
+      sheltered = true
     const rank = { open: 0, footpath: 1, median: 2, carriageway: 3 }
     for (let a = 0; a <= Math.ceil(pillar.length * 2); a++)
       for (let b = 0; b <= Math.ceil(pillar.width * 2); b++) {
         const at = world(((a / Math.ceil(pillar.length * 2)) * 2 - 1) * hl, ((b / Math.ceil(pillar.width * 2)) * 2 - 1) * hw)
         const found = sections.groundAt(at[0], at[1])
+        sheltered &&= sections.islandAt(at[0], at[1])
         if (rank[found] > rank[ground]) ground = found
       }
+    // Wholly on a road island, which protects it already.
+    if (sheltered) return []
     const median = ground === 'carriageway' || ground === 'median' ? medianAt(medians, x, z, nx, nz, hw) : undefined
     const margin = ground === 'footpath' ? SURROUND : MARGIN
     const L = hl + margin,

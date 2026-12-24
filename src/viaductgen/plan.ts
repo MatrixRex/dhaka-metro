@@ -7,7 +7,7 @@ import type { RoadSections } from '../roads/section'
 import { line6 } from '../route'
 import { stations } from '../sim'
 import type { ViaductSection } from '../worldmap/types'
-import { sectionAt } from '../worldmap/viaduct'
+import { EDGE, sectionAt } from '../worldmap/viaduct'
 import { dimsFor } from '../stationgen/types'
 import { centreS } from '../stationsite'
 import { DIM } from './kit'
@@ -28,6 +28,12 @@ export type ViaductSegmentPlan = {
   /** Exact support plans along this segment (local chainage). */
   plans: { s: number; localS: number; kind: string; road: RoadSection | null; plan: SupportPlan }[]
 }
+
+/** The same for two plans of a segment when the same thing is built from them. */
+export const segmentKey = (seg: ViaductSegmentPlan) =>
+  JSON.stringify([seg.start, seg.end, seg.specs, seg.plans, seg.pieces.map((p) => p.supports.map((sup) => [sup.s, sup.kind, sup.choice]))])
+/** The same for two plans of the line when the same viaduct is built from them. */
+export const planKey = (plan: Pick<Line6ViaductPlan, 'segments'>) => plan.segments.map(segmentKey).join()
 
 export type Line6ViaductPlan = {
   segments: ViaductSegmentPlan[]
@@ -197,6 +203,103 @@ function clearOfRoad(sections: RoadSections | undefined, s: number, plan: Suppor
   return true
 }
 
+/** What planning a segment found besides the plan itself: its section issues, and how many supports stand in a junction. */
+type SegmentNotes = { issues: Line6ViaductPlan['sectionIssues']; inJunction: number }
+const notesOf = new WeakMap<ViaductSegmentPlan, SegmentNotes>()
+const marksUsed = new WeakMap<Line6ViaductPlan, readonly ViaductSection[]>()
+
+/** The viaduct sections a plan was made with. */
+export const marksOf = (plan: Line6ViaductPlan) => marksUsed.get(plan) ?? []
+
+/** Lays out the pieces of one segment and plans its supports; `from` is where its pieces start, in its own chainage. */
+function planSegment(
+  { id, label, start, end, specs }: Pick<ViaductSegmentPlan, 'id' | 'label' | 'start' | 'end' | 'specs'>,
+  from: number,
+  sections: RoadSections | undefined,
+  marks: readonly ViaductSection[],
+): ViaductSegmentPlan {
+  const pieces = layoutLine(specs, from)
+  const plans: ViaductSegmentPlan['plans'] = []
+  const issues: SegmentNotes['issues'] = []
+  let inJunction = 0
+
+  for (const p of pieces) {
+    if (p.spec.type === 'station') continue
+    for (const sup of p.supports) {
+      if (sup.kind === 'none' || !sup.bearings.length) continue
+      const s = start + sup.s
+      const road = sections?.roadSectionAt(s) ?? null
+      const top = supportTop(sup)
+      const mark = marks.length ? sectionAt(marks, s) : undefined
+      if (mark && sup.kind === 'common' && mark.type !== 'bridge') {
+        const auto = planSupport(sup, road, DIM.ground, top, sup.choice)
+        if (auto.type !== mark.type) {
+          const trial = mark.type === 'portal' ? { ...sup, choice: 'portal' as const } : mark.type === 'heavy' ? { ...sup, kind: 'heavy' as const } : sup
+          const next = trial === sup ? auto : planSupport(trial, road, DIM.ground, top, trial.choice)
+          const half = Math.max(...footprintsOf(s, next).map((f) => f.length)) / 2
+          if (trial === sup) issues.push({ id: mark.id, s, msg: `pier wanted, no room for a single pier outside the carriageway: ${auto.type} kept` })
+          else if (!clearOfRoad(sections, s, next, half))
+            issues.push({ id: mark.id, s, msg: `${mark.type} wanted, but it would stand on the carriageway: automatic ${auto.type} kept` })
+          else {
+            sup.choice = trial.choice
+            sup.kind = trial.kind
+            if (mark.type === 'heavy' && next.type === 'portal') issues.push({ id: mark.id, s, msg: 'heavy block replaced by a heavy portal frame (no room for the block)' })
+          }
+        }
+      }
+      const plan = planSupport(sup, road, DIM.ground, top, sup.choice)
+      // A bridge section is reported once, by planOf.
+      if (mark && mark.type !== 'bridge') {
+        const wanted = mark.type === 'heavy' ? sup.kind === 'heavy' : plan.type === mark.type
+        if (!wanted && !issues.some((i) => i.id === mark.id && i.s === s)) issues.push({ id: mark.id, s, msg: `${mark.type} wanted, ${plan.type} stands` })
+        if (!clearOfRoad(sections, s, plan, 0)) issues.push({ id: mark.id, s, msg: `the ${plan.type} stands on a carriageway at s ${s.toFixed(1)}` })
+        if (plan.warnings.some((w) => w.includes('clear span'))) issues.push({ id: mark.id, s, msg: `clear span over ${ROAD_RULES.maxSpan} m` })
+      }
+      plans.push({ s, localS: sup.s, kind: sup.kind, road, plan })
+      if (sections?.zonesAt(s).junction) inJunction++
+    }
+  }
+
+  const seg = { id, label, start, end, specs, pieces, plans }
+  notesOf.set(seg, { issues, inJunction })
+  return seg
+}
+
+/** The plan of the line from its planned segments. */
+function planOf(segments: ViaductSegmentPlan[], marks: readonly ViaductSection[]): Line6ViaductPlan {
+  const footprints: PillarFootprint[] = []
+  const warnings: string[] = []
+  const sectionIssues: Line6ViaductPlan['sectionIssues'] = []
+  const summary = { piers: 0, portals: 0, heavy: 0, inJunction: 0, warnSpan: 0, warnHeadroom: 0 }
+  for (const seg of segments) {
+    const { issues, inJunction } = notesOf.get(seg)!
+    sectionIssues.push(...issues)
+    summary.inJunction += inJunction
+    for (const { s, plan } of seg.plans) {
+      footprints.push(...footprintsOf(s, plan))
+      if (plan.type === 'pier') summary.piers++
+      else if (plan.type === 'portal') summary.portals++
+      else summary.heavy++
+      for (const w of plan.warnings) {
+        warnings.push(w)
+        if (w.includes('clear span')) summary.warnSpan++
+        else if (w.includes('headroom')) summary.warnHeadroom++
+      }
+    }
+  }
+  for (const m of marks) {
+    const mid = (m.start + m.end) / 2
+    if (m.type === 'bridge') sectionIssues.push({ id: m.id, s: mid, msg: 'bridge not built yet: automatic supports' })
+    else if (!segments.some((seg) => seg.plans.some(({ s }) => sectionAt([m], s)))) sectionIssues.push({ id: m.id, s: mid, msg: 'no support stands in this section' })
+  }
+  const plan = { segments, footprints, warnings, sectionIssues, summary }
+  marksUsed.set(
+    plan,
+    marks.map((m) => ({ ...m })),
+  )
+  return plan
+}
+
 /**
  * Plans the entire MRT Line 6 viaduct around the 16 stationgen stations.
  * `marks` are the viaduct sections (mapdata/viaduct-sections.json): inside one, a common support
@@ -209,11 +312,6 @@ export function planLine6(sections?: RoadSections, marks: readonly ViaductSectio
   const stLen = dimsFor('side').length
   const stHalf = stLen / 2
   const segments: ViaductSegmentPlan[] = []
-  const footprints: PillarFootprint[] = []
-  const warnings: string[] = []
-  const sectionIssues: Line6ViaductPlan['sectionIssues'] = []
-  const supportAt: number[] = []
-  const summary = { piers: 0, portals: 0, heavy: 0, inJunction: 0, warnSpan: 0, warnHeadroom: 0 }
 
   function addSegment(label: string, start: number, end: number, inner: PieceSpec[], stStart: boolean, stEnd: boolean) {
     // Wrap inner pieces with zero-drawn station markers where adjacent to a station so layoutLine
@@ -224,61 +322,7 @@ export function planLine6(sections?: RoadSections, marks: readonly ViaductSectio
     if (stEnd) specs.push({ type: 'station', kind: 'side', length: stLen })
 
     const baseStart = stStart ? start - stLen : start
-    const pieces = layoutLine(specs, baseStart - start)
-    const plans: ViaductSegmentPlan['plans'] = []
-
-    for (const p of pieces) {
-      if (p.spec.type === 'station') continue
-      for (const sup of p.supports) {
-        if (sup.kind === 'none' || !sup.bearings.length) continue
-        const s = start + sup.s
-        const road = sections?.roadSectionAt(s) ?? null
-        const top = supportTop(sup)
-        supportAt.push(s)
-        const mark = marks.length ? sectionAt(marks, s) : undefined
-        if (mark && sup.kind === 'common' && mark.type !== 'bridge') {
-          const auto = planSupport(sup, road, DIM.ground, top, sup.choice)
-          if (auto.type !== mark.type) {
-            const trial = mark.type === 'portal' ? { ...sup, choice: 'portal' as const } : mark.type === 'heavy' ? { ...sup, kind: 'heavy' as const } : sup
-            const next = trial === sup ? auto : planSupport(trial, road, DIM.ground, top, trial.choice)
-            const half = Math.max(...footprintsOf(s, next).map((f) => f.length)) / 2
-            if (trial === sup) sectionIssues.push({ id: mark.id, s, msg: `pier wanted, no room for a single pier outside the carriageway: ${auto.type} kept` })
-            else if (!clearOfRoad(sections, s, next, half))
-              sectionIssues.push({ id: mark.id, s, msg: `${mark.type} wanted, but it would stand on the carriageway: automatic ${auto.type} kept` })
-            else {
-              sup.choice = trial.choice
-              sup.kind = trial.kind
-              if (mark.type === 'heavy' && next.type === 'portal') sectionIssues.push({ id: mark.id, s, msg: 'heavy block replaced by a heavy portal frame (no room for the block)' })
-            }
-          }
-        }
-        const plan = planSupport(sup, road, DIM.ground, top, sup.choice)
-        if (mark) {
-          if (mark.type === 'bridge') {
-            // reported once per section below
-          } else {
-            const wanted = mark.type === 'heavy' ? sup.kind === 'heavy' : plan.type === mark.type
-            if (!wanted && !sectionIssues.some((i) => i.id === mark.id && i.s === s)) sectionIssues.push({ id: mark.id, s, msg: `${mark.type} wanted, ${plan.type} stands` })
-            if (!clearOfRoad(sections, s, plan, 0)) sectionIssues.push({ id: mark.id, s, msg: `the ${plan.type} stands on a carriageway at s ${s.toFixed(1)}` })
-            if (plan.warnings.some((w) => w.includes('clear span'))) sectionIssues.push({ id: mark.id, s, msg: `clear span over ${ROAD_RULES.maxSpan} m` })
-          }
-        }
-        plans.push({ s, localS: sup.s, kind: sup.kind, road, plan })
-        footprints.push(...footprintsOf(s, plan))
-
-        if (plan.type === 'pier') summary.piers++
-        else if (plan.type === 'portal') summary.portals++
-        else summary.heavy++
-        if (sections?.zonesAt(s).junction) summary.inJunction++
-        for (const w of plan.warnings) {
-          warnings.push(w)
-          if (w.includes('clear span')) summary.warnSpan++
-          else if (w.includes('headroom')) summary.warnHeadroom++
-        }
-      }
-    }
-
-    segments.push({ id: segments.length, label, start, end, specs, pieces, plans })
+    segments.push(planSegment({ id: segments.length, label, start, end, specs }, baseStart - start, sections, marks))
   }
 
   // Run-in before Uttara North (ends cleanly at station 0).
@@ -307,11 +351,20 @@ export function planLine6(sections?: RoadSections, marks: readonly ViaductSectio
   // Also sanity-check range consistency (unused import guard for line6).
   void line6.length
 
-  for (const m of marks) {
-    const mid = (m.start + m.end) / 2
-    if (m.type === 'bridge') sectionIssues.push({ id: m.id, s: mid, msg: 'bridge not built yet: automatic supports' })
-    else if (!supportAt.some((s) => sectionAt([m], s))) sectionIssues.push({ id: m.id, s: mid, msg: 'no support stands in this section' })
-  }
+  return planOf(segments, marks)
+}
 
-  return { segments, footprints, warnings, sectionIssues, summary }
+/**
+ * The plan for other viaduct sections over the same roads: the same as planLine6(sections, marks), but
+ * only the segments where `marks` differ from `before` (what `plan` was made with) are planned again,
+ * the others are the same objects. It needs no search for pillar positions, which takes planLine6 its time.
+ */
+export function remark(plan: Line6ViaductPlan, sections: RoadSections | undefined, marks: readonly ViaductSection[], before: readonly ViaductSection[]): Line6ViaductPlan {
+  /** All that planning a segment reads of a list of sections. */
+  const readBy = (seg: ViaductSegmentPlan, list: readonly ViaductSection[]) =>
+    JSON.stringify(list.filter((m) => m.end >= seg.start - 2 * EDGE && m.start <= seg.end + 2 * EDGE).map((m) => [m.id, m.type, m.start, m.end]))
+  return planOf(
+    plan.segments.map((seg) => (notesOf.has(seg) && readBy(seg, marks) === readBy(seg, before) ? seg : planSegment(seg, seg.pieces[0].s0, sections, marks))),
+    marks,
+  )
 }

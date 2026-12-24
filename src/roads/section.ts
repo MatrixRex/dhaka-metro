@@ -80,13 +80,13 @@ export function lineToWorld(s: number, u = 0) {
 
 // ---------------------------------------------------------------------------- polygons of the ground
 
-const KIND = { carriageway: 0, median: 1, footpath: 2 } as const
+const KIND = { carriageway: 0, median: 1, footpath: 2, island: 3 } as const
 type Poly = { kind: number; rank: number; junction: number; p: number[]; box: [number, number, number, number] }
 
 const CELL = 32
 const key = (i: number, j: number) => i * 100003 + j
 
-/** Every carriageway, median and footpath of a network as small polygons, found again by place. */
+/** Every carriageway, median, footpath and road island of a network as small polygons, found again by place. */
 function groundIndex(network: RoadNetwork) {
   const cells = new Map<number, Poly[]>()
   const add = (kind: number, rank: number, junction: number, p: number[]) => {
@@ -164,6 +164,8 @@ function groundIndex(network: RoadNetwork) {
     add(KIND.carriageway, junction.rank, j, Array.from(junction.outline))
     for (const c of junction.corners) add(KIND.footpath, junction.rank, -1, Array.from(c.ring))
   })
+  // Only for groundAt: they lie on the asphalt and are no part of the cross-sections.
+  for (const island of network.islands ?? []) add(KIND.island, -1, -1, Array.from(island.ring))
   return cells
 }
 
@@ -193,20 +195,28 @@ export function subtract(from: Interval[], cut: Interval[]): Interval[] {
 
 type Hit = { kind: number; rank: number; junction: number; a: number; b: number }
 
+let lastFound: { cells: Map<number, Poly[]>; over: number[]; polys: Poly[] } | undefined
+
 /** Where the line square to the route at s runs over the ground's polygons. */
 function crossLine(cells: Map<number, Poly[]>, s: number, reach = REACH) {
   const c = lineToWorld(s)
   const nx = -c.dirZ,
     nz = c.dirX
-  const found = new Set<Poly>()
+  const over: number[] = []
   for (let u = -reach; ; u += CELL / 2) {
     const at = Math.min(u, reach)
-    const i = Math.floor((c.x + nx * at) / CELL),
-      j = Math.floor((c.z + nz * at) / CELL)
-    // A cell the line only clips at a corner is next to one a sample lands in.
-    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const poly of cells.get(key(i + a, j + b)) ?? []) found.add(poly)
+    over.push(Math.floor((c.x + nx * at) / CELL), Math.floor((c.z + nz * at) / CELL))
     if (u >= reach) break
   }
+  // The next sample along the line mostly lies over the same cells.
+  if (!lastFound || lastFound.cells !== cells || lastFound.over.length !== over.length || over.some((v, k) => v !== lastFound!.over[k])) {
+    const near = new Set<Poly>()
+    // A cell the line only clips at a corner is next to one a sample lands in.
+    for (let k = 0; k < over.length; k += 2)
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const poly of cells.get(key(over[k] + a, over[k + 1] + b)) ?? []) near.add(poly)
+    lastFound = { cells, over, polys: [...near] }
+  }
+  const found = lastFound.polys
   const hits: Hit[] = []
   const us: number[] = []
   for (const poly of found) {
@@ -333,22 +343,16 @@ const round = (v: number) => Math.round(v * 100) / 100 || 0
 
 export type RoadSections = ReturnType<typeof createRoadSections>
 
-/** Works out the whole line once (about a second), then every question is a lookup. */
-export function createRoadSections(network: RoadNetwork) {
-  const cells = groundIndex(network)
+/** What takes the time in createRoadSections, as plain data: a worker can make it for the main thread. */
+export type RoadSectionTable = { samples: Sample[]; junctionRanges: JunctionRange[] }
+
+/** Works out the whole line once (about half a second; at once from a table made before), then every question is a lookup. */
+export function createRoadSections(network: RoadNetwork, made?: RoadSectionTable) {
+  let index: ReturnType<typeof groundIndex> | undefined
+  const cells = () => (index ??= groundIndex(network))
+  const { samples: table, junctionRanges } = made ?? tableOf(network, cells())
   const start = line6.start,
-    count = Math.floor((line6.length - start) / STEP) + 1
-  const raw: Sample[] = []
-  const under: number[][] = []
-  const clear: Interval[][] = []
-  for (let i = 0; i < count; i++) {
-    const hits = crossLine(cells, start + i * STEP)
-    const zones = zonesOf(hits)
-    raw.push(sample(hits, zones))
-    under.push(zones.junction ? [...new Set(hits.filter((h) => h.junction >= 0 && h.a < DECK && h.b > -DECK).map((h) => h.junction))] : [])
-    clear.push(under[i].length ? zones.open : [])
-  }
-  const table = smooth(raw)
+    count = table.length
   const sections: (RoadSection | null)[] = table.map(({ l, r, ml, mr }) => {
     if (Number.isNaN(l) || Number.isNaN(r) || r - l <= 0) return null
     const offset = (l + r) / 2
@@ -361,8 +365,60 @@ export function createRoadSections(network: RoadNetwork) {
       medianOffset: median ? round((ml + mr) / 2 - offset) : 0,
     })
   })
-  const index = (s: number) => Math.max(0, Math.min(count - 1, Math.round((s - start) / STEP)))
+  const row = (s: number) => Math.max(0, Math.min(count - 1, Math.round((s - start) / STEP)))
 
+  /** Whether a place is on a road island. */
+  const islandAt = (x: number, z: number) =>
+    (cells().get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []).some((p) => p.kind === KIND.island && insideFlat(x, z, p.p))
+
+  return {
+    /** To make the same again from (createRoadSections). */
+    table: { samples: table, junctionRanges } satisfies RoadSectionTable,
+    islandAt,
+    /** Start and end chainage of the table. */
+    from: start,
+    to: start + (count - 1) * STEP,
+    /** The road under the line at chainage s, or null where there is none. */
+    roadSectionAt: (s: number): RoadSection | null => sections[row(s)],
+    /** Paved width straight outside the left and right kerb of that section (smoothed). */
+    footpathAt: (s: number) => {
+      const t = table[row(s)]
+      return Number.isNaN(t.l) ? null : { left: round(t.footL), right: round(t.footR) }
+    },
+    /** Everything on the ground at s, unsmoothed, service roads included. */
+    zonesAt: (s: number): Zones => zonesOf(crossLine(cells(), s)),
+    /** What the ground is at a place in the corridor's frame. */
+    groundAt(x: number, z: number): Ground {
+      // A road island is raised above the asphalt under it.
+      if (islandAt(x, z)) return 'median'
+      let found: Ground = 'open'
+      for (const poly of cells().get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
+        if (x < poly.box[0] || x > poly.box[2] || z < poly.box[1] || z > poly.box[3] || !insideFlat(x, z, poly.p)) continue
+        if (poly.kind === KIND.carriageway) return 'carriageway'
+        if (poly.kind === KIND.median) found = 'median'
+        else if (found === 'open') found = 'footpath'
+      }
+      return found
+    },
+    /** Chainage ranges with a junction under the deck: long spans should put no pillar there. */
+    junctionRanges,
+  }
+}
+
+/** The smoothed cross-section every STEP metres of the line, and where junctions lie under it. */
+function tableOf(network: RoadNetwork, cells: ReturnType<typeof groundIndex>): RoadSectionTable {
+  const start = line6.start,
+    count = Math.floor((line6.length - start) / STEP) + 1
+  const raw: Sample[] = []
+  const under: number[][] = []
+  const clear: Interval[][] = []
+  for (let i = 0; i < count; i++) {
+    const hits = crossLine(cells, start + i * STEP)
+    const zones = zonesOf(hits)
+    raw.push(sample(hits, zones))
+    under.push(zones.junction ? [...new Set(hits.filter((h) => h.junction >= 0 && h.a < DECK && h.b > -DECK).map((h) => h.junction))] : [])
+    clear.push(under[i].length ? zones.open : [])
+  }
   // The ends of the edges, by 16 m square: what leaves each junction.
   const ends = new Map<number, { x: number; z: number; px: number; pz: number; rank: number }[]>()
   for (const edge of network.edges) {
@@ -421,33 +477,7 @@ export function createRoadSections(network: RoadNetwork) {
     range.open = subtract(range.open, subtract([[-REACH, REACH]], clear[i]))
   }
 
-  return {
-    /** Start and end chainage of the table. */
-    from: start,
-    to: start + (count - 1) * STEP,
-    /** The road under the line at chainage s, or null where there is none. */
-    roadSectionAt: (s: number): RoadSection | null => sections[index(s)],
-    /** Paved width straight outside the left and right kerb of that section (smoothed). */
-    footpathAt: (s: number) => {
-      const t = table[index(s)]
-      return Number.isNaN(t.l) ? null : { left: round(t.footL), right: round(t.footR) }
-    },
-    /** Everything on the ground at s, unsmoothed, service roads included. */
-    zonesAt: (s: number): Zones => zonesOf(crossLine(cells, s)),
-    /** What the ground is at a place in the corridor's frame. */
-    groundAt(x: number, z: number): Ground {
-      let found: Ground = 'open'
-      for (const poly of cells.get(key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
-        if (x < poly.box[0] || x > poly.box[2] || z < poly.box[1] || z > poly.box[3] || !insideFlat(x, z, poly.p)) continue
-        if (poly.kind === KIND.carriageway) return 'carriageway'
-        if (poly.kind === KIND.median) found = 'median'
-        else if (found === 'open') found = 'footpath'
-      }
-      return found
-    },
-    /** Chainage ranges with a junction under the deck: long spans should put no pillar there. */
-    junctionRanges,
-  }
+  return { samples: smooth(raw), junctionRanges }
 }
 
 function insideFlat(x: number, z: number, p: number[]) {

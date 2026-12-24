@@ -70,6 +70,19 @@ test('pick: road nodes, then roads, then streets', () => {
   assert.equal(pick(s, h, 500, 500, 3), null)
 })
 
+test('pick: near its line a road comes before land cover and zones, after buildings', () => {
+  const s = world()
+  s.roadNodes.features = [{ id: 'n1', x: -90, z: 60 }, { id: 'n2', x: 90, z: 60 }]
+  s.roads.features[0].pts = []
+  s.zones.features = [{ id: 'z1', kind: 'buildings', floors: [2, 3], density: 1, lot: [10, 12], gap: 2, styles: [1], seed: 1, ring: [-90, 40, -90, 80, 0, 80, 0, 40] }]
+  const h = buildHash(s)
+  assert.deepEqual(pick(s, h, -50, 61, 3), { layer: 'roads', id: 'r1' })
+  assert.deepEqual(pick(s, h, 50, 61, 3), { layer: 'roads', id: 'r1' })
+  assert.deepEqual(pick(s, h, -50, 70, 3), { layer: 'areas', id: 'a1' })
+  s.roadNodes.features = [{ id: 'n1', x: -5, z: 15 }, { id: 'n2', x: 45, z: 15 }]
+  assert.deepEqual(pick(s, buildHash(s), 15, 15, 3), { layer: 'buildings', id: 'b2' })
+})
+
 test('pick: a handle of the selected feature comes first and hidden layers are skipped', () => {
   const s = world()
   const h = buildHash(s)

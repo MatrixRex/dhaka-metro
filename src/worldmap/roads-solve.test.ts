@@ -1,0 +1,385 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+// @ts-expect-error a plain module without types
+import { createSolveCache, solveRoads } from '../../scripts/map/roads-solve.mjs'
+import type { Corridor } from '../corridor.ts'
+import { decodeRoads } from '../roads/network.ts'
+import { lineToWorld } from '../roads/section.ts'
+import { widthsAlong } from '../roads/types.ts'
+import { cornerLine } from './corner.ts'
+import { project } from './roadedit.ts'
+import type { Corner, LayerFile, Road, RoadIsland, RoadNode, RoadSpan } from './types.ts'
+
+// Far from the track, so that nothing here is taken for the metro's road.
+const X = 5000,
+  Z = 9000
+const none: Corridor = { count: 0, middle: () => 0, origin: () => [0, 0], features: () => [] }
+const file = <V>(layer: string, features: V[]): LayerFile<V> => ({ layer, version: 1, nextId: 99, features })
+const node = (id: string, x: number, z: number): RoadNode => ({ id, x: X + x, z: Z + z })
+const road = (id: string, a: string, b: string, span: Partial<RoadSpan> = {}): Road => ({ id, a, b, pts: [], spans: [{ from: 0, type: 'residential', ...span }] })
+
+const nodes = file('road-nodes', [node('n1', 0, 0), node('n2', 100, 0), node('n3', 200, 0), node('n4', 100, 90), node('n5', 320, 0)])
+/** A straight road n1-n2-n3-n5 with a side road at n2. */
+const town = (second: Partial<RoadSpan> = {}, third: Partial<RoadSpan> = {}) =>
+  file('roads', [road('r1', 'n1', 'n2'), road('r2', 'n2', 'n3', second), road('r3', 'n2', 'n4'), road('r4', 'n3', 'n5', third)])
+const solve = (roads: LayerFile<Road>, cache = createSolveCache(), corridor = none) => solveRoads(nodes, roads, corridor, cache).raw as Uint8Array
+const network = (raw: Uint8Array) => decodeRoads(raw.slice().buffer as ArrayBuffer)
+/** Kerb to kerb and median where the road crosses x. */
+function across(raw: Uint8Array, x: number) {
+  for (const e of network(raw).edges) {
+    const w = widthsAlong(e)
+    for (let i = 2; i < e.points.length; i += 2) {
+      const a = e.points[i - 2] - X,
+        b = e.points[i] - X
+      if (Math.abs(e.points[i + 1] - Z) > 2 || Math.min(a, b) > x || Math.max(a, b) < x || a === b) continue
+      const f = (x - a) / (b - a),
+        p = w[i / 2 - 1],
+        q = w[i / 2]
+      const mix = (k: 'median' | 'left' | 'right') => p[k] + (q[k] - p[k]) * f
+      return { total: mix('median') + mix('left') + mix('right'), median: mix('median'), foot: e.footLeft[i / 2] }
+    }
+  }
+  throw new Error('no road at ' + x)
+}
+
+test('the type decides the width when nothing is set by hand', () => {
+  assert.equal(across(solve(town()), 150).total, 5)
+})
+
+test('a width, median and footpath set by hand are used', () => {
+  const at = across(solve(town({ width: 12, median: 2, foot: 3 }, { width: 12, median: 2, foot: 3 })), 160)
+  assert.equal(at.total, 12)
+  assert.equal(at.median, 2)
+  assert.equal(at.foot, 3)
+})
+
+test('a median set by hand does not move the kerbs', () => {
+  const main = (span: Partial<RoadSpan>) => across(solve(town({ type: 'primary', ...span }, { type: 'primary', ...span })), 160)
+  const auto = main({})
+  assert.equal(auto.median, 0)
+  for (const median of [0, 1, 4]) {
+    const at = main({ median })
+    assert.equal(at.median, median)
+    assert.ok(Math.abs(at.total - auto.total) < 1e-3, `${at.total} and ${auto.total} for ${median}`)
+  }
+  // A road without one of its own, and one too narrow for it, whose lanes stay wide enough for a car.
+  assert.equal(across(solve(town({ type: 'secondary', median: 1 }, { type: 'secondary', median: 1 })), 160).total, 10)
+  assert.equal(across(solve(town({ median: 2 }, { median: 2 })), 160).total, 7)
+})
+
+test('buildings beside it do not narrow a width set by hand', () => {
+  const wall = [X + 130, Z + 1.5, X + 190, Z + 1.5, X + 190, Z + 9, X + 130, Z + 9]
+  const built: Corridor = { ...none, count: 1, features: () => [{ kind: 0, param: 0, height: 10, rings: [new Float32Array(wall)] }] }
+  assert.ok(across(solve(town(), undefined, built), 160).total < 5)
+  assert.equal(across(solve(town({ width: 8 }, { width: 8 }), undefined, built), 160).total, 8)
+})
+
+test("the metro's own road stays where it was bent by hand", () => {
+  // 240 m along the pier line, with a bend of 9 m in the middle.
+  const at = (s: number, u = 0) => lineToWorld(6000 + s, u)
+  const [a, b] = [at(0), at(240)]
+  const pts: number[] = []
+  for (let s = 6; s < 240; s += 6) {
+    const p = at(s, 9 * Math.exp(-(((s - 120) / 25) ** 2)))
+    pts.push(p.x, p.z)
+  }
+  const ends = file('road-nodes', [
+    { id: 'n1', x: a.x, z: a.z },
+    { id: 'n2', x: b.x, z: b.z },
+  ])
+  const top = at(120, 9)
+  const away = (hand: boolean) => {
+    const bent: Road = { id: 'r1', a: 'n1', b: 'n2', pts, spans: [{ from: 0, type: 'primary', metro: true }], ...(hand ? { hand } : {}) }
+    const net = network(solveRoads(ends, file('roads', [bent]), none, createSolveCache()).raw as Uint8Array)
+    return Math.min(...net.edges.map((e) => project(e.points, top.x, top.z).d))
+  }
+  assert.ok(away(true) < 0.7, `${away(true)} m off`)
+  assert.ok(away(false) > 1.5, 'one that was not is still evened out')
+})
+
+test('a width that changes along a road eases over', () => {
+  const raw = solve(town({ width: 5 }, { width: 11 }))
+  assert.equal(across(raw, 130).total, 5)
+  assert.equal(across(raw, 290).total, 11)
+  const middle = across(raw, 200).total
+  assert.ok(middle > 6 && middle < 10, 'half way it is ' + middle)
+})
+
+test('roads joined end to end stay on their line, however many', () => {
+  // A bend in short roads: each join smooths the whole again, which must not add up.
+  const bend = Array.from({ length: 9 }, (_, i) => [X + 60 * Math.sin((i * Math.PI) / 16), Z + 60 - 60 * Math.cos((i * Math.PI) / 16)])
+  const raw = solveRoads(
+    file('roadNodes', bend.map(([x, z], i) => ({ id: 'n' + (i + 1), x, z }))),
+    file('roads', bend.slice(1).map((_, i) => road('r' + (i + 1), 'n' + (i + 1), 'n' + (i + 2)))),
+    none,
+  ).raw as Uint8Array
+  let most = 0
+  for (const e of network(raw).edges)
+    for (let i = 0; i < e.points.length; i += 2) most = Math.max(most, Math.abs(Math.hypot(e.points[i] - X, e.points[i + 1] - Z - 60) - 60))
+  assert.ok(most < 2.4, 'off by ' + most)
+})
+
+test('a road keeps its width where its median ends', () => {
+  const raw = solve(town({ type: 'primary', width: 20, median: 6 }, { type: 'primary' }))
+  assert.equal(across(raw, 130).total, 20)
+  assert.equal(across(raw, 290).total, 14)
+})
+
+test('a fence is a median as wide as its footing: the kerbs stay, and it runs on past a side road', () => {
+  const main: Partial<RoadSpan> = { type: 'secondary' }
+  const plain = across(solve(town(main, main)), 160)
+  const net = network(solve(town({ ...main, fence: true }, { ...main, fence: true })))
+  const fenced = net.edges.filter((e) => e.profile.medianType === 'fence')
+  assert.ok(fenced.length)
+  assert.ok(net.islands.every((i) => i.strip?.type === 'fence'))
+  for (const { profile: p } of fenced) {
+    assert.ok(Math.abs(p.median - 0.3) < 1e-6)
+    assert.ok(Math.abs(p.median + p.left + p.right - plain.total) < 1e-3)
+  }
+})
+
+test('a road shaped by hand stays on its line', () => {
+  const off = (hand: boolean) => {
+    const roads = town()
+    const bent = { ...roads.features[2], pts: [X + 100, Z + 40, X + 112, Z + 44, X + 112, Z + 60, X + 100, Z + 64], hand }
+    roads.features[2] = bent
+    let least = Infinity
+    for (const e of network(solve(roads)).edges)
+      for (let i = 2; i < e.points.length; i += 2) {
+        const ax = e.points[i - 2] - X - 112,
+          az = e.points[i - 1] - Z - 52,
+          dx = e.points[i] - X - 112 - ax,
+          dz = e.points[i + 1] - Z - 52 - az
+        const t = Math.max(0, Math.min(1, -(ax * dx + az * dz) / (dx * dx + dz * dz || 1)))
+        least = Math.min(least, Math.hypot(ax + dx * t, az + dz * t))
+      }
+    return least
+  }
+  assert.ok(off(false) > 1.2, 'smoothed: ' + off(false))
+  assert.ok(off(true) < 0.8, 'by hand: ' + off(true))
+})
+
+test('a used cache gives what a new one gives', () => {
+  const cache = createSolveCache()
+  for (const roads of [town(), town({ width: 9 }), town({ type: 'primary' }), town(), town({}, { median: 1 })])
+    assert.deepEqual(solve(roads, cache), solve(roads))
+})
+
+// ---- Corners and islands set by hand ----
+
+/** A crossing of two wide roads at (0, 0), and a slip road round its corner towards +x, -z. */
+const plus = file('road-nodes', [node('c', 0, 0), node('e', 150, 0), node('w', -150, 0), node('n', 0, -150), node('s', 0, 150), node('sn', 0, -40), node('se', 40, 0)])
+const wide: Partial<RoadSpan> = { type: 'primary', width: 24, median: 2, foot: 3 }
+const plusRoads = file('roads', [
+  road('p1', 'w', 'c', wide),
+  road('p2', 'c', 'se', wide),
+  road('p3', 'se', 'e', wide),
+  road('p4', 'n', 'sn', wide),
+  road('p5', 'sn', 'c', wide),
+  road('p6', 'c', 's', wide),
+  road('p7', 'sn', 'se', { type: 'primary', link: true }),
+])
+/** From the east kerb of the north road round to the north kerb of the east road, out past the slip road. */
+const sweep = { id: 'c1', ax: X + 12, az: Z - 60, adir: Math.PI / 2, bx: X + 60, bz: Z - 12, bdir: Math.PI, r: 40 }
+const shaped = (corners: Corner[], islands: RoadIsland[] = [], cache = createSolveCache()) => solveRoads(plus, plusRoads, none, cache, { corners: file('corners', corners), islands: file('islands', islands) }) as { raw: Uint8Array; ignored: string[] }
+/** The nearest any crossing's kerb comes to a point. */
+const kerbNear = (raw: Uint8Array, x: number, z: number) => {
+  let best = Infinity
+  for (const { outline: o } of network(raw).junctions)
+    for (let i = 0; i < o.length; i += 2) {
+      const j = (i + 2) % o.length,
+        dx = o[j] - o[i],
+        dz = o[j + 1] - o[i + 1]
+      const t = Math.max(0, Math.min(1, ((x - o[i]) * dx + (z - o[i + 1]) * dz) / (dx * dx + dz * dz || 1)))
+      best = Math.min(best, Math.hypot(o[i] + dx * t - x, o[i + 1] + dz * t - z))
+    }
+  return best
+}
+
+test('a corner set by hand is the kerb of the crossing, with the slip road inside it', () => {
+  const { raw, ignored } = shaped([sweep])
+  assert.deepEqual(ignored, [])
+  assert.equal(network(raw).junctions.length, 1)
+  assert.equal(network(raw).edges.length, 4)
+  const line = cornerLine(sweep)
+  for (let i = 0; i < line.length; i += 2) assert.ok(kerbNear(raw, line[i], line[i + 1]) < 0.06, `point ${i / 2}`)
+})
+
+test('the strip between two roads side by side is closed with a rounded end', () => {
+  const list = [
+    ['a', 0, 0],
+    ['b', 20, 0],
+    ['an', 0, -150],
+    ['bn', 20, -150],
+    ['as', 0, 150],
+    ['bs', 20, 150],
+  ].map(([id, x, z]) => ({ id: id as string, x: X + (x as number), z: Z + (z as number) }))
+  const span: Partial<RoadSpan> = { type: 'secondary', width: 10, foot: 2 }
+  const roads = file('roads', [road('m1', 'an', 'a', span), road('m2', 'a', 'as', span), road('s1', 'bn', 'b', span), road('s2', 'b', 'bs', span), road('l', 'a', 'b', span)])
+  const cap = { id: 'c1', ax: X + 5, az: Z - 24, adir: Math.PI / 2, bx: X + 15, bz: Z - 20, bdir: Math.PI / 2, r: 5 }
+  const { raw, ignored } = solveRoads(file('road-nodes', list), roads, none, undefined, { corners: file('corners', [cap]) }) as { raw: Uint8Array; ignored: string[] }
+  assert.deepEqual(ignored, [])
+  const line = cornerLine(cap)
+  for (let i = 0; i < line.length; i += 2) assert.ok(kerbNear(raw, line[i], line[i + 1]) < 0.06, `point ${i / 2}`)
+})
+
+test('its ends may stand beside the road\'s own kerb, either way round', () => {
+  const aside = { ...sweep, ax: sweep.ax + 3, bz: sweep.bz - 2 }
+  const turned = { id: 'c1', ax: aside.bx, az: aside.bz, adir: aside.bdir, bx: aside.ax, bz: aside.az, bdir: aside.adir, r: aside.r }
+  for (const c of [aside, turned]) {
+    const { raw, ignored } = shaped([c])
+    assert.deepEqual(ignored, [])
+    const line = cornerLine(c)
+    for (let i = 0; i < line.length; i += 2) assert.ok(kerbNear(raw, line[i], line[i + 1]) < 0.06, `point ${i / 2}`)
+  }
+})
+
+test('a corner away from every crossing is reported and changes nothing', () => {
+  const far = { ...sweep, ax: sweep.ax + 400, bx: sweep.bx + 400 }
+  const { raw, ignored } = shaped([far])
+  assert.deepEqual(ignored, ['c1'])
+  assert.deepEqual(raw, shaped([]).raw)
+})
+
+test('medians go on into a wide crossing, and islands set by hand are added', () => {
+  const none = network(shaped([sweep]).raw).islands.length
+  assert.ok(none >= 1)
+  const made = network(shaped([sweep], [{ id: 'i1', r: 1, ring: [X + 18, Z - 25, X + 27, Z - 18, X + 18, Z - 16] }]).raw).islands
+  assert.equal(made.length, none + 1)
+  assert.ok(made[none].ring.length > 6)
+})
+
+test('the same cache gives the same crossing after a corner changes', () => {
+  const cache = createSolveCache()
+  shaped([sweep], [], cache)
+  assert.deepEqual(shaped([{ ...sweep, r: 25 }], [], cache).raw, shaped([{ ...sweep, r: 25 }]).raw)
+  assert.deepEqual(shaped([], [], cache).raw, shaped([]).raw)
+})
+
+test('an internal road has no footpath or markings, and its flag is on no other road', () => {
+  const plain = network(solve(town()))
+  assert.ok(plain.edges.every((e) => !('internal' in e.profile)))
+  const roads = town()
+  roads.features[2].spans[0] = { from: 0, type: 'secondary', internal: true }
+  const { edges } = network(solve(roads))
+  const inside = edges.filter((e) => e.profile.internal)
+  assert.ok(inside.length > 0)
+  for (const e of edges) assert.equal(!!e.profile.internal, Math.max(...e.points.filter((_, i) => i % 2)) - Z > 20)
+  for (const e of inside) {
+    assert.ok(!e.profile.marked && !e.profile.paintedKerb && !e.profile.barrier)
+    assert.ok([...e.footLeft, ...e.footRight].every((v) => v === 0))
+  }
+  // Asphalt like any other, unless it is set to concrete.
+  assert.ok(edges.every((e) => !('surface' in e.profile)))
+  roads.features[2].spans[0].surface = 'concrete'
+  assert.ok(network(solve(roads)).edges.every((e) => (e.profile.surface === 'concrete') === !!e.profile.internal))
+  roads.features[2].spans[0].barrier = true
+  assert.ok(network(solve(roads)).edges.some((e) => e.profile.barrier))
+})
+
+// ---- Medians at junctions ----
+
+test('a median is closed at a T, and open where it is given a gap', () => {
+  const span: Partial<RoadSpan> = { type: 'primary', width: 20, median: 2 }
+  const at = (gap?: number, cross = false, type = 'secondary') => {
+    const list = nodes.features.map((n) => (n.id === 'n2' && gap !== undefined ? { ...n, gap } : n))
+    if (cross) list.push(node('n6', 100, -90))
+    const roads = town(span, span)
+    roads.features[0].spans[0] = { from: 0, ...span } as RoadSpan
+    if (cross) roads.features.push(road('r5', 'n2', 'n6', { type }))
+    if (cross) roads.features[2].spans[0].type = type
+    return network(solveRoads(file('road-nodes', list), roads, none).raw)
+  }
+  /** The stretch along the road without any median, metres. */
+  const open = (net: ReturnType<typeof network>) => {
+    let free = 0
+    for (let x = 60; x < 140; x += 0.25) {
+      const inRing = net.islands.some(({ ring }) => {
+        let c = false
+        for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+          const [ax, az, bx, bz] = [ring[i] - X, ring[i + 1] - Z - 0.01, ring[j] - X, ring[j + 1] - Z - 0.01]
+          if (az > 0 !== bz > 0 && x < ((bx - ax) * -az) / (bz - az) + ax) c = !c
+        }
+        return c
+      })
+      const onEdge = net.edges.some((e) => {
+        const p = e.points,
+          n = p.length
+        return e.profile.median > 0 && Math.min(p[0], p[n - 2]) - X <= x && Math.max(p[0], p[n - 2]) - X >= x
+      })
+      if (!inRing && !onEdge) free += 0.25
+    }
+    return free
+  }
+  const closed = at()
+  assert.equal(closed.islands.filter((i) => i.strip).length, 1)
+  assert.ok(open(closed) <= 0.5, 'open for ' + open(closed))
+  for (const gap of [8, 14, 30]) {
+    const net = at(gap)
+    assert.equal(net.islands.filter((i) => i.strip).length, 0)
+    assert.ok(Math.abs(open(net) - gap) <= 1.5, `${open(net)} for ${gap}`)
+  }
+  // A crossing is open until it is closed by hand.
+  assert.equal(at(undefined, true).islands.filter((i) => i.strip).length, 0)
+  assert.equal(at(0, true).islands.filter((i) => i.strip).length, 1)
+  // Lanes on both sides are two T junctions.
+  assert.equal(at(undefined, true, 'residential').islands.filter((i) => i.strip).length, 1)
+})
+
+test('a road that runs back over itself is a dead end', () => {
+  const back = solveRoads(file('road-nodes', [node('n1', 0, 0)]), file('roads', [{ ...road('r1', 'n1', 'n1'), pts: [X + 80, Z] }]), none).raw
+  const out = solveRoads(file('road-nodes', [node('n1', 0, 0), node('n2', 80, 0)]), file('roads', [road('r1', 'n1', 'n2')]), none).raw
+  assert.equal(network(out).edges.length, 1)
+  assert.deepEqual(back, out)
+})
+
+test('a footpath keeps its width up to a side road, with a footpath there or without', () => {
+  for (const foot of [0, 1.5]) {
+    const span: Partial<RoadSpan> = { type: 'primary', width: 20, foot: 4 }
+    const roads = town(span, span)
+    roads.features[0].spans[0] = { from: 0, ...span } as RoadSpan
+    roads.features[2].spans[0] = { from: 0, type: 'residential', width: 5, foot }
+    const [junction] = network(solve(roads)).junctions
+    // The corner towards -x: the kerb at z = 10, the footpath's back at z = 14, the side road's edge at x = 97.5.
+    const corner = junction.corners.find((c) => c.ring.some((v, i) => i % 2 === 0 && v - X < 95))!
+    const inside = (x: number, z: number) => {
+      const r = corner.ring
+      let c = false
+      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+        const [ax, az, bx, bz] = [r[i] - X, r[i + 1] - Z, r[j] - X, r[j + 1] - Z]
+        if (az > z !== bz > z && x < ((bx - ax) * (z - az)) / (bz - az) + ax) c = !c
+      }
+      return c
+    }
+    for (const x of [90, 92, 94]) assert.ok(inside(x, 10.3) && inside(x, 13.7) && !inside(x, 9.7), `foot ${foot}: not whole at ${x}`)
+    assert.ok(inside(97, 13), 'up to the side road')
+    assert.ok(!inside(97.2, 10.3), 'round at the corner')
+  }
+})
+
+test('a roundabout has a round island, a road of one width round it, and mouths clear of it', () => {
+  const at = structuredClone(nodes)
+  at.features[1].roundabout = { r: 9, ring: 7, foot: 2 }
+  const { x, z } = at.features[1]
+  const net = network(solveRoads(at, town({ type: 'secondary' }), none).raw as Uint8Array)
+  const [island] = net.islands
+  assert.deepEqual(island.circle, { x, z, r: 9, ring: 7, foot: 2 })
+  const off = (p: ArrayLike<number>) => Array.from({ length: p.length / 2 }, (_, i) => Math.hypot(p[2 * i] - x, p[2 * i + 1] - z))
+  assert.ok(off(island.ring).every((d) => Math.abs(d - 9) < 0.02))
+  const here = net.junctions.find((j) => off(j.outline).some((d) => Math.abs(d - 16) < 0.02))!
+  // Nowhere nearer than the outer kerb, and on it for most of the way.
+  assert.ok(off(here.outline).every((d) => d > 15.9))
+  assert.ok(off(here.outline).filter((d) => Math.abs(d - 16) < 0.05).length > 20)
+  for (const e of net.edges) assert.ok(Math.min(...off(e.points)) > 16)
+  assert.equal(here.corners.length, 3)
+})
+
+test('two roads that meet at a roundabout stay two roads', () => {
+  const at = structuredClone(nodes)
+  at.features[2].roundabout = { r: 6, ring: 6, foot: 0 }
+  const roads = town()
+  roads.features = roads.features.filter((r) => r.a === 'n3' || r.b === 'n3')
+  const net = network(solveRoads(at, roads, none).raw as Uint8Array)
+  assert.equal(net.edges.length, roads.features.length)
+  assert.equal(net.islands.length, 1)
+})

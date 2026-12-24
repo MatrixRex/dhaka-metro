@@ -16,6 +16,8 @@ const empty = (): Layers => ({
   landmarks: file('landmarks', []),
   zones: file('zones', []),
   footbridges: file('footbridges', []),
+  corners: file('corners', []),
+  islands: file('islands', []),
   viaductSections: file('viaduct-sections', []),
 })
 
@@ -234,6 +236,15 @@ test('viaduct sections: an empty layer is silent and a whole run is clean', () =
   // the other 16 runs have no section: automatic supports
   assert.equal(ok.filter((i) => i.level === 'warning').length, 16)
   assert.ok(ok.every((i) => i.id === '-' && /automatic supports/.test(i.msg)))
+})
+
+test('viaduct sections: the gaps are given after an edit of anything else too', () => {
+  const [a] = runSpans()[1]
+  const s = Math.round(a * 10) / 10
+  const list = [section('v1', 'pier', s, s + 40)]
+  const gaps = (changed?: Set<string>) => sectionIssues(list, changed).filter((i) => /automatic supports/.test(i.msg))
+  assert.ok(gaps().length > 0)
+  assert.deepEqual(gaps(new Set(['b1'])), gaps())
 })
 
 test('viaduct sections: type, numbers, order, line, stations, length and bridge size', () => {

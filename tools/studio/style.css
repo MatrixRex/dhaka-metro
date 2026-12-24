@@ -1153,6 +1153,19 @@ kbd {
   gap: 3px;
 }
 
+.worldmap-toolbox .wm-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 4px;
+}
+
+.worldmap-toolbox .wm-group-title {
+  padding: 0 2px;
+  color: #9aa3ae;
+  font-size: 10px;
+}
+
 .worldmap-toolbox .wm-btn {
   display: flex;
   align-items: center;
@@ -1310,4 +1323,140 @@ kbd {
   justify-content: center;
   padding: 3px 4px;
   font-size: 10px;
+}
+
+/* The World Map's pane: the whole viewport, or the part left of the live 3D view. */
+.worldmap-pane {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  overflow: hidden;
+  z-index: 2;
+}
+
+.worldmap-pane[hidden] {
+  display: none;
+}
+
+/* The title bar keeps to the map, and clear of the switch when the map has the whole viewport. */
+.hud-top:has(~ .wm-split-bar) {
+  right: auto;
+  max-width: min(calc(var(--map-share, 100%) - 24px), calc(100% - 250px));
+}
+
+.hud-top:has(~ .wm-split-bar) .pill-bar {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.wm-split-bar {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 5;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: rgba(20, 22, 27, 0.9);
+}
+
+.wm-split-bar button,
+.wm-split-note button {
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: #c9ccd3;
+  font: 600 12px/1.3 inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.wm-split-bar button:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.wm-split-bar button.is-active {
+  background: rgba(0, 229, 255, 0.2);
+  color: #fff;
+}
+
+.wm-split-bar .wm-split-follow {
+  margin-left: 5px;
+}
+
+.wm-split-bar button:focus-visible,
+.wm-split-note button:focus-visible {
+  outline: 2px solid #00e5ff;
+  outline-offset: 1px;
+}
+
+.wm-split-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 9px;
+  margin-left: -5px;
+  cursor: col-resize;
+  touch-action: none;
+  background: linear-gradient(to right, transparent 4px, #0d0f12 4px, #0d0f12 6px, transparent 6px);
+}
+
+.wm-split-divider:hover {
+  background: linear-gradient(to right, transparent 3px, #00e5ff 3px, #00e5ff 6px, transparent 6px);
+}
+
+/* What the live 3D view is doing, at the top of its own part of the viewport. */
+.wm-split-note {
+  position: absolute;
+  top: 56px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 360px;
+  margin-left: 14px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(20, 22, 27, 0.9);
+  color: #e5e7eb;
+  font-size: 12px;
+}
+
+.wm-split-note button {
+  background: rgba(0, 229, 255, 0.2);
+  color: #fff;
+  white-space: nowrap;
+}
+
+/* What can be done with the roads in 3D, at the bottom of its part of the viewport. */
+.wm-split-hint {
+  position: absolute;
+  bottom: 14px;
+  z-index: 4;
+  max-width: 420px;
+  margin-left: 14px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(20, 22, 27, 0.8);
+  color: #c9ccd3;
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+/* Clear of the status line, which stands there when the map does not. */
+.wm-split-hint.is-alone {
+  bottom: 48px;
+}
+
+.wm-split-hint[hidden],
+.wm-split-divider[hidden],
+.wm-split-note[hidden],
+.wm-split-note button[hidden],
+.wm-split-bar button[hidden] {
+  display: none;
 }

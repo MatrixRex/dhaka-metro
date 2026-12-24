@@ -344,8 +344,17 @@ updateOpenGameLink(initialHour)
 registerLiveHandler('env', (p) => stage.applyEnv(p))
 
 // Build right-dock Tweakpane with global Stage folder.
-const pane = new Pane({ container: paneHostEl })
+// Typed as a folder: tweakpane's own types for the pane come from @tweakpane/core, which is not installed.
+const pane = new Pane({ container: paneHostEl }) as unknown as FolderApi
 const stageFolder = pane.addFolder({ title: 'Stage', expanded: true })
+// A list, and a checkbox set with the mouse, gives the keyboard back: hotkeys would change the list, or do nothing until the next click elsewhere.
+let byPointer = false
+paneHostEl.addEventListener('pointerdown', () => (byPointer = true), true)
+paneHostEl.addEventListener('keydown', () => (byPointer = false), true)
+paneHostEl.addEventListener('change', (e) => {
+  const el = e.target
+  if (el instanceof HTMLSelectElement || (byPointer && el instanceof HTMLInputElement && el.type === 'checkbox')) el.blur()
+})
 
 buildEnvControls(stageFolder, {
   getHour: () => stage.getHour(),
@@ -376,19 +385,19 @@ qualityBinding.on('change', (ev: { value: 'Low' | 'Balanced' | 'High' }) => {
 })
 
 const groundBinding = stageFolder.addBinding(stageControlsState, 'ground', { label: 'Ground' })
-groundBinding.on('change', (ev) => {
+groundBinding.on('change', (ev: { value: boolean }) => {
   stage.setGroundVisible(ev.value)
 })
 
 const wireframeBinding = stageFolder.addBinding(stageControlsState, 'wireframe', {
   label: 'Wireframe',
 })
-wireframeBinding.on('change', (ev) => {
+wireframeBinding.on('change', (ev: { value: boolean }) => {
   stage.setWireframe(ev.value)
 })
 
 const solidBinding = stageFolder.addBinding(stageControlsState, 'solid', { label: 'Solid' })
-solidBinding.on('change', (ev) => {
+solidBinding.on('change', (ev: { value: boolean }) => {
   stage.setSolid(ev.value)
 })
 

@@ -2442,7 +2442,15 @@ export function createSim(
     for (let i = 0; i < all.length; ) {
       // An island arrives as a row of equal circles
       let e = i
-      while (e + 1 < all.length && Math.abs(all[e + 1].radius - all[i].radius) < 0.02 && Math.hypot(all[e + 1].x - all[e].x, all[e + 1].z - all[e].z) < all[i].radius * 1.5) e++
+      // Only along a straight line: a road island's chain of circles bends.
+      const straight = (end: number) => {
+        const dx = all[end].x - all[i].x,
+          dz = all[end].z - all[i].z,
+          length = Math.hypot(dx, dz) || 1
+        for (let k = i + 1; k < end; k++) if (Math.abs((all[k].x - all[i].x) * dz - (all[k].z - all[i].z) * dx) / length > 0.15) return false
+        return true
+      }
+      while (e + 1 < all.length && Math.abs(all[e + 1].radius - all[i].radius) < 0.02 && Math.hypot(all[e + 1].x - all[e].x, all[e + 1].z - all[e].z) < all[i].radius * 1.5 && straight(e + 1)) e++
       const a = all[i],
         b = all[e]
       const x = (a.x + b.x) / 2,

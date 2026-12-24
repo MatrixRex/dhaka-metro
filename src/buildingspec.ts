@@ -5,8 +5,8 @@ import { line6 } from './route.ts'
 import { BUILDING_FAMILIES } from './worldmap/types.ts'
 import type { BuildingSpec, FamilyId, FootprintPoint } from './buildinggen/types.ts'
 
-/** A mapped building: its rings in surveyed metres, outer first. */
-export type Mapped = { param: number; height: number; rings: Float32Array[] }
+/** A mapped building: its rings in surveyed metres, outer first, and its look when it does not follow from its place. */
+export type Mapped = { param: number; height: number; rings: Float32Array[]; look?: number; id?: string }
 
 /** Detail bands, by the distance from the deck's centre: close up, street front, skyline. */
 export const BAND_A = 35,
@@ -19,13 +19,19 @@ function hash(x: number, z: number) {
   return n - Math.floor(n)
 }
 
+/** What a building with its first corner there looks like, as one number: the seed of its details, and which of two families it is where its style leaves that open. */
+export const lookAt = (x: number, z: number) => 2 * Math.floor(hash(x, z) * 1e9) + +(hash(z, x) < 0.5)
+
+/** Heights are built in whole storeys. */
+export const MOST_FLOORS = 24
+export const floorsOf = (height: number) => Math.min(MOST_FLOORS, Math.max(1, Math.round((height - 0.8) / 3.2)))
+/** The mapped height that gives this many storeys. */
+export const heightOf = (floors: number) => Math.round((0.8 + 3.2 * floors) * 10) / 10
+
 /** Family, floors and seed: all that decides a building's size, without placing it. */
-export function specBasics({ param, height, rings }: Mapped) {
-  const x = rings[0][0],
-    z = rings[0][1],
-    r = hash(x, z),
-    style = param & 7
-  const floors = Math.min(24, Math.max(1, Math.round((height - 0.8) / 3.2)))
+export function specBasics({ param, height, rings, look = lookAt(rings[0][0], rings[0][1]) }: Mapped) {
+  const style = param & 7
+  const floors = floorsOf(height)
   let type: FamilyId
   const family = (param >> 7) & 7
   if (family > 0 && family <= BUILDING_FAMILIES.length) type = BUILDING_FAMILIES[family - 1]
@@ -34,8 +40,8 @@ export function specBasics({ param, height, rings }: Mapped) {
   else if (style === 3 || style === 6) type = floors >= 5 ? 'ribbed' : 'brick-infill'
   else if (floors === 1) type = 'shop-strip'
   else if (floors <= 3) type = 'shop-house'
-  else type = style === 2 || hash(z, x) < 0.5 ? 'tiled-grille' : 'ribbed'
-  return { type, floors, seed: Math.floor(r * 1e9) }
+  else type = style === 2 || look % 2 ? 'tiled-grille' : 'ribbed'
+  return { type, floors, seed: Math.floor(look / 2) }
 }
 
 /** The deck's centre line, 2.15 m right of the surveyed track, every STEP metres from START. */

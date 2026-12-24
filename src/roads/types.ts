@@ -2,7 +2,9 @@
 // Metres in the corridor's local frame: x east, z south. "Left" is left of the point order:
 // with tangent (tx, tz), left is (tz, -tx). Heights are relative to GROUND (src/placement.ts).
 
-export type MedianType = 'none' | 'metro-rail' | 'wall'
+/** A fence is a median as wide as its footing. */
+export type MedianKind = 'metro-rail' | 'wall' | 'fence'
+export type MedianType = 'none' | MedianKind
 
 export type Widths = { median: number; left: number; right: number }
 
@@ -17,6 +19,12 @@ export type Profile = {
   paintedKerb: boolean
   /** Lane markings are drawn. */
   marked: boolean
+  /** What the carriageway is made of; without it, asphalt. Concrete has no lane lines or litter. */
+  surface?: 'concrete'
+  /** An internal road: private, inside a compound, without traffic. */
+  internal?: boolean
+  /** An internal road with a boom barrier where it opens on a public road. */
+  barrier?: boolean
   /**
    * Set on an edge that eases from the widths above, at its first point, to these at its last
    * (widthsAt). Where the road on the metro piers meets a narrower one.
@@ -56,7 +64,17 @@ export type Junction = {
   rank: number
 }
 
-export type RoadNetwork = { edges: RoadEdge[]; junctions: Junction[] }
+export type RoadIsland = {
+  /** The kerb line, x, z pairs, a simple ring, either way round. */
+  ring: Float32Array
+  /** Set on a median that runs on through a junction: its middle line, half its width at each point, and its kind. */
+  strip?: { points: Float32Array; half: Float32Array; type: MedianKind; painted: boolean }
+  /** Set on the island of a roundabout: its middle, the radius of its kerb, the width of the road round it and of the footpath along its edge. */
+  circle?: Circle
+}
+export type Circle = { x: number; z: number; r: number; ring: number; foot: number }
+
+export type RoadNetwork = { edges: RoadEdge[]; junctions: Junction[]; islands: RoadIsland[] }
 
 /** Metres at each end of an easing edge that keep that end's own widths. */
 const EASE_FLAT = 4

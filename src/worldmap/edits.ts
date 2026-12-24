@@ -134,8 +134,9 @@ export class History {
     return LAYER_NAMES.filter((layer) => this.dirty(layer))
   }
 
-  markSaved(layers: readonly LayerName[]) {
-    for (const layer of layers) this.saved[layer] = this.applied(layer)
+  /** `serial` is what `applied` said when the text was taken, when that was a while ago. */
+  markSaved(layers: readonly LayerName[], serial?: number) {
+    for (const layer of layers) this.saved[layer] = serial ?? this.applied(layer)
   }
 
   /** Forgets everything: the state was replaced by the disk copy. */

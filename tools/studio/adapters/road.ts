@@ -6,7 +6,7 @@ import { BUILDING, loadCorridor, type Corridor } from '../../../src/corridor'
 import { DECK_HALF, DECK_UNDERSIDE, STATION_HALF } from '../../../src/placement'
 import { line6 } from '../../../src/route'
 import { DECAL_NAMES, PROC_DECAL, placeDecals, type Decal } from '../../../src/roads/decals'
-import { alongLine, crossbeams, pillarIslands, type Island, type PillarFootprint } from '../../../src/roads/islands'
+import { alongLine, crossbeams, pillarIslands, roadIslands, type Island, type PillarFootprint } from '../../../src/roads/islands'
 import { createRoadMaterial } from '../../../src/roads/material'
 import { buildRoadGeometry, splitRoads, toBufferGeometry, type Lod } from '../../../src/roads/mesh'
 import { loadRoads } from '../../../src/roads/network'
@@ -63,6 +63,9 @@ function makeTestNetwork(): RoadNetwork {
       return [cx + r * Math.cos(t), cz + r * Math.sin(t)]
     }).flat()
 
+  const circle = (cx: number, cz: number, r: number) =>
+    Array.from({ length: 64 }, (_, i) => [cx + r * Math.cos((-i / 32) * Math.PI), cz + r * Math.sin((-i / 32) * Math.PI)]).flat()
+
   return {
     edges: [
       makeEdge(0, line(-130, -10), 1000, 0, main('metro-rail')),
@@ -75,6 +78,12 @@ function makeTestNetwork(): RoadNetwork {
         { median: 0, medianType: 'none', left: 4, right: 4, paintedKerb: true, marked: false },
         2,
       ),
+      // An internal road (inside a compound) that carries the side road on, behind its barrier.
+      makeEdge(3, [-135, 0, -110, 0, -90, 0], 0, 2, { median: 0, medianType: 'none', left: 3, right: 3, paintedKerb: false, marked: false, internal: true, barrier: true }, 0),
+      // The same lane further in, in concrete.
+      makeEdge(4, [-175, 0, -155, 0, -135, 0], 0, 2, { median: 0, medianType: 'none', left: 3, right: 3, paintedKerb: false, marked: false, surface: 'concrete', internal: true }, 0),
+      // A two-way road with a fence down its middle, into a roundabout.
+      makeEdge(5, [-150, 70, -120, 70, -91, 70], 0, 1, { median: 0.3, medianType: 'fence', left: 5, right: 5, paintedKerb: true, marked: true }, 2),
     ],
     junctions: [
       {
@@ -89,7 +98,11 @@ function makeTestNetwork(): RoadNetwork {
           { kerb: 9, ring: new Float32Array([...arc(-18.5, 10, 6, -90, 0), -17.5, 10, -17.5, 6, -18.5, 6]) },
         ],
       },
+      { id: 1, rank: 1, outline: new Float32Array(circle(-75, 70, 17)), corners: [] },
+      { id: 2, rank: 1, outline: new Float32Array(circle(-75, 115, 17)), corners: [] },
     ],
+    // One roundabout with a footpath on its island, one without.
+    islands: [70, 115].map((z, i) => ({ ring: new Float32Array(circle(-75, z, 10)), circle: { x: -75, z, r: 10, ring: 7, foot: i ? 0 : 2.5 } })),
   }
 }
 
@@ -110,6 +123,10 @@ const TEST_VIEWS: Record<string, Pose> = {
   saplings: [[-3.2, 1.6, -64], [0, 0.4, -54], 55],
   banners: [[9.2, 1.5, -58], [14.5, 0.7, -66], 50],
   'pole-foot': [[10.5, 1.8, -36], [15.5, 1.6, -42], 45],
+  roundabout: [[-97, 9, 50], [-75, 0, 78], 52],
+  fence: [[-124, 2.6, 66.5], [-106, 0.5, 70.5], 50],
+  internal: [[-80, 5, 8], [-93, 0.8, 0], 46],
+  concrete: [[-122, 6, 9], [-138, 0, 0], 46],
   board: [[-4.5, 2.2, 40], [0.2, 1.6, 47], 50],
 }
 
@@ -207,7 +224,7 @@ export const adapter: StudioAdapter = {
 
     let disposed = false
     let loadSeq = 0
-    let activeNetwork: RoadNetwork = { edges: [], junctions: [] }
+    let activeNetwork: RoadNetwork = { edges: [], junctions: [], islands: [] }
     let centre = onPiers(MIDDLE)
     let views: Record<string, Pose> = {}
     let decalCount = 0
@@ -291,6 +308,7 @@ export const adapter: StudioAdapter = {
 
       if (kind === 'test') {
         nextNetwork = makeTestNetwork()
+        islands = roadIslands(nextNetwork)
         nextCentre = new T.Vector3(0, 0, 0)
         for (let z = -115; z < -10; z += 30) {
           piers.push({ x: 0, z, dx: 0, dz: 1, half: 1, halfWidth: 1 })
@@ -310,6 +328,7 @@ export const adapter: StudioAdapter = {
         nextNetwork = {
           edges: cachedAllRoads.edges.filter((e) => anyInArea(e.points)),
           junctions: cachedAllRoads.junctions.filter((j) => anyInArea(j.outline)),
+          islands: cachedAllRoads.islands.filter((i) => anyInArea(i.ring)),
         }
 
         const addPillar = (s: number, u: number, width: number, length = width) => {
@@ -327,7 +346,7 @@ export const adapter: StudioAdapter = {
         addPillar(7048, 14.4, 1.9)
 
         const sections = createRoadSections(nextNetwork)
-        islands = pillarIslands(nextNetwork, sections, pillars)
+        islands = pillarIslands(nextNetwork, sections, pillars).concat(roadIslands(nextNetwork))
         beams = crossbeams(pillars)
         underLine = alongLine(MIDDLE - RADIUS, MIDDLE + RADIUS)
       }
