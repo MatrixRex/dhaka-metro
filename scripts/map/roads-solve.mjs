@@ -980,10 +980,16 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       const [x, y] = c.ends.map(find)
       if (x === y) {
         const centre = centreOf(x)
+        // A loop drawn by hand with ground inside it is a road of its own, however small.
+        const ring = c.points
+        const inside = Math.abs(ring.reduce((sum, p, i) => sum + cross(p, ring[(i + 1) % ring.length]), 0)) / 2
+        const meant = c.info.some((i) => i.a.traced) && inside > lengths(ring).at(-1) * halfOf(c.info[0].a, -1)
         if (
+          !meant &&
+          (
           lengths(c.points).at(-1) < 60 ||
           c.points.every((p) => dist(p, centre) < 60) ||
-          placed.some((h) => find(h.from.chain.ends[h.from.end]) === x && c.points.every((p) => outside(h.area, p) < 8))
+          placed.some((h) => find(h.from.chain.ends[h.from.end]) === x && c.points.every((p) => outside(h.area, p) < 8)))
         )
           gone.add(c)
       }

@@ -653,3 +653,19 @@ test('a width change just before a crossing eases back along the road instead of
   const last = kerbs.filter((k) => Math.abs(k.z) < 1 && k.x < 162).sort((a, b) => b.x - a.x)[0]
   assert.ok(Math.abs(last.half - 8) < 0.1, `the narrow width is reached at the crossing, not ${last.half}`)
 })
+
+test('a small loop drawn by hand is built', () => {
+  const at = file('road-nodes', [node('n1', 0, 0), node('n2', -20, -30), node('n3', 0, -45), node('n4', 20, -30), node('n5', 0, 40)])
+  const roads = (hand: boolean) =>
+    file(
+      'roads',
+      [['n1', 'n2'], ['n2', 'n3'], ['n3', 'n4'], ['n4', 'n1'], ['n1', 'n5']].map(([a, b], i) => road(`r${i + 1}`, a, b, { type: 'service', ...(hand && { hand: true }) })),
+    )
+  const total = (hand: boolean) =>
+    network(solveRoads(at, roads(hand), none, createSolveCache()).raw as Uint8Array).edges.reduce((sum, { points: p }) => {
+      for (let i = 2; i < p.length; i += 2) sum += Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1])
+      return sum
+    }, 0)
+  assert.ok(total(true) > 130, `${total(true)} m built`)
+  assert.ok(total(false) < 60, 'an imported loop this small stays inside its junction')
+})
