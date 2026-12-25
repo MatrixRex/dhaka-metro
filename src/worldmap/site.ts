@@ -4,6 +4,8 @@
 import { PRESETS } from '../roads/presets.ts'
 import { line6 } from '../route.ts'
 import { CLEAR, START, STATION_REACH, STEP, VIADUCT, centroid, inside, nearTrack, samples } from './layout.ts'
+import { chain } from './roadedit.ts'
+import { sidesAt } from './roadwidth.ts'
 import { SpatialHash, lineDistance, roadLine } from './spatial.ts'
 import type { Box } from './spatial.ts'
 import type { Layers, Ring } from './types.ts'
@@ -185,11 +187,17 @@ export function makeSite(state: Layers, extra: Ring[] = []): Site {
     const line = roadLine(state, road, nodes)
     if (!line || !road.spans?.length) continue
     const n = line.length / 2
+    const at = road.widths ? chain(line) : []
     for (let i = 0; i + 1 < n; i++) {
       let span = road.spans[0]
       for (const s of road.spans) if (s.from <= i) span = s
       const preset = PRESETS[span.type] ?? PRESETS.residential
-      const half = (span.width ?? preset.width) / 2 + (span.foot ?? preset.foot)
+      // Its wider side and wider end, for a road whose width changes.
+      const sides = road.widths ? [at[i], at[i + 1]].flatMap((s) => {
+        const { left, right } = sidesAt(road, at, s)!
+        return [left, right]
+      }) : [(span.width ?? preset.width) / 2]
+      const half = Math.max(...sides) + (span.foot ?? preset.foot)
       addSegment(line[2 * i], line[2 * i + 1], line[2 * i + 2], line[2 * i + 3], half)
     }
   }

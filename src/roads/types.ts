@@ -30,6 +30,8 @@ export type Profile = {
    * (widthsAt). Where the road on the metro piers meets a narrower one.
    */
   end?: Widths
+  /** With `end`: the widths change evenly all along the edge, as between two width points of a road. */
+  even?: boolean
 }
 
 export type RoadEdge = {
@@ -76,6 +78,9 @@ export type Circle = { x: number; z: number; r: number; ring: number; foot: numb
 
 export type RoadNetwork = { edges: RoadEdge[]; junctions: Junction[]; islands: RoadIsland[] }
 
+/** How far short of its edge's end a median stops where it goes on without one, metres. */
+export const MEDIAN_SHORT = 1.5
+
 /** Metres at each end of an easing edge that keep that end's own widths. */
 const EASE_FLAT = 4
 
@@ -83,9 +88,9 @@ const EASE_FLAT = 4
 export function widthsAt(profile: Profile, c: number, length: number): Widths {
   const end = profile.end
   if (!end) return profile
-  const flat = Math.min(EASE_FLAT, length / 4)
+  const flat = profile.even ? 0 : Math.min(EASE_FLAT, length / 4)
   const t = Math.max(0, Math.min(1, (c - flat) / (length - 2 * flat || 1))),
-    f = t * t * (3 - 2 * t)
+    f = profile.even ? t : t * t * (3 - 2 * t)
   return {
     median: profile.median + (end.median - profile.median) * f,
     left: profile.left + (end.left - profile.left) * f,

@@ -35,6 +35,7 @@ import {
   smoothRoad,
   straightRoad,
   splitAt,
+  splitRoad,
 } from './roadedit.ts'
 import type { RoadEdit, RoadNet } from './roadedit.ts'
 import type { Road, RoadNode } from './types.ts'
@@ -656,4 +657,34 @@ test('a crossing is made a roundabout, changed within limits, and made plain aga
   assert.deepEqual(made.roundabout, { r: 10, ring: 8, foot: 0 })
   assert.deepEqual((setRoundabout(made, { r: 500, foot: 2.04 }).after as RoadNode).roundabout, { r: 60, ring: 8, foot: 2 })
   assert.deepEqual(setRoundabout(made, undefined).after, n)
+})
+
+test('median breaks stay where they are when the points of a road change', () => {
+  const nodes: RoadNode[] = [{ id: 'n1', x: 0, z: 0 }, { id: 'n2', x: 100, z: 0 }, { id: 'n3', x: 200, z: 0 }]
+  const net = { node: (id: string) => nodes.find((n) => n.id === id) }
+  const road: Road = { id: 'r1', a: 'n1', b: 'n2', pts: [20, 0, 40, 0, 60, 0, 80, 0], spans: [{ from: 0, type: 'primary', median: 3 }], breaks: [{ from: 2, to: 3 }] }
+  /** Where the breaks of a road begin and end, along x. */
+  const at = (r: Road, lookup = net) => (r.breaks ?? []).map((b) => [b.from, b.to].map((i) => Math.round(lineOf(lookup, r)![2 * i])))
+  assert.deepEqual(at(road), [[40, 60]])
+  assert.deepEqual(at(insertPoint(road, 0, 10, 0)), [[40, 60]])
+  assert.deepEqual(at(insertPoint(road, 2, 50, 0)), [[40, 60]])
+  assert.deepEqual(at(removePoint(road, 1)), [[40, 60]])
+  assert.deepEqual(at(removePoint(road, 3)), [])
+  assert.deepEqual(at(simplifyRoad(net, road)), [[40, 60]])
+  assert.deepEqual(likeRoad(road, { ...road, breaks: undefined }).breaks, road.breaks)
+  assert.deepEqual(at(likeRoad({ ...road, breaks: undefined }, road)), [])
+  const [head, tail] = splitRoad(net, road, 50, { id: 'm', x: 50, z: 0 }, 'r9')
+  const lookup = { node: (id: string) => (id === 'm' ? { id: 'm', x: 50, z: 0 } : net.node(id)) }
+  assert.deepEqual([at(head, lookup), at(tail, lookup)], [[[40, 50]], [[50, 60]]])
+  // Made one again, drawn either way round, the two parts of the break are one.
+  for (const second of [tail, { ...tail, a: tail.b, b: tail.a, pts: [80, 0, 60, 0], breaks: [{ from: 2, to: 3 }] } as Road]) {
+    const list = [head, second]
+    const both: RoadNet = { node: lookup.node, road: (id) => list.find((r) => r.id === id), at: (id) => list.filter((r) => r.a === id || r.b === id), roadsIn: () => list, nodesIn: () => [] }
+    const joined = dissolve(both, ['m']).edits.find((e) => e.layer === 'roads' && e.after)!.after as Road
+    const line = lineOf(net, joined)!
+    assert.deepEqual(joined.breaks!.map((b) => [b.from, b.to].map((i) => Math.round(line[2 * i])).sort((a, b) => a - b)), [[40, 60]])
+  }
+  // Bent or smoothed, its ends stay where they were and not at the next point of the new line.
+  const bent = smoothRoad(net, road)
+  assert.deepEqual(at(bent), [[40, 60]])
 })

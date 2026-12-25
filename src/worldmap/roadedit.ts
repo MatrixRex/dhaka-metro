@@ -3,7 +3,9 @@
 // function hands back the features to set (or delete) as one undo step.
 import { PRESETS } from '../roads/presets.ts'
 import { ROAD_FOOT_RANGE, ROAD_MEDIAN_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE } from './types.ts'
-import type { Road, RoadNode, RoadSpan, Ring, Roundabout } from './types.ts'
+import { plainWidth, sidesAt, turned, withWidths } from './roadwidth.ts'
+import { NOSE_LEAST, noseAt, noseOf, noseThrough, withNose } from './nose.ts'
+import type { Road, RoadBreak, RoadNode, RoadSpan, RoadWidth, Ring, Roundabout } from './types.ts'
 
 export type Box = { x0: number; z0: number; x1: number; z1: number }
 /** The road graph as the editor looks it up. near* may return more than what is in the box. */
@@ -107,6 +109,26 @@ function resample(line: number[]): number[] {
   return out
 }
 
+// --- Median breaks ---
+
+/** The road with the ends of its median breaks moved to other points; one with nothing between its ends goes. */
+export function mapBreaks(road: Road, from: (i: number) => number, to: (i: number) => number): Road {
+  if (!road.breaks) return road
+  const { breaks: old, ...rest } = road
+  return withBreaks(rest, old.map((b) => ({ from: from(b.from), to: to(b.to) })))
+}
+/** The road with these median breaks, in order; those that overlap or touch are one. */
+export function withBreaks(road: Road, breaks: readonly RoadBreak[]): Road {
+  const { breaks: _b, ...rest } = road
+  const out: RoadBreak[] = []
+  for (const b of [...breaks].filter((b) => b.from < b.to).sort((a, b) => a.from - b.from)) {
+    const last = out[out.length - 1]
+    if (last && b.from <= last.to) out[out.length - 1] = { from: last.from, to: Math.max(last.to, b.to) }
+    else out.push({ from: b.from, to: b.to })
+  }
+  return out.length ? { ...rest, breaks: out } : rest
+}
+
 // --- Spans ---
 
 /** The span that covers the point. */
@@ -121,10 +143,11 @@ export function insertPoint(road: Road, seg: number, x: number, z: number): Road
   const pts = road.pts.slice()
   pts.splice(seg * 2, 0, r3(x), r3(z))
   const spans = road.spans.map((s) => (s.from > seg ? { ...s, from: s.from + 1 } : s))
-  return { ...road, pts, spans }
+  const moved = (i: number) => (i > seg ? i + 1 : i)
+  return mapBreaks({ ...road, pts, spans, ...(road.widths && { widths: road.widths.map((w) => (w.at > seg ? { ...w, at: w.at + 1 } : w)) }) }, moved, moved)
 }
 
-/** Removes an interior point (its index in the full line). */
+/** Removes an interior point (its index in the full line). A width set there goes to the point beside it, if that has none. */
 export function removePoint(road: Road, index: number): Road {
   const count = road.pts.length / 2 + 2
   if (index <= 0 || index >= count - 1) return road
@@ -133,7 +156,13 @@ export function removePoint(road: Road, index: number): Road {
   const moved = road.spans.map((s) => (s.from > index ? { ...s, from: s.from - 1 } : s))
   // A span left without a point is dropped.
   const spans = moved.filter((s, i) => moved[i + 1]?.from !== s.from)
-  return { ...road, pts, spans }
+  const has = (at: number) => road.widths!.some((w) => w.at === at)
+  const widths = road.widths
+    ?.filter((w) => w.at !== index || !has(index - 1) || !has(index + 1))
+    .map((w) => (w.at !== index ? w : { ...w, at: has(index - 1) ? index + 1 : index - 1 }))
+    .map((w) => (w.at > index ? { ...w, at: w.at - 1 } : w))
+  // A break that began there begins at the point after, one that ended there ends at the point before.
+  return mapBreaks({ ...road, pts, spans, ...(widths && { widths }) }, (i) => (i > index ? i - 1 : i), (i) => (i >= index ? i - 1 : i))
 }
 
 /** More points on the long segments between the distances s0 and s1. */
@@ -188,12 +217,27 @@ const CURVE_STEP = 3
 export type OnRoad = Place & { s: number }
 
 /** The road along these places; s is where on the old line each belongs, which gives it its span. */
-export function relaid(road: Road, line: ArrayLike<number>, places: readonly OnRoad[]): Road {
+export function relaid(road: Road, line: ArrayLike<number>, given: readonly OnRoad[]): Road {
   const at = chain(line)
+  // A median break ends exactly where it did: a place of its own there.
+  const places = given.slice()
+  for (const b of road.breaks ?? [])
+    for (const s of [at[b.from], at[b.to]]) {
+      const i = places.findIndex((p) => p.s >= s - 0.05)
+      if (i <= 0 || places[i].s <= s + 0.05) continue
+      const p = places[i - 1],
+        q = places[i],
+        t = (s - p.s) / (q.s - p.s)
+      places.splice(i, 0, { x: p.x + (q.x - p.x) * t, z: p.z + (q.z - p.z) * t, s })
+    }
   const starts = road.spans.map((span) => ({ ...span, from: span.from ? Math.max(0, places.findIndex((p) => p.s >= at[span.from] - 1e-6)) : 0 }))
   const spans = starts.filter((s, i) => starts[i + 1]?.from !== s.from)
   const pts = places.slice(1, -1).flatMap((p) => [r3(p.x), r3(p.z)])
-  return { ...road, pts, spans, hand: true }
+  /** The place nearest to where a width point was. */
+  const near = (s: number) => places.reduce((best, p, i) => (Math.abs(p.s - s) < Math.abs(places[best].s - s) ? i : best), 0)
+  const widths = road.widths?.map((w) => ({ ...w, at: near(at[w.at]) })).filter((w, i, all) => !i || w.at !== all[i - 1].at)
+  const moved = (i: number) => near(at[i])
+  return mapBreaks({ ...road, pts, spans, ...(widths && { widths }), hand: true }, moved, moved)
 }
 
 export function placeAt(line: ArrayLike<number>, at: readonly number[], s: number): OnRoad {
@@ -421,6 +465,9 @@ export function moveNodes(net: RoadNet, ids: readonly string[], dx: number, dz: 
   return edits
 }
 
+/** As the file keeps them. */
+const tenths = ({ left, right }: { left: number; right: number }) => ({ left: tenth(left), right: tenth(right) })
+
 // --- Splitting ---
 
 /** Cuts the road at the distance s into two that meet at the node; the first keeps the id. */
@@ -437,16 +484,27 @@ export function splitRoad(net: Pick<RoadNet, 'node'>, road: Road, s: number, nod
     k = seg + 1
   }
   const count = cut.pts.length / 2 + 2
-  const head: Road = { ...cut, b: node.id, pts: cut.pts.slice(0, 2 * (k - 1)), spans: cut.spans.filter((span, i) => !i || span.from < k) }
+  const { nose: _n, ...bare } = cut
+  const head: Road = { ...bare, ...noseAt(cut, 'a'), b: node.id, pts: cut.pts.slice(0, 2 * (k - 1)), spans: cut.spans.filter((span, i) => !i || span.from < k) }
   const first = spanAt(cut, k)
   const tail: Road = {
-    ...cut,
+    ...bare,
+    ...noseAt(cut, 'b'),
     id: tailId,
     a: node.id,
     pts: cut.pts.slice(2 * k, 2 * (count - 2)),
     spans: [{ ...first, from: 0 }, ...cut.spans.filter((span) => span.from > k).map((span) => ({ ...span, from: span.from - k }))],
   }
-  return [head, tail]
+  const kept = (r: Road, from: (i: number) => number) => mapBreaks(r, from, from)
+  const parts: [Road, Road] = [kept(head, (i) => Math.min(i, k)), kept(tail, (i) => Math.max(i, k) - k)]
+  if (!cut.widths) return parts
+  // Both are as wide at the cut as the road was there.
+  const own = chain([line[0], line[1], ...cut.pts, line[line.length - 2], line[line.length - 1]])
+  const here = tenths(sidesAt(cut, own, own[k])!)
+  return [
+    plainWidth(withWidths(parts[0], [...cut.widths.filter((w) => w.at < k), { at: k, ...here }])),
+    plainWidth(withWidths(parts[1], [{ at: 0, ...here }, ...cut.widths.filter((w) => w.at > k).map((w) => ({ ...w, at: w.at - k }))])),
+  ]
 }
 
 /** Cuts one road at several places. The first piece keeps the id. */
@@ -756,6 +814,8 @@ function weld(net: RoadNet, gone: RoadNode, keep: RoadNode, drawn: (road: Road) 
   if (gone.gap !== undefined && keep.gap === undefined) edits.push(nodeEdit({ ...keep, gap: gone.gap }))
   for (const road of net.at(gone.id)) {
     let next: Road = { ...road, a: road.a === gone.id ? keep.id : road.a, b: road.b === gone.id ? keep.id : road.b }
+    // The medians end where they did.
+    for (const end of ['a', 'b'] as const) if (road[end] === gone.id && road.nose?.[end]) next = withNose(next, end, keep, noseOf(road, end, gone))
     // The road between the two goes, unless it really goes round something.
     if (next.a === next.b && road.a !== road.b) {
       const line = [keep.x, keep.z, ...next.pts, keep.x, keep.z]
@@ -802,9 +862,13 @@ function extended(net: RoadNet, road: Road, stub: Road, nodeId: string): Road {
   const out = stub.a === nodeId ? [...line] : flip([...line]) // from the shared node outwards
   const far = stub.a === nodeId ? stub.b : stub.a
   const added = out.length / 2 - 1
-  const base: Road = road.hand || stub.hand ? { ...road, hand: true } : road
+  // Where the median ends goes with the end of the road: the stub's own place, or the same one from there.
+  const end = road.b === nodeId ? 'b' : 'a',
+    set = noseOf(stub, stub.a === far ? 'a' : 'b', net.node(far)!) ?? noseOf(road, end, net.node(nodeId)!)
+  const base: Road = withNose(road.hand || stub.hand ? { ...road, hand: true } : road, end, net.node(far)!, set)
   if (road.b === nodeId) return { ...base, b: far, pts: [...road.pts, ...out.slice(0, -2)] }
-  return { ...base, a: far, pts: [...flip(out).slice(2), ...road.pts], spans: road.spans.map((s, i) => (i ? { ...s, from: s.from + added } : s)) }
+  const moved = (i: number) => i + added
+  return mapBreaks({ ...base, a: far, pts: [...flip(out).slice(2), ...road.pts], spans: road.spans.map((s, i) => (i ? { ...s, from: s.from + added } : s)), ...(road.widths && { widths: road.widths.map((w) => ({ ...w, at: w.at + added })) }) }, moved, moved)
 }
 
 /** The road read from its other end. */
@@ -812,7 +876,23 @@ function reversed(road: Road): Road {
   const count = road.pts.length / 2 + 2
   const pts = Array.from({ length: count - 2 }, (_, i) => road.pts.slice(2 * (count - 3 - i), 2 * (count - 2 - i))).flat()
   const spans = road.spans.map((s, i) => ({ ...s, from: i + 1 < road.spans.length ? count - road.spans[i + 1].from : 0 })).reverse()
-  return { ...road, a: road.b, b: road.a, pts, spans }
+  const widths = road.widths?.map((w) => turned({ ...w, at: count - 1 - w.at })).reverse()
+  const nose = road.nose && { ...(road.nose.b && { a: road.nose.b }), ...(road.nose.a && { b: road.nose.a }) }
+  const breaks = road.breaks?.map((b) => ({ from: count - 1 - b.to, to: count - 1 - b.from })).reverse()
+  return { ...road, a: road.b, b: road.a, pts, spans, ...(widths && { widths }), ...(nose && { nose }), ...(breaks && { breaks }) }
+}
+
+/** Width points that say how wide a road is all along it, with its ends and the points beside them. An automatic width counts as that of its type. */
+function widthsThrough(net: Pick<RoadNet, 'node'>, road: Road): RoadWidth[] {
+  const at = chain(lineOf(net, road)!),
+    last = at.length - 1
+  const own = (i: number) => {
+    const s = spanAt(road, i),
+      half = ((PRESETS[s.type] ?? PRESETS.residential).width + (s.median ?? 0)) / 2
+    return { left: half, right: half }
+  }
+  const marks = new Set([0, Math.min(1, last), Math.max(0, last - 1), last, ...(road.widths ?? []).map((w) => w.at), ...road.spans.flatMap((s) => (s.from ? [s.from - 1, s.from] : []))])
+  return [...marks].sort((a, b) => a - b).map((i) => ({ at: i, ...tenths(sidesAt(road, at, at[i]) ?? own(i)) }))
 }
 
 /**
@@ -862,7 +942,22 @@ export function dissolve(base: RoadNet, nodeIds: readonly string[]): { edits: Ro
       if (i + 1 < second.spans.length && second.spans[i + 1].from <= 1) continue
       if (plain(spans[spans.length - 1]) !== plain(s)) spans.push({ ...s, from })
     }
-    const both: Road = { ...x, a: first.a, b: second.b, pts: [...first.pts, ...second.pts], spans, ...(x.hand || y.hand ? { hand: true } : {}) }
+    const { widths: _w, nose: _n, breaks: _b, ...rest } = x
+    let both: Road = { ...rest, ...noseThrough(first, second), a: first.a, b: second.b, pts: [...first.pts, ...second.pts], spans, ...(x.hand || y.hand ? { hand: true } : {}) }
+    if (first.widths || second.widths || first.breaks || second.breaks) {
+      const at = chain(lineOf(net, both)!),
+        gap = [first, second].map((r) => chain(lineOf(net, r)!)),
+        before = gap[0][n] - gap[0][n - 1]
+      // The kerbs are as far out where the node was, on the line that goes past it now.
+      const p = placeAt(lineOf(net, both)!, at, at[n - 1] + ((at[n] - at[n - 1]) * before) / (before + gap[1][1] || 1))
+      both = insertPoint(both, n - 1, p.x, p.z)
+      if (first.widths || second.widths) {
+        const [f, g] = [widthsThrough(net, first), widthsThrough(net, second)]
+        both = plainWidth(withWidths(both, [...f, ...g.filter((w) => w.at > 0).map((w) => ({ ...w, at: n + w.at }))]))
+      }
+      // The node is point n again, which the first ended at and the second began at.
+      both = withBreaks(both, [...(first.breaks ?? []), ...(second.breaks ?? []).map((b) => ({ from: n + b.from, to: n + b.to }))])
+    }
     top.add([
       roadEdit(both),
       { layer: 'roads', id: y.id, after: null },
@@ -887,7 +982,7 @@ function stubAt(net: RoadNet, nodeId: string, drawn: (road: Road) => boolean): {
   if (far(stub) === far(road) || net.at(far(stub)).length < 2) return null
   const own = stub.spans[0],
     next = spanAt(road, road.a === nodeId ? 0 : road.pts.length / 2 + 1)
-  if (own.width !== undefined || own.foot !== undefined || own.median !== undefined || own.fence) return null
+  if (stub.widths || stub.breaks || own.width !== undefined || own.foot !== undefined || own.median !== undefined || own.fence) return null
   if (own.type === 'footway' || next.type === 'footway' || own.internal || next.internal) return null
   if (!stub.hand && (own.type !== next.type || !own.link !== !next.link)) return null
   const differs = (key: 'surface' | 'oneway' | 'name') => (own[key] || undefined) !== (next[key] || undefined) && !(drawn(stub) && !own[key])
@@ -989,7 +1084,7 @@ function setSpans(road: Road, key: 'width' | 'foot' | 'median' | 'oneway' | 'nam
 /** As the file keeps it: a slider's 0 can come as 5e-17, which would make a median of no width. */
 const tenth = (v: number) => Math.round(v * 10) / 10
 /** Kerb to kerb in metres; 0 leaves it to the type and the buildings. */
-export const setWidth = (road: Road, width: number) => setSpans(road, 'width', tenth(width) > 0 ? clamp(tenth(width), ...ROAD_WIDTH_RANGE) : undefined)
+export const setWidth = (road: Road, width: number) => setSpans(withWidths(road, []), 'width', tenth(width) > 0 ? clamp(tenth(width), ...ROAD_WIDTH_RANGE) : undefined)
 /** Footpath each side in metres; below 0 is automatic, 0 is none. */
 export const setFoot = (road: Road, foot: number) => setSpans(road, 'foot', tenth(foot) >= 0 ? clamp(Math.abs(tenth(foot)), ...ROAD_FOOT_RANGE) : undefined)
 /** What the carriageway is made of. Asphalt, the default, is not written down. */
@@ -1005,7 +1100,7 @@ export const setOneway = (road: Road, oneway: boolean) => setSpans(road, 'oneway
 /** The raised median in metres; 0 is none. It takes the place of a fence. */
 export function setMedian(road: Road, median: number): Road {
   const value = clamp(tenth(median), ...ROAD_MEDIAN_RANGE)
-  return value > 0 ? setSpans(setSpans(road, 'fence', undefined), 'median', value) : setSpans(road, 'median', undefined)
+  return value >= NOSE_LEAST ? setSpans(setSpans(road, 'fence', undefined), 'median', value) : setSpans(road, 'median', undefined)
 }
 /** What parts the two directions of a road: only a painted line, a fence, or a raised median. */
 export const MIDDLES = ['line', 'fence', 'median'] as const
@@ -1022,11 +1117,12 @@ export function setMiddle(road: Road, middle: Middle): Road {
   })
   return spans.every((s, i) => s === road.spans[i]) ? road : { ...road, spans }
 }
-/** The road with everything that shapes the other one: type, widths, median or fence, and surface. Name, direction and line stay. */
+/** The road with everything that shapes the other one: type, widths, median or fence, and surface. Name, direction and line stay, and its own width when the other's changes along the way. */
 export function likeRoad(road: Road, model: Road): Road {
   const { from: _f, name: _n, oneway: _o, metro: _m, ...shape } = model.spans[0]
   const spans = road.spans.map(({ from, name, oneway, metro }) => ({ ...shape, from, ...(name === undefined ? {} : { name }), ...(oneway ? { oneway } : {}), ...(metro ? { metro } : {}) }))
-  return { ...road, spans }
+  if (model.widths) return { ...road, spans: spans.map((s, i) => ({ ...s, ...(road.spans[i].width === undefined ? {} : { width: road.spans[i].width }) })) }
+  return { ...withWidths(road, []), spans }
 }
 export const setName = (road: Road, name: string) => setSpans(road, 'name', name.trim() || undefined)
 
@@ -1035,7 +1131,7 @@ export function simplifyRoad(net: Pick<RoadNet, 'node'>, road: Road, tol = 0.3):
   const line = lineOf(net, road)
   if (!line) return road
   const n = line.length / 2
-  const keep = new Set([0, n - 1, ...road.spans.map((s) => s.from)])
+  const keep = new Set([0, n - 1, ...road.spans.map((s) => s.from), ...(road.widths ?? []).map((w) => w.at), ...(road.breaks ?? []).flatMap((b) => [b.from, b.to])])
   const walk = (i: number, j: number) => {
     let worst = -1,
       far = 1
@@ -1057,10 +1153,12 @@ export function simplifyRoad(net: Pick<RoadNet, 'node'>, road: Road, tol = 0.3):
   for (let i = 1; i < fixed.length; i++) walk(fixed[i - 1], fixed[i])
   const order = [...keep].sort((a, b) => a - b)
   if (order.length === n) return road
+  const moved = (i: number) => order.indexOf(i)
   return {
-    ...road,
+    ...mapBreaks(road, moved, moved),
     pts: order.slice(1, -1).flatMap((i) => [line[2 * i], line[2 * i + 1]]),
     spans: road.spans.map((s) => ({ ...s, from: order.indexOf(s.from) })),
+    ...(road.widths && { widths: road.widths.map((w) => ({ ...w, at: order.indexOf(w.at) })) }),
   }
 }
 
@@ -1095,7 +1193,7 @@ function reachTo(net: Pick<RoadNet, 'node'>, road: Road, first: boolean, keep: R
     }
     for (; k > 1; k--) out = removePoint(out, 1)
   }
-  out = { ...out, a: keep.id }
+  out = withNose({ ...out, a: keep.id }, 'a', keep, noseOf(out, 'a', { x: line[0], z: line[1] }))
   return first ? out : reversed(out)
 }
 
@@ -1134,7 +1232,7 @@ function middleOf(net: RoadNet, ids: ReadonlySet<string>, outer: readonly { road
 function covered(net: RoadNet, road: Road, by: Road): boolean {
   const line = lineOf(net, road)!,
     over = lineOf(net, by)!
-  const half = (r: Road) => (r.spans[0].width ?? PRESETS[r.spans[0].type]?.width ?? 5) / 2
+  const half = (r: Road) => (r.widths ? Math.max(...r.widths.map((w) => w.left + w.right)) : r.spans[0].width ?? PRESETS[r.spans[0].type]?.width ?? 5) / 2
   const reach = Math.min(5, half(road) + half(by))
   const at = chain(line),
     length = at[at.length - 1]

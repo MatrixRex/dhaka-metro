@@ -185,3 +185,11 @@ test('walls keep their decimals and write gates only when there are some', () =>
   assert.equal(lines[1], '{"id":"w1","type":"plastered-concrete","h":2.4,"t":0.25,"seed":3,"overlays":0.33,"line":[0,1.3,10,0]},')
   assert.equal(lines[2], '{"id":"w2","type":"plastered-concrete","h":2,"t":0.2,"seed":4,"overlays":1,"gates":[{"at":4.1,"width":2,"kind":"opening"}],"line":[0,0,10,0]}')
 })
+
+test('the median breaks of a road are written after its nose, and only when there are some', () => {
+  const road = { id: 'r1', a: 'n1', b: 'n2', pts: [1, 2], spans: [{ from: 0, type: 'primary' }], nose: { a: [1, 0] }, hand: true }
+  const text = formatLayer(file('roads', [{ ...road, breaks: [{ from: 0, to: 1 }] }]))
+  assert.ok(text.includes('"nose":{"a":[1,0]},"breaks":[{"from":0,"to":1}],"hand":true}'), text)
+  assert.equal(formatLayer(parseLayer(text, 'roads')), text)
+  assert.ok(!formatLayer(file('roads', [{ ...road, breaks: [] }])).includes('breaks'))
+})

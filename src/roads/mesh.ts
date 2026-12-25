@@ -3,7 +3,7 @@
 import * as T from 'three'
 import type { Island } from './islands.ts'
 import { stripAtEnd } from './strips.ts'
-import { PAVER, Layer, widthsAt, type Corner, type Junction, type MedianKind, type MedianType, type RoadEdge, type RoadNetwork, type Widths } from './types.ts'
+import { MEDIAN_SHORT, PAVER, Layer, widthsAt, type Corner, type Junction, type MedianKind, type MedianType, type RoadEdge, type RoadNetwork, type Widths } from './types.ts'
 
 export type Lod = 'near' | 'mid' | 'far'
 
@@ -58,7 +58,7 @@ const kindOf = (type: MedianType): MedianKind => (type === 'none' ? 'metro-rail'
 export const KERB_BLOCK = 0.5
 export { PAVER }
 /** How far short of the road's end a median stops where no junction is. */
-const SHORT = 1.5
+const SHORT = MEDIAN_SHORT
 const ENDS = 7
 /** An outline or corner point this near an arm's own vertex is moved onto it. */
 const WELD = 0.12
@@ -323,12 +323,18 @@ function crossSection(edge: RoadEdge, lod: Lod, footL: number, footR: number, ha
   }
 
   footpath(-1, right, footR)
+  const eases = !!edge.profile.end
   if (raised(edge)) {
-    const eases = !!edge.profile.end
     carriageway(right, -hm, eases ? lanesOf(edge, 'right') : undefined)
     median(p.medianType)
     carriageway(hm, left, eases ? lanesOf(edge, 'left') : undefined)
-  } else carriageway(right, left)
+  } else {
+    const across = (end: number) => {
+      const w = endWidths(edge, end)
+      return w.median + w.left + w.right
+    }
+    carriageway(right, left, eases ? lanesIn(Math.min(across(0), across(1))) : undefined)
+  }
   footpath(1, left, footL)
 
   return bands

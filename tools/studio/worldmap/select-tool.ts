@@ -12,6 +12,7 @@ import { MOST_FLOORS, floorsOf, heightOf } from '../../../src/buildingspec.ts'
 import { footbridgeSpan, junctionLandings, pick, ringsOf, shapesOf, withShapes } from '../../../src/worldmap/spatial.ts'
 import { bendRoad, curveRoad, deleteRoads, lineOf, moveNodes, movePoint, pointNear, project, removePoint, settle, takeOut } from '../../../src/worldmap/roadedit.ts'
 import type { RoadEdit, RoadNet } from '../../../src/worldmap/roadedit.ts'
+import { addKerbPoint, dropKerbPoint, moveKerb, withKerbPoints } from '../../../src/worldmap/kerbedit.ts'
 import { alongAt, dropGate, endsAt, reshapeWall, slideGate } from '../../../src/worldmap/wall-edit.ts'
 import { lineLength, pointAt } from '../../../src/worldmap/walls.ts'
 import { moveBoundary } from '../../../src/worldmap/viaduct.ts'
@@ -26,6 +27,13 @@ import type { Snapped } from './draw-tools'
 import { deckCorners, junctionShapes } from './footbridge-geom'
 import type { RoadIndex } from './footbridge-geom'
 import { PALETTE } from './palette'
+import { beside } from './road-built'
+import { SIDES, createRoadKerbs, sideName } from './road-kerbs'
+import type { KerbHandle, KerbHeld, Kerbs, Side } from './road-kerbs'
+import type { KerbPoint } from '../../../src/worldmap/kerbedit.ts'
+import { placeBy } from '../../../src/worldmap/nose.ts'
+import { createRoadNoses } from './road-noses'
+import type { NoseEnd, NoseHeld } from './road-noses'
 import { roadSettings } from './road-settings'
 import type { Edit, MapStore } from './store'
 import type { EditorTool, SnapState } from './toolbox'
@@ -37,6 +45,9 @@ export { EDITABLE }
 
 const PICK_PX = 7
 const HANDLE_PX = 6
+/** How near a kerb of the selected road is taken hold of, and how wide the road must be drawn for that. */
+const KERB_PX = 6
+const KERBS_FROM_PX = 18
 /** Pointer travel before a press becomes a drag. */
 const DRAG_PX = 3
 const r1 = (v: number) => Math.round(v * 10) / 10
@@ -77,8 +88,12 @@ type Drag =
   /** An end (a, b) or the radius handle (r) of the selected corner. */
   | { kind: 'corner'; at: Point; client: Client; active: boolean; target: Target; orig: Corner; part: 'a' | 'b' | 'r'; preview: Corner | null; end: End | null }
   | { kind: 'box'; at: Point; client: Client; active: boolean; to: Point; additive: boolean }
+  /** A kerb of the selected road; `added`: at a new width point. */
+  | { kind: 'kerb'; at: Point; client: Client; active: boolean; target: Target; held: KerbHeld; added: boolean; serial: number }
+  /** The end of a median at a crossing. */
+  | { kind: 'nose'; at: Point; client: Client; active: boolean; target: Target; held: NoseHeld; serial: number }
   /** A road (s: where it was grabbed) or a node being dragged; serial tells whether the data changed meanwhile. */
-  | { kind: 'road'; at: Point; client: Client; active: boolean; target: Target; s: number; serial: number; edits: RoadEdit[] | null; alt: boolean; /** Pressed with Shift: a click adds it to the selection. */ add?: boolean; moved: number }
+  | { kind: 'road'; at: Point; client: Client; active: boolean; target: Target; s: number; serial: number; edits: RoadEdit[] | null; alt: boolean; /** How near a point of the road a click must be, metres. */ reach: number; /** Pressed with Shift: a click adds it to the selection. */ add?: boolean; /** Selected by this very press: a click then takes the road, not a point of it. */ fresh: boolean; moved: number }
 
 const same = (a: Target | null | undefined, b: Target | null | undefined) => !!a && !!b && a.layer === b.layer && a.id === b.id
 
@@ -153,6 +168,8 @@ export type SelectEnv = {
   network: () => RoadNetwork
   /** The finished roads by place: a footbridge that is moved stays on them. */
   roads: RoadIndex
+  /** Roads have other widths on trial, or no longer. */
+  tried?: () => void
   say?: (text: string, bad?: boolean) => void
 }
 
@@ -160,6 +177,15 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
   let selection: Target[] = []
   /** The corner that was clicked, with the text of its ring: once that changes, the corner may be another one. */
   let activeVertex: { ring: number; vertex: number; shape: string } | null = null
+  /** The point of the selected road that was clicked, by how far along the road it is: a width point, or one that may become one. */
+  let activeKerb: { id: string; s: number; side: Side } | null = null
+  /** A kerb under the pointer, where a click makes a width point. */
+  let overKerb: { s: number; side: Side } | KerbHandle | null = null
+  const roadKerbs = createRoadKerbs({ store, roads: env.roads, network: env.network })
+  const roadNoses = createRoadNoses({ store, roads: env.roads, network: env.network })
+  /** The end of a median that was clicked, and one under the pointer. */
+  let activeNose: { id: string; end: 'a' | 'b' } | null = null
+  let overNose: NoseEnd | null = null
   /** Whether the last delete has told its outcome itself. */
   let said = false
   let drag: Drag | null = null
@@ -178,10 +204,16 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     })
     if (sameList(clean, selection)) {
       // A click on it again lets go of its corner.
-      if (activeVertex) view.redraw()
+      if (activeVertex || activeKerb || activeNose) view.redraw()
       activeVertex = null
+      activeNose = null
+      setActiveKerb(null)
       return
     }
+    overKerb = null
+    overNose = null
+    activeKerb = null
+    activeNose = null
     selection = clean.map((t) => ({ layer: t.layer, id: t.id }))
     activeVertex = null
     for (const fn of listeners) fn(selection)
@@ -192,6 +224,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
 
   // Features that are gone (undone creation, discard, deleted) cannot stay selected.
   store.subscribe(() => {
+    roadNoses.forget()
     if (!selection.length) return
     if (activeVertex && ringText(store.get(selection[0].layer, selection[0].id) as Feature | undefined, activeVertex.ring) !== activeVertex.shape) {
       activeVertex = null
@@ -247,9 +280,185 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
 
   function cancel() {
     if (!drag) return
+    const wasKerb = drag.kind === 'kerb'
     drag = null
+    if (wasKerb) tryRoads([])
     store.setPreviews(null)
     view.redraw()
+  }
+
+  // --- The kerbs of the selected road ---
+
+  const kerbListeners = new Set<() => void>()
+  function setActiveKerb(next: typeof activeKerb) {
+    if (next?.id === activeKerb?.id && next?.s === activeKerb?.s && next?.side === activeKerb?.side) return
+    activeKerb = next
+    for (const fn of kerbListeners) fn()
+    view.redraw()
+  }
+  /** Roads as they would be: shown without their crossings blended until the edit is made. */
+  function tryRoads(roads: Road[]) {
+    if (!roads.length && !store.trialRoads.size) return
+    store.setTrialRoads(roads)
+    env.tried?.()
+  }
+  /** The kerbs of the one road that is selected, as they are now; null when they cannot be taken hold of. */
+  function kerbs(plain = false): Kerbs | null {
+    const t = selection.length === 1 && selection[0].layer === 'roads' ? selection[0] : null
+    if (!t || !env.usable('roads') || (drag && drag.kind !== 'kerb')) return null
+    return roadKerbs.of(t.id, drag?.kind === 'kerb' ? drag.held : undefined, plain)
+  }
+  /** The width point that was clicked, among those there are now. */
+  function activePoint(k: Kerbs): KerbHandle | null {
+    if (drag?.kind === 'kerb') return drag.held.handle
+    if (!activeKerb || activeKerb.id !== k.road.id) return null
+    const { s, side } = activeKerb
+    const index = k.points.findIndex((p) => Math.abs(p.s - s) < 1.5)
+    return index < 0 ? null : { index, side }
+  }
+  /** Kerbs too close together on the screen have no handles: the line itself is there. */
+  const kerbsShown = (k: Kerbs, scale: number) => {
+    const w = k.points[0]
+    return !!w && (w.left + w.right) * scale >= KERBS_FROM_PX
+  }
+  function dropKerb(k: Kerbs, index: number): boolean {
+    const next = k.road.widths ? dropKerbPoint(store.net, k.road, k.points, index) : null
+    if (!next) {
+      env.say?.(k.road.widths ? 'The last width point stays. Set the width to 0 in Properties to make it automatic again.' : `${k.road.id} has no width points yet: drag a kerb to make them. To delete the road, click its middle line first.`, true)
+      return false
+    }
+    setActiveKerb(null)
+    return store.commit(`Take out a width point of ${k.road.id}`, [{ layer: 'roads', id: k.road.id, after: next as unknown as Feature }])
+  }
+  /** The left button goes down on a kerb of the selected road, on the map or in the 3D view (`scale`: pixels to a metre there): on a handle, or anywhere for a new width point. Ctrl takes the width point out. */
+  function pressKerb(where: KerbHandle | { s: number; side: Side }, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY' | 'ctrlKey'>, scale: number) {
+    const k = kerbs()
+    if (!k) return
+    activeVertex = null
+    activeNose = null
+    if (ev.ctrlKey) {
+      if ('index' in where) dropKerb(k, where.index)
+      return
+    }
+    const { held, added } = 'index' in where ? { held: roadKerbs.hold(k, where, at, scale), added: false } : roadKerbs.holdLine(k, where.s, where.side, at, scale)
+    overKerb = null
+    drag = { kind: 'kerb', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target: { layer: 'roads', id: k.road.id }, held, added, serial: serial() }
+    view.redraw()
+  }
+  // --- The ends of its median ---
+
+  /** Where the median of the one road that is selected ends at its crossings. */
+  function noses(): NoseEnd[] {
+    const t = selection.length === 1 && selection[0].layer === 'roads' ? selection[0] : null
+    if (!t || !env.usable('roads')) return []
+    if (drag) return drag.kind === 'nose' ? [drag.held.nose] : []
+    return roadNoses.of(t.id)
+  }
+  const isNose = (n: NoseEnd, a: { id: string; end: 'a' | 'b' } | null) => !!a && a.id === n.road.id && a.end === n.end
+  const activeNoseOf = () => (activeNose && !drag ? noses().find((n) => isNose(n, activeNose)) : undefined)
+  /** Where the end is now, dragged or not. */
+  /** Its dots on the middle line: the width points between its ends. Its own ends are points of the network, and are moved as such. */
+  function dotsOf(k: Kerbs): { index: number; x: number; z: number }[] {
+    const nodes = [k.road.a, k.road.b].flatMap((id) => store.net.node(id) ?? [])
+    const ends = [...noses().map((n) => placeBy(n.line, n.mouth)), ...nodes]
+    return k.points.map((p, index) => ({ index, x: k.way(p.s).x, z: k.way(p.s).z })).filter((d) => !ends.some((e) => Math.hypot(e.x - d.x, e.z - d.z) < 3))
+  }
+  const dotUnder = (k: Kerbs, p: Point, scale: number) =>
+    dotsOf(k)
+      .map((d) => ({ ...d, d: Math.hypot(d.x - p.x, d.z - p.z) }))
+      .filter((d) => d.d < (HANDLE_PX * 1.5) / scale)
+      .sort((a, b) => a.d - b.d)[0]
+  function pressDot(k: Kerbs, index: number, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY' | 'ctrlKey'>, scale: number) {
+    if (ev.ctrlKey) return void dropKerb(k, index)
+    activeVertex = null
+    activeNose = null
+    drag = { kind: 'kerb', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target: { layer: 'roads', id: k.road.id }, held: roadKerbs.holdDot(k, index, at, scale), added: false, serial: serial() }
+    view.redraw()
+  }
+  /** Where the median of a road ends there, or the road itself. */
+  const nosePlace = (n: NoseEnd): Point => (drag?.kind === 'nose' && drag.held.now) || n.tip
+  function noseUnder(p: Point, scale: number): NoseEnd | null {
+    let best = (HANDLE_PX * 1.8) / scale,
+      found: NoseEnd | null = null
+    for (const n of noses()) {
+      const d = Math.hypot(n.tip.x - p.x, n.tip.z - p.z)
+      if (d < best) [best, found] = [d, n]
+    }
+    return found
+  }
+  function commitNose(n: NoseEnd, to: Point | null, label: string): boolean {
+    return store.commit(label, [{ layer: 'roads', id: n.road.id, after: roadNoses.edited(n, to) as unknown as Feature }])
+  }
+  /** The median ends by itself again. */
+  function dropNose(n: NoseEnd): boolean {
+    activeNose = null
+    setActiveKerb(null)
+    view.redraw()
+    if (n.set) return commitNose(n, null, `End point of ${n.road.id} by itself`)
+    env.say?.('The crossing puts this end point here by itself. Drag it to set another place. To delete the road, click its line first.', true)
+    return false
+  }
+  /** The left button goes down on the end of a median, on the map or in the 3D view. Ctrl lets it end by itself. */
+  function pressNose(n: NoseEnd, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY' | 'ctrlKey'>, scale: number) {
+    activeVertex = null
+    setActiveKerb(null)
+    if (ev.ctrlKey) return void dropNose(n)
+    overNose = null
+    drag = { kind: 'nose', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target: { ...selection[0] }, held: roadNoses.hold(n, at, scale), serial: serial() }
+    view.redraw()
+  }
+  /** The median as it will be while its end is dragged, x, z pairs. */
+  const noseShape = (): number[] => (drag?.kind === 'nose' && drag.active ? roadNoses.shape(drag.held) : [])
+
+  /**
+   * The point whose width can be set: the one of the selected road that was clicked, with a width point made
+   * there if it has none, or the point between two roads or at a dead end that is selected. A crossing has no width of its
+   * own: that comes from its roads.
+   */
+  function spot(plain = false): { k: Kerbs; points: KerbPoint[]; index: number; side: Side } | null {
+    const t = selection.length === 1 ? selection[0] : null
+    if (t?.layer === 'roadNodes' && env.usable('roads') && !drag) {
+      const at = store.net.at(t.id)
+      if (!at.length || at.length > 2 || store.net.node(t.id)?.roundabout || at[0].a === at[0].b || at[0].id === at[1]?.id) return null
+      const k = roadKerbs.of(at[0].id, undefined, plain)
+      return k && k.points.length ? { k, points: k.points, index: k.road.a === t.id ? 0 : k.points.length - 1, side: 'left' } : null
+    }
+    const k = kerbs(plain)
+    if (!k || !k.points.length) return null
+    const own = activePoint(k)
+    if (own) return { k, points: k.points, ...own }
+    if (!activeKerb || activeKerb.id !== k.road.id) return null
+    const { s, side } = activeKerb,
+      last = k.points.length - 1
+    // Inside the crossing it is the road's end point that counts.
+    if (s <= k.built.s0 + 0.5) return { k, points: k.points, index: 0, side }
+    if (s >= k.built.s1 - 0.5) return { k, points: k.points, index: last, side }
+    const made = addKerbPoint(k.points, s)
+    if (made) return { k, ...made, side }
+    return { k, points: k.points, index: k.points.reduce((a, q, i) => (Math.abs(q.s - s) < Math.abs(k.points[a].s - s) ? i : a), 0), side }
+  }
+  /** The width of the road at the point that was clicked, to either side by name; null when none is. */
+  function kerbWidth(): { width: number; left: number; right: number; names: Record<Side, string>; s: number; end: boolean } | null {
+    const at = spot()
+    if (!at) return null
+    const { left, right, s } = at.points[at.index],
+      w = at.k.way(s)
+    return { width: Math.round((left + right) * 10) / 10, left, right, names: { left: sideName(w, 'left'), right: sideName(w, 'right') }, s, end: isEnd(at.k, s) }
+  }
+  /** Whether a place along the road is where it meets a crossing. */
+  const isEnd = (k: Kerbs, s: number) => (k.built.s0 > 0.5 && Math.abs(s - k.built.s0) < 1) || (k.built.s1 < k.at[k.at.length - 1] - 0.5 && Math.abs(s - k.built.s1) < 1)
+  /** Sets it, half of the change on either side, or the distance to one kerb; `live`: only shown. */
+  function setKerbWidth(value: number, live: boolean, only?: Side) {
+    const p = spot(true)
+    if (!p || drag) return
+    const old = p.points[p.index],
+      left = only === 'left' ? value : only ? old.left : r1(old.left + (value - old.left - old.right) / 2),
+      right = only === 'right' ? value : only ? old.right : r1(value - left)
+    const road = p.k.road
+    const { roads } = moveKerb(store.net, road, p.points, p.index, only === 'right' ? { side: 'right', out: right, other: left } : { side: 'left', out: left, other: right }, roadKerbs.builtFor)
+    if (live) return tryRoads(roads)
+    store.commit(`Set the width of ${road.id}`, roads.map((r) => ({ layer: 'roads' as const, id: r.id, after: r as unknown as Feature })))
+    tryRoads([])
   }
 
   /** The selected feature whose corners can be edited right now, or null. */
@@ -315,7 +524,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
    * stays as it is until this proves to be a click.
    */
   function pressRoad(target: Target, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY' | 'ctrlKey'>, tol: number, keep = false) {
-    if (!keep && !selection.some((t) => same(t, target))) select([target])
+    const fresh = !keep && !selection.some((t) => same(t, target))
+    if (fresh) select([target])
     if (ev.ctrlKey) {
       if (target.layer === 'roads') removeRoadPoint(target.id, at, tol)
       else dissolveNodes([target.id])
@@ -323,7 +533,15 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     }
     const road = target.layer === 'roads' ? store.net.road(target.id) : undefined
     const line = road && lineOf(store.net, road)
-    drag = { kind: 'road', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, s: line ? project(line, at.x, at.z).s : 0, serial: serial(), edits: null, alt: false, moved: 0 }
+    drag = { kind: 'road', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, s: line ? project(line, at.x, at.z).s : 0, serial: serial(), edits: null, alt: false, reach: Math.max(tol, 1), fresh, moved: 0 }
+  }
+  /** A click on the line of the selected road: the point there, to set its width. */
+  function pickPoint(id: string, s: number, reach: number) {
+    const k = kerbs()
+    if (!k) return
+    const near = k.at.reduce((a, v) => (Math.abs(v - s) < Math.abs(a - s) ? v : a), k.at[0])
+    activeNose = null
+    setActiveKerb(Math.abs(near - s) <= reach ? { id, s: near, side: 'left' } : null)
   }
 
   /** The parts of a footbridge that can be taken hold of: all of it, an end of a straight one's span, or of one over a crossing a landing, stairs or the middle. */
@@ -414,6 +632,11 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
   }
   /** What a drag has done so far. */
   function dragText(d: Drag): string {
+    if (d.kind === 'nose') return roadNoses.text(d.held)
+    if (d.kind === 'kerb') {
+      const k = roadKerbs.of(d.target.id, d.held)
+      return k ? roadKerbs.text(k, d.held.handle) : ''
+    }
     if (d.kind === 'height') {
       const h = (d.preview ?? d.orig).h
       if (d.target.layer === 'walls') return `${h.toFixed(1)} m high`
@@ -467,6 +690,14 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       const sel = single()
       const hit: Hit | null = pick(store.state, store.hash, at.x, at.z, PICK_PX / view.cam.scale, { selected: sel, visible: env.pickable, get: (l, id) => store.get(l, id) })
       const client = { x: ev.clientX, y: ev.clientY }
+      // The ends of its median, then the kerbs of a selected road, with a handle at each width point.
+      const nose = ev.shiftKey ? null : noseUnder(at, view.cam.scale)
+      if (nose) return pressNose(nose, at, ev, view.cam.scale)
+      const k = kerbs()
+      const dot = k && kerbsShown(k, view.cam.scale) && !ev.shiftKey && dotUnder(k, at, view.cam.scale)
+      if (dot) return pressDot(k, dot.index, at, ev, view.cam.scale)
+      const kerb = k && kerbsShown(k, view.cam.scale) && !(ev.shiftKey && hit?.layer === 'roadNodes') ? roadKerbs.under(k, at, view.cam.scale, HANDLE_PX * 1.6, KERB_PX) : null
+      if (kerb) return pressKerb('handle' in kerb ? kerb.handle : kerb, at, ev, view.cam.scale)
       // The landing squares of a selected footbridge are handles.
       if (sel?.layer === 'footbridges') {
         const f = store.get('footbridges', sel.id) as Feature | undefined
@@ -539,7 +770,16 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       drag = { kind: 'box', at, client, active: false, to: at, additive: ev.shiftKey }
     },
     pointerMove(at, ev) {
-      if (!drag) return
+      if (!drag) {
+        const nose = noseUnder(at, view.cam.scale)
+        if (nose !== overNose) view.redraw()
+        overNose = nose
+        const k = nose ? null : kerbs()
+        const found = k && kerbsShown(k, view.cam.scale) ? roadKerbs.under(k, at, view.cam.scale, HANDLE_PX * 1.6, KERB_PX) : null
+        if (found || overKerb) view.redraw()
+        overKerb = !found ? null : 'handle' in found ? found.handle : found
+        return
+      }
       if (!drag.active) {
         if (Math.hypot(ev.clientX - drag.client.x, ev.clientY - drag.client.y) < DRAG_PX) return
         drag.active = true
@@ -565,6 +805,21 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         }
         // The walls beside it and the footbridges over it go along.
         store.setPreviews([...d.edits, ...store.follow(d.edits as unknown as Edit[])].map((e) => ({ target: { layer: e.layer, id: e.id }, feature: e.after as unknown as Feature })))
+        view.redraw()
+        return
+      }
+      if (drag.kind === 'nose') {
+        roadNoses.move(drag.held, at, ev.altKey || !env.snap.on)
+        view.redraw()
+        return
+      }
+      if (drag.kind === 'kerb') {
+        const { held } = drag
+        roadKerbs.move(held, at, { both: ev.shiftKey, free: ev.altKey, snap: env.snap.on })
+        const roads = held.now!.roads
+        // The walls beside it and the footbridges over it go along.
+        store.setPreviews(store.follow(roads.map((r) => ({ layer: 'roads' as const, id: r.id, after: r as unknown as Feature }))).map((e) => ({ target: { layer: e.layer, id: e.id }, feature: e.after as unknown as Feature })))
+        tryRoads(roads)
         view.redraw()
         return
       }
@@ -739,10 +994,35 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         return
       }
       store.setPreviews(null)
+      if (d.kind === 'nose') {
+        const { nose, now } = d.held
+        if (d.active && now && d.serial === serial()) commitNose(nose, now, `Set an end point of ${nose.road.id}`)
+        activeNose = { id: nose.road.id, end: nose.end }
+        // Its width shows in Properties.
+        const k = kerbs(),
+          m = k && placeBy(nose.line, nose.mouth)
+        if (k && m) setActiveKerb({ id: k.road.id, s: Math.min(k.built.s1, Math.max(k.built.s0, project(k.line, m.x, m.z).s)), side: 'left' })
+        view.redraw()
+        return
+      }
+      if (d.kind === 'kerb') {
+        const { road, points, now, handle } = d.held
+        const id = road.id
+        // Let go where it was, or only clicked: a new width point is made all the same.
+        const roads = d.active && now ? now.roads : d.added ? [withKerbPoints(store.net, road, points)] : []
+        const at = (d.active && now ? now.points : points)[handle.index].s
+        const edits = roads.filter((r) => JSON.stringify(r) !== JSON.stringify(store.net.road(r.id))).map((r) => ({ layer: 'roads' as const, id: r.id, after: r as unknown as Feature }))
+        if (edits.length && d.serial === serial()) store.commit(d.active ? `Set the width of ${id}` : `Add a width point to ${id}`, edits)
+        tryRoads([])
+        setActiveKerb({ id, s: at, side: handle.side })
+        view.redraw()
+        return
+      }
       if (d.kind === 'road') {
         if (!d.active) {
           if (d.add) select(selection.some((t) => same(t, d.target)) ? selection.filter((t) => !same(t, d.target)) : [...selection, d.target])
           else if (selection.length > 1 || !same(selection[0], d.target)) select([d.target])
+          else if (d.target.layer === 'roads' && !d.fresh) pickPoint(d.target.id, d.s, d.reach)
         } else if (d.edits?.length && d.serial === serial()) {
           const { layer, id } = d.target
           const label =
@@ -809,6 +1089,9 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       'Drag a road to curve it: the stretch within reach (Properties) becomes one smooth curve, the crossings at its ends stay. Alt moves only one point. Properties has Smooth road for a bumpy one.',
       'Drag a round point to move it, its roads following; the other points of the crossing stay. A straight road stays straight; hold Shift to make the bent ones straight too. Dropped within 3 m of another it becomes that one.',
       'Ctrl-click a point of a road removes it. On the round point between two roads, Ctrl-click or Delete dissolves it: the two become one road. On a point of a crossing it goes into the point beside it; with several selected (Shift-click) they become one. Delete removes selected roads and the points nothing uses.',
+      'Width of a road: click it, then drag a kerb until it sits on the kerb in the picture. Only that side moves; Shift moves both. A click on a kerb adds a width point: between two of them the width changes evenly. Drag one along the road to move it, Ctrl-click (or Delete) takes it out. Alt: no snapping, and the next road keeps its width.',
+      'Points of a road: click the road, then a point on its line, and Properties shows the width there and the distance to either kerb. Change it and only that point is another; between two such points the width changes evenly. A crossing has no width: it takes that of its roads at their end points.',
+      'End points: the round dots where the selected road meets a crossing. An orange one is also where its median ends: drag it into the crossing to make the median longer, back to make it shorter. It keeps to the road\'s line; Alt puts it anywhere. Ctrl-click (or Delete) lets it end by itself again.',
       'Drag empty ground to box-select (features fully inside).',
       'Drag a selection to move all of it (a viaduct section does not move: drag its end squares instead).',
       'Footbridge: drag it along its road, or on to another: it stays square on the road and takes its widths. Alt moves it freely. Drag a white square at an end to move that landing out or in, or to turn the footbridge.',
@@ -852,6 +1135,87 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     const { at, moved, target } = drag
     const to = view.cursor ?? at
     g.label(`${moved.toFixed(1)} m`, to.x, to.z, { dy: -16, size: 11, fill: '#ffe08a' })
+  }
+
+  /** The kerbs of the selected road, with a handle on each at every width point. */
+  function drawKerbs(g: DrawContext) {
+    const k = kerbs()
+    if (!k || !kerbsShown(k, g.cam.scale)) return
+    const { ctx } = g
+    const active = activePoint(k)
+    const path = new Path2D()
+    for (const side of SIDES) tracePath(path, k.kerbs[side])
+    ctx.lineWidth = 3 * g.px
+    ctx.strokeStyle = PALETTE.handle.outline
+    ctx.stroke(path)
+    ctx.lineWidth = 1.4 * g.px
+    ctx.strokeStyle = PALETTE.handle.vertex
+    ctx.stroke(path)
+    const across = new Path2D()
+    k.points.forEach((_, index) => {
+      const [a, b] = SIDES.map((side) => roadKerbs.placeOf(k, { index, side }))
+      tracePath(across, [a.x, a.z, b.x, b.z])
+    })
+    ctx.setLineDash([3 * g.px, 3 * g.px])
+    ctx.lineWidth = g.px
+    ctx.stroke(across)
+    ctx.setLineDash([])
+    const over = view.cursor && !drag ? overKerb : null
+    const chosen = drag?.kind === 'kerb' ? drag.held.handle.index : (active?.index ?? -1)
+    for (const d of [...dotsOf(k), ...(activeKerb && !active && !drag && !activeNose ? [{ index: -1, ...k.way(activeKerb.s) }] : [])]) {
+      ctx.beginPath()
+      ctx.arc(d.x, d.z, 5.5 * g.px, 0, Math.PI * 2)
+      ctx.fillStyle = d.index === chosen ? PALETTE.selection.accent : PALETTE.handle.vertex
+      ctx.fill()
+      ctx.lineWidth = 2 * g.px
+      ctx.strokeStyle = PALETTE.handle.outline
+      ctx.stroke()
+    }
+    k.points.forEach((_, index) => {
+      for (const side of SIDES) drawHandle(g, roadKerbs.placeOf(k, { index, side }), (active?.index === index && active.side === side) || (!!over && 'index' in over && over.index === index && over.side === side), PALETTE.selection.accent)
+    })
+    if (over && !('index' in over)) {
+      const p = beside(k.way(over.s), over.side, k.sides(over.s)[over.side])
+      ctx.beginPath()
+      ctx.arc(p.x, p.z, 4 * g.px, 0, Math.PI * 2)
+      ctx.fillStyle = PALETTE.handle.edge
+      ctx.fill()
+      ctx.lineWidth = g.px
+      ctx.strokeStyle = PALETTE.handle.outline
+      ctx.stroke()
+    }
+    if (drag?.kind !== 'kerb' || !drag.active) return
+    const to = view.cursor ?? roadKerbs.placeOf(k, drag.held.handle)
+    g.label(dragText(drag), to.x, to.z, { dy: -18, size: 12, fill: '#ffe08a' })
+  }
+
+  /** The end points of the selected road: a round handle at each, in the colour of the median that ends there. */
+  function drawNoses(g: DrawContext) {
+    if (g.cam.scale < 1.2) return
+    const { ctx } = g
+    const shape = noseShape()
+    if (shape.length) {
+      const path = new Path2D()
+      tracePath(path, shape, true)
+      ctx.fillStyle = PALETTE.finished.median
+      ctx.fill(path)
+      ctx.lineWidth = 1.5 * g.px
+      ctx.strokeStyle = PALETTE.handle.vertex
+      ctx.stroke(path)
+    }
+    for (const n of noses()) {
+      const p = nosePlace(n),
+        lit = drag?.kind === 'nose' || overNose === n || isNose(n, activeNose)
+      ctx.beginPath()
+      ctx.arc(p.x, p.z, (lit ? 7 : 6) * g.px, 0, Math.PI * 2)
+      ctx.fillStyle = n.median ? '#e8864f' : PALETTE.handle.vertex
+      ctx.fill()
+      ctx.lineWidth = 2 * g.px
+      ctx.strokeStyle = lit ? PALETTE.selection.accent : n.median ? PALETTE.handle.vertex : PALETTE.handle.outline
+      ctx.stroke()
+      const text = drag?.kind === 'nose' ? (drag.active ? dragText(drag) : '') : overNose === n ? 'end point' : ''
+      if (text) g.label(text, p.x, p.z, { dy: -18, size: 12, fill: '#ffe08a' })
+    }
   }
 
   /** Walls and footbridges that go along with what is dragged, without being selected: their own layers leave them out meanwhile. */
@@ -1014,6 +1378,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
             ctx.stroke()
           }
         }
+        drawKerbs(g)
+        drawNoses(g)
         if (s && pf && s.layer === 'footbridges') {
           const h = (HANDLE_PX * g.px) / 2
           ctx.lineWidth = g.px
@@ -1130,6 +1496,26 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     get activeVertex() {
       return activeVertex
     },
+    /** The kerbs of the one road that is selected, and what can be done with them. */
+    kerbs: () => kerbs(),
+    kerbPlace: roadKerbs.placeOf,
+    dotsOf,
+    pressDot,
+    /** The ends of its median. */
+    noses,
+    nosePlace,
+    pressNose,
+    noseShape,
+    noseLit: (n: NoseEnd) => drag?.kind === 'nose' || isNose(n, activeNose),
+    activePoint,
+    pressKerb,
+    kerbWidth,
+    setKerbWidth,
+    /** A width point of the selected road was clicked, or none is any more. */
+    onKerb(fn: () => void) {
+      kerbListeners.add(fn)
+      return () => void kerbListeners.delete(fn)
+    },
     select,
     cancel,
     refusal,
@@ -1170,6 +1556,25 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       said = false
       const s = single()
       if (s && activeVertex) return removeVertex(s, activeVertex)
+      const nose = activeNoseOf()
+      if (nose) {
+        said = true
+        return dropNose(nose)
+      }
+      const k = activeKerb && !drag ? kerbs() : null,
+        point = k && activePoint(k)
+      if (k && point && k.road.widths) {
+        said = true
+        return dropKerb(k, point.index)
+      }
+      // A plain point of the line: only that goes, not the road.
+      if (k) {
+        said = true
+        const at = k.way(activeKerb!.s)
+        setActiveKerb(null)
+        removeRoadPoint(k.road.id, at, 1)
+        return true
+      }
       const targets = selection.filter((t) => editable(t) || (t.layer === 'roads' && env.usable('roads')))
       if (!targets.length) {
         const nodes = selection.filter((t) => t.layer === 'roadNodes').map((t) => t.id)

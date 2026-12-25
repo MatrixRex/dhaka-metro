@@ -47,6 +47,38 @@ test('a width, a footpath and a median look at once as the solver makes them', (
   }
 })
 
+test('width points look at once as the solver makes them, whichever way the finished road runs', () => {
+  const now: Road = { ...west, spans: [{ ...west.spans[0], median: 2 }], widths: [{ at: 0, left: 4, right: 4 }, { at: 1, left: 16, right: 4 }] }
+  const { shown, solved } = both(west, now)
+  // Halfway, read off between the points.
+  const sides = (n: RoadNetwork, x: number) => {
+    const e = edgesAt(n, x, 0)[0],
+      w = widthsAlong(e),
+      p = e.points,
+      east = p[p.length - 2] > p[0]
+    for (let i = 2; i < p.length; i += 2) {
+      const f = (X + x - p[i - 2]) / (p[i] - p[i - 2])
+      if (f < 0 || f > 1) continue
+      const at = (k: 'left' | 'right') => w[i / 2 - 1][k] + (w[i / 2][k] - w[i / 2 - 1][k]) * f
+      return east ? [at('left'), at('right')] : [at('right'), at('left')]
+    }
+    throw new Error('not there')
+  }
+  const turnedNet = { ...net, edges: net.edges.map((e) => ({ ...e, points: Float32Array.from({ length: e.points.length }, (_, i) => e.points[e.points.length - 2 - (i >> 1) * 2 + (i % 2)]) })) }
+  const against = withRetouched(turnedNet, retouch(turnedNet, [{ line: line(west), was: west, now }]))
+  for (const x of [30, 75, 120])
+    for (const n of [shown, solved, against]) {
+      const [l, r] = sides(n, x)
+      assert.ok(Math.abs(l - (3 + (12 * x) / 150)) < 0.1, `${l} at ${x}`)
+      assert.ok(Math.abs(r - 3) < 0.1, `${r} at ${x}`)
+    }
+  // From one shape to another, and back to one width.
+  const from = solve(list.map((q) => (q === west ? now : q)))
+  const plain = withRetouched(from, retouch(from, [{ line: line(west), was: now, now: setWidth(now, 12) }]))
+  assert.ok(sides(plain, 75).every((v) => Math.abs(v - 5) < 0.01))
+  assert.deepEqual(sizeAt(withRetouched(from, retouch(from, [{ line: line(west), was: now, now: west }])), 70, 0), sizeAt(net, 70, 0))
+})
+
 test('back to automatic too', () => {
   const wide = setMedian(setWidth(west, 14), 2)
   const from = solve(list.map((r) => (r === west ? wide : r)))
@@ -66,4 +98,16 @@ test('other roads and the crossings stay, and nothing is lost', () => {
 test('the same shape changes nothing', () => {
   assert.equal(retouch(net, [{ line: line(up), was: up, now: { ...up, spans: [...up.spans] } }]).gone.size, 0)
   assert.equal(withRetouched(net, retouch(net, [])), net)
+})
+
+test('a median break looks at once as the solver makes it, and so does a closed one', () => {
+  const whole: Road = { ...west, pts: [X + 50, Z, X + 100, Z], spans: [{ ...west.spans[0], median: 2 }] }
+  const cut: Road = { ...whole, breaks: [{ from: 1, to: 2 }] }
+  const roads = (r: Road) => [r, ...list.slice(1)]
+  for (const [was, now] of [[whole, cut], [cut, whole]] as const) {
+    const built = solve(roads(was))
+    const shown = withRetouched(built, retouch(built, [{ line: [X, Z, ...was.pts, X + 150, Z], was, now }]))
+    const solved = solve(roads(now))
+    for (const x of [30, 75, 125]) assert.deepEqual(sizeAt(shown, x, 0.4), sizeAt(solved, x, 0.4), `${now.breaks ? 'cut' : 'closed'} at ${x}`)
+  }
 })

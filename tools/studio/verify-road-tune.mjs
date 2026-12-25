@@ -97,7 +97,7 @@ try {
   }
   // The names of what is drawn at 7 px a metre: asphalt, footpath, median, by their colours in the first picture.
   const asphalt = await colour(away(2))
-  const width = await slide(/^width/, 0.4, async () => {
+  const width = await slide(/^whole road/, 0.4, async () => {
     await shot('2-width-moving')
     return { at: await colour(away(8)), data: (await spans()).width, trial: await M((id) => window.__worldmap.store.trialRoads.get(id)?.spans[0].width, road.id), busy: await busy() }
   })
@@ -153,7 +153,7 @@ try {
   await settle()
   await quiet()
   const before = (await edges()).sent
-  const seen3d = await slide(/^width/, 0.25, async () => {
+  const seen3d = await slide(/^whole road/, 0.25, async () => {
     const t = performance.now()
     await page.waitForFunction((n) => window.__worldmap.split.roadsSent > n, before, { timeout: 5000 }).catch(() => undefined)
     await page.waitForFunction(() => window.__worldmap.split.upToDate, null, { timeout: 8000, polling: 50 })
@@ -168,7 +168,7 @@ try {
   await mode('2d')
   await quiet()
   const still = (await edges()).sent
-  await slide(/^width/, 0.5, async () => undefined)
+  await slide(/^whole road/, 0.5, async () => undefined)
   await solved()
   await quiet(600)
   check((await edges()).sent === still, 'with the 3D view hidden nothing is worked out for it')

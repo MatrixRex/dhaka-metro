@@ -9,7 +9,7 @@ export type EditGroup = { id: GroupId; label: string; title: string; layers: rea
 /** In the order of the bar. A tool of two groups belongs first of all to the one that comes first. "All" lists nothing: it has everything. */
 export const EDIT_GROUPS: readonly EditGroup[] = [
   { id: 'all', label: 'All', title: 'Everything on the map', layers: [], tools: [] },
-  { id: 'roads', label: 'Roads', title: 'Only roads, crossings, corners and traffic islands', layers: ['roads', 'roadNodes', 'corners', 'islands'], tools: ['road', 'split', 'corner', 'round', 'island'] },
+  { id: 'roads', label: 'Roads', title: 'Only roads, crossings, corners and traffic islands', layers: ['roads', 'roadNodes', 'corners', 'islands'], tools: ['road', 'split', 'median', 'corner', 'round', 'island'] },
   { id: 'structures', label: 'Structures', title: 'Only footbridges and viaduct sections', layers: ['footbridges', 'viaductSections'], tools: ['footbridge', 'viaduct'] },
   { id: 'buildings', label: 'Buildings & walls', title: 'Only buildings, building zones and walls', layers: ['buildings', 'zones', 'walls'], tools: ['polygon', 'rectangle', 'line'] },
   { id: 'land', label: 'Land & trees', title: 'Only land cover, water and trees', layers: ['areas', 'trees'], tools: ['polygon', 'rectangle', 'point', 'line'] },

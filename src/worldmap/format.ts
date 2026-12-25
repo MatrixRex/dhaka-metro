@@ -43,6 +43,9 @@ const writers: Record<string, Writer> = {
       return t + '}'
     })
     let t = `{"id":${str(f.id)},"a":${str(f.a)},"b":${str(f.b)},"pts":${list(f.pts, 3)},"spans":[${spans.join(',')}]`
+    if (f.widths?.length) t += `,"widths":[${f.widths.map((w: any) => `{"at":${raw(w.at)},"left":${num(w.left, 1)},"right":${num(w.right, 1)}}`).join(',')}]`
+    if (f.nose?.a || f.nose?.b) t += `,"nose":{${(['a', 'b'] as const).flatMap((k) => (f.nose[k] ? [`"${k}":${list(f.nose[k], 2)}`] : [])).join(',')}}`
+    if (f.breaks?.length) t += `,"breaks":[${f.breaks.map((b: any) => `{"from":${raw(b.from)},"to":${raw(b.to)}}`).join(',')}]`
     if (f.hand) t += ',"hand":true'
     return t + '}'
   },

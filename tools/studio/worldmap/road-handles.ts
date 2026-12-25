@@ -5,10 +5,12 @@ import * as T from 'three'
 import { PRESETS } from '../../../src/roads/presets.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { bandOf, nearestOnScreen, spaced, type Half, type Spaced } from '../../../src/worldmap/band.ts'
-import { lineOf, project, spanAt } from '../../../src/worldmap/roadedit.ts'
+import { chain, lineOf, project, spanAt } from '../../../src/worldmap/roadedit.ts'
+import { sidesAt } from '../../../src/worldmap/roadwidth.ts'
 import type { Target } from '../../../src/worldmap/spatial.ts'
 import type { Road, RoadNode } from '../../../src/worldmap/types.ts'
 import { createRoadIndex } from './footbridge-geom'
+import { SIDES } from './road-kerbs'
 import { ON_ROAD, fatLine, fatLines, overlay, shownOf, type Dot, type SceneEditor } from './scene-handles'
 import type { SelectTool } from './select-tool'
 import type { MapStore } from './store'
@@ -16,6 +18,10 @@ import type { Point } from './view'
 
 /** How near the pointer must be to the line, in pixels. */
 const LINE_PX = 9
+/** The same for a kerb. */
+const KERB_PX = 8
+/** A road narrower than this on the screen has no kerb handles, pixels. */
+const KERBS_FROM_PX = 40
 /** Dots of the points of a road: this many pixels apart, and none where a road of 3 m would be thinner than the dot. */
 const DOTS = { apart: 13, perMetre: 3 }
 /** More roads than this changed at once (a big undo) are not outlined. */
@@ -167,14 +173,14 @@ export function createRoadHandles(env: {
       const { pts, s, seg } = spaced(line, 3)
       if (s.length < 2) continue
       const w = widthsOf(known)
+      const at0 = chain(line)
       const total = s[s.length - 1]
       let k = 0
       const half = s.map((d, i) => {
         while (k < w.t.length - 1 && w.t[k + 1] <= d / total) k++
-        if (!trying.length) return w.half[k]
-        const { width, foot } = spanAt(road, seg[i]),
+        const { foot } = spanAt(road, seg[i]),
           h = w.half[k]
-        return { left: width ? width / 2 : h.left, right: width ? width / 2 : h.right, footLeft: foot ?? h.footLeft, footRight: foot ?? h.footRight }
+        return { ...h, ...sidesAt(road, at0, d), footLeft: foot ?? h.footLeft, footRight: foot ?? h.footRight }
       })
       const band = bandOf(pts, (i) => half[i])
       const from = at.length / 3
@@ -198,6 +204,12 @@ export function createRoadHandles(env: {
       add(fatLines(middles, centre, ox, oz))
     }
     if (held?.line.length) add(fatLines([held.line], accent, ox, oz))
+    // The kerbs of the selected road, which can be dragged.
+    const k = roads.some((r) => r.id === held?.target.id) ? null : select.kerbs()
+    if (k) add(fatLines([k.kerbs.left, k.kerbs.right], kerbs, ox, oz))
+    // The median up to where its end is dragged.
+    const shape = select.noseShape()
+    if (shape.length) add(fatLines([[...shape, shape[0], shape[1]]], centre, ox, oz))
     // A selected roundabout: the kerbs of its island and of the road round it.
     const round = held?.target.layer === 'roadNodes' ? store.shownNode(held.target.id) : undefined
     if (round?.roundabout) {
@@ -230,12 +242,27 @@ export function createRoadHandles(env: {
     group,
     name: 'road',
     layer: 'roads',
-    dots() {
-      return (now()?.ends ?? []).map((e): Dot => {
+    dots(sight) {
+      const ends = (now()?.ends ?? []).map((e): Dot => {
         const target: Target = { layer: 'roadNodes', id: e.id }
         // The road stays selected, so that one can go on with it; a click selects the crossing.
         return { key: `node:${e.id}`, x: e.x, z: e.z, hold: { press: (ev) => select.pressRoad(target, e, ev, 2, true) } }
       })
+      for (const n of select.noses())
+        ends.push({ key: `nose:${n.road.id}:${n.end}`, ...select.nosePlace(n), px: 14, white: !n.median, lit: select.noseLit(n), hold: { press: (ev) => select.pressNose(n, n.tip, ev, sight.scale(n.tip)) } })
+      const k = select.kerbs()
+      if (!k) return ends
+      const active = select.activePoint(k)
+      return [
+        ...ends,
+        ...select.dotsOf(k).map((d): Dot => ({ key: `point:${d.index}`, x: d.x, z: d.z, px: 13, white: true, lit: active?.index === d.index, hold: { press: (ev) => select.pressDot(k, d.index, d, ev, sight.scale(d)) } })),
+        ...k.points.flatMap((p, index) => {
+          const pair = SIDES.map((side) => ({ side, at: select.kerbPlace(k, { index, side }) }))
+          const [a, b] = sight.onScreen(pair.flatMap(({ at }) => [at.x, at.z]))
+          if (!a || !b || (Math.hypot(a.x - b.x, a.y - b.y) < KERBS_FROM_PX && (p.left + p.right) * sight.scale(pair[0].at) < KERBS_FROM_PX)) return []
+          return pair.map(({ side, at }): Dot => ({ key: `kerb:${index}:${side}`, ...at, px: 13, white: true, lit: active?.index === index && active.side === side, hold: { press: (ev) => select.pressKerb({ index, side }, at, ev, sight.scale(at)) } }))
+        }),
+      ]
     },
     points({ onScreen }) {
       const line = now()?.line ?? []
@@ -257,6 +284,21 @@ export function createRoadHandles(env: {
     holdAt(aim) {
       const h = now()
       const near = h?.line.length ? nearestOnScreen(aim.onScreen(h.dense.pts), aim.x, aim.y, LINE_PX) : null
+      // A kerb, unless the middle line is nearer.
+      const k = h && select.kerbs()
+      if (k)
+        for (const side of SIDES) {
+          const line = k.kerbs[side],
+            shown = aim.onScreen(line),
+            on = nearestOnScreen(shown, aim.x, aim.y, Math.min(KERB_PX, near?.d ?? KERB_PX))
+          if (!on) continue
+          const i = 2 * on.index,
+            at = { x: line[i] + (line[i + 2] - line[i]) * on.t, z: line[i + 1] + (line[i + 3] - line[i + 1]) * on.t },
+            s = k.along[on.index] + (k.along[on.index + 1] - k.along[on.index]) * on.t
+          const metres = Math.hypot(line[i + 2] - line[i], line[i + 3] - line[i + 1]) || 1,
+            [a, b] = [shown[on.index]!, shown[on.index + 1]!]
+          return { at, y: ON_ROAD, mark: true, press: (e) => select.pressKerb({ s, side }, at, e, Math.max(1, Math.hypot(b.x - a.x, b.y - a.y) / metres)) }
+        }
       if (!h || !near) return null
       const p = h.dense.pts,
         i = 2 * near.index
@@ -264,6 +306,11 @@ export function createRoadHandles(env: {
       return { at, y: ON_ROAD, mark: true, press: (e) => select.pressRoad(h.target, at, e, 2, true) }
     },
     follow(to) {
+      const nose = select.dragged && select.noseShape().length ? select.noses()[0] : null
+      if (nose) return select.nosePlace(nose)
+      const k = select.dragged && select.kerbs(),
+        p = k && select.activePoint(k)
+      if (k && p) return select.kerbPlace(k, p)
       // On the road itself: it follows the pointer, but not when the curve cannot get there.
       const h = now()
       return h?.line.length && select.dragged?.target.layer === 'roads' ? project(h.line, to.x, to.z) : null
@@ -277,7 +324,7 @@ export function createRoadHandles(env: {
       const h = now()
       if (!h) return ''
       if (h.target.layer === 'roadNodes') return 'Drag the round point: its roads follow, straight ones stay straight. Shift: all straight. Ctrl-click dissolves it.'
-      return 'Drag the blue line to bend the road, a round end to move the crossing (Shift: its roads straight). Alt: one point only. Ctrl-click removes a point.'
+      return 'Drag a white kerb to make the road wider there (Shift: both kerbs), the blue line to bend it, a round end to move the crossing, the dot at an end of the median to make it longer or shorter. Click a point to set its width in Properties. Ctrl-click takes a point out.'
     },
     update() {
       if (pending.size && !store.previewCount) {

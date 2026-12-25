@@ -61,6 +61,8 @@ export type Street = { id: Id; rank: number; width: number; line: Ring }
 export const ROAD_WIDTH_RANGE = [2, 50] as const
 export const ROAD_FOOT_RANGE = [0, 8] as const
 export const ROAD_MEDIAN_RANGE = [0, 8] as const
+/** From the middle line of a road to its kerb at a width point, metres. */
+export const ROAD_SIDE_RANGE = [1, 40] as const
 
 /** A roundabout: island radius, width of the road round it and of the footpath on the island's edge, metres. */
 export const ROUNDABOUT_RANGE = { r: [2, 60], ring: [4, 20], foot: [0, 8] } as const
@@ -102,6 +104,10 @@ export type RoadSpan = {
   /** An internal road with a boom barrier at each entrance; without it the compound's own gates do. */
   barrier?: boolean
 }
+/** A width point: at the point `at` of a road the kerbs are this far from its middle line; left and right as its points run. */
+export type RoadWidth = { at: number; left: number; right: number }
+/** A stretch without a median, by the points of a road's line. */
+export type RoadBreak = { from: number; to: number }
 /** pts are the interior points; the end points come from the nodes a and b. */
 export type Road = {
   id: Id
@@ -109,6 +115,18 @@ export type Road = {
   b: Id
   pts: Ring
   spans: RoadSpan[]
+  /** Width points in order along the road, for one whose width changes (./roadwidth.ts). With them no span has a width. */
+  widths?: RoadWidth[]
+  /**
+   * Where the median ends at the crossing at either end of the road, when it is set by hand: x, z metres from
+   * that end's node (./nose.ts). Without it, it ends where the kerbs beside it turn.
+   */
+  nose?: { a?: [number, number]; b?: [number, number] }
+  /**
+   * Stretches whose median is cut out by hand: from the point `from` to the point `to` of the full line (both
+   * ends included), in order along the road and apart. The kerbs stay where they are.
+   */
+  breaks?: RoadBreak[]
   /** Drawn or bent by hand: the finished road stays on this line instead of being smoothed up to 2 m off it. */
   hand?: boolean
 }

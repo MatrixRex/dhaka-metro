@@ -57,7 +57,7 @@ const TOOL_SHAPE: Record<string, Shape> = { polygon: 'polygon', rectangle: 'poly
 
 /** The palette's groups, by tool id, in order; Select stands above them and a tool named nowhere goes last. */
 const GROUPS: { title: string; tools: string[] }[] = [
-  { title: 'Roads', tools: ['road', 'split', 'corner', 'round', 'island'] },
+  { title: 'Roads', tools: ['road', 'split', 'median', 'corner', 'round', 'island'] },
   { title: 'Structures', tools: ['footbridge', 'viaduct'] },
   { title: 'Land and buildings', tools: ['polygon', 'rectangle', 'point', 'line'] },
 ]

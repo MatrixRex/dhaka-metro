@@ -148,3 +148,24 @@ test('the middle of a footbridge over a crossing stays where it was put, its lan
   assert.deepEqual(followRoads(one(), [put(bendRoad(one(), one().road('r1')!, 100, 0, 5, 45))])!.bridges([{ ...f, x: 1000 }]), [])
   assert.deepEqual(armTo(f, { x: 1, z: 13 }), { angle: 1.571, length: 12 })
 })
+
+test('a wall follows the kerb of its side where the width changes along the road, and the other side stays', () => {
+  const net = one()
+  const r = net.road('r1')!
+  const { width: _, ...span } = r.spans[0]
+  // North is 6 m further out at the far end.
+  const f = followRoads(net, [put({ ...r, spans: [span], widths: [{ at: 0, left: 5, right: 5 }, { at: 1, left: 11, right: 5 }] })])!
+  const [north] = f.walls([wall([40, -7.3, 160, -7.3])])
+  for (const p of along(north.line)) near(-p.z, 7.3 + (6 * p.x) / 200, 0.3, `at ${p.x.toFixed(1)}:`)
+  assert.deepEqual(f.walls([wall([40, 7.3, 160, 7.3])]), [])
+})
+
+test('a footbridge over a median that is cut out is fitted again', () => {
+  const r = road('r1', 'n1', 'n2', [80, 0, 120, 0], { spans: [{ from: 0, type: 'residential', width: 10, foot: 2, median: 2 }] })
+  const net = netOf([node('n1', 0, 0), node('n2', 200, 0)], [r])
+  const f = followRoads(net, [put({ ...r, breaks: [{ from: 1, to: 2 }] })])!
+  const bridge: StraightFootbridge = { id: 'f1', x: 100, z: 0, dir: Math.PI / 2, left: 4, right: 4, median: 2, footLeft: 2, footRight: 2, width: 3, stairsLeft: 'forward', stairsRight: 'back', roof: false }
+  const [out] = f.bridges([bridge]) as StraightFootbridge[]
+  assert.equal(out.median, 0)
+  assert.deepEqual([out.left, out.right], [5, 5])
+})

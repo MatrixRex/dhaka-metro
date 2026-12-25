@@ -25,6 +25,7 @@ import { retouch, withRetouched } from '../../../src/worldmap/trial.ts'
 import { createRoadNote } from '../worldmap/road-note'
 import { createRoadTools } from '../worldmap/road-tools'
 import { createRoundTool } from '../worldmap/round-tool'
+import { createMedianTool } from '../worldmap/median-tool'
 import { createProperties } from '../worldmap/properties'
 import { createSelectTool } from '../worldmap/select-tool'
 import { createSplitView, type SplitSettings } from '../worldmap/split-view'
@@ -215,7 +216,7 @@ export const adapter: StudioAdapter = {
     }
 
     const factory = createFactory(store)
-    const select = createSelectTool(view, store, { pickable, usable, treeLook: (x, z) => split3d.treeLook(x, z), snap, say, network: () => cachedRoads!, roads })
+    const select = createSelectTool(view, store, { pickable, usable, treeLook: (x, z) => split3d.treeLook(x, z), snap, say, network: () => cachedRoads!, roads, tried: () => touchUp() })
     // Features of another group are not locked or hidden: say where they are edited instead.
     const shut = select.refusal
     select.refusal = (layers) => {
@@ -247,6 +248,7 @@ export const adapter: StudioAdapter = {
     for (const tool of createRoadTools({ view, store, select, factory, snap, blocked, say })) toolbox.register(tool)
     toolbox.register(createCornerTool({ view, store, snap, network: () => cachedRoads!, blocked, commit: toolbox.commit, say }))
     toolbox.register(createRoundTool({ view, store, pickable, say }))
+    toolbox.register(createMedianTool({ view, store, network: () => cachedRoads, blocked, say, tried: () => touchUp() }))
     const properties = createProperties(panel, store, inPanel, factory, { previews, roads, junctions, network: () => cachedRoads!, reveal: blocked, supportsOf: (id) => check?.supportsOf(id) ?? null, say, redraw: () => view.redraw(), tried: () => touchUp() })
 
     const undoBtn = data.addButton({ title: 'Undo' })
@@ -592,8 +594,9 @@ export const adapter: StudioAdapter = {
           if (!select.said) say(`Deleted: ${store.history.nextUndo.label.replace(/^Delete /, '')}`)
         }
       } else if (k === 'escape') {
-        select.cancel()
-        select.select(null)
+        // In the middle of a drag only that is given up.
+        if (select.holding) select.cancel()
+        else select.select(null)
       }
     }
     window.addEventListener('keydown', onKey)

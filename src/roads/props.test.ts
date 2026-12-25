@@ -144,3 +144,18 @@ test('an internal road set to have barriers has one where it opens on a public r
   // A wide road is shut from both sides.
   assert.ok(count(net(edge(0, 0, 50, false), edge(1, 50, 90, true, 6))) > count(lane) * 1.5)
 })
+
+test('a road without a median that eases to one with more lanes is built whole', async (t) => {
+  const dir = mkdtempSync(join(process.cwd(), 'node_modules', '.ease-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const out = join(dir, 'mesh.mjs')
+  await build({ entryPoints: [join(process.cwd(), 'src/roads/mesh.ts')], bundle: true, format: 'esm', platform: 'node', external: ['three'], outfile: out, logLevel: 'silent' })
+  const m = await import(pathToFileURL(out).href)
+  const points = Float32Array.from({ length: 26 }, (_, i) => (i % 2 ? 0 : i * 2.5))
+  for (const marked of [true, false])
+    for (const [left, right] of [[22, 15], [6, 4], [4, 9]]) {
+      const profile = { median: 0, medianType: 'none', left: 15, right: 15, paintedKerb: true, marked, end: { median: 0, left, right } }
+      const edge = { id: 0, points, heights: new Float32Array(13), footLeft: new Float32Array(13).fill(3), footRight: new Float32Array(13).fill(3), along: 0, rank: 0, profile }
+      for (const lod of ['near', 'mid', 'far']) assert.ok(m.buildRoadGeometry({ edges: [edge], junctions: [], islands: [] }, lod).index.length > 0)
+    }
+})

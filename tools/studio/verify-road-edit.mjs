@@ -336,17 +336,19 @@ try {
   await page.keyboard.press('v')
   const part = { x: found.far.x, z: found.far.z }
   const dir = { x: found.far.nz, z: -found.far.nx }
+  // A click on a road that is selected already takes one of its points, and Delete then only that.
+  await page.evaluate(() => window.__worldmap.select.select(null))
   await click({ x: part.x + dir.x * 8, z: part.z + dir.z * 8 })
   const picked = await page.evaluate(() => document.querySelector('.tp-rotv')?.textContent.match(/Properties: (r\d+)/)?.[1] ?? null)
   check(!!picked, `selected a part (${picked})`)
   const field = (label) => page.locator('.tp-lblv').filter({ has: page.locator('.tp-lblv_l', { hasText: label }) }).locator('input').first()
-  await field('width (0 = auto)').fill('12')
-  await field('width (0 = auto)').press('Enter')
+  await field('whole road (0 = auto)').fill('12')
+  await field('whole road (0 = auto)').press('Enter')
   await field('median m (0 = none)').fill('2')
   await field('median m (0 = none)').press('Enter')
   const set = await get('roads', picked)
   check(set.spans.every((s) => s.width === 12 && s.median === 2), 'width 12 m and median 2 m set on every span')
-  await field('width (0 = auto)').scrollIntoViewIfNeeded()
+  await field('whole road (0 = auto)').scrollIntoViewIfNeeded()
   solved = await settled()
   check(!solved.error, `finished roads after the width: ${JSON.stringify(solved)}`)
   await shot('03-properties')

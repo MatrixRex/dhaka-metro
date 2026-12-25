@@ -7,11 +7,13 @@ import {
   FOOT,
   JUNCTIONS,
   LINK_WIDTH,
-  FENCE,
   METRO,
   OVERRIDES,
   PRESETS,
 } from '../../src/roads/presets.ts'
+import { MEDIAN_SHORT, widthsAt } from '../../src/roads/types.ts'
+import { sidesAt, varies } from '../../src/worldmap/roadwidth.ts'
+import { NOSE_LEAST, beside as bySideOf, middleWidth, noseOf, noseRing } from '../../src/worldmap/nose.ts'
 import { arcLine, capOf, cornerLine, roundRing } from '../../src/worldmap/corner.ts'
 import { Grid, VIADUCT, add, closest, cross, dist, dot, leftOf, onTrack, pierPoint, rightOf, sub, unit } from './road-geom.mjs'
 
@@ -58,6 +60,10 @@ export function layerToChains(nodesLayer, roadsLayer) {
     const points = [nodes[a].slice()]
     for (let i = 0; i < road.pts.length; i += 2) points.push([road.pts[i], road.pts[i + 1]])
     points.push(nodes[b].slice())
+    // Width points: how far out each kerb is at every point, and whether that changes along the road.
+    const along = [0]
+    if (road.widths) for (let i = 1; i < points.length; i++) along.push(along[i - 1] + dist(points[i - 1], points[i]))
+    const uneven = varies(road)
     const info = points.map((_, i) => {
       let span = road.spans[0]
       for (const s of road.spans) if (s.from <= i) span = s
@@ -73,15 +79,70 @@ export function layerToChains(nodesLayer, roadsLayer) {
       if (span.internal) attrs.internal = true
       if (span.internal && span.barrier) attrs.barrier = true
       for (const k of ['width', 'foot', 'median']) if (span[k] !== undefined) attrs[k] = span[k]
+      if (road.widths) {
+        const { left, right } = sidesAt(road, along, along[i])
+        attrs.sides = [left, right].map((v) => Math.round(v * 1000) / 1000)
+        if (uneven) attrs.uneven = road.id
+      }
       if (road.hand) attrs.traced = true
       if (span.fence) attrs.fence = true
       return { a: attrs }
     })
+    // Where its median is cut out by hand: places along each stretch, to be found again on the finished line.
+    const breaks = road.breaks?.map(({ from, to }) => {
+      const places = [points[from]]
+      for (let i = from + 1; i <= to; i++) {
+        const n = Math.max(1, Math.ceil(dist(points[i - 1], points[i]) / 3))
+        for (let k = 1; k <= n; k++) places.push(add(points[i - 1], sub(points[i], points[i - 1]), k / n))
+      }
+      return places
+    })
     const tip = a === b ? foldOf(points) : 0
-    if (!tip) return { points, info, ends: [a, b] }
-    return { points: points.slice(0, tip + 1), info: info.slice(0, tip + 1), ends: [a, nodes.push(points[tip].slice()) - 1] }
+    // Where its median ends at either crossing, when that is set by hand.
+    const noses = ['a', 'b'].map((k) => noseOf(road, k, nodesLayer.features[k === 'a' ? a : b]))
+    if (!tip) return { points, info, ends: [a, b], ...(noses.some(Boolean) && { noses }), ...(breaks && { breaks }) }
+    return { points: points.slice(0, tip + 1), info: info.slice(0, tip + 1), ends: [a, nodes.push(points[tip].slice()) - 1], ...(breaks && { breaks }) }
   })
+  passNoses(nodesLayer, chains)
   return { nodes, chains }
+}
+
+/** A break this far off a road's finished line is not on it; two this close along it are one, metres. */
+const BROKEN_NEAR = 6,
+  BROKEN_JOIN = 6
+/** An end point is handed on no further than this along the roads that carry on from its own, metres. */
+const HANDED = 100
+/**
+ * A crossing can take in a whole short road. The end point that is set on it then holds for the road that
+ * carries on from it, with the line of the short one (`over`) from the crossing's node to there.
+ */
+function passNoses(nodesLayer, chains) {
+  const set = chains.filter((c) => c.noses)
+  if (!set.length) return
+  const at = new Map()
+  for (const c of chains) for (const n of c.ends) at.set(n, [...(at.get(n) ?? []), c])
+  const handed = []
+  for (const first of set)
+    first.noses.forEach((nose, end) => {
+      if (!nose) return
+      const node = first.ends[end],
+        over = []
+      let c = first,
+        from = end
+      for (let far = 0; ; ) {
+        const line = from ? c.points.slice().reverse() : c.points
+        const on = c.ends[1 - from],
+          list = at.get(on)
+        far += line.reduce((sum, p, i) => sum + (i ? dist(line[i - 1], p) : 0), 0)
+        over.push(...line.slice(0, -1))
+        const next = list.length === 2 && list.find((x) => x !== c)
+        if (!next || next === first || far > HANDED || nodesLayer.features[on]?.roundabout) return
+        from = next.ends[0] === on ? 0 : 1
+        c = next
+        handed.push([c, from, { ...nose, node, over: over.slice() }])
+      }
+    })
+  for (const [c, end, nose] of handed) if (!c.noses?.[end]) (c.noses ??= [undefined, undefined])[end] = nose
 }
 
 /**
@@ -148,7 +209,9 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       while (i < points.length - 2 && along[i + 1] < s) i++
       const f = along[i + 1] > along[i] ? (s - along[i]) / (along[i + 1] - along[i]) : 0
       out.push(add(points[i], sub(points[i + 1], points[i]), f))
-      meta.push(info[f < 0.5 ? i : i + 1])
+      const near = info[f < 0.5 ? i : i + 1],
+        [x, y] = [info[i].a.sides, info[i + 1].a.sides]
+      meta.push(near.a.uneven && x && y ? { ...near, a: { ...near.a, sides: x.map((v, k) => Math.round((v + (y[k] - v) * f) * 1000) / 1000) } } : near)
     }
     const p = out.map((q) => q.slice())
     // On the piers' line the median has to stay under the piers. Where that road has turned off it,
@@ -266,9 +329,11 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     const preset = PRESETS[a.type]
     const at = onTrack(p, 60)
     a = { ...a, metro }
+    // By width points: the narrower side counts as the width, what the other has more comes on top.
+    if (a.sides) a.width = 2 * Math.min(...a.sides)
     const match = (o) => at && at.s >= o.from && at.s <= o.to && a.rank <= o.maxRank && (!o.metro || a.metro)
     const override = OVERRIDES.find(match)
-    const own = a.fence ? FENCE : a.median || 0
+    const own = middleWidth(a)
     let median = 0,
       medianType = 'none',
       side = halfOf({ ...a, metro: false }, -1),
@@ -289,6 +354,7 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       }
     }
     if (a.width !== undefined) side = Math.max(1, (a.width - median) / 2)
+    const more = a.sides?.map((v) => Math.max(0, Math.max(1, v - median / 2) - side)) ?? [0, 0]
     // An internal road is private: no public footpath beside it, and nothing painted on it.
     if (a.internal) foot = 0
     foot = a.foot ?? foot
@@ -302,6 +368,9 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       median,
       medianType,
       side,
+      // More on one side than on the other, for a road with width points.
+      more,
+      uneven: a.uneven,
       foot,
       floor: Math.min(foot, a.metro ? FOOT.metroFloor : (FOOT.floor[a.rank] ?? 0)),
       paintedKerb: preset.paintedKerb && !a.internal,
@@ -381,7 +450,8 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     const roadGrid = new Grid(32)
     for (const chain of wantedBeside) {
       for (let i = 1; i < chain.points.length; i++) {
-        const item = { a: chain.points[i - 1], b: chain.points[i], half: chain.want[i].median / 2 + chain.want[i].side, chain }
+        const w = chain.want[i],
+          item = { a: chain.points[i - 1], b: chain.points[i], half: w.more.map((v) => w.median / 2 + w.side + v), chain }
         roadGrid.insert(...item.a, ...item.b, item)
       }
     }
@@ -410,7 +480,10 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
           roadGrid.each(add(p, normal, 20), 20, (o) => {
             if (o.chain === chain) return
             const t = rayHit(p, normal, o.a, o.b)
-            if (t < 40 && Math.abs(dot(d, unit(sub(o.b, o.a)))) >= 0.8) foot = Math.min(foot, (t - o.half - w.median / 2 - side) / 2)
+            const run = unit(sub(o.b, o.a))
+            // Up to the side of the other road that faces this one.
+            const half = o.half[dot(normal, leftOf(run)) < 0 ? 0 : 1]
+            if (t < 40 && Math.abs(dot(d, run)) >= 0.8) foot = Math.min(foot, (t - half - w.median / 2 - side - w.more[k]) / 2)
           })
           sides[k].push(Math.floor(side * 4 + 0.01) / 4)
           feet[k].push(Math.max(w.floor, Math.min(w.foot, foot)))
@@ -428,6 +501,8 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       )
       const along = lengths(chain.points)
       chain.foot = feet.map((v) => taper(v, along, chain.want))
+      // A road with uneven widths, and those set by hand that it runs on into: their kerbs are followed point by point.
+      const flows = chain.want.some((w) => w.uneven)
       chain.profile = chain.points.map((_, i) => {
         const w = chain.want[i]
         const [sideL, sideR] = sideOf[kind(i)]
@@ -436,8 +511,8 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
           corner: w.corner,
           median: w.median,
           medianType: w.median ? w.medianType : 'none',
-          left: w.hand ? w.side : w.rank === 4 ? PRESETS.footway.width / 2 : sideL,
-          right: w.hand ? w.side : w.rank === 4 ? PRESETS.footway.width / 2 : sideR,
+          left: w.hand ? w.side + w.more[0] : w.rank === 4 ? PRESETS.footway.width / 2 : sideL,
+          right: w.hand ? w.side + w.more[1] : w.rank === 4 ? PRESETS.footway.width / 2 : sideR,
           paintedKerb: w.paintedKerb,
           marked: w.marked,
           surface: w.surface,
@@ -446,6 +521,7 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
           ...(w.hand || chain.info[i].a.traced ? { hand: true } : {}),
           // Its width is set by hand, not only its line.
           sized: w.hand,
+          ...(flows && w.hand && w.rank !== 4 ? { flows: w.uneven ?? 'plain' } : {}),
         }
         return withMedian(profile, w.own)
       })
@@ -520,6 +596,21 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     const f = len ? Math.max(0, Math.min(1, (s - along[i]) / len)) : 0
     return values[i] + (values[i + 1] - values[i]) * f
   }
+  /** The sides at distance s of a road whose kerbs are followed point by point, beside a median of this width. */
+  function sidesOn(profile, along, s, median) {
+    let i = 0
+    while (i < along.length - 2 && along[i + 1] <= s) i++
+    const len = along[i + 1] - along[i],
+      f = len > 1e-6 ? Math.max(0, Math.min(1, (s - along[i]) / len)) : 0
+    const p = profile[i],
+      q = profile[i + 1]
+    // Over a change that eases, or into a road of automatic width, there is nothing even in between.
+    const [x, y] = p.flows && q?.flows && !steps(p, q) ? [p, q] : f < 0.5 || !q ? [p, p] : [q, q]
+    const kerb = (k) => x.median / 2 + x[k] + (y.median / 2 + y[k] - x.median / 2 - x[k]) * f
+    return { left: Math.round((kerb('left') - median / 2) * 1000) / 1000, right: Math.round((kerb('right') - median / 2) * 1000) / 1000 }
+  }
+  /** Whether the road is another one from this point to the next, and the kerbs jump by more than they do along either; points are 3 m apart. */
+  const steps = (p, q) => p.median !== q.median || (p.flows !== q.flows && Math.max(Math.abs(p.left - q.left), Math.abs(p.right - q.right)) > 0.3)
   /** A footpath at a junction mouth is either wide enough to meet a corner, or none. */
   const atMouth = (w) => (w < FOOT.min ? 0 : Math.round(w * 100) / 100)
   function armOf(chain, end) {
@@ -534,12 +625,15 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
   }
   /** The content of the arms of a crossing, in their order: the same text, the same crossing. */
   const armsKey = (arms) => arms.map((a) => a.chain.sectionKey + (a.end ? '>' : '<') + arms.findIndex((b) => b.chain === a.chain)).join(';')
-  /** The arm's cross-section where it is cut, in the outward sense. */
-  function mouth(arm, t) {
+  /** The arm's cross-section where it is cut, in the outward sense; `own`: with these widths, read along the chain. */
+  function mouth(arm, t, own) {
     const { p, i } = pointAt(arm.points, arm.along, t)
     const q = pointAt(arm.points, arm.along, Math.min(arm.along.at(-1), t + 2)).p
     const d = unit(dist(p, q) > 0.01 ? sub(q, p) : sub(arm.points[i + 1], arm.points[i]))
-    const w = arm.profile[nearest(arm.along, t + 1)]
+    let w = arm.profile[nearest(arm.along, t + 1)]
+    // As wide as the road is at the cut itself.
+    if (w.flows) w = { ...w, ...sidesOn(arm.profile, arm.along, t, w.median) }
+    if (own) w = { ...w, ...own }
     const [l, r] = arm.end ? [w.right, w.left] : [w.left, w.right]
     const [fl, fr] = arm.foot.map((v) => atMouth(valueAt(v, arm.along, t)))
     const hl = w.median / 2 + l,
@@ -619,11 +713,16 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
   }
   /** The radius a kerb turns with there, with room behind it for the footpath. */
   const flareRadius = (m, left) => Math.max(m.w.corner, 4, (left ? m.footL : m.footR) + 1)
+  /** Metres over which a road may change its width at a roundabout. */
+  const EASING = 15
   /** How far out along an arm its mouth is clear of the roundabout. */
   function clearOf(circle, arm) {
     const far = Math.min(arm.along.at(-1), circle.r + circle.ring + 45)
     for (let s = 0; s < far; s += 0.5) {
-      const m = mouth(arm, s)
+      // The finished road may still be easing here from or into the width it has close by: there is room for the widest.
+      const near = [-1, -0.5, 0, 0.5, 1].map((k) => mouth(arm, Math.max(0, Math.min(far, s + k * EASING)))),
+        [hl, hr] = ['hl', 'hr'].map((k) => Math.max(...near.map((v) => v[k])))
+      const m = mouth(arm, s, { median: 0, medianType: 'none', left: arm.end ? hr : hl, right: arm.end ? hl : hr })
       if (dist(m.p, [circle.x, circle.z]) < circle.r + circle.ring + 0.5) continue
       if ([true, false].every((left) => (flare(circle, m, left, flareRadius(m, left))?.s ?? 0) <= 0)) return s
     }
@@ -802,12 +901,16 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       points: [...a.points, ...b.points],
       info: [...a.info, ...b.info],
       ends: [a.ends[0], b.ends[1]],
+      noses: [a.noses?.[0], b.noses?.[1]],
+      ...((a.breaks || b.breaks) && { breaks: [...(a.breaks ?? []), ...(b.breaks ?? [])] }),
       id: idOf(`join ${x.chain.id} ${x.end} ${y.chain.id} ${y.end}`),
     }
     return chain
   }
+  /** What a point says of its road, seen from the other end: left is right. */
+  const turnedInfo = (i) => (i.a.sides ? { ...i, a: { ...i.a, sides: i.a.sides.slice().reverse() } } : i)
   function reverseChain(c) {
-    return { points: c.points.slice().reverse(), info: c.info.slice().reverse(), ends: [c.ends[1], c.ends[0]] }
+    return { points: c.points.slice().reverse(), info: c.info.map(turnedInfo).reverse(), ends: [c.ends[1], c.ends[0]], noses: c.noses?.slice().reverse(), ...(c.breaks && { breaks: c.breaks }) }
   }
 
   // ---- Corners by hand --------------------------------------------------------
@@ -937,8 +1040,8 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
         const node = nodes.push(chain.points[best].slice()) - 1
         union(node, inside[0])
         chains.splice(chains.indexOf(chain), 1,
-          { points: chain.points.slice(0, best + 1), info: chain.info.slice(0, best + 1), ends: [chain.ends[0], node], id: idOf(`head ${chain.id} ${best}`) },
-          { points: chain.points.slice(best), info: chain.info.slice(best), ends: [node, chain.ends[1]], id: idOf(`tail ${chain.id} ${best}`) })
+          { points: chain.points.slice(0, best + 1), info: chain.info.slice(0, best + 1), ends: [chain.ends[0], node], noses: [chain.noses?.[0]], breaks: chain.breaks, id: idOf(`head ${chain.id} ${best}`) },
+          { points: chain.points.slice(best), info: chain.info.slice(best), ends: [node, chain.ends[1]], noses: [undefined, chain.noses?.[1]], breaks: chain.breaks, id: idOf(`tail ${chain.id} ${best}`) })
       }
       overrideNodes.push({ o, node: inside[0] })
     }
@@ -1053,7 +1156,21 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
         const pair = dividedPair(arms.map((a, i) => mouth(a, t[i])), gap)
         if (pair) for (const i of [pair.i, pair.j]) t[i] = Math.max(t[i], Math.min(gap / 2 + 0.3, arms[i].along.at(-1) - 6))
       }
-      junctions.set(root, { arms, t, override, gap })
+      // So is the end point of a road that is set by hand, and with it the end of its median.
+      const noses = arms.map((arm, i) => {
+        const set = arm.chain.noses?.[arm.end]
+        if (!set || (set.over && find(set.node) !== find(root))) return
+        const over = set.over ?? [],
+          before = over.length ? lengths([...over, arm.points[0]]).at(-1) : 0,
+          line = [...over, ...arm.points]
+        const at = bySideOf(line, set)
+        // On the line as mapped it is on the road's finished line too, which may run up to 2 m beside that.
+        const { points } = arm.chain.mapped
+        if (Math.abs(bySideOf([...over, ...(arm.end ? points.slice().reverse() : points)], set).off) < 0.3) at.off = 0
+        t[i] = Math.max(t[i], Math.min(at.s - before + mouth(arm, t[i]).w.median / 2 + 0.5, arm.along.at(-1) - 6))
+        return { line, before, at }
+      })
+      junctions.set(root, { arms, t, override, gap, noses })
     }
     if (doubled.size) {
       for (const c of doubled) mark(c.ends)
@@ -1396,11 +1513,22 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
   /**
    * A median goes on past the mouth as far as the kerbs beside it still run straight on, with a round nose.
    */
-  function medianNoses(mouths, kerbs, hands, through) {
+  function medianNoses(mouths, kerbs, hands, through, arms, t, noses) {
     const n = mouths.length
     mouths.forEach((m, i) => {
       if (through && (i === through.i || i === through.j)) return
       const half = m.w.median / 2
+      if (noses[i]) {
+        // By hand, along the road's own line; a fence just stops there. Without a median it is only how far out
+        // the crossing begins.
+        const fence = m.w.medianType === 'fence',
+          { line, before, at } = noses[i]
+        if (m.w.median < NOSE_LEAST && !fence) return
+        const ring = noseRing(line, before + t[i] + 0.05, at, half, fence)
+        if (ring && fence) strips.push({ ring, type: 'fence', painted: false })
+        else if (ring) islands.push(ring)
+        return
+      }
       if (half < 0.4) return
       const run = (line, end) => {
         // A corner by hand may stand beside the road's own kerb.
@@ -1531,8 +1659,8 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     return found
   }
   /** Works out one crossing: adds to the outlines, islands, medians and numbers. */
-  function outlineAt(root, { arms, t, override, gap }, handsOf) {
-    const mouths = arms.map((a, i) => mouth(a, t[i]))
+  function outlineAt(root, { arms, t, override, gap, noses, own }, handsOf) {
+    const mouths = arms.map((a, i) => mouth(a, t[i], own[i]))
     const hands = handsOf.slice()
     const backs = []
     const roads = through(mouths),
@@ -1607,7 +1735,7 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     if (override?.circle) circles.push(override.circle)
     const pair = !override?.circle && dividedPair(mouths, gap)
     if (pair) medianThrough(pair, mouths, gap, gap ? nodes[membersOf(root).find((n) => nodesLayer.features[n]?.gap === gap)] : undefined)
-    medianNoses(mouths, kerbs, hands, pair)
+    medianNoses(mouths, kerbs, hands, pair, arms, t, noses)
     // Counter-clockwise from above, with z pointing down the picture.
     if (areaOf(outline) > 0) outline.reverse()
     const corners = []
@@ -1677,64 +1805,49 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     })
     outlines.push({ outline, corners, rank: Math.min(...mouths.map((m) => m.w.rank)) })
   }
-  for (const [root, junction] of junctions) {
-    const { arms, t, override, gap } = junction
-    const hands = arms.map((_, i) => {
-      const next = arms[(i + 1) % arms.length]
-      const is = (h, arm) => h.chain === arm.chain && h.end === arm.end
-      return placed.findLast((h) => is(h.from, arms[i]) && is(h.to, next))
-    })
-    // What is set by hand there is not in the key.
-    if (gap || hands.some(Boolean)) {
-      outlineAt(root, junction, hands)
-      continue
-    }
-    const lists = [outlines, strips, circles, islands]
-    const before = lists.map((l) => l.length)
-    const done = remembered(cache.outlines, armsKey(arms) + '|' + t.join() + JSON.stringify(override), () => {
-      const was = { ...stats },
-        hullsWere = hulls
-      outlineAt(root, junction, hands)
-      const counted = Object.keys(stats).filter((k) => stats[k] !== was[k]).map((k) => [k, stats[k] - (was[k] ?? 0)])
-      const made = lists.map((l, k) => l.splice(before[k]))
-      for (const [k, v] of counted) stats[k] -= v
-      const more = hulls - hullsWere
-      hulls = hullsWere
-      return { made, counted, hulls: more }
-    })
-    lists.forEach((l, k) => l.push(...done.made[k]))
-    for (const [k, v] of done.counted) stats[k] = (stats[k] ?? 0) + v
-    hulls += done.hulls
-  }
-
   // ---- Edges -----------------------------------------------------------------
   /** A median this wide ends with a nose where the road goes on without one. */
   const NOSE = 1.2,
     /** A stretch of automatic width with less than this at its own width, between two eases, is no more than a pinch. */
     PINCH = 40
-  /** Where a width set by hand, a road drawn by hand or an automatic median begins or ends on a road that runs on: half the ease on each side. */
-  function handEase(chain, along, from, to, i) {
+  /** The widths of a profile without its median: its kerbs where they are. */
+  const outer = ({ median, left, right }) => ({ median: 0, left: median / 2 + left, right: median / 2 + right })
+  /** How far apart two sets of kerbs are. */
+  const apart = (a, b) => Math.max(Math.abs(a.median / 2 + a.left - b.median / 2 - b.left), Math.abs(a.median / 2 + a.right - b.median / 2 - b.right))
+  /**
+   * Where a width set by hand, a road drawn by hand or an automatic median begins or ends on a road that runs on: half the ease on each side.
+   * A median beside none does not ease: it is noted in `noses` with the way to the bare side, and only the kerbs ease, on that side.
+   */
+  function handEase(chain, along, from, to, i, noses) {
     const p = chain.profile[i - 1],
       q = chain.profile[i]
     if (!p.hand && !q.hand && !!p.median === !!q.median) return
     if (p.rank === 4 || q.rank === 4) return
-    const nose = !!p.median !== !!q.median && Math.min(NOSE, p.median || q.median)
-    const widths = ({ median, left, right }) => (median || !nose ? { median, left, right } : { median: nose, left: left - nose / 2, right: right - nose / 2 })
-    const change = Math.max(
-      Math.abs(p.median / 2 + p.left - q.median / 2 - q.left),
-      Math.abs(p.median / 2 + p.right - q.median / 2 - q.right),
-      Math.abs(p.median - q.median) / 2,
-    )
+    if (p.flows && q.flows && p.medianType === q.medianType && !steps(p, q)) return
+    const cut = (along[i - 1] + along[i]) / 2
+    const both = { rank: p.rank, marked: p.marked && q.marked, surface: p.surface && q.surface, internal: (p.internal && q.internal) || undefined, barrier: (p.barrier && q.barrier) || undefined }
+    const widths = ({ median, left, right }) => ({ median, left, right })
+    if (!p.median !== !q.median) {
+      const dir = p.median ? 1 : -1
+      noses.push({ s: cut, dir })
+      const [full, bare] = p.median ? [p, q] : [q, p]
+      const change = apart(full, bare)
+      if (change < 0.05) return
+      const length = Math.max(12, Math.min(60, 10 * change))
+      const [first, last] = dir > 0 ? [outer(full), widths(bare)] : [widths(bare), outer(full)]
+      return { cut, nose: dir > 0 ? 'from' : 'to', sized: [p.sized, q.sized], from: Math.max(from, dir > 0 ? cut : cut - length), to: Math.min(to, dir > 0 ? cut + length : cut), profile: { ...bare, ...both, ...first, medianType: 'none', end: last } }
+    }
+    const change = Math.max(apart(p, q), Math.abs(p.median - q.median) / 2)
     if (change < 0.05) return
-    const length = Math.max(12, Math.min(60, 10 * change)),
-      cut = (along[i - 1] + along[i]) / 2
-    return { cut, sized: [p.sized, q.sized], from: Math.max(from, cut - length / 2), to: Math.min(to, cut + length / 2), profile: { ...(p.median ? p : q), rank: p.rank, ...widths(p), marked: p.marked && q.marked, surface: p.surface && q.surface, internal: (p.internal && q.internal) || undefined, barrier: (p.barrier && q.barrier) || undefined, end: widths(q) } }
+    const length = Math.max(12, Math.min(60, 10 * change))
+    return { cut, sized: [p.sized, q.sized], from: Math.max(from, cut - length / 2), to: Math.min(to, cut + length / 2), profile: { ...(p.median ? p : q), ...both, ...widths(p), end: widths(q) } }
   }
   /** The changes by hand put in where the piers' road leaves room: two that are close share what is between them, or become one. */
-  function layHand(hands, out) {
+  function layHand(hands, out, noses) {
     const piers = out.slice()
     const laid = []
     for (const e of hands) {
+      clip(e, noses, e.cut)
       if (piers.some((o) => (e.cut > o.from && e.cut < o.to) || o.over === e.cut)) continue
       for (const o of piers) {
         if (e.from >= o.to || e.to <= o.from) continue
@@ -1744,7 +1857,9 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       const last = laid.at(-1)
       // An automatic width between two set by hand has to have some length to be more than a pinch.
       const pinch = last && last.sized[0] && !last.sized[1] && !e.sized[0] && e.sized[1] && e.from - last.to < PINCH
-      if (last && (pinch || e.from < last.to)) {
+      // A median ends between the two: each keeps to its own side of that.
+      const parted = last && noses.some((n) => n.s > last.from + 1e-6 && n.s < e.to - 1e-6)
+      if (last && !parted && (pinch || e.from < last.to)) {
         const half = (last.cut + e.cut) / 2
         // Too little between them for the width there to be reached: straight from the first to the last.
         if (pinch || half - last.from < 4 || e.to - half < 4 || e.cut - last.cut < 8) {
@@ -1752,25 +1867,35 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
           last.cut = half
           last.sized = [last.sized[0], e.sized[1]]
           last.profile = { ...last.profile, end: e.profile.end }
+          last.nose = last.nose === 'from' ? 'from' : e.nose === 'to' ? 'to' : undefined
           continue
         }
         last.to = e.from = half
       }
       laid.push(e)
     }
-    for (const { from, to, profile } of laid) {
+    for (const { from, to, profile, nose } of laid) {
       if (to - from < 4) continue
-      out.push({ from, to, profile })
+      out.push({ from, to, profile, nose })
       stats.eased = (stats.eased ?? 0) + 1
     }
   }
-  /** The stretches of a chain, between from and to, over which the piers' road eases into another. */
+  /** Keeps an ease to the side of every end of a median that its own change, at `cut`, is on. */
+  function clip(e, noses, cut) {
+    for (const n of noses) {
+      if (!(n.s > e.from && n.s < e.to)) continue
+      if (cut > n.s) e.from = n.s
+      else e.to = n.s
+    }
+  }
+  /** The stretches of a chain, between from and to, over which the piers' road eases into another, and where medians end. */
   function easesOf(chain, along, from, to) {
     const out = [],
-      hands = []
+      hands = [],
+      noses = []
     for (let i = 1; i < chain.points.length; i++) {
       if (chain.on[i] === chain.on[i - 1]) {
-        const ease = handEase(chain, along, from, to, i)
+        const ease = handEase(chain, along, from, to, i, noses)
         if (ease) hands.push(ease)
         continue
       }
@@ -1805,7 +1930,10 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
         }
         break
       }
-      if (changeTo(other) < 0.05 && over === undefined) continue
+      // No median beside the piers' road: its median ends here, and only the kerbs ease.
+      const bare = !other.median && !chain.profile[chain.on[i] ? i - 1 : i].median
+      if (bare) noses.push({ s: cut, dir: chain.on[i] ? -1 : 1 })
+      if (bare ? apart(pier, other) < 0.05 && over === undefined : changeTo(other) < 0.05 && over === undefined) continue
       const length = Math.min(room, Math.max(lengthTo(other), over === undefined ? 0 : Math.abs(cut - over)))
       // Off the piers: before the change where they begin, after it where they end.
       let a = Math.max(from, chain.on[i] ? cut - length : cut),
@@ -1817,17 +1945,93 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
         other = chain.profile[nearest(along, chain.on[i] ? from : to)]
       }
       if (b - a < 8 || out.some((e) => a < e.to && b > e.from)) continue
-      const [first, last] = chain.on[i] ? [widths(other), widths(pier)] : [widths(pier), widths(other)]
+      // Widths reached at the road's end may have a median again.
+      const plain = bare && !other.median
+      const sides = plain ? outer : widths
+      const [first, last] = chain.on[i] ? [sides(other), sides(pier)] : [sides(pier), sides(other)]
       out.push({
         from: a,
         to: b,
         over,
-        profile: { ...pier, ...first, medianType: 'metro-rail', marked: pier.marked && other.marked, end: last },
+        cut,
+        nose: plain ? (chain.on[i] ? 'to' : 'from') : undefined,
+        profile: { ...pier, ...first, medianType: plain ? 'none' : 'metro-rail', marked: pier.marked && other.marked, end: last },
       })
       stats.eased = (stats.eased ?? 0) + 1
     }
-    layHand(hands, out)
-    return out
+    for (const e of out) clip(e, noses, e.cut)
+    layHand(hands, out, noses)
+    // Beside kerbs that are followed point by point, an ease begins and ends with the widths there.
+    for (const e of out) {
+      const end = { ...e.profile.end }
+      let { median, left, right } = e.profile
+      if (e.nose !== 'from' && chain.profile[nearest(along, e.from)].flows) ({ left, right } = sidesOn(chain.profile, along, e.from, median))
+      if (e.nose !== 'to' && chain.profile[nearest(along, e.to)].flows) Object.assign(end, sidesOn(chain.profile, along, e.to, end.median))
+      e.profile = { ...e.profile, left, right, end }
+    }
+    return { eases: out.filter((e) => e.to - e.from > 0.5), noses }
+  }
+  /**
+   * The stretches of a finished line, between from and to, where the median is cut out by hand: s0 and s1,
+   * in order, and the ends of medians that are left to do with.
+   */
+  function breaksOn(chain, along, from, to, noses, profile) {
+    if (!chain.breaks) return { cuts: [], noses }
+    const found = []
+    for (const places of chain.breaks) {
+      let lo = Infinity,
+        hi = -Infinity
+      for (const p of places) {
+        let best = BROKEN_NEAR,
+          s
+        for (let i = 1; i < chain.points.length; i++) {
+          const c = closest(p, chain.points[i - 1], chain.points[i])
+          if (c.d <= best) [best, s] = [c.d, along[i - 1] + dist(chain.points[i - 1], c.q)]
+        }
+        if (s === undefined) continue
+        lo = Math.min(lo, s)
+        hi = Math.max(hi, s)
+      }
+      if (hi > lo) found.push([lo, hi])
+    }
+    found.sort((a, b) => a[0] - b[0])
+    const cuts = []
+    for (const [lo, hi] of found) {
+      const last = cuts.at(-1)
+      if (last && lo - last[1] < BROKEN_JOIN) last[1] = Math.max(last[1], hi)
+      else cuts.push([lo, hi])
+    }
+    let left = noses
+    for (const cut of cuts) {
+      // Too little is left before a mouth for a median: cut it out as well.
+      if (cut[0] - from < profile(from).median + MEDIAN_SHORT) cut[0] = Math.min(cut[0], from)
+      if (to - cut[1] < profile(to).median + MEDIAN_SHORT) cut[1] = Math.max(cut[1], to)
+      // A median that ends by itself in or beside the break ends where the break says.
+      left = left.filter((n) => {
+        const [a, b] = n.dir > 0 ? [cut[0] - 0.5, cut[1] + MEDIAN_SHORT] : [cut[0] - MEDIAN_SHORT, cut[1] + 0.5]
+        if (!(n.s > a && n.s < b)) return true
+        if (n.dir > 0) cut[1] = Math.max(cut[1], n.s + MEDIAN_SHORT)
+        else cut[0] = Math.min(cut[0], n.s - MEDIAN_SHORT)
+        return false
+      })
+    }
+    return { cuts: cuts.filter(([lo, hi]) => hi > from && lo < to), noses: left }
+  }
+  /** A profile inside a break: no median, its half on either carriageway, the kerbs where they are. */
+  const opened = (p) => {
+    const half = ({ median, left, right }) => ({ median: 0, left: median / 2 + left, right: median / 2 + right })
+    return { ...p, ...half(p), medianType: 'none', ...(p.end && { end: half(p.end) }) }
+  }
+  /** An ease that is cut at other places has to be in straight parts: its own stops, and those places. */
+  function straightened(ease, places) {
+    const length = ease.to - ease.from,
+      count = Math.ceil(length / 3)
+    const at = [...Array.from({ length: count + 1 }, (_, k) => ease.from + (length * k) / count), ...places.filter((s) => s > ease.from && s < ease.to)].sort((a, b) => a - b)
+    return at.slice(1).flatMap((to, i) => {
+      if (to - at[i] < 1e-3) return []
+      const a = widthsAt(ease.profile, at[i] - ease.from, length)
+      return [{ from: at[i], to, profile: { ...ease.profile, ...a, end: widthsAt(ease.profile, to - ease.from, length), even: true } }]
+    })
   }
   // A point is x, z, left and right footpath width.
   function simplify(points, tolerance) {
@@ -1873,7 +2077,8 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     if (to - from > 4.2) stops.push(stop(to - 2))
     stops.push(stop(to, y))
     // Where the road on the piers runs on into another width, it eases over on the other's side.
-    const eases = easesOf(chain, along, from, to)
+    const eased = easesOf(chain, along, from, to)
+    let { eases } = eased
     for (const ease of eases) {
       const count = Math.ceil((ease.to - ease.from) / 3)
       for (let k = 0; k <= count; k++) {
@@ -1886,12 +2091,62 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       }
       stops.sort((a, b) => a.s - b.s)
     }
-    const profileAt = (s) => eases.find((e) => s > e.from && s < e.to)?.profile ?? chain.profile[nearest(along, s)]
+    const unbroken = (s) => eases.find((e) => s > e.from && s < e.to)?.profile ?? chain.profile[nearest(along, s)]
+    const { cuts, noses } = breaksOn(chain, along, from, to, eased.noses, unbroken)
+    // A median is drawn short of where its edge ends, so the edge runs that much on into the bare side: past
+    // the place where it ends by itself, and into a break.
+    const open = cuts.map(([a, b]) => [a > from ? a + MEDIAN_SHORT : a, b < to ? b - MEDIAN_SHORT : b]).filter(([a, b]) => b > a)
+    eases = eases.flatMap((e) => (open.some(([a, b]) => e.from < b && e.to > a) ? straightened(e, open.flat()) : [e]))
+    for (const s of [...noses.map((n) => n.s + n.dir * MEDIAN_SHORT), ...open.flat()]) {
+      if (!(s > from + 0.5 && s < to - 0.5)) continue
+      for (let i = stops.length - 2; i > 0; i--) if (Math.abs(stops[i].s - s) < 1) stops.splice(i, 1)
+      stops.push(stop(s))
+      stops.sort((a, b) => a.s - b.s)
+    }
+    /** For a place in that run-on, the place on the median's side that it goes by. */
+    const held = (s) => {
+      const n = noses.find((n) => (s - n.s) * n.dir > -1e-6 && (s - n.s) * n.dir < MEDIAN_SHORT + 1e-6)
+      return n ? n.s - n.dir * 0.01 : s
+    }
+    const profileAt = (s) => {
+      const p = eases.find((e) => held(s) > e.from && held(s) < e.to)?.profile ?? chain.profile[nearest(along, held(s))]
+      return open.some(([a, b]) => s > a && s < b) ? opened(p) : p
+    }
     let run = [stops[0]],
       current
-    const key = (p) => p.rank + '|' + KEYS.map((k) => p[k]).join('|') + '|' + JSON.stringify(p.end)
+    const key = (p) => p.rank + '|' + KEYS.map((k) => (p.flows && !p.end && (k === 'left' || k === 'right') ? 'flows' : p[k])).join('|') + '|' + JSON.stringify(p.end)
+    /** Cuts a run whose kerbs are followed point by point where they bend: between two cuts both change evenly. */
+    const flowing = () => {
+      const { flows: _, ...plain } = current
+      const all = run,
+        at = all.map((x) => ({ s: x.s, ...sidesOn(chain.profile, along, current.median ? held(x.s) : x.s, current.median) }))
+      const cuts = [0, all.length - 1]
+      const split = (i, j) => {
+        let far = 0.12,
+          worst = -1
+        for (let k = i + 1; k < j; k++) {
+          const f = (at[k].s - at[i].s) / (at[j].s - at[i].s || 1)
+          const off = Math.max(...['left', 'right'].map((v) => Math.abs(at[k][v] - at[i][v] - (at[j][v] - at[i][v]) * f)))
+          if (off > far) [far, worst] = [off, k]
+        }
+        if (worst < 0) return
+        cuts.push(worst)
+        split(i, worst)
+        split(worst, j)
+      }
+      split(0, all.length - 1)
+      cuts.sort((a, b) => a - b)
+      for (let k = 1; k < cuts.length; k++) {
+        const [a, b] = [at[cuts[k - 1]], at[cuts[k]]]
+        const even = Math.max(Math.abs(a.left - b.left), Math.abs(a.right - b.right)) < 0.02
+        run = all.slice(cuts[k - 1], cuts[k] + 1)
+        current = { ...plain, left: a.left, right: a.right, ...(even ? {} : { even: true, end: { median: current.median, left: b.left, right: b.right } }) }
+        flush()
+      }
+    }
     const flush = () => {
       if (run.length < 2) return
+      if (current.flows && !current.end) return flowing()
       // Keep the end segments as they are and simplify between them.
       const points = run.map((x) => x.p)
       // An easing edge keeps its points: the widths curve along it.
@@ -1907,6 +2162,7 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       }
       const body = Object.fromEntries(KEYS.map((k) => [k, current[k]]))
       if (current.end) body.end = current.end
+      if (current.even) body.even = true
       pieces.push({ points: dense, along: run[0].s - from, rank: current.rank, body, id: JSON.stringify(body) })
     }
     for (let i = 1; i < stops.length; i++) {
@@ -1921,9 +2177,10 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     flush()
     return pieces
   }
+  const finished = new Map() // the pieces of each road
   for (const chain of chains) {
     const [x, y] = chain.ends.map((n) => junctions.has(find(n)))
-    const { pieces, eased } = remembered(cache.edges, [chain.sectionKey, ...chain.trim, x, y].join('|'), () => {
+    const { pieces, eased } = remembered(cache.edges, [chain.sectionKey, ...chain.trim, x, y, chain.breaks ? JSON.stringify(chain.breaks) : ''].join('|'), () => {
       const was = stats.eased ?? 0
       const pieces = piecesOf(chain, x, y)
       const eased = (stats.eased ?? 0) - was
@@ -1931,11 +2188,53 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
       return { pieces, eased }
     })
     if (eased) stats.eased = (stats.eased ?? 0) + eased
+    finished.set(chain, pieces)
     for (const e of pieces) {
       if (!profileIds.has(e.id)) profileIds.set(e.id, profiles.push(e.body) - 1)
       edges.push(e)
     }
   }
+  // The crossings come last: they take up the roads as those are finished.
+  for (const [root, junction] of junctions) {
+    const { arms, t, override, gap, noses } = junction
+    // As wide as the finished road is where it begins: it may just be easing into another width there.
+    const own = arms.map((arm, i) => {
+      const e = finished.get(arm.chain)?.at(arm.end ? -1 : 0)
+      if (!e) return
+      const { median, left, right } = arm.end && e.body.end ? e.body.end : e.body
+      const w = mouth(arm, t[i]).w
+      if (Math.max(Math.abs(w.median / 2 + w.left - median / 2 - left), Math.abs(w.median / 2 + w.right - median / 2 - right), Math.abs(w.median - median)) < 0.05) return
+      return { median, left, right, medianType: median ? e.body.medianType : 'none', paintedKerb: e.body.paintedKerb }
+    })
+    junction.own = own
+    const hands = arms.map((_, i) => {
+      const next = arms[(i + 1) % arms.length]
+      const is = (h, arm) => h.chain === arm.chain && h.end === arm.end
+      return placed.findLast((h) => is(h.from, arms[i]) && is(h.to, next))
+    })
+    // What is set by hand there is not in the key.
+    if (gap !== undefined || hands.some(Boolean) || noses.some(Boolean)) {
+      outlineAt(root, junction, hands)
+      continue
+    }
+    const lists = [outlines, strips, circles, islands]
+    const before = lists.map((l) => l.length)
+    const done = remembered(cache.outlines, armsKey(arms) + '|' + t.join() + JSON.stringify(override) + (own.some(Boolean) ? JSON.stringify(own) : ''), () => {
+      const was = { ...stats },
+        hullsWere = hulls
+      outlineAt(root, junction, hands)
+      const counted = Object.keys(stats).filter((k) => stats[k] !== was[k]).map((k) => [k, stats[k] - (was[k] ?? 0)])
+      const made = lists.map((l, k) => l.splice(before[k]))
+      for (const [k, v] of counted) stats[k] -= v
+      const more = hulls - hullsWere
+      hulls = hullsWere
+      return { made, counted, hulls: more }
+    })
+    lists.forEach((l, k) => l.push(...done.made[k]))
+    for (const [k, v] of done.counted) stats[k] = (stats[k] ?? 0) + v
+    hulls += done.hulls
+  }
+
   // ---- Write -----------------------------------------------------------------
   let words = []
   const word = (v) => {

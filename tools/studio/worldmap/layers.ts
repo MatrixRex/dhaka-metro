@@ -2,6 +2,7 @@
 // store; their paths are built per 512 m cell and cached as Path2D, so panning only strokes what
 // is on screen, and a change throws away only the cells it touched.
 import { barrierSpots } from '../../../src/roads/props.ts'
+import { medianEnds, medianOutline, type MedianEnds } from '../../../src/roads/median-ends.ts'
 import type { Circle, RoadNetwork } from '../../../src/roads/types.ts'
 import { widthsAlong } from '../../../src/roads/types.ts'
 import { line6 } from '../../../src/route'
@@ -579,6 +580,14 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
   /** Roads whose widths are being changed, as they will be between the crossings, until the solver has them. */
   let retouched: Retouched = { gone: new Set(), edges: [], islands: [] }
   let retouchedPieces: Piece[] = []
+  /** Which medians run on at the ends of the edges: of the network, and of it with the retouched roads put in. */
+  let ends: MedianEnds | null = null
+  let retouchedEnds: MedianEnds | null = null
+  const shownEnds = () => {
+    const { gone, edges, islands } = retouched
+    if (!gone.size) return (ends ??= medianEnds(network))
+    return (retouchedEnds ??= medianEnds({ edges: [...network.edges.filter((e) => !gone.has(e)), ...edges], islands: [...(network.islands ?? []).filter((i) => !gone.has(i)), ...islands] }))
+  }
   let gates: { x: number; z: number }[] | null = null
   const boxOfPoints = (p: ArrayLike<number>, pad: number): Piece['box'] => {
     let x0 = Infinity,
@@ -597,7 +606,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     for (let i = 0; i < ring.length; i += 2) i ? path.lineTo(ring[i], ring[i + 1]) : path.moveTo(ring[i], ring[i + 1])
     path.closePath()
   }
-  function buildPieces({ edges, islands = [], junctions }: RoadNetwork): Piece[] {
+  function buildPieces({ edges, islands = [], junctions }: RoadNetwork, joints: () => MedianEnds): Piece[] {
     const out: Piece[] = []
     for (const e of edges) {
       if (e.points.length < 4) continue
@@ -630,7 +639,8 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
           band(e.profile.surface === 'concrete' ? (paths.concrete = new Path2D()) : paths.road, l, (i) => -r(i))
           if (e.footLeft.some((v) => v > 0)) band(paths.foot, (i) => l(i) + e.footLeft[i], l)
           if (e.footRight.some((v) => v > 0)) band(paths.foot, (i) => -r(i), (i) => -r(i) - e.footRight[i])
-          if (w.some((v) => v.median > 0)) band(paths.median, (i) => w[i].median / 2, (i) => -w[i].median / 2)
+          const median = medianOutline(e, joints())
+          if (median) addRing(paths.median, median.ring)
           return paths
         },
       })
@@ -700,7 +710,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       cutUnbuilt(g)
       const inSight = ({ box }: Piece) => box[2] >= g.lo.x && box[0] <= g.hi.x && box[3] >= g.lo.z && box[1] <= g.hi.z
       const { gone } = retouched
-      const shown = (pieces ??= buildPieces(network)).filter((p) => inSight(p) && !gone.has(p.of as never)).concat(retouchedPieces.filter(inSight))
+      const shown = (pieces ??= buildPieces(network, () => (ends ??= medianEnds(network)))).filter((p) => inSight(p) && !gone.has(p.of as never)).concat(retouchedPieces.filter(inSight))
       for (const kind of ['foot', 'road', 'concrete', 'median'] as const) {
         ctx.fillStyle = PALETTE.finished[kind]
         for (const piece of shown) {
@@ -759,6 +769,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     }
     const { gone } = retouched
     const all = gone.size ? [...network.edges.filter((e) => !gone.has(e)), ...retouched.edges] : network.edges
+    const joints = shownEnds()
     for (const e of all) {
       const p = e.points
       const n = p.length / 2
@@ -768,7 +779,6 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       const lines: number[][] = []
       const offsets: ((i: number) => number)[] =
         e.rank >= 4 ? [() => 0] : [(i) => half(i) + w[i].left, (i) => -(half(i) + w[i].right)]
-      if (e.rank < 4 && w[0].median > 0) offsets.push((i) => half(i), (i) => -half(i))
       for (const offset of offsets) {
         const line: number[] = []
         for (let i = 0; i < n; i++) {
@@ -783,6 +793,8 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
         }
         lines.push(line)
       }
+      const median = e.rank < 4 ? medianOutline(e, joints) : null
+      if (median) lines.push(median.left, median.right, ...median.caps)
       for (const line of lines) {
         let cell: EdgeCell | null = null
         for (let i = 2; i < line.length; i += 2) {
@@ -1035,6 +1047,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       network = next
       retouched = { gone: new Set(), edges: [], islands: [] }
       retouchedPieces = []
+      ends = retouchedEnds = null
       edgeCells = null
       pieces = null
       gates = null
@@ -1046,7 +1059,8 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       const touched = new Set<string>()
       for (const r of [retouched, next]) for (const e of [...r.gone, ...r.edges]) if ('points' in e) for (const k of cellsOf(e.points)) touched.add(k)
       retouched = next
-      retouchedPieces = buildPieces({ edges: next.edges, islands: next.islands, junctions: [] })
+      retouchedEnds = null
+      retouchedPieces = buildPieces({ edges: next.edges, islands: next.islands, junctions: [] }, shownEnds)
       if (edgeCells) {
         const again = new Map([...touched].map((k) => [k, emptyCell(...(k.split(',').map(Number) as [number, number]))]))
         for (const [k, cell] of buildEdgeCells(again)) edgeCells.set(k, cell)

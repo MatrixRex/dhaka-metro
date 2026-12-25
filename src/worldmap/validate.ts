@@ -17,8 +17,9 @@ import {
   nearTrack,
 } from './layout.ts'
 import { clearance, crosses, inRange, makeSite, treeOnLine } from './site.ts'
-import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, CORNER_RADIUS_RANGE, GATE_KINDS, ISLAND_ROUND_RANGE, JUNCTION_LIMITS, ROAD_FOOT_RANGE, ROAD_MEDIAN_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, TREE_SPECIES, VIADUCT_TYPES, WALL_LIMITS, WALL_TYPES } from './types.ts'
+import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, CORNER_RADIUS_RANGE, GATE_KINDS, ISLAND_ROUND_RANGE, JUNCTION_LIMITS, ROAD_FOOT_RANGE, ROAD_MEDIAN_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, TREE_SPECIES, VIADUCT_TYPES, WALL_LIMITS, WALL_TYPES } from './types.ts'
 import type { Layers, LayerFile, LayerName, Ring } from './types.ts'
+import { NOSE_REACH } from './nose.ts'
 import { BRIDGE_RANGE, EDGE, MIN_SECTION, runSpans, stationRanges } from './viaduct.ts'
 import { lineCrosses, lineLength, turnsDeg, vertexS } from './walls.ts'
 import { zoneLots } from './zones.ts'
@@ -181,6 +182,12 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
           r.error(id, 'no spans', f.pts[0], f.pts[1])
           break
         }
+        if (f.widths !== undefined && (!Array.isArray(f.widths) || !f.widths.length)) r.error(id, 'widths is not a list of width points', f.pts[0], f.pts[1])
+        else for (const [k, w] of (f.widths ?? []).entries()) {
+          if (!Number.isInteger(w?.at) || w.at < 0 || w.at >= count || (k && !(w.at > f.widths[k - 1].at))) r.error(id, `width point ${k} at ${w?.at} is out of order or outside the ${count} points`, f.pts[0], f.pts[1])
+          for (const side of ['left', 'right'] as const)
+            if (!finite(w?.[side]) || w[side] < ROAD_SIDE_RANGE[0] || w[side] > ROAD_SIDE_RANGE[1]) r.error(id, `${side} kerb ${w?.[side]} m from the middle is outside ${ROAD_SIDE_RANGE[0]}-${ROAD_SIDE_RANGE[1]} m`, f.pts[0], f.pts[1])
+        }
         f.spans.forEach((s: any, k: number) => {
           if (!PRESETS[s?.type]) r.error(id, `unknown road type ${JSON.stringify(s?.type)}`, f.pts[0], f.pts[1])
           for (const [k2, [lo, hi]] of [['width', ROAD_WIDTH_RANGE], ['foot', ROAD_FOOT_RANGE], ['median', ROAD_MEDIAN_RANGE]] as const)
@@ -193,6 +200,15 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
           else if (k === 0 && s.from !== 0) r.error(id, 'first span does not start at 0', f.pts[0], f.pts[1])
           else if (k > 0 && !(s.from > f.spans[k - 1].from)) r.error(id, `span ${k} is not after span ${k - 1}`, f.pts[0], f.pts[1])
         })
+        if (f.nose !== undefined) {
+          const ends = Object.entries(f.nose ?? {}) as [string, any][]
+          if (!ends.length || ends.some(([k, v]) => !['a', 'b'].includes(k) || !Array.isArray(v) || v.length !== 2 || !v.every(finite))) r.error(id, 'nose is not a place at end a or b', f.pts[0], f.pts[1])
+          else for (const [k, v] of ends) if (Math.hypot(v[0], v[1]) > NOSE_REACH) r.error(id, `the median at end ${k} ends ${Math.hypot(v[0], v[1]).toFixed(0)} m from it, more than ${NOSE_REACH} m`, f.pts[0], f.pts[1])
+        }
+        if (f.breaks !== undefined && (!Array.isArray(f.breaks) || !f.breaks.length)) r.error(id, 'breaks is not a list of stretches', f.pts[0], f.pts[1])
+        else for (const [k, b] of (f.breaks ?? []).entries())
+          if (!Number.isInteger(b?.from) || !Number.isInteger(b?.to) || b.from < 0 || b.to >= count || !(b.from < b.to) || (k && !(b.from >= f.breaks[k - 1].to)))
+            r.error(id, `median break ${k} from ${b?.from} to ${b?.to} is out of order or outside the ${count} points`, f.pts[0], f.pts[1])
         if (f.hand !== undefined && typeof f.hand !== 'boolean') r.error(id, 'hand is not true or false', f.pts[0], f.pts[1])
         break
       }

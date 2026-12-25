@@ -250,3 +250,41 @@ Replaces what is said above about `sep`, *two carriageways*, *Tidy crossings* an
 - `pillarIslands` looked through every median of the city for each pillar; a box round each median halves that, with the same islands.
 - Open: stations (about 1 s) are built on every load.
 - Check: `node tools/studio/verify-road-tune.mjs`.
+
+## Width points and kerbs that are dragged (2026-12-24)
+
+- The user's case: Manik Mia Avenue widens on its north side before the roundabout, and a left-turn lane parts from it behind a long island. First tried: sliders "wider to the north / south" on a road. Dropped the same day at the user's wish: the width belongs to points, the same at two points is constant, different ones change evenly.
+- The points are on a road, not the crossing points shared by several roads: at a crossing every road has its own width. Each has a left and a right side, since the kerb in the picture moves on one side only.
+- The user builds the junctions; the tools are made here. The junction built as an example was taken out again.
+- `Road.widths`: `at`, `left`, `right`. Everything that changes the points of a road keeps them right (`roadedit.ts`): inserting, removing, splitting (the width at the cut), joining, turning round.
+- The solver follows the kerbs point by point where a road has width points (`flows`), and cuts the finished road into pieces that change evenly (`end` and `even` on the profile). Where it turns a road round to join it, left and right change places. Roads without width points come out as the same bytes as before, for the whole city.
+- A drag is a trial like a slider (`trial.ts`): the finished road is shown with the new kerbs at once, crossings are blended after letting go. Walls follow, only on the side that moved.
+- Shown width points are where the road comes out of its crossings; the solver moves those mouths when the width changes, so an end handle may sit a few metres further on after letting go.
+- Escape in the middle of a drag gives up only the drag, the selection stays.
+- A lane drawn beside the avenue for its whole length gave slivers of overlapping footpath: so the avenue itself is wider up to where the island starts, and the lane starts there.
+- Found on the way: a road without a median that eased to one with another number of lanes stopped the 3D mesh of its chunk (`crossSection` counted the lanes anew at each row). Mended.
+- The barriers that keep cars from going right round are left out, by the user's choice: they would need the traffic changed too.
+- Open: one-way is stored and shown, but traffic drives such roads both ways. 55 roads have the mark, some left from the import; they need a look before it counts.
+- Check: `node tools/studio/verify-road-kerb.mjs`.
+
+## Points hold the width, and end points (2026-12-25)
+
+- The user's decision: the width belongs to the points of a road's line, a crossing has none (it takes those of its roads), and each road has an end point where it meets a crossing.
+- An end point does two things with one handle: the width there, and where the median ends (`Road.nose`, metres from the crossing's node). It moves with the crossing.
+- Cause of the footpath that broke at the Khamar Bari roundabout: the crossing used the automatic width at the very spot where the road eases from its set 22 m. Crossings are now worked out after the roads and take the finished widths. 3 of 21 such steps in the city went; the other 18 are older and have another cause.
+- An end point on a short last road was lost when the crossing took in that whole road (a corner by hand does that). It is handed on to the road that carries on from there, with the line between.
+- Whether there is a median is asked of the finished road, not of the mapped width at the mouth: a road that has a median only near its crossing lost its end point.
+- The first click on a road takes the road, also right on a point of its line. Otherwise Delete took a point where the road was meant.
+- The dot of a width point gives way to the road's own end, so that a dead end can still be dragged.
+- The saved map without end points gives the same bytes with the last two solver changes.
+- Open: median and footpath widths are still per road, not per point.
+- Check: `node tools/studio/verify-road-points.mjs`.
+
+## Median ends, cuts and joins (2026-12-25)
+
+- The user's case (r3352, a short part without a median between two with one): the medians tapered to a 1.2 m neck that ran into the gap and ended in two open lines. Cause: a median beside none was eased like a change of width, and the 2D map drew no noses.
+- Now a median keeps its width to the cut and ends round; only the kerbs ease, on the bare side. 2D draws the same ends as the mesh (`src/roads/median-ends.ts`).
+- Cuts are `Road.breaks`, laid by the solver over the finished cross-section, so the kerbs never move. Joining needs no data of its own: take a break out, `gap: 0`, or give the road between a median.
+- Without breaks the solver's output changed only at joints of median and no median. One strip through a crossing is gone with it: two arms there have no median at their mouths, only the old 1.2 m stub.
+- Open: a cut drag stays on one road; no per-point median width.
+- Check: `node tools/studio/verify-road-median.mjs`.
