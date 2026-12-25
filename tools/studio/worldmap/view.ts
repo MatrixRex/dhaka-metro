@@ -28,6 +28,8 @@ export type DrawContext = {
 
 export interface MapLayer {
   id: string
+  /** Map data: faded as one picture by the view's `dataOpacity`. */
+  data?: boolean
   /** World space: the context is already scaled and translated. */
   draw(g: DrawContext): void
 }
@@ -61,6 +63,10 @@ export function createWorldMapView(host: HTMLElement, initial: Camera) {
   let height = 1
   let dirty = true
   let ratio = 1
+  let dataOpacity = 1
+  /** Where the map data is drawn when it is faded, and where labels go meanwhile. */
+  const sheet = document.createElement('canvas')
+  let paint = ctx
   let cursor: Point | null = null
   let hudDirty = true
   let credits = ''
@@ -78,18 +84,18 @@ export function createWorldMapView(host: HTMLElement, initial: Camera) {
 
   /** The same at a place on the canvas, in pixels. */
   function text2d(text: string, px: number, py: number, o: { fill?: string; size?: number; align?: CanvasTextAlign } = {}) {
-    ctx.save()
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
-    ctx.font = `600 ${o.size ?? 11}px "Inter Variable", system-ui, sans-serif`
-    ctx.textAlign = o.align ?? 'center'
-    ctx.textBaseline = 'middle'
-    ctx.lineJoin = 'round'
-    ctx.lineWidth = 3
-    ctx.strokeStyle = 'rgba(10,12,15,0.85)'
-    ctx.strokeText(text, px, py)
-    ctx.fillStyle = o.fill ?? '#fff'
-    ctx.fillText(text, px, py)
-    ctx.restore()
+    paint.save()
+    paint.setTransform(ratio, 0, 0, ratio, 0, 0)
+    paint.font = `600 ${o.size ?? 11}px "Inter Variable", system-ui, sans-serif`
+    paint.textAlign = o.align ?? 'center'
+    paint.textBaseline = 'middle'
+    paint.lineJoin = 'round'
+    paint.lineWidth = 3
+    paint.strokeStyle = 'rgba(10,12,15,0.85)'
+    paint.strokeText(text, px, py)
+    paint.fillStyle = o.fill ?? '#fff'
+    paint.fillText(text, px, py)
+    paint.restore()
   }
 
   function draw() {
@@ -100,13 +106,40 @@ export function createWorldMapView(host: HTMLElement, initial: Camera) {
       hi = world(width, height)
     const g: DrawContext = { ctx, cam, width, height, lo, hi, px: 1 / cam.scale, label }
     // World space: line widths and radii are written in metres and divided by the scale.
-    ctx.setTransform(ratio * cam.scale, 0, 0, ratio * cam.scale, ratio * (width / 2 - cam.x * cam.scale), ratio * (height / 2 - cam.z * cam.scale))
-    ctx.lineJoin = ctx.lineCap = 'round'
-    for (const layer of layers) {
+    const toWorld = (c: CanvasRenderingContext2D) => {
+      c.setTransform(ratio * cam.scale, 0, 0, ratio * cam.scale, ratio * (width / 2 - cam.x * cam.scale), ratio * (height / 2 - cam.z * cam.scale))
+      c.lineJoin = c.lineCap = 'round'
+    }
+    toWorld(ctx)
+    const run = (layer: MapLayer) => {
+      paint.save()
+      layer.draw({ ...g, ctx: paint })
+      paint.restore()
+    }
+    /** Puts the sheet of map data drawn so far on the map. */
+    const lay = () => {
+      if (paint === ctx) return
+      paint = ctx
       ctx.save()
-      layer.draw(g)
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.globalAlpha = dataOpacity
+      ctx.drawImage(sheet, 0, 0)
       ctx.restore()
     }
+    for (const layer of layers) {
+      if (!layer.data) lay()
+      else if (dataOpacity <= 0) continue
+      else if (dataOpacity < 1 && paint === ctx) {
+        // One picture, so that what lies over each other does not add up again.
+        if (sheet.width !== canvas.width || sheet.height !== canvas.height) [sheet.width, sheet.height] = [canvas.width, canvas.height]
+        paint = sheet.getContext('2d')!
+        paint.setTransform(1, 0, 0, 1, 0, 0)
+        paint.clearRect(0, 0, sheet.width, sheet.height)
+        toWorld(paint)
+      }
+      run(layer)
+    }
+    lay()
 
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
     const metres = niceLength(cam.scale, 90)
@@ -266,6 +299,14 @@ export function createWorldMapView(host: HTMLElement, initial: Camera) {
     },
     setCredit(text: string) {
       if (text !== credits) credit.textContent = credits = text
+    },
+    /** How solid the map data is over the picture, 0-1. */
+    get dataOpacity() {
+      return dataOpacity
+    },
+    set dataOpacity(v: number) {
+      dataOpacity = Math.min(1, Math.max(0, v))
+      dirty = true
     },
     redraw() {
       dirty = true

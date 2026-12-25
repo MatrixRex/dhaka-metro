@@ -111,7 +111,7 @@ export const adapter: StudioAdapter = {
     // World 3D's "View on map": centre there, close enough to see what was looked at.
     const asked = takeMapView()
     if (asked) Object.assign(start, asked, { scale: Math.max(start.scale, 1) })
-    const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean; split: Partial<SplitSettings>; group: GroupId }>(SETTINGS_KEY)
+    const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean; split: Partial<SplitSettings>; group: GroupId; dataOpacity: number }>(SETTINGS_KEY)
     const outlines: OutlineSettings = { ...DEFAULT_OUTLINES, ...saved?.layers }
     const imagerySettings: ImagerySettings = { on: true, opacity: 0.85, maxZoom: 18, ...saved?.imagery }
     const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, viaductSections: false, roads: false, corners: false, islands: false, walls: false, ...saved?.locks }
@@ -119,7 +119,7 @@ export const adapter: StudioAdapter = {
     const splitSettings: SplitSettings = { mode: '2d', share: 0.5, follow: true, ...saved?.split }
     /** What is being edited: only its features can be picked and only its tools are shown. */
     let group = asGroup(saved?.group)
-    const persist = () => write(SETTINGS_KEY, { layers: outlines, imagery: imagerySettings, locks, snap: snap.on, split: splitSettings, group })
+    const persist = () => write(SETTINGS_KEY, { layers: outlines, imagery: imagerySettings, locks, snap: snap.on, split: splitSettings, group, dataOpacity: view.dataOpacity })
 
     const viewport = stage.renderer.domElement.parentElement!
     const host = document.createElement('div')
@@ -179,7 +179,8 @@ export const adapter: StudioAdapter = {
     const roads = createRoadIndex(() => cachedRoads!)
     const junctions = createJunctionIndex(() => cachedRoads!)
     store.measureWith(measureRoads(roads))
-    view.layers.push(imagery.layer, ...outline.layers, ...previews.layers.map((layer) => fading(layer, faded)))
+    view.dataOpacity = saved?.dataOpacity ?? 1
+    view.layers.push(imagery.layer, ...[...outline.layers, ...previews.layers.map((layer) => fading(layer, faded))].map((layer) => ({ ...layer, data: true })))
 
     const state = {
       station: (line6.stations.find((s) => s.en === 'Mirpur 10') ?? line6.stations[0]).at,
@@ -744,6 +745,7 @@ export const adapter: StudioAdapter = {
 
     const map = panel.addFolder({ title: 'Map data layers', expanded: true })
     layersFolder = map
+    map.addBinding(view, 'dataOpacity', { label: 'Opacity (all)', min: 0, max: 1, step: 0.01 }).on('change', change)
     for (const id of OUTLINE_IDS) {
       const b = map.addBinding(outlines, id, { label: OUTLINE_LABELS[id] })
       b.on('change', change)
