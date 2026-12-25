@@ -1,195 +1,150 @@
-// Medians cut and joined by hand: a break of a road (`breaks`) leaves its median out from one point to
-// another; joining takes what is in the way of a median out again. Pure and tested.
-import { FENCE, METRO } from '../roads/presets.ts'
-import { middleWidth } from './nose.ts'
-import { chain, clusterOf, gapOf, insertPoint, lineOf, placeAt, setGap, spanAt, withBreaks, type RoadEdit, type RoadNet } from './roadedit.ts'
-import { jointOf } from './round.ts'
-import type { Road, RoadSpan } from './types.ts'
+// Where a road has its median: all of it, or a range between insets from its two ends. A gap in the middle
+// splits the road. Pure and tested; the tool is tools/studio/worldmap/median-tool.ts.
+import type { End } from './bend.ts'
+import { chain, lineOf, overlay, setMedian, setMiddle, splitRoad, type NewId, type RoadEdit, type RoadNet } from './roadedit.ts'
+import { medianOf } from './roadwidth.ts'
+import type { Road } from './types.ts'
 
-/** The shortest break that is made, metres. */
+/** The shortest stretch of median or gap that is made, metres. */
 export const CUT_LEAST = 4
-/** A median to join to is looked for this far each way, metres. */
-export const JOIN_REACH = 120
-/** A click on a road with a median joins across a crossing this near, metres. */
-const AT_CROSSING = 60
+/** A gap this near an end of a road runs to that end, metres. */
+const TO_END = 2
 
-export const spanMedian = (s: RoadSpan) => (s.metro ? METRO.median : middleWidth(s))
+const tenth = (v: number) => Math.round(v * 10) / 10
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
-/** The distances along the road where each of its breaks begins and ends. */
-export function breakSpots(net: Pick<RoadNet, 'node'>, road: Road): [number, number][] {
+const lengthOf = (net: Pick<RoadNet, 'node' | 'at'>, road: Road) => {
   const line = lineOf(net, road)
-  if (!line || !road.breaks) return []
-  const at = chain(line)
-  return road.breaks.map((b) => [at[b.from], at[b.to]])
+  return line ? chain(line).at(-1)! : 0
 }
 
-/** The road with a point at the distance s, one that is there already within half a metre. */
-function pointedAt(net: Pick<RoadNet, 'node'>, road: Road, s: number): { road: Road; index: number } {
-  const line = lineOf(net, road)!
-  const at = chain(line)
-  let k = 0
-  for (let i = 1; i < at.length; i++) if (Math.abs(at[i] - s) < Math.abs(at[k] - s)) k = i
-  if (Math.abs(at[k] - s) <= 0.5) return { road, index: k }
-  let seg = 0
-  while (seg < at.length - 2 && at[seg + 1] < s) seg++
-  const t = (s - at[seg]) / (at[seg + 1] - at[seg] || 1)
-  const x = line[2 * seg] + (line[2 * seg + 2] - line[2 * seg]) * t,
-    z = line[2 * seg + 1] + (line[2 * seg + 3] - line[2 * seg + 1]) * t
-  return { road: insertPoint(road, seg, x, z), index: seg + 1 }
+/** The road with these insets; none leaves the field out. */
+export function withInset(road: Road, a: number, b: number): Road {
+  const { inset: _, ...rest } = road
+  return tenth(a) > 0 || tenth(b) > 0 ? { ...rest, inset: [tenth(Math.max(0, a)), tenth(Math.max(0, b))] } : rest
 }
 
-/** Cuts the median out between the distances s0 and s1 along the road, CUT_LEAST at least; null for a road shorter than that. */
-export function cutMedian(net: Pick<RoadNet, 'node'>, road: Road, s0: number, s1: number): Road | null {
-  const line = lineOf(net, road)
-  if (!line) return null
-  const length = chain(line).at(-1)!
-  if (length < CUT_LEAST) return null
-  let lo = Math.max(0, Math.min(s0, s1)),
-    hi = Math.min(length, Math.max(s0, s1))
-  if (hi - lo < CUT_LEAST) {
-    lo = Math.max(0, Math.min(length - CUT_LEAST, (lo + hi - CUT_LEAST) / 2))
-    hi = lo + CUT_LEAST
-  }
-  const first = pointedAt(net, road, lo)
-  const second = pointedAt(net, first.road, hi)
-  return withBreaks(second.road, [...(second.road.breaks ?? []), { from: first.index, to: second.index }])
+/** From where to where along the road its median is, metres from node a; null when it has none. */
+export function medianRange(road: Road, length: number): [number, number] | null {
+  if (!medianOf(road)) return null
+  const [a, b] = road.inset ?? [0, 0]
+  return length - a - b > 1e-6 ? [a, length - b] : null
 }
 
-/** The road with that break gone: its median is whole there again. */
-export const closeBreak = (road: Road, index: number): Road => withBreaks(road, (road.breaks ?? []).filter((_, i) => i !== index))
-
-/** Puts one end of a break (0 its first, 1 its last) at the distance s, at least CUT_LEAST from the other. */
-export function moveBreak(net: Pick<RoadNet, 'node'>, road: Road, index: number, end: 0 | 1, s: number): Road | null {
-  const spot = breakSpots(net, road)[index]
-  if (!spot) return null
-  const other = spot[1 - end]
-  const to = end ? Math.max(s, other + CUT_LEAST) : Math.min(s, other - CUT_LEAST)
-  return cutMedian(net, closeBreak(road, index), other, to)
+/** Puts one end of the median `s` metres from node a. */
+export function setMedianEnd(road: Road, length: number, end: End, s: number): Road {
+  const [a, b] = road.inset ?? [0, 0]
+  const other = end === 'a' ? b : a
+  let d = clamp(end === 'a' ? s : length - s, 0, Math.max(0, length - other - CUT_LEAST))
+  if (d < TO_END / 4) d = 0
+  return end === 'a' ? withInset(road, d, b) : withInset(road, a, d)
 }
-
-/** A part of a road passed on the way, with its places in the order they were passed. */
-type Stretch = { road: Road; lo: number; hi: number; pts: number[] }
-/** Where a median was found: at the distance s of a road, going on the way `away` (1: towards its node b). */
-export type Found = { road: Road; s: number; away: 1 | -1 }
-type Walked = { stretches: Stretch[]; crossings: string[]; median: number; fence: boolean; found: Found } | { error: string }
-
-const none = `No median to join within ${JOIN_REACH} m.`
-
-/** From the distance s of a road one way (1: towards its node b) to where there is a median, and what lies before it. */
-function walk(net: RoadNet, start: Road, s: number, way: 1 | -1): Walked {
-  const stretches: Stretch[] = [],
-    crossings: string[] = [],
-    seen = new Set<string>()
-  let road = start,
-    pos = s,
-    dir = way,
-    far = 0
-  for (;;) {
-    const line = lineOf(net, road)
-    if (!line) return { error: none }
-    const at = chain(line),
-      length = at[at.length - 1],
-      breaks = breakSpots(net, road)
-    const marks = [0, length, ...road.spans.map((span) => at[span.from]), ...breaks.flat()]
-      .filter((v) => (dir > 0 ? v > pos + 1e-6 : v < pos - 1e-6))
-      .sort((a, b) => (a - b) * dir)
-    let from = pos
-    const passed = (to: number): Stretch => ({
-      road,
-      lo: Math.min(pos, to),
-      hi: Math.max(pos, to),
-      pts: Array.from({ length: 9 }, (_, k) => placeAt(line, at, pos + ((to - pos) * k) / 8)).flatMap((p) => [p.x, p.z]),
-    })
-    for (const to of marks) {
-      const mid = (from + to) / 2
-      let i = 0
-      while (i < at.length - 2 && at[i + 1] <= mid) i++
-      const span = spanAt(road, i)
-      const width = breaks.some(([a, b]) => mid > a && mid < b) ? 0 : spanMedian(span)
-      if (width) {
-        stretches.push(passed(from))
-        return { stretches, crossings, median: width, fence: !!span.fence, found: { road, s: from, away: dir } }
-      }
-      far += Math.abs(to - from)
-      if (far > JOIN_REACH) return { error: none }
-      from = to
-    }
-    stretches.push(passed(from))
-    const node = dir > 0 ? road.b : road.a
-    const here = clusterOf(net, node)
-    if (here.some((id) => net.node(id)?.roundabout)) return { error: 'A roundabout is in the way: its island parts the two medians.' }
-    const joint = jointOf(net, node)
-    const next = joint?.roads.find((r) => r.id !== road.id)
-    if (!next || !joint!.roads.some((r) => r.id === road.id) || seen.has(next.id)) return { error: none }
-    if (net.at(node).length > 2) crossings.push(node)
-    seen.add(road.id)
-    dir = next.a === node ? 1 : -1
-    road = next
-    const onward = lineOf(net, road)
-    if (!onward) return { error: none }
-    pos = dir > 0 ? 0 : chain(onward).at(-1)!
-  }
-}
-
-/** `line`: from the one median to the other, `ends` being where they were found; `median`: the width between them. */
-export type Joined = { edits: RoadEdit[]; line: number[]; median: number; ends: [Found, Found] }
 
 /**
- * Joins the medians on either side of the distance s of a road into one: breaks between them go, crossings
- * passed get no opening (`gap` 0), and roads between without a median get the narrower of the two.
+ * Takes the median out between two distances along a road. A gap that reaches an end moves that end of the
+ * median; one in the middle splits the road there, and each part is inset from the new point.
  */
-export function joinMedians(net: RoadNet, roadId: string, s: number): Joined | { error: string } {
+export function cutMedian(net: RoadNet, roadId: string, s0: number, s1: number, newId: NewId): { edits: RoadEdit[]; roads: string[] } | { error: string } {
   const road = net.road(roadId)
-  const line = road && lineOf(net, road)
-  if (!road || !line) return { error: 'No road there.' }
-  const at = chain(line),
-    length = at[at.length - 1]
-  let from = Math.max(0, Math.min(length, s))
-  let i = 0
-  while (i < at.length - 2 && at[i + 1] <= from) i++
-  const whole = !!spanMedian(spanAt(road, i)) && !breakSpots(net, road).some(([a, b]) => from >= a && from <= b)
-  if (whole) {
-    // Then it is the crossing beside it that parts it.
-    const ends = [
-      { s: 0, node: road.a },
-      { s: length, node: road.b },
-    ].filter((e) => Math.abs(e.s - from) < AT_CROSSING && clusterOf(net, e.node).reduce((n, id) => n + net.at(id).length, 0) > 2)
-    ends.sort((a, b) => Math.abs(a.s - from) - Math.abs(b.s - from))
-    if (!ends.length) return { error: 'The median is whole here.' }
-    from = ends[0].s
+  if (!road || !medianOf(road)) return { error: 'No median there.' }
+  const length = lengthOf(net, road)
+  if (length < CUT_LEAST) return { error: 'The road is too short to cut its median.' }
+  let lo = clamp(Math.min(s0, s1), 0, length),
+    hi = clamp(Math.max(s0, s1), 0, length)
+  if (hi - lo < CUT_LEAST) {
+    lo = clamp((lo + hi - CUT_LEAST) / 2, 0, length - CUT_LEAST)
+    hi = lo + CUT_LEAST
   }
-  const sides = [walk(net, road, from, -1), walk(net, road, from, 1)]
-  for (const side of sides) if ('error' in side) return side
-  const [a, b] = sides as Extract<Walked, { stretches: Stretch[] }>[]
-  const narrow = a.median <= b.median ? a : b
-  const fence = narrow.fence || narrow.median <= FENCE
-  const edits: RoadEdit[] = []
+  const [a, b] = road.inset ?? [0, 0]
+  const toA = lo <= Math.max(TO_END, a),
+    toB = hi >= length - Math.max(TO_END, b)
+  if (toA || toB) {
+    const next = toA && toB ? withInset(road, length, 0) : toA ? withInset(road, Math.max(a, hi), b) : withInset(road, a, Math.max(b, length - lo))
+    return { edits: [{ layer: 'roads', id: road.id, after: next }], roads: [road.id] }
+  }
+  const split = splitRoad(net, road, (lo + hi) / 2, newId)
+  if (!split) return { error: 'The road cannot be split there.' }
+  const top = overlay(net)
+  top.add(split.edits)
+  const lengths = split.roads.map((id) => lengthOf(top.net, top.net.road(id)!))
+  // Splitting on a bend may change the whole length a little.
+  const scale = lengths.reduce((x, y) => x + y, 0) / length
+  let start = 0
+  split.roads.forEach((id, i) => {
+    const end = start + lengths[i]
+    const from = Math.max(start, lo * scale),
+      to = Math.min(end, hi * scale)
+    if (to - from > 0.05) {
+      const piece = top.net.road(id)!
+      const [pa, pb] = piece.inset ?? [0, 0]
+      const atStart = from <= start + 0.05
+      top.add([{ layer: 'roads', id, after: atStart ? withInset(piece, Math.max(pa, to - start), pb) : withInset(piece, pa, Math.max(pb, end - from)) }])
+    }
+    start = end
+  })
+  return { edits: top.edits(), roads: split.roads }
+}
+
+const other = (end: End): End => (end === 'a' ? 'b' : 'a')
+/** The median of this end of the road runs right up to its node again. */
+const cleared = (road: Road, end: End): Road => {
+  const [a, b] = road.inset ?? [0, 0]
+  return end === 'a' ? withInset(road, 0, b) : withInset(road, a, 0)
+}
+
+/** From an end of a road, on over points between two roads, to the next median: what changes on the way there. */
+function walk(net: RoadNet, start: Road, startEnd: End): { changes: Road[]; bare: string[]; found: Road } | null {
+  const changes: Road[] = [],
+    bare: string[] = [],
+    seen = new Set([start.id])
+  let road = start,
+    end = startEnd
+  for (;;) {
+    const node = road[end]
+    const list = net.at(node)
+    if (list.length !== 2 || net.node(node)?.roundabout) return null
+    const next = list.find((r) => r.id !== road.id)
+    if (!next || seen.has(next.id)) return null
+    seen.add(next.id)
+    const near: End = next.a === node ? 'a' : 'b'
+    if (medianRange(next, lengthOf(net, next))) return { changes: [...changes, cleared(next, near)], bare, found: next }
+    changes.push(withInset(next, 0, 0))
+    if (!medianOf(next)) bare.push(next.id)
+    road = next
+    end = other(near)
+  }
+}
+
+/**
+ * Makes the median whole at the distance s of a road: an inset there goes, with what carries the gap on over
+ * the points beside it, and a road between two medians without one gets the narrower of the two.
+ */
+export function joinMedians(net: RoadNet, roadId: string, s: number): { edits: RoadEdit[] } | { error: string } {
+  const road = net.road(roadId)
+  if (!road) return { error: 'No road there.' }
+  const length = lengthOf(net, road)
   const changed = new Map<string, Road>()
-  for (const { road: r, lo, hi } of [...a.stretches, ...b.stretches]) {
-    if (hi - lo < 1e-6) continue
-    const was = changed.get(r.id) ?? r
-    const spots = breakSpots(net, was),
-      own = chain(lineOf(net, was)!)
-    let next = withBreaks(was, (was.breaks ?? []).filter((_, k) => !(spots[k][0] < hi + 1e-6 && spots[k][1] > lo - 1e-6)))
-    const spans = next.spans.map((span, k) => {
-      const begins = own[span.from],
-        ends = k + 1 < next.spans.length ? own[next.spans[k + 1].from] : own[own.length - 1]
-      if (spanMedian(span) || !(begins < hi - 1e-6 && ends > lo + 1e-6)) return span
-      const { median: _m, fence: _f, ...rest } = span
-      return fence ? { ...rest, fence: true } : { ...rest, median: narrow.median }
-    })
-    if (spans.some((span, k) => span !== next.spans[k])) next = { ...next, spans }
-    if (next !== was && JSON.stringify(next) !== JSON.stringify(was)) changed.set(r.id, next)
+  if (medianRange(road, length)) {
+    const [a, b] = road.inset ?? [0, 0]
+    const end: End | null = a && s <= a + 1 ? 'a' : b && s >= length - b - 1 ? 'b' : null
+    if (!end) return { error: 'The median is whole here.' }
+    changed.set(road.id, cleared(road, end))
+    const on = walk(net, road, end)
+    if (on) for (const r of on.changes) changed.set(r.id, withMedian(r, r.id === on.found.id ? null : road))
+  } else {
+    const sides = [walk(net, road, 'a'), walk(net, road, 'b')]
+    const [x, y] = sides
+    if (!x || !y) return { error: 'No median on both sides to join.' }
+    const narrow = medianOf(x.found) <= medianOf(y.found) ? x.found : y.found
+    changed.set(road.id, withMedian(withInset(road, 0, 0), narrow))
+    for (const side of [x, y]) for (const r of side.changes) changed.set(r.id, withMedian(r, r.id === side.found.id ? null : narrow))
   }
-  for (const next of changed.values()) edits.push({ layer: 'roads', id: next.id, after: next })
-  const done = new Set<string>()
-  for (const node of [...a.crossings, ...b.crossings]) {
-    if (done.has(node)) continue
-    for (const id of clusterOf(net, node)) done.add(id)
-    if (gapOf(net, node) !== 0) edits.push(...setGap(net, node, 0))
-  }
-  if (!edits.length) return { error: 'These medians are joined already.' }
-  const backwards = (pts: number[]) => Array.from({ length: pts.length / 2 }, (_, k) => [pts[pts.length - 2 - 2 * k], pts[pts.length - 1 - 2 * k]]).flat()
-  const way = [...[...a.stretches].reverse().flatMap((v) => backwards(v.pts)), ...b.stretches.flatMap((v) => v.pts)]
-  return { edits, line: way, median: narrow.median, ends: [a.found, b.found] }
+  const edits = [...changed.values()].flatMap((r): RoadEdit[] => (JSON.stringify(r) === JSON.stringify(net.road(r.id)) ? [] : [{ layer: 'roads', id: r.id, after: r }]))
+  return edits.length ? { edits } : { error: 'These medians are joined already.' }
+}
+
+/** The road with a median like that of `like`, when it has none of its own. */
+function withMedian(road: Road, like: Road | null): Road {
+  if (!like || medianOf(road)) return road
+  return like.fence ? setMiddle(road, 'fence') : setMedian(road, medianOf(like))
 }

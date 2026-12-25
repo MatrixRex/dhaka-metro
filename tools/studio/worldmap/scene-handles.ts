@@ -84,6 +84,9 @@ export type Hold = {
   rise?: boolean
   /** Hands the press to the select tool. */
   press(e: PointerEvent): void
+  /** It takes a press with Shift too; other presses with Shift are the camera's. */
+  shift?: boolean
+  double?(): void
 }
 export type Dot = {
   key: string
@@ -94,6 +97,8 @@ export type Dot = {
   /** Its size in pixels, 17 without one. */
   px?: number
   white?: boolean
+  /** A colour of its own, r, g, b. */
+  tint?: number[]
   /** Drawn as if the pointer were on it. */
   lit?: boolean
   hold: Omit<Hold, 'at' | 'y' | 'dot'>
@@ -269,7 +274,7 @@ export function createSceneHandles(env: {
         if (!env.pickable(ed.layer)) continue
         const small = ed.points?.({ onScreen }) ?? []
         for (let i = 0; i < small.length && n < ROOM - 16; i += 2) put(small[i], small[i + 1], 8, WHITE)
-        for (const d of ed.dots(sight)) put(d.x, d.z, d.px ?? 17, d.lit || lit?.dot === d.key ? AMBER : d.white ? WHITE : CYAN, d.y)
+        for (const d of ed.dots(sight)) put(d.x, d.z, d.px ?? 17, d.lit || lit?.dot === d.key ? AMBER : (d.tint ?? (d.white ? WHITE : CYAN)), d.y)
       }
       if (lit?.mark) {
         let p: Point | null = lit.at
@@ -313,11 +318,12 @@ export function createSceneHandles(env: {
 
   const onDown = (e: PointerEvent) => {
     press = null
-    if (e.button !== 0 || pressed || e.shiftKey || !env.active() || !env.world() || stage.isNavigating()) return
+    if (e.button !== 0 || pressed || !env.active() || !env.world() || stage.isNavigating()) return
     // A value typed in the panel but not entered is set now, before a drag takes a copy of the feature.
     ;(document.activeElement as HTMLElement | null)?.blur()
     const a = aim(e)
     const hold = holdAt(a)
+    if (e.shiftKey && !hold?.shift) return
     const from = hold && (hold.rise ? hold.at : a.at(hold.y))
     const height = hold?.rise ? heightAt(e, hold.at) : 0
     if (!hold || !from || height === null) {
@@ -378,6 +384,12 @@ export function createSceneHandles(env: {
   const onLeave = () => {
     if (!pressed) moved = hover = null
   }
+  const onDouble = (e: MouseEvent) => {
+    const hold = env.active() && env.world() ? holdAt(aim(e)) : null
+    if (!hold?.double) return
+    e.stopImmediatePropagation()
+    picking(hold.double)
+  }
 
   let inHand = false
   /** What is selected meanwhile was selected in the 3D view, which then need not go there. */
@@ -432,6 +444,7 @@ export function createSceneHandles(env: {
   canvas.addEventListener('pointerup', onUp)
   canvas.addEventListener('pointercancel', onCancel)
   canvas.addEventListener('pointerleave', onLeave)
+  canvas.addEventListener('dblclick', onDouble, true)
 
   const unselect = select.onSelect(() => (hover = null))
 
@@ -474,6 +487,7 @@ export function createSceneHandles(env: {
       canvas.removeEventListener('pointerup', onUp)
       canvas.removeEventListener('pointercancel', onCancel)
       canvas.removeEventListener('pointerleave', onLeave)
+      canvas.removeEventListener('dblclick', onDouble, true)
       setCursor('')
       if (pressed) select.cancel()
       for (const ed of editors) ed.dispose()

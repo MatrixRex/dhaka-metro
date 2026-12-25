@@ -4,9 +4,8 @@
 import { PRESETS } from '../roads/presets.ts'
 import { line6 } from '../route.ts'
 import { CLEAR, START, STATION_REACH, STEP, VIADUCT, centroid, inside, nearTrack, samples } from './layout.ts'
-import { chain } from './roadedit.ts'
-import { sidesAt } from './roadwidth.ts'
-import { SpatialHash, lineDistance, roadLine } from './spatial.ts'
+import { netOf, roadPath } from './bend.ts'
+import { SpatialHash, lineDistance } from './spatial.ts'
 import type { Box } from './spatial.ts'
 import type { Layers, Ring } from './types.ts'
 
@@ -182,24 +181,14 @@ export function makeSite(state: Layers, extra: Ring[] = []): Site {
     })
     data.push([ax, az, bx, bz, half])
   }
-  const nodes = new Map(state.roadNodes.features.map((n) => [n.id, n]))
+  const bends = netOf(state.roadNodes.features, state.roads.features)
   for (const road of state.roads.features) {
-    const line = roadLine(state, road, nodes)
-    if (!line || !road.spans?.length) continue
-    const n = line.length / 2
-    const at = road.widths ? chain(line) : []
-    for (let i = 0; i + 1 < n; i++) {
-      let span = road.spans[0]
-      for (const s of road.spans) if (s.from <= i) span = s
-      const preset = PRESETS[span.type] ?? PRESETS.residential
-      // Its wider side and wider end, for a road whose width changes.
-      const sides = road.widths ? [at[i], at[i + 1]].flatMap((s) => {
-        const { left, right } = sidesAt(road, at, s)!
-        return [left, right]
-      }) : [(span.width ?? preset.width) / 2]
-      const half = Math.max(...sides) + (span.foot ?? preset.foot)
-      addSegment(line[2 * i], line[2 * i + 1], line[2 * i + 2], line[2 * i + 3], half)
-    }
+    const path = roadPath(bends, road)
+    if (!path) continue
+    const preset = PRESETS[road.type] ?? PRESETS.residential,
+      ends = [road.ends?.a, road.ends?.b]
+    const half = Math.max(...ends.flatMap((e) => [e?.left ?? preset.width / 2, e?.right ?? preset.width / 2])) + Math.max(...ends.map((e) => e?.foot ?? preset.foot))
+    for (let i = 0; i + 3 < path.length; i += 2) addSegment(path[i], path[i + 1], path[i + 2], path[i + 3], half)
   }
   roadSegments = data.length
   for (const s of state.streets.features) {

@@ -107,7 +107,7 @@ try {
     const { lineOf, lengthOf, chain, placeAt } = await import('/src/worldmap/roadedit.ts')
     const { store, view } = window.__worldmap
     const roads = store.state.roads.features
-      .filter((r) => r.a !== r.b && !r.spans.some((s) => s.metro))
+      .filter((r) => r.a !== r.b && !r.metro)
       .map((r) => ({ r, line: lineOf(store.net, r) }))
       .filter(({ line }) => lengthOf(line) > 90)
       .map(({ r, line }) => ({ id: r.id, ...placeAt(line, chain(line), lengthOf(line) / 2) }))

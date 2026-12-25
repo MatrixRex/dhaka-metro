@@ -78,7 +78,7 @@ try {
   const at = await M(() => {
     const { store, view, select } = window.__worldmap
     // A crossing of three or four roads with room round it.
-    const n = store.state.roadNodes.features.find((n) => !n.roundabout && store.net.at(n.id).length > 2 && store.net.at(n.id).every((r) => !r.spans.some((s) => s.metro) && r.pts.length > 24) && store.net.nodesIn({ x0: n.x - 40, z0: n.z - 40, x1: n.x + 40, z1: n.z + 40 }).length === 1)
+    const n = store.state.roadNodes.features.find((n) => !n.roundabout && store.net.at(n.id).length > 2 && store.net.at(n.id).every((r) => !r.metro && !r.median && Math.hypot(store.net.node(r.a).x - store.net.node(r.b).x, store.net.node(r.a).z - store.net.node(r.b).z) > 40) && store.net.nodesIn({ x0: n.x - 40, z0: n.z - 40, x1: n.x + 40, z1: n.z + 40 }).length === 1 && !store.state.buildings.features.some((b) => Math.hypot(b.rings[0][0] - n.x, b.rings[0][1] - n.z) < 25))
     view.centreOn(n.x, n.z, 7)
     select.select([{ layer: 'roadNodes', id: n.id }])
     return { id: n.id, x: n.x, z: n.z }
@@ -132,8 +132,8 @@ try {
   // --- A road with an error ---
   const bad = await M((q) => {
     const { store } = window.__worldmap
-    const r = store.state.roads.features.find((r) => r.pts.length > 40 && Math.hypot(r.pts[0] - q.x, r.pts[1] - q.z) > 500)
-    store.commit('Break it', [{ layer: 'roads', id: r.id, after: { ...r, spans: r.spans.map((s) => ({ ...s, width: 999 })) } }])
+    const r = store.state.roads.features.find((r) => { const a = store.net.node(r.a), b = store.net.node(r.b); return Math.hypot(a.x - b.x, a.z - b.z) > 100 && Math.hypot(a.x - q.x, a.z - q.z) > 500 })
+    store.commit('Break it', [{ layer: 'roads', id: r.id, after: { ...r, ends: { a: { left: 999 } } } }])
     const n = store.get('roadNodes', q.id)
     store.commit('Roundabout again', [{ layer: 'roadNodes', id: q.id, after: { ...n, roundabout: { ...n.roundabout, r: 12 } } }])
     return { id: r.id, errors: store.errors.length }

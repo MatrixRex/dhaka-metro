@@ -1,42 +1,16 @@
-// Where a road's median ends at a crossing, when that is set by hand (`nose` of a road): how it runs on from
-// the mouth of the road to that place, and what stays of it when roads are cut, turned and joined.
+// Where a road's median ends at a crossing, when that is set by hand: how it runs on from the mouth of the
+// road to that place.
 // Read by the solver too (scripts/map/roads-solve.mjs). Pure and tested.
 import { FENCE } from '../roads/presets.ts'
-import type { Road, RoadSpan } from './types.ts'
+import type { Road } from './types.ts'
 
-export type End = 'a' | 'b'
 type Pair = readonly [number, number] | readonly number[]
 type At = { x: number; z: number }
 
-/** From the end of the road to the end of its median, metres at most. */
-export const NOSE_REACH = 90
 /** A median narrower than this has no nose of its own, metres. */
 export const NOSE_LEAST = 0.8
 /** What parts the two directions, metres: the fence, or the median when it is wide enough to be one, else 0. */
-export const middleWidth = (span: Pick<RoadSpan, 'median' | 'fence'>): number => (span.fence ? FENCE : (span.median ?? 0) >= NOSE_LEAST ? span.median! : 0)
-const r2 = (v: number) => Math.round(v * 100) / 100
-
-/** The place set by hand for the end of the median at an end of the road whose node is there. */
-export const noseOf = (road: Pick<Road, 'nose'>, end: End, node: At): At | null => {
-  const off = road.nose?.[end]
-  return off ? { x: node.x + off[0], z: node.z + off[1] } : null
-}
-/** The road with its median ending there (null: where the kerbs beside it turn, as without). */
-export function withNose(road: Road, end: End, node: At, to: At | null): Road {
-  const { nose, ...rest } = road
-  const other = end === 'a' ? 'b' : 'a'
-  const next = { ...(nose?.[other] ? { [other]: nose[other] } : {}), ...(to ? { [end]: [r2(to.x - node.x), r2(to.z - node.z)] } : {}) } as NonNullable<Road['nose']>
-  if (!next.a && !next.b) return nose ? rest : road
-  return { ...rest, nose: next.a && next.b ? { a: next.a, b: next.b } : next }
-}
-/** The road's nose at one end, for a road that has only that end of it. */
-export const noseAt = (road: Pick<Road, 'nose'>, end: End): { nose?: Road['nose'] } => (road.nose?.[end] ? { nose: { [end]: road.nose[end] } } : {})
-/** The noses of a road made of two, read from the first one's a to the second one's b. */
-export function noseThrough(first: Pick<Road, 'nose'>, second: Pick<Road, 'nose'>): { nose?: Road['nose'] } {
-  const nose = { ...noseAt(first, 'a').nose, ...noseAt(second, 'b').nose }
-  return nose.a || nose.b ? { nose } : {}
-}
-
+export const middleWidth = (road: Pick<Road, 'median' | 'fence'>): number => (road.fence ? FENCE : (road.median ?? 0) >= NOSE_LEAST ? road.median! : 0)
 const lengths = (line: readonly Pair[]) => {
   const out = [0]
   for (let i = 1; i < line.length; i++) out.push(out[i - 1] + Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]))

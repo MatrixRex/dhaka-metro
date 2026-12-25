@@ -56,7 +56,7 @@ test('no trees without a density, none over a hole or a building, none on a road
     { id: 'n1', x: ax - 100, z: az - 60 },
     { id: 'n2', x: ax + 100, z: az - 60 },
   ]
-  state.roads.features = [{ id: 'r1', a: 'n1', b: 'n2', pts: [], spans: [{ from: 0, type: 'secondary' }] }]
+  state.roads.features = [{ id: 'r1', a: 'n1', b: 'n2', type: 'secondary' }]
   const site = makeSite(state)
   const pts = scatterTrees(park({ rings: [square(ax, az, 100), holey] }), site)
   assert.ok(pts.length > 100)

@@ -13,21 +13,23 @@ export type Preset = {
   marked: boolean
   /** Fillet radius of junction corners. */
   corner: number
+  /** Radius of a bend that has none of its own (src/worldmap/bend.ts). */
+  bend: number
 }
 
 /** By OSM highway value; a _link uses its parent with the link width. */
 export const PRESETS: Record<string, Preset> = {
-  trunk: { rank: 0, width: 15, side: 10, foot: 4, paintedKerb: true, marked: true, corner: 8 },
-  primary: { rank: 0, width: 14, side: 9, foot: 4, paintedKerb: true, marked: true, corner: 8 },
-  secondary: { rank: 1, width: 10, side: 7, foot: 3, paintedKerb: true, marked: true, corner: 6 },
-  tertiary: { rank: 1, width: 8, side: 6, foot: 2.5, paintedKerb: true, marked: true, corner: 5 },
-  unclassified: { rank: 2, width: 6, side: 4.5, foot: 1.5, paintedKerb: false, marked: false, corner: 3 },
-  road: { rank: 2, width: 5, side: 4, foot: 1, paintedKerb: false, marked: false, corner: 2.5 },
-  residential: { rank: 2, width: 5, side: 4, foot: 1, paintedKerb: false, marked: false, corner: 2.5 },
-  living_street: { rank: 2, width: 4, side: 3.5, foot: 1, paintedKerb: false, marked: false, corner: 2 },
-  service: { rank: 3, width: 3.5, side: 3.5, foot: 0, paintedKerb: false, marked: false, corner: 2 },
-  pedestrian: { rank: 3, width: 4, side: 4, foot: 0, paintedKerb: false, marked: false, corner: 2 },
-  footway: { rank: 4, width: 1.8, side: 1.8, foot: 0, paintedKerb: false, marked: false, corner: 1 },
+  trunk: { rank: 0, width: 15, side: 10, foot: 4, paintedKerb: true, marked: true, corner: 8, bend: 60 },
+  primary: { rank: 0, width: 14, side: 9, foot: 4, paintedKerb: true, marked: true, corner: 8, bend: 60 },
+  secondary: { rank: 1, width: 10, side: 7, foot: 3, paintedKerb: true, marked: true, corner: 6, bend: 40 },
+  tertiary: { rank: 1, width: 8, side: 6, foot: 2.5, paintedKerb: true, marked: true, corner: 5, bend: 30 },
+  unclassified: { rank: 2, width: 6, side: 4.5, foot: 1.5, paintedKerb: false, marked: false, corner: 3, bend: 16 },
+  road: { rank: 2, width: 5, side: 4, foot: 1, paintedKerb: false, marked: false, corner: 2.5, bend: 12 },
+  residential: { rank: 2, width: 5, side: 4, foot: 1, paintedKerb: false, marked: false, corner: 2.5, bend: 12 },
+  living_street: { rank: 2, width: 4, side: 3.5, foot: 1, paintedKerb: false, marked: false, corner: 2, bend: 8 },
+  service: { rank: 3, width: 3.5, side: 3.5, foot: 0, paintedKerb: false, marked: false, corner: 2, bend: 8 },
+  pedestrian: { rank: 3, width: 4, side: 4, foot: 0, paintedKerb: false, marked: false, corner: 2, bend: 8 },
+  footway: { rank: 4, width: 1.8, side: 1.8, foot: 0, paintedKerb: false, marked: false, corner: 1, bend: 8 },
 }
 export const LINK_WIDTH = 5.5
 

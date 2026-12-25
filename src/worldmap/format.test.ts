@@ -32,14 +32,8 @@ test('every layer writes one feature per line and reads back to the same text', 
       { id: 'n2', x: 100, z: 200.125 },
     ]),
     roads: file('roads', [
-      {
-        id: 'r1',
-        a: 'n1',
-        b: 'n2',
-        pts: [50.001, 60.5],
-        spans: [{ from: 0, type: 'primary', oneway: true, name: 'Road', fence: true }, { from: 2, type: 'primary', link: true }],
-      },
-      { id: 'r2', a: 'n2', b: 'n1', pts: [], spans: [{ from: 0, type: 'residential', metro: true }] },
+      { id: 'r1', a: 'n1', b: 'n2', type: 'primary', link: true, oneway: true, name: 'Road', fence: true, ends: { a: { left: 3.25, right: 4, foot: 2 }, b: { at: 6 } }, hand: true },
+      { id: 'r2', a: 'n2', b: 'n1', type: 'residential', metro: true },
     ]),
     landmarks: file('landmarks', [{ id: 'lm-museum', kind: 'museum', x: 1126.4, z: 4924.8, yaw: 1.571, w: 95.4, d: 97.3, h: 17, s: 15688, dist: 138 }], 1),
     zones: file('zones', [], 1),
@@ -186,10 +180,11 @@ test('walls keep their decimals and write gates only when there are some', () =>
   assert.equal(lines[2], '{"id":"w2","type":"plastered-concrete","h":2,"t":0.2,"seed":4,"overlays":1,"gates":[{"at":4.1,"width":2,"kind":"opening"}],"line":[0,0,10,0]}')
 })
 
-test('the median breaks of a road are written after its nose, and only when there are some', () => {
-  const road = { id: 'r1', a: 'n1', b: 'n2', pts: [1, 2], spans: [{ from: 0, type: 'primary' }], nose: { a: [1, 0] }, hand: true }
-  const text = formatLayer(file('roads', [{ ...road, breaks: [{ from: 0, to: 1 }] }]))
-  assert.ok(text.includes('"nose":{"a":[1,0]},"breaks":[{"from":0,"to":1}],"hand":true}'), text)
+test('the insets and ends of a road are written in a fixed order, and only when there are some', () => {
+  const road = { id: 'r1', a: 'n1', b: 'n2', type: 'primary', median: 2, inset: [5, 0], ends: { b: { at: 6 }, a: { foot: 1, left: 3 } }, hand: true }
+  const text = formatLayer(file('roads', [road]))
+  assert.ok(text.includes('"median":2,"inset":[5,0],"ends":{"a":{"left":3,"foot":1},"b":{"at":6}},"hand":true}'), text)
   assert.equal(formatLayer(parseLayer(text, 'roads')), text)
-  assert.ok(!formatLayer(file('roads', [{ ...road, breaks: [] }])).includes('breaks'))
+  const bare = formatLayer(file('roads', [{ ...road, inset: undefined, ends: { a: {} } }]))
+  assert.ok(!bare.includes('inset') && !bare.includes('ends'), bare)
 })

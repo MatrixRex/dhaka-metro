@@ -59,15 +59,19 @@ try {
   const off = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])))
 
   // --- The width, the median and the footpath of a road, while the slider moves ---
-  const road = await M(() => {
+  const road = await M(async () => {
+    const { lineOf, lengthOf, chain, placeAt } = await import('/src/worldmap/roadedit.ts')
     const { store, view, select } = window.__worldmap
     // A long street of automatic width with a median-free stretch away from the line, its middle well clear of crossings.
     const net = window.__worldmap.roads()
     for (const r of store.state.roads.features) {
-      if (r.pts.length < 24 || r.spans.length > 1 || r.spans[0].metro || r.spans[0].width || r.spans[0].type !== 'tertiary') continue
-      const k = 2 * (r.pts.length >> 2), x = r.pts[k], z = r.pts[k + 1]
+      if (r.metro || r.ends || r.median || r.type !== 'tertiary') continue
+      const line = lineOf(store.net, r)
+      const length = lengthOf(line)
+      if (length < 90) continue
+      const { x, z } = placeAt(line, chain(line), length / 2)
       if (store.net.nodesIn({ x0: x - 30, z0: z - 30, x1: x + 30, z1: z + 30 }).length) continue
-      const l = Math.hypot(r.pts[k + 2] - r.pts[k - 2], r.pts[k + 3] - r.pts[k - 1]), nx = (r.pts[k + 3] - r.pts[k - 1]) / l, nz = -(r.pts[k + 2] - r.pts[k - 2]) / l
+      const l = Math.hypot(line.at(-2) - line[0], line.at(-1) - line[1]), nx = (line.at(-1) - line[1]) / l, nz = -(line.at(-2) - line[0]) / l
       // Nothing drawn over it there.
       if (store.state.buildings.features.some((b) => Math.hypot(b.rings[0][0] - x, b.rings[0][1] - z) < 25)) continue
       view.centreOn(x, z, 7)
@@ -81,7 +85,8 @@ try {
   await shot('1-before')
   const away = (d) => ({ x: road.x + road.nx * d, z: road.z + road.nz * d })
   const row = (label) => page.locator('.tp-lblv', { has: page.locator('.tp-lblv_l', { hasText: label }) }).locator('.tp-sldv_t')
-  const spans = () => M((id) => window.__worldmap.store.get('roads', id).spans[0], road.id)
+  const set = () => M((id) => { const e = window.__worldmap.store.get('roads', id).ends?.a; return { width: e?.left === undefined ? undefined : e.left + e.right, foot: e?.foot } }, road.id)
+  const trialOf = () => M((id) => { const r = window.__worldmap.store.trialRoads.get(id), e = r?.ends?.a; return r && { width: e?.left === undefined ? undefined : e.left + e.right, median: r.median, foot: e?.foot } }, road.id)
   const busy = () => M(() => window.__worldmap.live.state.busy)
   /** Presses the slider at one part of its length and moves it to another; `during` looks before it is let go. */
   const slide = async (label, to, during) => {
@@ -99,7 +104,7 @@ try {
   const asphalt = await colour(away(2))
   const width = await slide(/^whole road/, 0.4, async () => {
     await shot('2-width-moving')
-    return { at: await colour(away(8)), data: (await spans()).width, trial: await M((id) => window.__worldmap.store.trialRoads.get(id)?.spans[0].width, road.id), busy: await busy() }
+    return { at: await colour(away(8)), data: (await set()).width, trial: (await trialOf())?.width, busy: await busy() }
   })
   check(width.trial > 18 && width.data === undefined && !width.busy, `the slider shows ${width.trial} m while it moves; the data is not touched and nothing is solved`)
   check(off(width.at, asphalt) < 14, `8 m from the middle is road already: ${JSON.stringify([width.at, asphalt])}`)
@@ -108,11 +113,11 @@ try {
   await solved()
   await quiet()
   check(off(kept, asphalt) < 14 && off(await colour(away(8)), asphalt) < 14, 'and stays so when it is let go and when it is built')
-  check((await spans()).width === width.trial, 'the road has the width')
+  check(Math.abs((await set()).width - width.trial) < 0.11, 'the road has the width')
 
   const bed = await slide(/^median m/, 0.5, async () => {
     await shot('3-median-moving')
-    return { at: await colour(away(1.2)), trial: await M((id) => window.__worldmap.store.trialRoads.get(id)?.spans[0].median, road.id) }
+    return { at: await colour(away(1.2)), trial: (await trialOf())?.median }
   })
   await solved()
   await quiet()
@@ -123,7 +128,7 @@ try {
   const d = width.trial / 2 + 1.2
   const walk = await slide(/^footpath/, 0.6, async () => {
     await shot('4-footpath-moving')
-    return { at: await colour(away(d)), trial: await M((id) => window.__worldmap.store.trialRoads.get(id)?.spans[0].foot, road.id) }
+    return { at: await colour(away(d)), trial: (await trialOf())?.foot }
   })
   await solved()
   await quiet()
@@ -135,7 +140,7 @@ try {
   const pace = await M((id) => {
     const { store } = window.__worldmap
     const r = store.get('roads', id), t = performance.now()
-    for (let i = 0; i < 20; i++) { store.setTrialRoads([{ ...r, spans: r.spans.map((s) => ({ ...s, width: 10 + i * 0.5 })) }]); window.__worldmap.tried() }
+    for (let i = 0; i < 20; i++) { const half = { left: 5 + i * 0.25, right: 5 + i * 0.25 }; store.setTrialRoads([{ ...r, ends: { a: half, b: half } }]); window.__worldmap.tried() }
     store.setTrialRoads([]); window.__worldmap.tried()
     return (performance.now() - t) / 21
   }, road.id)
@@ -146,7 +151,7 @@ try {
   const edges = () => M((id) => {
     // How wide the road is in what the 3D view was last given.
     const { store, split } = window.__worldmap
-    return { sent: split.roadsSent, width: store.get('roads', id).spans[0].width }
+    return { sent: split.roadsSent }
   }, road.id)
   const mode = (name) => page.locator(`.wm-split-bar [data-mode="${name}"]`).click()
   await mode('split')
@@ -196,7 +201,7 @@ try {
   check(again < 1500, `not solved again: ${Math.round(again)} ms`)
   await M((id) => {
     const { store } = window.__worldmap, r = store.get('roads', id)
-    store.commit('Wider', [{ layer: 'roads', id, after: { ...r, spans: r.spans.map((s) => ({ ...s, width: 9 })) } }])
+    store.commit('Wider', [{ layer: 'roads', id, after: { ...r, ends: { a: { left: 4.5, right: 4.5 }, b: { left: 4.5, right: 4.5 } } } }])
   }, road.id)
   await quiet(200)
   await solved()

@@ -234,14 +234,14 @@ try {
   const clean = await page.evaluate(() => {
     const { store } = window.__worldmap
     const same = (name) => JSON.stringify(store.state[name].features) === JSON.stringify(store.base[name].features)
-    return { dirty: store.dirty, same: ['roads', 'roadNodes', 'corners', 'islands'].every(same), draft: localStorage.getItem('dhaka-studio.worldmap-draft.v1'), previews: store.previewCount }
+    return { dirty: store.dirty, same: ['roads', 'roadNodes', 'corners', 'islands'].every(same), draft: localStorage.getItem('dhaka-studio.worldmap-draft.v2'), previews: store.previewCount }
   })
   check(!clean.dirty && clean.same && clean.draft === null && !clean.previews, 'undone to a clean store: everything as on disk, no draft')
 
   // A draft from before there were corners and islands still comes back.
   await page.evaluate(() => {
     const tree = { id: 't999999', x: 0, z: 0, park: false }
-    localStorage.setItem('dhaka-studio.worldmap-draft.v1', JSON.stringify({ revs: {}, changes: { trees: { [tree.id]: { base: null, now: tree } } } }))
+    localStorage.setItem('dhaka-studio.worldmap-draft.v2', JSON.stringify({ revs: {}, changes: { trees: { [tree.id]: { base: null, now: tree } } } }))
   })
   await page.reload()
   await page.waitForFunction(() => window.__worldmap, null, { timeout: 60000 })

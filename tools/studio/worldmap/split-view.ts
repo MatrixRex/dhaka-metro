@@ -636,7 +636,7 @@ export function createSplitView(env: {
     if (layer === 'viaductSections') return [{ line: sectionRing(f.start, f.end, SECTION_HALF), closed: true }]
     const { rings, closed } = shapesOf(layer, f)
     if (rings.length) return rings.map((line) => ({ line, closed }))
-    const box = boxOf(layer, f, store.nodes)
+    const box = boxOf(layer, f, store.nodes, store.net)
     return box ? [{ line: [box.x0, box.z0, box.x1, box.z0, box.x1, box.z1, box.x0, box.z1], closed: true }] : []
   }
   function redrawLines() {
@@ -816,7 +816,7 @@ export function createSplitView(env: {
       if (settings.mode !== 'split' || !settings.follow || !world || handles.picking) return
       const t = selection()[0],
         f = t && store.get(t.layer, t.id),
-        box = f && boxOf(t.layer, f, store.nodes)
+        box = f && boxOf(t.layer, f, store.nodes, store.net)
       if (!box) return
       // Where it was clicked rather than its middle: a road may be a kilometre long.
       const c = view.cursor ?? { x: (box.x0 + box.x1) / 2, z: (box.z0 + box.z1) / 2 }

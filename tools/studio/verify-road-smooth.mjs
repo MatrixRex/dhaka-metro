@@ -1,6 +1,5 @@
-// Roads that run on into one another without a step, and straight roads that stay straight when an end is
-// dragged, by real mouse and key input on the map. Nothing is saved.
-// Starts its own dev server and stops it:
+// Main roads join smoothly by themselves: no sudden change of width where one finished piece runs on into the
+// next, and two places to look at. Nothing is saved. Starts its own dev server and stops it:
 //   node tools/studio/verify-road-smooth.mjs [port] [outDir]
 import { chromium } from 'playwright'
 import { execSync, spawn } from 'node:child_process'
@@ -51,13 +50,6 @@ try {
   const solved = () => page.waitForFunction(() => !window.__worldmap.live.state.busy, null, { timeout: 40000, polling: 100 })
 
   const go = async (x, z, scale) => { await M(([x, z, s]) => window.__worldmap.view.centreOn(x, z, s), [x, z, scale]); await quiet(1500) }
-  const screen = (p) => M((q) => {
-    const { view } = window.__worldmap, b = view.canvas.getBoundingClientRect()
-    return { x: b.left + b.width / 2 + (q.x - view.cam.x) * view.cam.scale, y: b.top + b.height / 2 + (q.z - view.cam.z) * view.cam.scale }
-  }, p)
-  const line = (id) => M((id) => { const { store } = window.__worldmap, r = store.net.road(id), a = store.net.node(r.a), b = store.net.node(r.b); return [a.x, a.z, ...r.pts, b.x, b.z] }, id)
-  /** How far a line is from straight, metres. */
-  const bent = (l) => { const n = l.length, dx = l[n - 2] - l[0], dz = l[n - 1] - l[1], d = Math.hypot(dx, dz); let m = 0; for (let i = 0; i < n; i += 2) m = Math.max(m, Math.abs((l[i] - l[0]) * dz - (l[i + 1] - l[1]) * dx) / d); return m }
   await solved()
 
   // --- No sudden change of width or footpath on a main road ---
@@ -79,42 +71,6 @@ try {
   await go(4281, 6186, 7)
   await shot('2-footpath')
 
-  // --- The end of a straight road, by the mouse ---
-  const drag = async (id, node, shift) => {
-    const n = await M((id) => { const n = window.__worldmap.store.net.node(id); return { x: n.x, z: n.z } }, node)
-    await M((id) => window.__worldmap.select.select([{ layer: 'roads', id }]), id)
-    await go(n.x, n.z, 5)
-    const a = await screen(n)
-    if (shift) await page.keyboard.down('Shift')
-    await page.mouse.move(a.x, a.y)
-    await page.mouse.down()
-    await page.mouse.move(a.x + 40, a.y + 60, { steps: 6 })
-    await quiet(100)
-    await shot('3-' + id + (shift ? '-shift' : ''))
-    await page.mouse.up()
-    if (shift) await page.keyboard.up('Shift')
-    const now = await line(id)
-    const m = await M((id) => { const n = window.__worldmap.store.net.node(id); return { x: n.x, z: n.z } }, node)
-    return { moved: Math.hypot(m.x - n.x, m.z - n.z), bent: bent(now) }
-  }
-  const s = await drag('r78', 'n92', false)
-  check(s.moved > 10 && s.bent < 0.02, 'a straight road stays straight: ' + JSON.stringify(s))
-  const c = await drag('r127', 'n149', false)
-  check(c.moved > 10 && c.bent > 3, 'a bent one keeps its bend: ' + JSON.stringify(c))
-  await page.keyboard.press('Control+z')
-  const t = await drag('r127', 'n149', true)
-  check(t.moved > 10 && t.bent < 0.02, 'and becomes straight with Shift: ' + JSON.stringify(t))
-  await page.keyboard.press('Control+z')
-  const p = await screen(await M(() => { const n = window.__worldmap.store.net.node('n149'); return { x: n.x, z: n.z } }))
-  await page.keyboard.down('Shift')
-  await page.mouse.click(p.x, p.y)
-  await page.keyboard.up('Shift')
-  check((await M(() => window.__worldmap.select.selection.length)) === 2, 'Shift-click still adds a point to the selection')
-  await M(() => window.__worldmap.select.select([{ layer: 'roads', id: 'r127' }]))
-  await quiet()
-  await page.getByText('Straighten road', { exact: true }).click()
-  check(bent(await line('r127')) < 0.02, 'Straighten road does the same')
-  await solved()
 } catch (e) {
   failed++
   console.log('FAIL', e.stack ?? e)

@@ -160,7 +160,7 @@ test('applyDraft reproduces the state and skips changes made on stale bases', ()
 })
 
 test('a draft that takes a road\'s end but not the road, which changed on disk, leaves it whole after mending', () => {
-  const road = { id: 'r1', a: 'n1', b: 'n2', pts: [4, 0, 8, 0], spans: [{ from: 0, type: 'service' }] }
+  const road = { id: 'r1', a: 'n1', b: 'n2', type: 'service' }
   const base = sample()
   base.roadNodes.features = [{ id: 'n1', x: 0, z: 0 }, { id: 'n2', x: 12.5, z: 0 }]
   base.roads.features = [road]
@@ -170,7 +170,7 @@ test('a draft that takes a road\'s end but not the road, which changed on disk, 
   const draft = diffSinceSave(base, s)
 
   const disk = clone(base)
-  disk.roads.features[0].spans[0].width = 15
+  disk.roads.features[0].type = 'residential'
   const known = clone(disk).roadNodes.features
   const done = applyDraft(disk, draft)
   assert.equal(done.skipped, 1)
@@ -179,9 +179,11 @@ test('a draft that takes a road\'s end but not the road, which changed on disk, 
   assert.deepEqual(mendRoads(disk, known), ['r1'])
   assert.deepEqual(disk.roadNodes.features, known)
   assert.deepEqual(mendRoads(disk, known), [], 'nothing more to mend')
-  // Saved like that, the place has to come from the line.
+  // Saved like that, the place has to come from the other end.
+  assert.deepEqual(mendRoads(lost), [], 'neither end is known')
+  lost.roadNodes.features.push({ id: 'n1', x: 0, z: 0 })
   mendRoads(lost)
-  assert.deepEqual(lost.roadNodes.features, [{ id: 'n1', x: 0, z: 0 }, { id: 'n2', x: 12, z: 0 }])
+  assert.deepEqual(lost.roadNodes.features, [{ id: 'n1', x: 0, z: 0 }, { id: 'n2', x: 1, z: 0 }])
 })
 
 test('applyEdits creates, sets and deletes in order, and invertOps undoes it', () => {

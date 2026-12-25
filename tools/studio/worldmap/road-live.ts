@@ -6,6 +6,8 @@
 import { decodeRoads } from '../../../src/roads/network.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { holdRoads } from '../../../src/worldmap/hold.ts'
+import { affectedRoads } from '../../../src/worldmap/bend.ts'
+import { changedRoad, type Stale } from '../../../src/worldmap/provisional.ts'
 import { lineOf } from '../../../src/worldmap/roadedit.ts'
 import { sameShape, type Trial } from '../../../src/worldmap/trial.ts'
 import type { LayerName, Ring, Road } from '../../../src/worldmap/types.ts'
@@ -50,6 +52,16 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
     sentRoads = shownRoads
   /** Roads changed since the last solve was sent. */
   const changed = new Set<string>()
+  /** Roads that may not look as the network shown has them, for the 2D map's stand-in. */
+  const dirty = new Set<string>()
+  /** A road as shown now, and as the network has it, when the two differ. */
+  function staleOf(id: string): Stale | null {
+    const now = store.trialRoads.get(id) ?? (store.previewOf('roads', id) as Road | undefined) ?? (store.get('roads', id) as unknown as Road | undefined)
+    const line = now && (store.line(now) ?? undefined),
+      was = shownRoads.get(id),
+      wasLine = shownLines.get(id)
+    return changedRoad(was, wasLine, now, line) ? { id, was, wasLine, now, line } : null
+  }
   /** All of the map data was replaced since then: what is being solved is of no use. */
   let replaced = false
 
@@ -88,6 +100,7 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
     }
     shownRoads = roads
     shownLines = lines
+    for (const id of dirty) if (!staleOf(id)) dirty.delete(id)
     on.network(net)
   }
 
@@ -174,12 +187,28 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
   const unsubscribe = store.subscribe((c) => {
     const ground = c.reset || c.touched.some((t) => GROUND.has(t.layer))
     if (ground) groundStale = true
-    if (c.reset) replaced = true
+    if (c.reset) {
+      replaced = true
+      for (const id of shownLines.keys()) dirty.add(id)
+      for (const r of store.state.roads.features) dirty.add(r.id)
+    }
     else if (!store.previewCount)
       for (const t of c.touched) {
         if (t.layer === 'roads') changed.add(t.id)
         else if (t.layer === 'roadNodes') for (const r of store.net.at(t.id)) changed.add(r.id)
       }
+    if (!store.previewCount) {
+      // A bend reads its neighbours, so lines near a changed point or road change too.
+      const nodes: string[] = []
+      for (const t of c.touched) {
+        if (t.layer === 'roadNodes') nodes.push(t.id)
+        else if (t.layer === 'roads') {
+          dirty.add(t.id)
+          for (const r of [shownRoads.get(t.id), store.net.road(t.id)]) if (r) nodes.push(r.a, r.b)
+        }
+      }
+      for (const id of affectedRoads(store.net, nodes)) dirty.add(id)
+    }
     if (c.reset || c.touched.some((t) => ROADS.has(t.layer) && !store.previewCount)) schedule(ROAD_DELAY)
     else if (ground && !store.previewCount) schedule(GROUND_DELAY)
   })
@@ -190,6 +219,13 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
     state,
     /** The first roads were worked out, or could not be. */
     ready,
+    /** The roads that are not where or as wide as the network shown has them: being edited, or not solved yet. */
+    stale(): Stale[] {
+      const ids = new Set(dirty)
+      for (const p of store.previews.values()) if (p.target.layer === 'roads') ids.add(p.target.id)
+      for (const id of store.trialRoads.keys()) ids.add(id)
+      return [...ids].sort().flatMap((id) => staleOf(id) ?? [])
+    },
     /** Roads whose widths are not those of the network shown: a slider is moving, or the solver is still at it. */
     trials(): Trial[] {
       const out: Trial[] = []

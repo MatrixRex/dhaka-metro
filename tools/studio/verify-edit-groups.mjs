@@ -79,7 +79,8 @@ try {
     })
 
   // --- A building close by a road ---
-  const spot = await M(() => {
+  const spot = await M(async () => {
+    const { lineOf } = await import('/src/worldmap/roadedit.ts')
     const { store, view } = window.__worldmap
     let best = null
     for (const b of store.state.buildings.features) {
@@ -88,13 +89,15 @@ try {
       for (let i = 0; i < r.length; i += 2) { x += (2 * r[i]) / r.length; z += (2 * r[i + 1]) / r.length }
       const d = Math.hypot(x - view.cam.x, z - view.cam.z)
       if (d > 400 || (best && d > best.d) || store.hash.query(x - 3, z - 3, x + 3, z + 3).filter((k) => !k.startsWith('areas:') && !k.startsWith('zones:')).length !== 1) continue
-      for (const road of store.state.roads.features)
-        for (let i = 0; i < road.pts.length; i += 2) {
-          const q = { x: road.pts[i], z: road.pts[i + 1] }
+      for (const road of store.net.roadsIn({ x0: x - 30, z0: z - 30, x1: x + 30, z1: z + 30 })) {
+        const line = lineOf(store.net, road)
+        for (let i = 0; i < line.length; i += 2) {
+          const q = { x: line[i], z: line[i + 1] }
           // On open ground, with the building in the same view.
           if (Math.hypot(q.x - x, q.z - z) > 30 || store.hash.query(q.x - 4, q.z - 4, q.x + 4, q.z + 4).some((k) => /^(buildings|footbridges|walls|viaductSections):/.test(k))) continue
           best = { d, building: b.id, h: b.h, at: { x, z }, road: road.id, on: q }
         }
+      }
     }
     return best
   })
@@ -106,7 +109,7 @@ try {
   const clickMap = async (q) => { const p = await onMap(q); await page.mouse.click(p.x, p.y) }
 
   // --- All, as before ---
-  check((await group()) === 'all' && (await shown('.worldmap-toolbox [data-tool]')).length === 12, `everything is edited at first, with every tool (${(await shown('.worldmap-toolbox [data-tool]')).length})`)
+  check((await group()) === 'all' && (await shown('.worldmap-toolbox [data-tool]')).length === 13, `everything is edited at first, with every tool (${(await shown('.worldmap-toolbox [data-tool]')).length})`)
   await clickMap(spot.at)
   check((await sel()) === 'buildings:' + spot.building, `a click selects the building (${await sel()})`)
   await page.waitForTimeout(300)
@@ -120,7 +123,7 @@ try {
   check(!(await sel()).includes('buildings:'), `a click on the building does not pick it (${(await sel()) || 'nothing'})`)
   await clickMap(spot.on)
   check(/^road(s|Nodes):/.test(await sel()), `a click on the road does (${await sel()})`)
-  check((await shown('.worldmap-toolbox [data-tool]')).join() === 'select,road,split,corner,round,island', `the palette has the tools of roads (${await shown('.worldmap-toolbox [data-tool]')})`)
+  check((await shown('.worldmap-toolbox [data-tool]')).join() === 'select,road,split,median,corner,round,island', `the palette has the tools of roads (${await shown('.worldmap-toolbox [data-tool]')})`)
   check((await button('Fill walls')) + (await button('Clear generated walls')) + (await button('Wall around')) === 0, 'the wall buttons are gone')
   await page.waitForTimeout(300)
   await shot('1600-2d-roads')

@@ -1,53 +1,35 @@
-// How wide a road is by hand: one width for a stretch (`width` of its spans), or width points along it
-// (`widths`), each with the metres from the road's middle line to the kerb on either side. Between two
-// width points each side changes evenly; before the first and after the last it stays as it is there.
-// Read by the solver too (scripts/map/roads-solve.mjs). Pure and tested.
-import type { Road, RoadWidth } from './types.ts'
+// How wide a road is and how wide its footpaths are, along it: what its ends say (`ends` of a road), left and
+// right as it runs from a to b. With both ends set a measure changes evenly, with one it changes from that
+// one to the automatic value, and with none it is automatic. The solver blends the same way
+// (./roadchain.ts). Pure and tested.
+import { METRO, PRESETS } from '../roads/presets.ts'
+import { middleWidth } from './nose.ts'
+import type { Road } from './types.ts'
 
 /** Metres from the middle line to the kerbs: half the median and the lanes. */
 export type Sides = { left: number; right: number }
 /** The same seen from the other end of the road. */
 export const turned = <S extends Sides>(s: S): S => ({ ...s, left: s.right, right: s.left })
-export const sameSides = (a: Sides, b: Sides) => a.left === b.left && a.right === b.right
 
-type Sized = Pick<Road, 'widths' | 'spans'>
+const preset = (road: Road) => PRESETS[road.type] ?? PRESETS.residential
+/** The room the middle of a road takes, as built. */
+export const medianOf = (road: Road): number => (road.metro ? METRO.median : middleWidth(road))
+/** Half the width of a road with nothing set by hand, as its type says (buildings may narrow the finished one). */
+export const autoHalf = (road: Road): number => (road.metro ? METRO.total : preset(road).width + (road.median ?? 0)) / 2
+export const autoFoot = (road: Road): number => (road.metro ? METRO.foot : preset(road).foot)
 
-/** The sides set by hand at the distance s; null where the width is automatic. `at`: how far along each point of the road is. */
-export function sidesAt(road: Sized, at: ArrayLike<number>, s: number): Sides | null {
-  const w = road.widths
-  if (!w?.length) {
-    let i = 0
-    while (i < at.length - 2 && at[i + 1] <= s) i++
-    let span = road.spans[0]
-    for (const o of road.spans) if (o.from <= i) span = o
-    return span.width === undefined ? null : { left: span.width / 2, right: span.width / 2 }
-  }
-  let k = 0
-  while (k < w.length && at[w[k].at] <= s) k++
-  if (!k) return { left: w[0].left, right: w[0].right }
-  const a = w[k - 1],
-    b = w[k]
-  if (!b) return { left: a.left, right: a.right }
-  const t = (s - at[a.at]) / (at[b.at] - at[a.at])
-  return { left: a.left + (b.left - a.left) * t, right: a.right + (b.right - a.right) * t }
+const mix = (a: number | undefined, b: number | undefined, auto: number, f: number) => {
+  if (a === undefined && b === undefined) return auto
+  const from = a ?? auto
+  return from + ((b ?? auto) - from) * f
 }
 
-/** Whether the road is wider at one place than at another by its width points. */
-export const varies = (road: Sized): boolean => !!road.widths?.some((w) => !sameSides(w, road.widths![0]))
-
-/** The road with these width points (none: automatic); they take the place of any width of its spans. */
-export function withWidths(road: Road, widths: readonly RoadWidth[]): Road {
-  const { widths: _w, ...rest } = road
-  if (!widths.length) return rest
-  const spans = road.spans.some((s) => s.width !== undefined) ? road.spans.map(({ width: _, ...s }) => s) : road.spans
-  return { ...rest, spans, widths: [...widths].sort((a, b) => a.at - b.at) }
+/** The sides at the share f of the way from a to b; `set`: something of them was set by hand. */
+export function sidesAt(road: Road, f: number): Sides & { set: boolean } {
+  const { a, b } = road.ends ?? {},
+    auto = autoHalf(road)
+  const set = [a?.left, a?.right, b?.left, b?.right].some((v) => v !== undefined)
+  return { left: mix(a?.left, b?.left, auto, f), right: mix(a?.right, b?.right, auto, f), set }
 }
 
-/** The road with one width for all of it instead of width points that say the same. */
-export function plainWidth(road: Road): Road {
-  const w = road.widths
-  if (!w?.length || varies(road)) return road
-  if (Math.abs(w[0].left - w[0].right) > 0.005) return w.length > 1 ? { ...road, widths: [w[0]] } : road
-  const { widths: _w, ...rest } = road
-  return { ...rest, spans: road.spans.map((s) => ({ ...s, width: Math.round((w[0].left + w[0].right) * 10) / 10 })) }
-}
+export const footAt = (road: Road, f: number): number => mix(road.ends?.a?.foot, road.ends?.b?.foot, autoFoot(road), f)

@@ -60,10 +60,11 @@ function makeWorld(extraEdges: RoadEdge[] = []) {
   }
   const network: RoadNetwork = { edges: [edge, ...extraEdges], junctions: [], islands: [] }
   const state = emptyState()
-  state.roadNodes.features.push({ id: 'n1', x: points[0], z: points[1] }, { id: 'n2', x: points[2 * n - 2], z: points[2 * n - 1] })
-  state.roadNodes.nextId = 3
-  state.roads.features.push({ id: 'r1', a: 'n1', b: 'n2', pts: points.slice(2, -2), spans: [{ from: 0, type: 'tertiary' }] })
-  state.roads.nextId = 2
+  // A node at each point, sharp, so that the road runs as the edge does.
+  for (let i = 0; i < n; i++) state.roadNodes.features.push({ id: `n${i + 1}`, x: points[2 * i], z: points[2 * i + 1], r: 0 })
+  for (let i = 1; i < n; i++) state.roads.features.push({ id: `r${i}`, a: `n${i}`, b: `n${i + 1}`, type: 'tertiary' })
+  state.roadNodes.nextId = n + 1
+  state.roads.nextId = n
   return { network, state }
 }
 

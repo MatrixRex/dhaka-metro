@@ -2,14 +2,13 @@
 // keeps its distance to the footpath, and what crosses it stays over it. Worked out from the road data alone,
 // before and after an edit, so it is part of the same step and shows while the road is being dragged.
 // Pure and tested.
-import { METRO, PRESETS } from '../roads/presets.ts'
 import { armTo, wrap } from './footbridge-edit.ts'
-import { middleWidth } from './nose.ts'
+import { affectedRoads } from './bend.ts'
 import { simplify } from './outline.ts'
-import { sidesAt, type Sides } from './roadwidth.ts'
-import { chain, lineOf, placeAt, project, spanAt, towards, type Place, type RoadEdit, type RoadNet } from './roadedit.ts'
+import { footAt, medianOf, sidesAt, type Sides } from './roadwidth.ts'
+import { chain, lineOf, overlay, placeAt, project, towards, type Place, type RoadEdit, type RoadNet } from './roadedit.ts'
 import { junctionLandings } from './spatial.ts'
-import type { Footbridge, JunctionFootbridge, Ring, Road, RoadNode, RoadSpan, StraightFootbridge, Wall } from './types.ts'
+import type { Footbridge, JunctionFootbridge, Ring, Road, StraightFootbridge, Wall } from './types.ts'
 import { reshapeWall } from './wall-edit.ts'
 import { lineCrosses, turnsDeg } from './walls.ts'
 
@@ -33,34 +32,22 @@ const r1 = (v: number) => Math.round(v * 10) / 10
 const r3 = (v: number) => Math.round(v * 1000) / 1000
 const clamp = (v: number, [lo, hi]: readonly [number, number]) => Math.min(hi, Math.max(lo, v))
 
-const preset = (s: RoadSpan) => PRESETS[s.type as keyof typeof PRESETS] ?? PRESETS.residential
-const footOf = (s: RoadSpan) => s.foot ?? (s.metro ? METRO.foot : preset(s).foot)
-const widthOf = (s: RoadSpan) => s.width ?? (s.metro ? METRO.total : preset(s).width + (s.median ?? 0))
-const medianOf = (s: RoadSpan) => (s.metro ? METRO.median : middleWidth(s))
-/** Whether both have the same shape across: then nothing is estimated. */
-const alike = (a: RoadSpan, b: RoadSpan) => a.type === b.type && a.width === b.width && a.foot === b.foot && a.median === b.median && !a.metro === !b.metro
-
 type Line = { pts: Ring; at: number[]; length: number }
 const lineFrom = (pts: Ring): Line => {
   const at = chain(pts)
   return { pts, at, length: at[at.length - 1] }
 }
 const headingAt = (l: Line, s: number) => towards(placeAt(l.pts, l.at, Math.max(0, s - LOOK)), placeAt(l.pts, l.at, Math.min(l.length, s + LOOK)))
-function spanOf(road: Road, l: Line, s: number): RoadSpan {
-  let i = 0
-  while (i < l.at.length - 2 && l.at[i + 1] <= s) i++
-  return spanAt(road, i)
-}
+const share = (l: Line, s: number) => s / (l.length || 1)
+const footOf = (road: Road, l: Line, s: number) => footAt(road, share(l, s))
 /** From the middle of a road to its kerbs at a place along it, and whether that was set by hand. */
-function sidesOf(road: Road, l: Line, s: number, span: RoadSpan): Sides & { set: boolean } {
-  const own = sidesAt(road, l.at, s),
-    half = widthOf(span) / 2
-  return own ? { ...own, set: true } : { left: half, right: half, set: false }
-}
+const sidesOf = (road: Road, l: Line, s: number): Sides & { set: boolean } => sidesAt(road, share(l, s))
+/** Whether both are built alike across: then nothing is estimated. */
+const alike = (a: Road, b: Road) => a.type === b.type && a.median === b.median && a.fence === b.fence && !a.metro === !b.metro
 /** What of a road says how wide it is and what it is made of. */
-const shape = (r: Road) => JSON.stringify([r.spans, r.widths, r.breaks])
-/** The median at a place along a road: none where it is cut out. */
-const medianAt = (road: Road, l: Line, s: number, span: RoadSpan) => (road.breaks?.some((b) => s >= l.at[b.from] && s <= l.at[b.to]) ? 0 : medianOf(span))
+const shape = (r: Road) => JSON.stringify([r.type, r.link, r.metro, r.median, r.fence, r.inset, r.ends, r.internal])
+/** The median at a place along a road: none inside its insets. */
+const medianAt = (road: Road, l: Line, s: number) => (road.inset && (s < road.inset[0] || s > l.length - road.inset[1]) ? 0 : medianOf(road))
 /** How far the two lines are the same from their start, metres. */
 function shared(a: Line, b: Line): number {
   const upTo = (l: Line, other: Line) => {
@@ -77,7 +64,7 @@ const turnedRound = (l: Line): Line => {
 }
 
 /** What an edit does to one road at a place on it. */
-type Move = { /** The middle of the road there, before and after. */ from: Place; to: Place; /** Its heading, before and after. */ dir: Place; now: Place; /** How much further out its left and right side are. */ out: Reach; /** How much wider its median is. */ median: number; was: RoadSpan; is: RoadSpan; /** The road it is now. */ line: Line }
+type Move = { /** The middle of the road there, before and after. */ from: Place; to: Place; /** Its heading, before and after. */ dir: Place; now: Place; /** How much further out its left and right side are. */ out: Reach; /** How much wider its median is. */ median: number; /** The footpath, before and after. */ foot: { was: number; is: number }; /** The road it is now. */ line: Line }
 type Changed = { road: Road; line: Line; next: Road | null; after: Line | null; /** The stretch that changed: metres from the start, and from the end. */ s0: number; s1: number }
 type Near = { move: Move | null; dir: Place; /** The way from the road out to the place, square to it. */ side: Place; /** Metres outside the back of the footpath; less than 0 on it. */ off: number; left: boolean; /** Metres from the middle of the road. */ d: number; line: Line }
 
@@ -92,22 +79,25 @@ export type Follow = {
 
 /** What these edits of the road graph `net` do to what stands by the roads; null when they move and widen nothing. */
 export function followRoads(net: RoadNet, edits: readonly RoadEdit[], measure: Measure = () => null): Follow | null {
-  const nodes = new Map<string, RoadNode | null>(),
-    roads = new Map<string, Road | null>()
-  for (const e of edits)
-    if (e.layer === 'roadNodes') nodes.set(e.id, e.after)
-    else roads.set(e.id, e.after)
-  for (const id of nodes.keys()) for (const r of net.at(id)) if (!roads.has(r.id)) roads.set(r.id, r)
-  const then: Pick<RoadNet, 'node'> = { node: (id) => (nodes.has(id) ? (nodes.get(id) ?? undefined) : net.node(id)) }
+  const top = overlay(net)
+  top.add(edits)
+  const then = top.net
+  // A bend moves the lines of roads some way off, so those are looked at too.
+  const moved = edits.flatMap((e) => {
+    if (e.layer === 'roadNodes') return [e.id]
+    return [e.after, net.road(e.id)].flatMap((r) => (r ? [r.a, r.b] : []))
+  })
+  const ids = new Set([...edits.flatMap((e) => (e.layer === 'roads' ? [e.id] : [])), ...affectedRoads(net, moved), ...affectedRoads(then, moved)])
 
   const changed = new Map<string, Changed>()
   const now: { road: Road; line: Line }[] = []
-  for (const [id, next] of roads) {
+  for (const id of ids) {
+    const next = then.road(id) ?? null
     const pts = next && lineOf(then, next)
     const after = pts ? lineFrom(pts) : null
-    if (next && after) now.push({ road: next, line: after })
     const road = net.road(id),
       old = road && lineOf(net, road)
+    if (next && after) now.push({ road: next, line: after })
     if (!road || !old) continue
     const line = lineFrom(old)
     const sameEnds = !!next && next.a === road.a && next.b === road.b
@@ -116,35 +106,37 @@ export function followRoads(net: RoadNet, edits: readonly RoadEdit[], measure: M
     const s1 = heir ? Math.min(shared(turnedRound(line), turnedRound(heir)), line.length - s0, heir.length - s0) : 0
     const still = heir && line.length - s0 - s1 < 0.01 && heir.length - s0 - s1 < 0.01
     if (still && shape(road) === shape(next!)) continue
-    changed.set(id, { road, line, next: next ?? null, after, s0: still ? line.length : s0, s1: still ? 0 : Math.max(0, s1) })
+    changed.set(id, { road, line, next, after, s0: still ? line.length : s0, s1: still ? 0 : Math.max(0, s1) })
   }
   if (!changed.size) return null
 
   /** The same place of the road after the edit. */
   function moveOf(c: Changed, s: number, at: Place): Move | null {
     const dir = headingAt(c.line, s),
-      was = spanOf(c.road, c.line, s),
-      wide = sidesOf(c.road, c.line, s, was)
+      wide = sidesOf(c.road, c.line, s),
+      wasFoot = footOf(c.road, c.line, s)
     const old = s
     const place = (road: Road, line: Line, at2: number, to: Place): Move => {
       let ahead = headingAt(line, at2)
       // It may be drawn the other way round now.
       const back = road.id !== c.road.id && ahead.x * dir.x + ahead.z * dir.z < 0
       if (back) ahead = { x: -ahead.x, z: -ahead.z }
-      const is = spanOf(road, line, at2)
+      const isFoot = footOf(road, line, at2)
       const out = { left: 0, right: 0 }
-      let now = sidesOf(road, line, at2, is)
+      let now = sidesOf(road, line, at2)
       if (back) now = { ...now, left: now.right, right: now.left }
-      if (!alike(was, is) || now.left !== wide.left || now.right !== wide.right) {
+      // Roads cut in two keep their measures to the centimetre.
+      const same = (p: number, q: number) => Math.abs(p - q) < 0.02
+      if (!alike(c.road, road) || !same(wasFoot, isFoot) || !same(now.left, wide.left) || !same(now.right, wide.right)) {
         const built = measure(c.road, at, dir)
         for (const k of ['left', 'right'] as const) {
-          const had = !wide.set && built ? built[k] - footOf(was) : wide[k]
-          out[k] = now[k] - had + footOf(is) - footOf(was)
+          const had = !wide.set && built ? built[k] - wasFoot : wide[k]
+          out[k] = now[k] - had + isFoot - wasFoot
           // Of a width that nobody set, only the part that differs by the values is known.
-          if (!now.set && !wide.set) out[k] = now[k] - wide[k] + footOf(is) - footOf(was)
+          if (!now.set && !wide.set) out[k] = now[k] - wide[k] + isFoot - wasFoot
         }
       }
-      return { from: at, to, dir, now: ahead, out, median: medianAt(road, line, at2, is) - medianAt(c.road, c.line, old, was), was, is, line }
+      return { from: at, to, dir, now: ahead, out, median: medianAt(road, line, at2) - medianAt(c.road, c.line, old), foot: { was: wasFoot, is: isFoot }, line }
     }
     // Where a road still runs, nothing moved: it was split, joined, or bent somewhere else.
     if (c.after && c.next && (s <= c.s0 + 1e-6 || s >= c.line.length - c.s1 - 1e-6)) {
@@ -182,9 +174,8 @@ export function followRoads(net: RoadNet, edits: readonly RoadEdit[], measure: M
     const k = `${r.id}:${Math.round(s / 6)}`
     let v = reaches.get(k)
     if (!v) {
-      const span = spanOf(r, l, s),
-        half = sidesOf(r, l, s, span),
-        foot = footOf(span)
+      const half = sidesOf(r, l, s),
+        foot = footOf(r, l, s)
       reaches.set(k, (v = measure(r, at, dir) ?? { left: half.left + foot, right: half.right + foot }))
     }
     return v
@@ -358,7 +349,7 @@ export function followRoads(net: RoadNet, edits: readonly RoadEdit[], measure: M
     const to = taken(m, f.x, f.z, null)
     const turn = Math.atan2(m.dir.x * m.now.z - m.dir.z * m.now.x, m.dir.x * m.now.x + m.dir.z * m.now.z)
     const median = m.median,
-      foot = footOf(m.is) - footOf(m.was)
+      foot = m.foot.is - m.foot.was
     // Its left is the left of the road when it runs square to the right of it.
     const same = Math.cos(f.dir) * -m.dir.z + Math.sin(f.dir) * m.dir.x > 0
     const [l, r] = same ? [m.out.left, m.out.right] : [m.out.right, m.out.left]

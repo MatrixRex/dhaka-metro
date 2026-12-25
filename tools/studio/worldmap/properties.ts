@@ -5,7 +5,7 @@
 import type { FolderApi } from 'tweakpane'
 import { builtAt } from '../../../src/worldmap/kerb.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
-import { AREA_KINDS, CORNER_RADIUS_RANGE, ISLAND_ROUND_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, VIADUCT_TYPES, WALL_LIMITS, WALL_TYPES } from '../../../src/worldmap/types.ts'
+import { AREA_KINDS, CORNER_RADIUS_RANGE, ISLAND_ROUND_RANGE, BEND_RADIUS_RANGE, ROAD_FOOT_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, VIADUCT_TYPES, WALL_LIMITS, WALL_TYPES } from '../../../src/worldmap/types.ts'
 import type { Corner, JunctionArm, LayerName, Road, Wall, RoadNode } from '../../../src/worldmap/types.ts'
 import { addGate } from '../../../src/worldmap/wall-edit.ts'
 import { largestRadius } from '../../../src/worldmap/corner.ts'
@@ -13,9 +13,9 @@ import { clockwise, convexHull, rowFromPolygon } from '../../../src/worldmap/con
 import type { RowMode } from '../../../src/worldmap/convert.ts'
 import { treeOnLine, makeSite } from '../../../src/worldmap/site.ts'
 import { ringsOf } from '../../../src/worldmap/spatial.ts'
-import { jointOf, smoothJoint } from '../../../src/worldmap/round.ts'
-import { REACH, clusterOf, gapOf, setGap, kindOf, likeRoad, middleOfRoad, setMiddle, MIDDLES, placeAt, chain, lengthOf, lineOf, setBarrier, setFoot, setKind, setMedian, setName, setOneway, setRoundabout, setSurface, setWidth, simplifyRoad, smoothRoad, straightRoad } from '../../../src/worldmap/roadedit.ts'
-import { breakSpots } from '../../../src/worldmap/medianedit.ts'
+import { clusterOf, gapOf, setGap, kindOf, likeRoad, middleOfRoad, setMiddle, MIDDLES, placeAt, chain, lengthOf, lineOf, setBarrier, setBend, setFoot, setKind, setMedian, setMouth, setName, setOneway, setRoundabout, setSurface, setWidth } from '../../../src/worldmap/roadedit.ts'
+import type { PointValues } from '../../../src/worldmap/roadedit.ts'
+import { writePoint } from '../../../src/worldmap/roadprops.ts'
 import { moveBoundary } from '../../../src/worldmap/viaduct.ts'
 import { planJoints } from '../../../src/worldmap/walls.ts'
 import { planWall } from '../../../src/wallgen/plan.ts'
@@ -27,7 +27,6 @@ import type { Factory } from './factory'
 import { EDITABLE } from './clipboard'
 import type { JunctionIndex, RoadIndex } from './footbridge-geom'
 import type { Previews } from './previews'
-import { roadSettings, saveReach } from './road-settings'
 import type { SelectTool } from './select-tool'
 import type { Edit, MapStore } from './store'
 import type { Target } from '../../../src/worldmap/spatial.ts'
@@ -77,10 +76,13 @@ const optional = (key: string, list: Record<string, string>): Field => ({
 const idNumber = (id: string) => Number(/(\d+)$/.exec(id)?.[1]) || 0
 
 const AUTO_WIDTH = 'An automatic width is one carriageway width from crossing to crossing, so changing only the type of a split part may not widen it; setting the width by hand does.'
-/** A road value: read from the first span (each is given in turn, to see whether they agree), set on every span. */
+/** A road value: read from the road (at each end in turn, to see whether they agree), set on the whole road. */
 function road(key: string, params: Record<string, unknown>, hint: string, read: (r: Road) => unknown, set: (r: Road, v: any) => Road): Field {
   return { key, name: key, hint, params, read: (f) => read(f as unknown as Road), write: (f, v) => set(f as unknown as Road, v) as unknown as Feature }
 }
+
+/** Kerb to kerb at an end where both sides are set, else 0 (automatic). */
+const widthAt = (e: { left?: number; right?: number } | undefined) => (e?.left !== undefined && e.right !== undefined ? Math.round((e.left + e.right) * 10) / 10 : 0)
 
 const FIELDS: Partial<Record<LayerName, Field[]>> = {
   buildings: [
@@ -148,14 +150,14 @@ const FIELDS: Partial<Record<LayerName, Field[]>> = {
   ],
   roads: [
     road('type', { label: 'type', options: ROAD_TYPE_OPTIONS }, `${AUTO_WIDTH} Internal is a private road inside a compound: no traffic (after Save and Bake), footpath or lane lines. It keeps the size it had. For a yard that is not road-shaped, draw an area of concrete.`, kindOf, setKind),
-    road('width', { label: 'whole road (0 = auto)', min: 0, max: 50, step: 0.5 }, `One width for all of the road, kerb to kerb in metres, any median included. It takes the place of the widths of its points. To set the width at one point, click that point on the road's line first. ${AUTO_WIDTH}`, (r) => r.spans[0].width ?? 0, setWidth),
-    road('foot', { label: 'footpath (-1 = auto)', min: -1, max: 8, step: 0.5 }, 'Footpath on each side in metres, 0 for none. Buildings may still narrow it.', (r) => r.spans[0].foot ?? -1, setFoot),
+    road('width', { label: 'whole road (0 = auto)', min: 0, max: 50, step: 0.5 }, `One width for all of the road, kerb to kerb in metres, any median included. It takes the place of the widths of its points. To set the width at one point, select that point. ${AUTO_WIDTH}`, (r) => widthAt(r.ends?.a), setWidth),
+    road('foot', { label: 'footpath (-1 = auto)', min: -1, max: 8, step: 0.5 }, 'Footpath on each side in metres, 0 for none. Buildings may still narrow it.', (r) => r.ends?.a?.foot ?? -1, setFoot),
     road('middle', { label: 'middle', options: options(MIDDLES) }, 'What parts the two directions: a painted line, a fence, or a raised median. The road is two-way with any of them, and the kerbs stay where they are. A fence and a median run on past side roads; at a crossing they open.', middleOfRoad, setMiddle),
-    road('median', { label: 'median m (0 = none)', min: 0, max: 8, step: 0.1 }, "Width of the raised median; under 0.8 m there is none. The Median tool (K) cuts parts of it out. The kerbs stay where they are; only on a narrow road do they move out, to leave 2.5 m to drive on each side. Not used on the metro's own road, whose median comes from the solver.", (r) => r.spans[0].median ?? 0, setMedian),
-    road('surface', { label: 'surface', options: { asphalt: 'asphalt', concrete: 'concrete' } }, 'What the carriageway is made of. Concrete is plain, without lane lines, and goes with the concrete ground type.', (r) => r.spans[0].surface ?? 'asphalt', (r, v) => setSurface(r, String(v))),
-    road('barrier', { label: 'barrier at entrances' }, 'A boom barrier where an internal road opens on a public one. Leave it off where the place has gates of its own.', (r) => !!r.spans[0].barrier, setBarrier),
-    road('oneway', { label: 'one-way' }, '', (r) => !!r.spans[0].oneway, setOneway),
-    road('name', { label: 'name' }, '', (r) => r.spans[0].name ?? '', (r, v) => setName(r, String(v))),
+    road('median', { label: 'median m (0 = none)', min: 0, max: 8, step: 0.1 }, "Width of the raised median; under 0.8 m there is none. The kerbs stay where they are; only on a narrow road do they move out, to leave 2.5 m to drive on each side. Not used on the metro's own road, whose median comes from the solver.", (r) => r.median ?? 0, setMedian),
+    road('surface', { label: 'surface', options: { asphalt: 'asphalt', concrete: 'concrete' } }, 'What the carriageway is made of. Concrete is plain, without lane lines, and goes with the concrete ground type.', (r) => r.surface ?? 'asphalt', (r, v) => setSurface(r, String(v))),
+    road('barrier', { label: 'barrier at entrances' }, 'A boom barrier where an internal road opens on a public one. Leave it off where the place has gates of its own.', (r) => !!r.barrier, setBarrier),
+    road('oneway', { label: 'one-way' }, '', (r) => !!r.oneway, setOneway),
+    road('name', { label: 'name' }, '', (r) => r.name ?? '', (r, v) => setName(r, String(v))),
   ],
   corners: [
     {
@@ -311,7 +313,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
   /** The features the fields were built for: a value typed for them is theirs, whatever is selected by the time it arrives. */
   let targets: Target[] = []
   /** Read-only lines under the fields: what the bake will make of the feature, and what the checks say. */
-  const info = { preview: '', issues: '', length: '', built: '', breaks: '' }
+  const info = { preview: '', issues: '', length: '', built: '' }
   let infoFor: Target | null = null
 
   /** Builds the folder anew a moment later: a field may not go in the middle of its own change. */
@@ -420,41 +422,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     return `${total.toFixed(1)} m`
   }
 
-  function smooth(sel: readonly Target[]) {
-    const edits: Edit[] = []
-    for (const t of sel) {
-      const r = store.net.road(t.id)
-      const next = r && smoothRoad(store.net, r)
-      if (next && next !== r) edits.push({ layer: 'roads', id: t.id, after: next })
-    }
-    if (!edits.length) return void ctx.say('The road is straight or too short to smooth.')
-    apply(edits.length === 1 ? `Smooth ${edits[0].id}` : `Smooth ${edits.length} roads`, edits)
-  }
-
-  function straighten(sel: readonly Target[]) {
-    const edits: Edit[] = []
-    for (const t of sel) {
-      const r = store.net.road(t.id)
-      const next = r && straightRoad(store.net, r)
-      if (next && next !== r) edits.push({ layer: 'roads', id: t.id, after: next })
-    }
-    if (!edits.length) return void ctx.say('The road is straight already.')
-    apply(edits.length === 1 ? `Straighten ${edits[0].id}` : `Straighten ${edits.length} roads`, edits)
-  }
-
-  function simplify(sel: readonly Target[]) {
-    const edits: Edit[] = []
-    for (const t of sel) {
-      const r = store.net.road(t.id)
-      if (!r) continue
-      const next = simplifyRoad(store.net, r)
-      if (next !== r) edits.push({ layer: 'roads', id: t.id, after: next })
-    }
-    if (!edits.length) return void ctx.say('There are no points to drop.')
-    apply(edits.length === 1 ? `Simplify ${edits[0].id}` : `Simplify ${edits.length} roads`, edits)
-  }
-
-  /** The length, the reach of a drag and the simplify button under the fields of roads and road nodes. */
+  /** The length and the crossing settings under the fields of roads and road nodes. */
   function addRoad(sel: readonly Target[]) {
     const roads = sel.every((t) => t.layer === 'roads')
     if (roads) {
@@ -463,11 +431,6 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       if (sel.length === 1) {
         info.built = builtText(sel[0].id)
         folder.addBinding(info, 'built', { label: 'as built', readonly: true })
-        const r = store.net.road(sel[0].id)
-        if (r?.breaks) {
-          info.breaks = breakSpots(store.net, r).map(([a, b]) => `${a.toFixed(0)}-${b.toFixed(0)} m`).join(', ')
-          folder.addBinding(info, 'breaks', { label: 'median breaks', readonly: true })
-        }
       } else {
         const like = folder.addButton({ title: `Make like ${sel[0].id} (first)` })
         like.element.title = 'Gives the other selected roads the type, widths, median or fence, and surface of the one you selected first.'
@@ -475,21 +438,65 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       }
     }
     if (sel.length === 1 && sel[0].layer === 'roadNodes') {
-      addRoundabout(sel[0].id)
-      addGap(sel[0].id)
+      addPoint(sel[0])
+      if (!sel[0].arm) {
+        addRoundabout(sel[0].id)
+        addGap(sel[0].id)
+      }
     }
-    folder.addBinding(roadSettings, 'reach', { label: 'drag reach m', min: REACH.min, max: REACH.max, step: 5 }).on('change', saveReach)
-    folder.addBinding(roadSettings, 'curve', { label: 'drag makes a curve' }).on('change', saveReach)
-    if (sel.length === 1 && sel[0].layer === 'roadNodes' && store.net.at(sel[0].id).length > 1)
-      folder.addButton({ title: 'Smooth joint' }).on('click', () => {
-        const made = smoothJoint(store.net, sel[0].id, roadSettings.reach)
-        if (!made) return void ctx.say(jointOf(store.net, sel[0].id) ? 'That joint is smooth already.' : 'No two roads carry on into one another here.')
-        apply(`Smooth joint ${sel[0].id}`, made.edits)
+    addClip()
+    if (roads) return
+    if (sel.every((t) => t.arm)) folder.addButton({ title: sel.length > 1 ? 'Automatic mouth points' : 'Automatic mouth point' }).on('click', () => select.deleteSelected())
+    else folder.addButton({ title: sel.length > 1 ? 'Merge / dissolve points' : 'Dissolve point' }).on('click', () => select.deleteSelected())
+  }
+
+  /** The measures of a road point: one between two roads, at a dead end, or a mouth point of a crossing. */
+  function addPoint(t: Target) {
+    const place = select.points.placeFor(t)
+    if (!place) return
+    const { ref } = place.writes[0]
+    const at = store.net.road(ref.road)?.ends?.[ref.end]
+    const [road, end] = (t.arm?.split(':') ?? []) as [string?, ('a' | 'b')?]
+    const from = road && end ? store.net.road(road)?.ends?.[end]?.at : undefined
+    const node = place.bend ? store.net.node(place.bend) : undefined
+    const m = { radius: node?.r ?? -1, width: widthAt(at), left: at?.left ?? 0, right: at?.right ?? 0, foot: at?.foot ?? -1, mouth: from ?? -1 }
+    const add = (key: keyof typeof m, label: string, range: readonly [number, number], step: number, hint: string, set: (v: number) => void) => {
+      const row = folder.addBinding(m, key, { label, min: range[0], max: range[1], step })
+      row.element.title = hint
+      row.on('change', (ev: { last?: boolean; value: number }) => {
+        if (!applying && ev.last !== false) set(ev.value)
       })
-    if (!roads) folder.addButton({ title: sel.length > 1 ? 'Merge / dissolve points' : 'Dissolve point' }).on('click', () => select.deleteSelected())
-    if (roads) folder.addButton({ title: 'Smooth road' }).on('click', () => smooth(select.selection))
-    if (roads) folder.addButton({ title: 'Straighten road' }).on('click', () => straighten(select.selection))
-    if (roads) folder.addButton({ title: 'Simplify points' }).on('click', () => simplify(select.selection))
+    }
+    const name = t.arm ? `the mouth of ${road}` : t.id
+    const point = (values: PointValues) => {
+      const now = select.points.placeFor(t)
+      const edits = now ? writePoint(store.net, now.writes, values) : []
+      if (edits.length) apply(`Set the road at ${name}`, edits as unknown as Edit[])
+    }
+    if (place.bend)
+      add('radius', 'bend radius (-1 = auto)', [-1, BEND_RADIUS_RANGE[1]], 0.5, 'How round the road turns here, metres; 0 is a sharp corner.', (v) => {
+        const now = store.net.node(t.id)!
+        apply(`Bend at ${t.id}`, [setBend(now, v < 0 ? undefined : v)])
+      })
+    add('width', 'width here (0 = auto)', [0, ROAD_WIDTH_RANGE[1]], 0.1, 'Kerb to kerb at this point; up to the next point with a width the road changes evenly.', (v) => point({ left: v > 0 ? v / 2 : null, right: v > 0 ? v / 2 : null }))
+    for (const side of ['left', 'right'] as const)
+      add(side, `${side} kerb m (0 = auto)`, [0, ROAD_SIDE_RANGE[1]], 0.1, `From the middle line to the ${side} kerb, as ${ref.road} runs.`, (v) => point({ [side]: v > 0 ? v : null }))
+    add('foot', 'footpath here (-1 = auto)', [-1, ROAD_FOOT_RANGE[1]], 0.5, 'Footpath on each side at this point, metres, 0 for none.', (v) => point({ foot: v < 0 ? null : v }))
+    if (road && end)
+      add('mouth', 'mouth m (-1 = auto)', [-1, 90], 0.5, "Metres from the crossing's point to where the road begins, or nearer than that to where its median ends.", (v) => {
+        const now = store.net.road(road)
+        if (now) apply(`Move ${name}`, [{ layer: 'roads', id: road, after: setMouth(now, end, v < 0 ? undefined : v) as unknown as Edit['after'] }])
+      })
+  }
+
+  /** Copy and paste of the properties of roads and points. */
+  function addClip() {
+    const copy = folder.addButton({ title: 'Copy properties' })
+    copy.element.title = 'Ctrl+Shift+C. A road: type, link, surface, one-way, name, median, fence, barrier, internal. A point: widths, footpath and bend radius.'
+    copy.on('click', () => select.copyProperties())
+    const paste = folder.addButton({ title: 'Paste properties' })
+    paste.element.title = 'Ctrl+Shift+V. On every selected road or point, as one step.'
+    paste.on('click', () => select.pasteProperties())
   }
 
   /** Whether the crossing is a roundabout, and its measures. The map shows it while a slider moves. */
@@ -716,8 +723,8 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
 
   const featuresOf = () => targets.map((t) => store.get(t.layer, t.id) as Feature | undefined).filter((f): f is Feature => !!f)
 
-  /** A road in parts of one value each: its spans, or where it has width points those. */
-  const partsOf = (r: Road) => (r.widths ? r.spans.flatMap((s) => r.widths!.map((w) => ({ ...s, width: Math.round((w.left + w.right) * 10) / 10 }))) : r.spans).map((s) => ({ ...r, spans: [s] }) as unknown as Feature)
+  /** A road as seen from each of its ends, for the values that may differ between them. */
+  const partsOf = (r: Road) => (['a', 'b'] as const).map((end) => ({ ...r, ends: { a: r.ends?.[end], b: r.ends?.[end] } }) as unknown as Feature)
   /** The value the features have, the first one's when they do not all have the same. */
   function valueOf(field: Field): { value: unknown; mixed: boolean } | null {
     let first: { value: unknown; text: string } | null = null
@@ -754,8 +761,6 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
 
   function values() {
     for (const row of rows) show(row)
-    const here = 'widthHere' in model ? select.kerbWidth() : null
-    if (here) Object.assign(model, { widthHere: here.width, leftHere: here.left, rightHere: here.right })
     const f = layer === 'viaductSections' ? featuresOf()[0] : undefined
     if (f) {
       model.start = f.start
@@ -790,25 +795,6 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     rows.push(row)
   }
 
-  /** The width at the point of the road that was clicked, or at the selected point between two roads. */
-  function addWidthHere() {
-    const now = select.kerbWidth()
-    if (!now) return
-    Object.assign(model, { widthHere: now.width, leftHere: now.left, rightHere: now.right })
-    const box = folder.addFolder({ title: now.end ? 'This end point' : 'This point' })
-    const add = (key: string, label: string, range: readonly [number, number], hint: string, side?: 'left' | 'right') => {
-      const row = box.addBinding(model, key, { label, min: range[0], max: range[1], step: 0.1 })
-      row.element.title = hint
-      row.on('change', (ev: { last?: boolean; value: number }) => {
-        if (applying || isBlank(ev.value)) return
-        if (refused(['roads'])) return later()
-        select.setKerbWidth(ev.value, ev.last === false, side)
-      })
-    }
-    add('widthHere', 'width m', ROAD_WIDTH_RANGE, 'Kerb to kerb at the point you clicked. Both kerbs move by half of the change; up to the next point with a width the road changes evenly.')
-    for (const side of ['left', 'right'] as const) add(`${side}Here`, `${now.names[side]} kerb m`, ROAD_SIDE_RANGE, `From the road's middle line to the ${now.names[side]} kerb, half of the median included. The other kerb stays.`, side)
-  }
-
   /** Roads as they would be, shown until the slider is let go; the crossings are blended after that. */
   function trying(roads: Road[]) {
     if (!roads.length && !store.trialRoads.size) return
@@ -821,7 +807,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
   }
 
   /** Only an internal road has a barrier. */
-  const takesBarrier = () => featuresOf().every((f) => (f as unknown as Road).spans.every((s) => s.internal))
+  const takesBarrier = () => featuresOf().every((f) => !!(f as unknown as Road).internal)
 
   function refresh() {
     if (!layer) return
@@ -887,11 +873,10 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       if (kinds.size > 1) list = (FIELDS.footbridges ?? []).filter((f) => COMMON_BRIDGE_FIELDS.includes(f.key))
       else if (kinds.has(true)) list = JUNCTION_FIELDS
     }
-    folder.title = sel.length === 1 ? `Properties: ${sel[0].id}` : `Properties: ${sel.length} ${KIND[only] ?? only}s`
+    folder.title = sel.length === 1 ? `Properties: ${sel[0].id}${sel[0].arm ? `, mouth of ${sel[0].arm.split(':')[0]}` : ''}` : `Properties: ${sel.length} ${KIND[only] ?? only}s`
     if (list.length) {
       layer = only
       targets = [...sel]
-      if (only === 'roads' && sel.length === 1) addWidthHere()
       for (const field of list) {
         if (field.key !== 'barrier' || takesBarrier()) addField(field)
       }
@@ -902,7 +887,6 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
         applying = false
       }
     }
-    if (only === 'roadNodes' && sel.length === 1) addWidthHere()
     if (only === 'roads' || only === 'roadNodes') addRoad(sel)
     if (sel.length !== 1) {
       addConvert(sel)
@@ -980,23 +964,20 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
   }
 
   const unsubSelect = select.onSelect(() => build())
-  const unsubKerb = select.onKerb(() => {
-    // Another point: its kerbs may lie another way.
-    if ('widthHere' in model || select.kerbWidth()) later()
-  })
   const unsubFactory = factory.onChange(() => {
     if (!select.selection.length) build()
   })
   const unsubStore = store.subscribe(({ reset, touched }) => {
     if (!select.selection.length) return
-    if (reset || touched.some((t) => select.selection.some((s) => s.layer === t.layer && s.id === t.id))) {
-      const only = select.selection.length === 1 ? select.selection[0] : null
+    const only = select.selection.length === 1 ? select.selection[0] : null
+    // The measures of a point are kept on its roads.
+    const roadHere = only?.layer === 'roadNodes' && touched.some((t) => t.layer === 'roads' && store.net.at(only.id).some((r) => r.id === t.id))
+    if (reset || roadHere || touched.some((t) => select.selection.some((s) => s.layer === t.layer && s.id === t.id))) {
       // The gap of the median comes and goes with its setting, and the arms of a junction are fields of their own.
       if (only?.layer === 'roadNodes' || (only && junctionOf(only))) return later()
       refresh()
       // A new preview line may be needed (trees set on an area): rebuild when its presence changed.
       if (infoFor?.layer === 'areas' && !!info.preview !== ((store.get('areas', infoFor.id) as Feature | undefined)?.trees ?? 0) > 0) later()
-      else if ('widthHere' in model && !select.kerbWidth()) later()
       else if (layer === 'roads' && rows.some((r) => r.field.key === 'barrier') !== takesBarrier()) later()
       else refreshInfo()
     }
@@ -1010,7 +991,6 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     dispose() {
       alive = false
       unsubSelect()
-      unsubKerb()
       unsubFactory()
       unsubStore()
       unsubPreviews()

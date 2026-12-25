@@ -19,7 +19,7 @@ test('a tool stays in the group that has it, else goes to its own', () => {
   assert.equal(groupForTool('line', 'roads'), 'buildings')
   assert.equal(groupForTool('point', 'buildings'), 'land')
   assert.equal(groupForTool('road', 'all'), 'all')
-  assert.equal(groupForTool('median', 'land'), 'roads')
+  assert.equal(groupForTool('corner', 'land'), 'roads')
   assert.equal(groupForTool('select', 'structures'), 'structures')
 })
 

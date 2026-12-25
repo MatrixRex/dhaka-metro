@@ -64,20 +64,20 @@ test('a building reversed is an error', () => {
 test('a road to a missing node is an error', () => {
   const state = empty()
   state.roadNodes.features.push({ id: 'n1', x: 0, z: 0 })
-  state.roads.features.push({ id: 'r1', a: 'n1', b: 'n9', pts: [], spans: [{ from: 0, type: 'residential' }] })
+  state.roads.features.push({ id: 'r1', a: 'n1', b: 'n9', type: 'residential' })
   const e = errors(state)
   assert.equal(e.length, 1, JSON.stringify(e))
   assert.match(e[0].msg, /n9/)
 })
 
-test('bad ids, road types and spans are errors', () => {
+test('bad ids, road types and measures are errors', () => {
   const state = empty()
   state.roadNodes.features.push({ id: 'n1', x: 0, z: 0 }, { id: 'n1', x: 5, z: 0 })
-  state.roads.features.push({ id: 'r1', a: 'n1', b: 'n1', pts: [], spans: [{ from: 1, type: 'bridleway' }] })
+  state.roads.features.push({ id: 'r1', a: 'n1', b: 'n1', type: 'bridleway', median: 99 })
   const text = errors(state).map((i) => i.msg).join('\n')
   assert.match(text, /duplicate id/)
   assert.match(text, /unknown road type/)
-  assert.match(text, /first span|outside/)
+  assert.match(text, /outside/)
 })
 
 const zoneOf = (over: Record<string, unknown> = {}) => {
@@ -329,16 +329,4 @@ test('a wall crossing itself or far off the track is a warning', () => {
   const warnings = validateAll(state).filter((i) => i.layer === 'walls' && i.level === 'warning')
   assert.ok(warnings.some((w) => w.id === 'w1' && w.msg.includes('crosses itself')))
   assert.ok(warnings.some((w) => w.id === 'w2' && w.msg.includes('300 m')))
-})
-
-test('median breaks are whole numbers within the road, in order', () => {
-  const found = (breaks: unknown) => {
-    const state = empty()
-    state.roadNodes.features.push({ id: 'n1', x: 0, z: 0 }, { id: 'n2', x: 60, z: 0 })
-    state.roads.features.push({ id: 'r1', a: 'n1', b: 'n2', pts: [20, 0, 40, 0], spans: [{ from: 0, type: 'residential' }], breaks: breaks as never })
-    return errors(state).filter((i) => /break/.test(i.msg)).length
-  }
-  assert.equal(found(undefined), 0)
-  assert.equal(found([{ from: 0, to: 1 }, { from: 2, to: 3 }]), 0)
-  for (const bad of [[], [{ from: 1, to: 1 }], [{ from: 2, to: 4 }], [{ from: -1, to: 1 }], [{ from: 0.5, to: 2 }], [{ from: 2, to: 3 }, { from: 0, to: 1 }]]) assert.equal(found(bad), 1, JSON.stringify(bad))
 })

@@ -17,16 +17,15 @@ import {
   nearTrack,
 } from './layout.ts'
 import { clearance, crosses, inRange, makeSite, treeOnLine } from './site.ts'
-import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, CORNER_RADIUS_RANGE, GATE_KINDS, ISLAND_ROUND_RANGE, JUNCTION_LIMITS, ROAD_FOOT_RANGE, ROAD_MEDIAN_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, TREE_SPECIES, VIADUCT_TYPES, WALL_LIMITS, WALL_TYPES } from './types.ts'
+import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, CORNER_RADIUS_RANGE, GATE_KINDS, ISLAND_ROUND_RANGE, JUNCTION_LIMITS, ROAD_FOOT_RANGE, ROAD_MEDIAN_RANGE, BEND_RADIUS_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, TREE_SPECIES, VIADUCT_TYPES, WALL_LIMITS, WALL_TYPES } from './types.ts'
 import type { Layers, LayerFile, LayerName, Ring } from './types.ts'
-import { NOSE_REACH } from './nose.ts'
 import { BRIDGE_RANGE, EDGE, MIN_SECTION, runSpans, stationRanges } from './viaduct.ts'
 import { lineCrosses, lineLength, turnsDeg, vertexS } from './walls.ts'
 import { zoneLots } from './zones.ts'
 
 export { clearance, crosses, inRange, treeOnLine }
 
-export type Issue = { level: 'error' | 'warning'; layer: string; id: string; msg: string; x: number; z: number }
+export type Issue = { level: 'error' | 'warning'; layer: string; id: string; msg: string; x: number; z: number; /** Outlines of pillars on the road, x, z pairs. */ rings?: number[][] }
 
 /** The landmark kinds src/landmarks.ts can build. */
 export const LANDMARK_KINDS = ['stadium', 'conference', 'sonargaon', 'museum', 'curzon', 'mosque']
@@ -164,6 +163,7 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
       }
       case 'roadNodes':
         if (!finite(f.x) || !finite(f.z)) r.error(id, 'x or z is not a finite number')
+        if (f.r !== undefined && (!finite(f.r) || f.r < BEND_RADIUS_RANGE[0] || f.r > BEND_RADIUS_RANGE[1])) r.error(id, `bend radius ${f.r} is outside ${BEND_RADIUS_RANGE[0]}-${BEND_RADIUS_RANGE[1]} m`, f.x, f.z)
         if (f.gap !== undefined && (!finite(f.gap) || f.gap < 0 || f.gap > 60)) r.error(id, `median gap ${f.gap} is outside [0, 60]`)
         if (f.roundabout !== undefined)
           for (const [k, [lo, hi]] of Object.entries(ROUNDABOUT_RANGE)) {
@@ -173,43 +173,7 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
         break
       case 'roads': {
         if (typeof f.a !== 'string' || typeof f.b !== 'string') r.error(id, 'a or b is not a node id')
-        if (!isRing(f.pts)) {
-          r.error(id, 'pts is not a list of x, z pairs of finite numbers')
-          break
-        }
-        const count = f.pts.length / 2 + 2
-        if (!Array.isArray(f.spans) || !f.spans.length) {
-          r.error(id, 'no spans', f.pts[0], f.pts[1])
-          break
-        }
-        if (f.widths !== undefined && (!Array.isArray(f.widths) || !f.widths.length)) r.error(id, 'widths is not a list of width points', f.pts[0], f.pts[1])
-        else for (const [k, w] of (f.widths ?? []).entries()) {
-          if (!Number.isInteger(w?.at) || w.at < 0 || w.at >= count || (k && !(w.at > f.widths[k - 1].at))) r.error(id, `width point ${k} at ${w?.at} is out of order or outside the ${count} points`, f.pts[0], f.pts[1])
-          for (const side of ['left', 'right'] as const)
-            if (!finite(w?.[side]) || w[side] < ROAD_SIDE_RANGE[0] || w[side] > ROAD_SIDE_RANGE[1]) r.error(id, `${side} kerb ${w?.[side]} m from the middle is outside ${ROAD_SIDE_RANGE[0]}-${ROAD_SIDE_RANGE[1]} m`, f.pts[0], f.pts[1])
-        }
-        f.spans.forEach((s: any, k: number) => {
-          if (!PRESETS[s?.type]) r.error(id, `unknown road type ${JSON.stringify(s?.type)}`, f.pts[0], f.pts[1])
-          for (const [k2, [lo, hi]] of [['width', ROAD_WIDTH_RANGE], ['foot', ROAD_FOOT_RANGE], ['median', ROAD_MEDIAN_RANGE]] as const)
-            if (s?.[k2] !== undefined && (!finite(s[k2]) || s[k2] < lo || s[k2] > hi)) r.error(id, `${k2} ${s[k2]} is outside ${lo}-${hi} m`, f.pts[0], f.pts[1])
-          if (s?.surface !== undefined && s.surface !== 'concrete') r.error(id, `unknown surface ${JSON.stringify(s.surface)}`, f.pts[0], f.pts[1])
-          for (const k2 of ['internal', 'barrier', 'fence'] as const)
-            if (s?.[k2] !== undefined && typeof s[k2] !== 'boolean') r.error(id, `${k2} is not true or false`, f.pts[0], f.pts[1])
-          if (s?.fence && s.median) r.error(id, 'has a fence and a median', f.pts[0], f.pts[1])
-          if (!Number.isInteger(s?.from) || s.from < 0 || s.from >= count) r.error(id, `span ${k} starts at ${s?.from}, outside the ${count} points`, f.pts[0], f.pts[1])
-          else if (k === 0 && s.from !== 0) r.error(id, 'first span does not start at 0', f.pts[0], f.pts[1])
-          else if (k > 0 && !(s.from > f.spans[k - 1].from)) r.error(id, `span ${k} is not after span ${k - 1}`, f.pts[0], f.pts[1])
-        })
-        if (f.nose !== undefined) {
-          const ends = Object.entries(f.nose ?? {}) as [string, any][]
-          if (!ends.length || ends.some(([k, v]) => !['a', 'b'].includes(k) || !Array.isArray(v) || v.length !== 2 || !v.every(finite))) r.error(id, 'nose is not a place at end a or b', f.pts[0], f.pts[1])
-          else for (const [k, v] of ends) if (Math.hypot(v[0], v[1]) > NOSE_REACH) r.error(id, `the median at end ${k} ends ${Math.hypot(v[0], v[1]).toFixed(0)} m from it, more than ${NOSE_REACH} m`, f.pts[0], f.pts[1])
-        }
-        if (f.breaks !== undefined && (!Array.isArray(f.breaks) || !f.breaks.length)) r.error(id, 'breaks is not a list of stretches', f.pts[0], f.pts[1])
-        else for (const [k, b] of (f.breaks ?? []).entries())
-          if (!Number.isInteger(b?.from) || !Number.isInteger(b?.to) || b.from < 0 || b.to >= count || !(b.from < b.to) || (k && !(b.from >= f.breaks[k - 1].to)))
-            r.error(id, `median break ${k} from ${b?.from} to ${b?.to} is out of order or outside the ${count} points`, f.pts[0], f.pts[1])
-        if (f.hand !== undefined && typeof f.hand !== 'boolean') r.error(id, 'hand is not true or false', f.pts[0], f.pts[1])
+        roadChecks(f, r)
         break
       }
       case 'corners': {
@@ -301,6 +265,33 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
     }
   }
   return r.issues
+}
+
+/** The checks of one road. */
+function roadChecks(f: any, r: Report) {
+  const id = f.id
+  if (f.a === f.b) r.error(id, 'starts and ends at the same node')
+  if (!PRESETS[f.type]) r.error(id, `unknown road type ${JSON.stringify(f.type)}`)
+  const range = (what: string, v: unknown, [lo, hi]: readonly [number, number]) => {
+    if (v !== undefined && (!finite(v) || v < lo || v > hi)) r.error(id, `${what} ${v} is outside ${lo}-${hi} m`)
+  }
+  range('median', f.median, ROAD_MEDIAN_RANGE)
+  if (f.surface !== undefined && f.surface !== 'concrete') r.error(id, `unknown surface ${JSON.stringify(f.surface)}`)
+  for (const k of ['link', 'metro', 'oneway', 'internal', 'barrier', 'fence', 'hand'] as const)
+    if (f[k] !== undefined && typeof f[k] !== 'boolean') r.error(id, `${k} is not true or false`)
+  if (f.name !== undefined && typeof f.name !== 'string') r.error(id, 'name is not text')
+  if (f.fence && f.median) r.error(id, 'has a fence and a median')
+  if (f.inset !== undefined && (!Array.isArray(f.inset) || f.inset.length !== 2 || !f.inset.every((v: unknown) => finite(v) && v >= 0))) r.error(id, 'inset is not two distances of 0 or more')
+  if (f.ends === undefined) return
+  for (const [end, e] of Object.entries((f.ends ?? {}) as Record<string, any>)) {
+    if ((end !== 'a' && end !== 'b') || !e || typeof e !== 'object') {
+      r.error(id, 'ends is not a or b')
+      continue
+    }
+    for (const side of ['left', 'right'] as const) range(`${side} kerb at end ${end}`, e[side], ROAD_SIDE_RANGE)
+    range(`footpath at end ${end}`, e.foot, ROAD_FOOT_RANGE)
+    if (e.at !== undefined && (!finite(e.at) || e.at < 0)) r.error(id, `mouth at end ${end} is not 0 or more`)
+  }
 }
 
 /** Gate openings may not hold a corner sharper than this (degrees): the wall turns at a post there. */
@@ -426,9 +417,17 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
     // A point that was taken out is no longer there to be looked at: its roads tell.
     if (!mine(road) && !changedIds!.has(road.a) && !changedIds!.has(road.b)) continue
     for (const end of [road.a, road.b])
-      if (!nodes.has(end)) r.error(road.id, `node ${end} does not exist`, road.pts?.[0], road.pts?.[1])
+      if (!nodes.has(end)) r.error(road.id, `node ${end} does not exist`)
   }
   issues.push(...r.issues)
+  // A road has no place of its own: what is wrong with it is shown at one of its points.
+  const roads = new Map(state.roads.features.map((f) => [f.id, f]))
+  const points = new Map(state.roadNodes.features.map((n) => [n.id, n]))
+  for (const i of issues) {
+    const road = i.layer === 'roads' && Number.isNaN(i.x) ? roads.get(i.id) : undefined
+    const node = road && (points.get(road.a) ?? points.get(road.b))
+    if (node) Object.assign(i, { x: node.x, z: node.z })
+  }
 
   const { origins } = chunkLayout()
   const b = new Report('buildings')

@@ -16,7 +16,7 @@ const none: Corridor = { count: 0, middle: () => 0, origin: () => [0, 0], featur
 const file = <V>(layer: string, features: V[]): LayerFile<V> => ({ layer, version: 1, nextId: 99, features })
 const at: Record<string, [number, number]> = { a: [0, 0], b: [150, 0], c: [300, 0], n: [150, -120] }
 const nodes = file<RoadNode>('road-nodes', Object.entries(at).map(([id, [x, z]]) => ({ id, x: X + x, z: Z + z })))
-const road = (id: string, a: string, b: string, type: string): Road => ({ id, a, b, pts: [], spans: [{ from: 0, type }] })
+const road = (id: string, a: string, b: string, type: string): Road => ({ id, a, b, type })
 const list = [road('west', 'a', 'b', 'tertiary'), road('east', 'b', 'c', 'tertiary'), road('up', 'b', 'n', 'residential')]
 const solve = (roads: Road[]): RoadNetwork => decodeRoads((solveRoads(nodes, file('roads', roads), none).raw as Uint8Array).slice().buffer as ArrayBuffer)
 const line = (r: Road): Ring => [r.a, r.b].flatMap((id) => [X + at[id][0], Z + at[id][1]])
@@ -43,12 +43,12 @@ function sizeAt(n: RoadNetwork, x: number, z: number) {
 test('a width, a footpath and a median look at once as the solver makes them', () => {
   for (const now of [setWidth(west, 12), setFoot(west, 1.5), setFoot(west, 0), setMedian(west, 1.5), setMedian(setWidth(west, 14), 2), setMiddle(west, 'fence')]) {
     const { shown, solved } = both(west, now)
-    assert.deepEqual(sizeAt(shown, 70, 0), sizeAt(solved, 70, 0), JSON.stringify(now.spans[0]))
+    assert.deepEqual(sizeAt(shown, 70, 0), sizeAt(solved, 70, 0), JSON.stringify(now))
   }
 })
 
-test('width points look at once as the solver makes them, whichever way the finished road runs', () => {
-  const now: Road = { ...west, spans: [{ ...west.spans[0], median: 2 }], widths: [{ at: 0, left: 4, right: 4 }, { at: 1, left: 16, right: 4 }] }
+test('widths at the ends look at once as the solver makes them, whichever way the finished road runs', () => {
+  const now: Road = { ...west, median: 2, ends: { a: { left: 4, right: 4 }, b: { left: 16, right: 4 } } }
   const { shown, solved } = both(west, now)
   // Halfway, read off between the points.
   const sides = (n: RoadNetwork, x: number) => {
@@ -96,18 +96,18 @@ test('other roads and the crossings stay, and nothing is lost', () => {
 })
 
 test('the same shape changes nothing', () => {
-  assert.equal(retouch(net, [{ line: line(up), was: up, now: { ...up, spans: [...up.spans] } }]).gone.size, 0)
+  assert.equal(retouch(net, [{ line: line(up), was: up, now: { ...up } }]).gone.size, 0)
   assert.equal(withRetouched(net, retouch(net, [])), net)
 })
 
-test('a median break looks at once as the solver makes it, and so does a closed one', () => {
-  const whole: Road = { ...west, pts: [X + 50, Z, X + 100, Z], spans: [{ ...west.spans[0], median: 2 }] }
-  const cut: Road = { ...whole, breaks: [{ from: 1, to: 2 }] }
+test('a median cut back from an end looks at once as the solver makes it, and so does one closed again', () => {
+  const whole: Road = { ...west, median: 2 }
+  const cut: Road = { ...whole, inset: [60, 0] }
   const roads = (r: Road) => [r, ...list.slice(1)]
   for (const [was, now] of [[whole, cut], [cut, whole]] as const) {
     const built = solve(roads(was))
-    const shown = withRetouched(built, retouch(built, [{ line: [X, Z, ...was.pts, X + 150, Z], was, now }]))
+    const shown = withRetouched(built, retouch(built, [{ line: line(was), was, now }]))
     const solved = solve(roads(now))
-    for (const x of [30, 75, 125]) assert.deepEqual(sizeAt(shown, x, 0.4), sizeAt(solved, x, 0.4), `${now.breaks ? 'cut' : 'closed'} at ${x}`)
+    for (const x of [30, 100, 125]) assert.deepEqual(sizeAt(shown, x, 0.4), sizeAt(solved, x, 0.4), `${now.inset ? 'cut' : 'closed'} at ${x}`)
   }
 })

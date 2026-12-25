@@ -288,3 +288,37 @@ Replaces what is said above about `sep`, *two carriageways*, *Tidy crossings* an
 - Without breaks the solver's output changed only at joints of median and no median. One strip through a crossing is gone with it: two arms there have no median at their mouths, only the old 1.2 m stub.
 - Open: a cut drag stays on one road; no per-point median width.
 - Check: `node tools/studio/verify-road-median.mjs`.
+
+## Road splines rework (asked for by the user, 2026-12-25)
+
+Checkpoint before it: commit bf7b598. Where this differs from anything above, this wins.
+
+**The user's words / decisions**
+- One kind of point. Today's crossing point (ring) and "end point" plus the white line points become the same thing.
+- A road has two points, start and end, and is **always straight**. No curve handles (the user took that choice back). A **point has a bend radius**, like a corner radius, which rounds the joint between the roads there; it is how all bends are made.
+- **Points** hold width, kerb, footpath. **Road (spline)** holds surface, one-way, names, median.
+- Median: the full length of the road, or a set range adjusted with the median tool.
+- Roads that meet end to start share one point and its properties.
+- Dragging width at a point changes both kerbs; **Shift + drag changes only the grabbed kerb** (both roads at the point stay the same).
+- Crossings are split automatically where the crossing starts and ends: a T gets a new point on each of its three arms at the mouth (user's picture: red marks).
+- A road drawn from an existing road's point inherits that road's properties.
+- Afterwards the map data is remade for the new system (converted from the current files, hand edits kept).
+
+**Defaults taken by me (not asked)**
+- Road type stays on the road (spline), with surface and name.
+- Mouth points are placed automatically and follow the widths until moved by hand.
+
+## Road splines: built (2026-12-25)
+
+- All six phases of `SPLINE-PLAN.md`. The map is converted and baked. Point, width and bend handles work in 2D and in the live 3D with the same logic (`select-tool.ts`, `road-handles.ts`).
+- **No longer holds** from the sections above: width points (`Road.widths`, `flows`), end points and `Road.nose`, `Road.breaks` (the median is now `median` and `inset` on the road), curved roads, `straight`, Smooth, Straighten, drag reach and the smooth joint, the old crossing rings. Also the handle files and checks written for them; `verify-road-{edit,kerb,points,median,smooth,tune}.mjs` now check the new model.
+- Tight bends (radius under 17 m) are sampled by 8 degrees of turn, never under 0.75 m, and their edge lines are simplified less (`roadchain.ts`, `roads-solve.mjs`). 8 and not 10 because crossings and simplifying still move points. 15 of 142 measured bends still have a step of 11 degrees or more, 2 over 15 (n5082, n2978). `roads.bin.gz` grew from 704 to 766 KB.
+- Generated walls were filled again against the new roads; there are no hand-made walls. Three of them cross themselves (w9147, w9295, w9685).
+- `scripts/map/import.mjs` and `legacy-road-graph.mjs` are deleted: the map is frozen.
+- Open: at crossing n708 one landing of the four does not follow a moved road when the arms are short (under 10 m); `verify-follow3d.mjs` allows that one.
+
+## The 2D roads follow every drag (2026-12-25)
+
+- The user's wish: the 2D map's finished roads follow while they are edited, not only after the solve.
+- `src/worldmap/provisional.ts` draws a stand-in for every road that is not where or as wide as the network shown has it (`stale` in `road-live.ts`), from the same draw on each frame, through the same drawing code as the finished roads. It stays until the network with the edit arrives. Undo and redo use it too.
+- Crossings at the ends of such roads are the finished ones, moved along with their point and stretched at a mouth. Arm angles, corner curves, new or vanished crossings, buildings and piers wait for the solver. 3D is as before (`trial.ts`).

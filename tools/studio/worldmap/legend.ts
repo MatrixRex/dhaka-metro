@@ -82,6 +82,7 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
       { mark: circle({ fill: '#ffd23f', stroke: '#0a0c0f' }, 4), name: 'New crossing', text: 'where the road being drawn will meet another' },
       { mark: circle(PALETTE.issueError, 6), name: 'Error marker', text: 'a problem that stops the bake' },
       { mark: circle(PALETTE.issueWarning, 4), name: 'Warning marker', text: 'worth a look, does not stop the bake' },
+      { mark: circle(PALETTE.issuePillar, 6), name: 'Pillar on the road', text: 'a viaduct or station pillar stands on a carriageway: a warning, does not stop the bake' },
       { mark: `<rect x="2" y="2" width="22" height="12" fill="${PALETTE.selection.fill}" stroke="${PALETTE.selection.accent}" stroke-width="2"/>`, name: 'Selection', text: 'the selected feature, outlined in cyan' },
       { mark: `<rect x="9" y="5" width="8" height="8" fill="${PALETTE.handle.vertex}" stroke="${PALETTE.handle.outline}"/>`, name: 'Corner handle', text: 'drag to move a corner' },
       { mark: `<path d="M13 3 L19 9 L13 15 L7 9 Z" fill="${PALETTE.handle.edge}" stroke="${PALETTE.handle.outline}"/>`, name: 'Edge handle', text: 'drag to add a corner in the middle of an edge' },

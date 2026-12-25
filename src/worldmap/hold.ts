@@ -40,7 +40,7 @@ function along(e: RoadEdge, lines: readonly Held[]): boolean {
   })
 }
 
-function inside(ring: ArrayLike<number>, x: number, z: number): boolean {
+export function inside(ring: ArrayLike<number>, x: number, z: number): boolean {
   let c = false
   for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2)
     if (ring[i + 1] > z !== ring[j + 1] > z && x < ((ring[j] - ring[i]) * (z - ring[i + 1])) / (ring[j + 1] - ring[i + 1]) + ring[i]) c = !c

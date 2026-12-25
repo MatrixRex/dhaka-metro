@@ -1,5 +1,6 @@
 // Finding features under a point: a hash of bounding boxes in 64 m cells, and the picking rule of
 // the World Map editor on top of it. Pure, so it is tested here.
+import { netOf, roadPath, type BendNet } from './bend.ts'
 import { cornerLine, roundRing } from './corner.ts'
 import { reshaped } from './houses.ts'
 import { area, inside } from './layout.ts'
@@ -8,7 +9,8 @@ import { sectionRing } from './viaduct.ts'
 
 export type Box = { x0: number; z0: number; x1: number; z1: number }
 /** A feature of a layer. */
-export type Target = { layer: LayerName; id: string }
+/** arm: a mouth point, the end of a road ("r12:a") at the crossing of the road node `id`. */
+export type Target = { layer: LayerName; id: string; arm?: string }
 /**
  * What a click found. handle is a vertex of the selected feature's ring, or with mid the middle of
  * the edge that starts at that vertex.
@@ -120,17 +122,6 @@ export function withShapes<T>(layer: LayerName, f: T, rings: Ring[]): T {
 /** Layers whose features are edited point by point. */
 export const SHAPE_LAYERS: LayerName[] = ['buildings', 'areas', 'zones', 'islands', 'walls']
 
-/** The points of a road from its first node to its last. */
-export function roadLine(
-  state: Layers,
-  road: { a: string; b: string; pts: Ring },
-  nodes?: Map<string, { x: number; z: number }>,
-): Ring | null {
-  const a = nodes ? nodes.get(road.a) : state.roadNodes.features.find((n) => n.id === road.a)
-  const b = nodes ? nodes.get(road.b) : state.roadNodes.features.find((n) => n.id === road.b)
-  return a && b ? [a.x, a.z, ...road.pts, b.x, b.z] : null
-}
-
 /** Layers that can be picked, drawn from the state. */
 const PICKABLE: LayerName[] = ['buildings', 'areas', 'trees', 'roadNodes', 'roads', 'streets', 'zones', 'footbridges', 'viaductSections', 'corners', 'islands', 'walls']
 
@@ -161,7 +152,7 @@ export function junctionLandings(f: { x: number; z: number; dir: number; arms: {
 export const LANDING_HALF = 2
 
 /** The bounding box of a feature, or null when it has no position (a road whose node is missing). */
-export function boxOf(layer: LayerName, f: any, nodes?: Map<string, { x: number; z: number }>): Box | null {
+export function boxOf(layer: LayerName, f: any, nodes?: Map<string, { x: number; z: number }>, net?: BendNet): Box | null {
   switch (layer) {
     case 'buildings':
     case 'areas':
@@ -208,7 +199,8 @@ export function boxOf(layer: LayerName, f: any, nodes?: Map<string, { x: number;
     case 'roads': {
       const a = nodes?.get(f.a),
         b = nodes?.get(f.b)
-      return a && b ? ringBox([[a.x, a.z, ...f.pts, b.x, b.z]]) : null
+      if (!a || !b) return null
+      return ringBox([(net && roadPath(net, f)) || [a.x, a.z, b.x, b.z]])
     }
     default:
       return null
@@ -218,9 +210,10 @@ export function boxOf(layer: LayerName, f: any, nodes?: Map<string, { x: number;
 /** Adds everything pickable to the hash. */
 export function fillHash(hash: SpatialHash, state: Layers): SpatialHash {
   const nodes = new Map(state.roadNodes.features.map((n) => [n.id, n]))
+  const net = netOf(state.roadNodes.features, state.roads.features)
   for (const layer of PICKABLE)
     for (const f of state[layer].features as any[]) {
-      const box = boxOf(layer, f, nodes)
+      const box = boxOf(layer, f, nodes, net)
       if (box) hash.insert(key(layer, f.id), box)
     }
   return hash
@@ -264,6 +257,8 @@ export type PickOptions = {
   visible?: (layer: LayerName) => boolean
   /** Looks a feature up; without it the layer is searched. */
   get?: (layer: LayerName, id: string) => any
+  /** How the roads join, for their lines; without it it is read from the state. */
+  net?: BendNet
 }
 
 /**
@@ -411,13 +406,14 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
     }
     return best
   }
+  let bends = opts.net
   const nearestLine = (layer: 'roads' | 'streets'): Hit | null => {
     let best: Hit | null = null
     let bestD = tol
     for (const id of byLayer.get(layer) ?? []) {
       const f = feature(layer, id)
       if (!f) continue
-      const line = layer === 'streets' ? f.line : roadLine(state, f)
+      const line = layer === 'streets' ? f.line : roadPath((bends ??= netOf(state.roadNodes.features, state.roads.features)), f)
       if (!line) continue
       const d = lineDistance(x, z, line, false)
       if (d <= bestD) {

@@ -16,6 +16,26 @@ const list = (v: number[], dp: number) => '[' + v.map((x) => num(x, dp)).join(',
 const rings = (v: number[][], dp: number) => '[' + v.map((r) => list(r, dp)).join(',') + ']'
 
 type Writer = (f: any) => string
+function road(f: any): string {
+  let t = `{"id":${str(f.id)},"a":${str(f.a)},"b":${str(f.b)},"type":${str(f.type)}`
+  for (const k of ['link', 'metro', 'oneway'] as const) if (f[k]) t += `,"${k}":true`
+  if (f.name) t += ',"name":' + str(f.name)
+  if (f.surface) t += ',"surface":' + str(f.surface)
+  if (f.internal) t += ',"internal":true'
+  if (f.barrier) t += ',"barrier":true'
+  if (f.median !== undefined) t += ',"median":' + num(f.median, 1)
+  if (f.fence) t += ',"fence":true'
+  if (f.inset) t += ',"inset":' + list(f.inset, 1)
+  const ends = (['a', 'b'] as const).flatMap((k) => {
+    const e = f.ends?.[k]
+    if (!e) return []
+    const parts = ([['left', 2], ['right', 2], ['foot', 1], ['at', 1]] as const).flatMap(([key, dp]) => (e[key] === undefined ? [] : [`"${key}":${num(e[key], dp)}`]))
+    return parts.length ? [`"${k}":{${parts.join(',')}}`] : []
+  })
+  if (ends.length) t += `,"ends":{${ends.join(',')}}`
+  if (f.hand) t += ',"hand":true'
+  return t + '}'
+}
 const writers: Record<string, Writer> = {
   buildings: (f) =>
     `{"id":${str(f.id)},"h":${num(f.h, 1)},"style":${raw(f.style)},"tint":${raw(f.tint)}${f.family === undefined ? '' : ',"family":' + str(f.family)}${f.look === undefined ? '' : ',"look":' + raw(f.look)},"rings":${rings(f.rings, 1)}}`,
@@ -25,30 +45,8 @@ const writers: Record<string, Writer> = {
     `{"id":${str(f.id)},"x":${num(f.x, 1)},"z":${num(f.z, 1)},"park":${f.park === true}${f.species === undefined ? '' : ',"species":' + str(f.species)}${f.look === undefined ? '' : ',"look":' + raw(f.look)}}`,
   streets: (f) =>
     `{"id":${str(f.id)},"rank":${raw(f.rank)},"width":${num(f.width, 1)},"line":${list(f.line, 1)}}`,
-  'road-nodes': (f) => `{"id":${str(f.id)},"x":${num(f.x, 3)},"z":${num(f.z, 3)}${f.gap === undefined ? '' : `,"gap":${num(f.gap, 1)}`}${f.roundabout ? `,"roundabout":{"r":${num(f.roundabout.r, 1)},"ring":${num(f.roundabout.ring, 1)},"foot":${num(f.roundabout.foot, 1)}}` : ''}}`,
-  roads: (f) => {
-    const spans = f.spans.map((s: any) => {
-      let t = `{"from":${raw(s.from)},"type":${str(s.type)}`
-      if (s.link) t += ',"link":true'
-      if (s.metro) t += ',"metro":true'
-      if (s.oneway) t += ',"oneway":true'
-      if (s.name) t += ',"name":' + str(s.name)
-      if (s.width !== undefined) t += ',"width":' + num(s.width, 1)
-      if (s.foot !== undefined) t += ',"foot":' + num(s.foot, 1)
-      if (s.median !== undefined) t += ',"median":' + num(s.median, 1)
-      if (s.fence) t += ',"fence":true'
-      if (s.surface) t += ',"surface":' + str(s.surface)
-      if (s.internal) t += ',"internal":true'
-      if (s.barrier) t += ',"barrier":true'
-      return t + '}'
-    })
-    let t = `{"id":${str(f.id)},"a":${str(f.a)},"b":${str(f.b)},"pts":${list(f.pts, 3)},"spans":[${spans.join(',')}]`
-    if (f.widths?.length) t += `,"widths":[${f.widths.map((w: any) => `{"at":${raw(w.at)},"left":${num(w.left, 1)},"right":${num(w.right, 1)}}`).join(',')}]`
-    if (f.nose?.a || f.nose?.b) t += `,"nose":{${(['a', 'b'] as const).flatMap((k) => (f.nose[k] ? [`"${k}":${list(f.nose[k], 2)}`] : [])).join(',')}}`
-    if (f.breaks?.length) t += `,"breaks":[${f.breaks.map((b: any) => `{"from":${raw(b.from)},"to":${raw(b.to)}}`).join(',')}]`
-    if (f.hand) t += ',"hand":true'
-    return t + '}'
-  },
+  'road-nodes': (f) => `{"id":${str(f.id)},"x":${num(f.x, 3)},"z":${num(f.z, 3)}${f.r === undefined ? '' : `,"r":${num(f.r, 1)}`}${f.gap === undefined ? '' : `,"gap":${num(f.gap, 1)}`}${f.roundabout ? `,"roundabout":{"r":${num(f.roundabout.r, 1)},"ring":${num(f.roundabout.ring, 1)},"foot":${num(f.roundabout.foot, 1)}}` : ''}}`,
+  roads: road,
   corners: (f) =>
     `{"id":${str(f.id)},"ax":${num(f.ax, 2)},"az":${num(f.az, 2)},"adir":${num(f.adir, 4)},"bx":${num(f.bx, 2)},"bz":${num(f.bz, 2)},"bdir":${num(f.bdir, 4)},"r":${num(f.r, 1)}}`,
   islands: (f) => `{"id":${str(f.id)},"r":${num(f.r, 1)},"ring":${list(f.ring, 2)}}`,

@@ -16,8 +16,8 @@ Derived from OpenStreetMap contributors, ODbL; frozen, never updated from the so
 | areas.json | green or water polygon |
 | trees.json | a point, `park` true inside a park; optional `species`, and `look` (0-511) for its size, turn and model, set when it is moved |
 | streets.json | a frozen corridor road piece: `rank`, `width`, `line`. Read only |
-| road-nodes.json | a road junction or end, `x`, `z` |
-| roads.json | a centreline from node `a` to node `b` with interior points `pts`, `spans` of road type and the values set by hand; optional `widths` (width points), `nose` (where the median ends at a crossing), `breaks` (stretches whose median is cut out, `{from, to}` as point indices of the full line, in order and apart) and `hand` |
+| road-nodes.json | a road point, `x`, `z`; where exactly two roads meet optional `r`, the bend radius in metres (absent: by road type; 0: sharp). At a crossing optional `gap` (opening in the median of the road through it; 0 none) and `roundabout` (`r`, `ring`, `foot`) |
+| roads.json | one straight road from node `a` to node `b`: `type`; optional `link`, `metro`, `oneway`, `name`, `surface`, `internal`, `barrier`, `median`, `fence`, `inset` (`[fromA, fromB]`: metres without a median from each end), `ends` (`a`, `b`: optional `left`, `right` metres from the middle line to the kerbs as the road runs from a to b, `foot`, and `at`, metres from a crossing's node to where the road begins) and `hand` |
 | landmarks.json | a hand-built landmark site |
 | zones.json, footbridges.json | hand-drawn zones (expanded into buildings at bake) and footbridges (baked to src/footbridges.data.ts); empty until drawn |
 | walls.json | a boundary wall: `type` (`plastered-concrete`, `brick-railing` or `chainlink-fence`), height `h` 1-5 m, thickness `t` 0.1-0.6 m, `seed`, poster and paint density `overlays` 0-1, open `line` (at least 2 points, at least 1 m, no turn over 135 degrees) and optional `gates` (`at` metres along the line, `width` 0.8-8 m, `kind` `opening`) and `gen` (`true` on a wall made by Fill walls; dropped when it is edited by hand, and only walls that still carry it are replaced by the next fill). Drawn with Line (L) when New is Wall; baked to src/walls.data.ts with how each end joins the walls it touches. Empty until drawn. See Docs/Systems/walls.md |
@@ -49,5 +49,5 @@ Warnings never stop the save or the bake. The planner's notes are made in the St
 - `{"layer":..., "version":1, "nextId":N, "features":[` on the first line, then one feature per line, then `]}`.
 - Ids are a prefix and a number (`b12`, `t7`, `r3`, `n9`; landmarks `lm-<kind>`), never reused: `nextId` is the next free number.
 - Coordinates are metres east (x) and south (z) in the corridor frame. Rings are flat `x, z` pairs without a repeated closing point.
-- Decimals: buildings, areas, trees, streets, landmarks and viaduct sections to 0.1 m; walls: `h`, `line` and gate `at`, `width` to 0.1 m, `t` and `overlays` to 0.01; road nodes and road points to 0.001 m; landmark `yaw` to 0.001; `s` and `dist` whole numbers.
+- Decimals: buildings, areas, trees, streets, landmarks and viaduct sections to 0.1 m; walls: `h`, `line` and gate `at`, `width` to 0.1 m, `t` and `overlays` to 0.01; road nodes to 0.001 m; landmark `yaw` to 0.001; `s` and `dist` whole numbers.
 - The files are canonical text: `formatLayer(parseLayer(text)) === text`. Edit through the editor or run `npm run map:bake` to see what is wrong.

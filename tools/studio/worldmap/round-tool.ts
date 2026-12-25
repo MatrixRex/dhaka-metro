@@ -1,26 +1,24 @@
-// The Round tool: press on a sharp point of a road or a shape and drag away from it; the further, the
+// The Round tool: press on a sharp point of a shape and drag away from it; the further, the
 // rounder. A click uses the radius of the last one. The geometry is in src/worldmap/round.ts.
-import { chain, lineOf } from '../../../src/worldmap/roadedit.ts'
-import type { Place } from '../../../src/worldmap/roadedit.ts'
-import { STRAIGHT, jointOf, roundRing, roundRoad, smoothJoint, throughRoads, turnAt, turnAtNode, turnOfRing } from '../../../src/worldmap/round.ts'
-import type { Size, Spot } from '../../../src/worldmap/round.ts'
+import { arcOf, bendAt, jointOf } from '../../../src/worldmap/bend.ts'
+import { radiusFor } from '../../../src/worldmap/kerbedit.ts'
+import { setBend, type Place } from '../../../src/worldmap/roadedit.ts'
+import { STRAIGHT, roundRing, turnOfRing } from '../../../src/worldmap/round.ts'
+import type { Size } from '../../../src/worldmap/round.ts'
 import { ringsOf, withRings } from '../../../src/worldmap/spatial.ts'
 import type { LayerName, Ring } from '../../../src/worldmap/types.ts'
 import { tracePath } from './corner-tools'
-import { roadSettings } from './road-settings'
 import type { Edit, MapStore } from './store'
 import type { EditorTool } from './toolbox'
 import type { DrawContext, Point, WorldMapView } from './view'
 
 const PICK_PX = 14
 const DRAG_PX = 3
+/** Road points are found by themselves. */
 const SHAPES: LayerName[] = ['areas', 'zones', 'islands', 'buildings']
 
-type Found = { turn: number } & (Spot | { kind: 'ring'; layer: LayerName; id: string; ring: number; vertex: number; x: number; z: number })
-/** `radius` is absent of a joint made smooth. */
-type Result = { edits: Edit[]; arc: Place[]; radius?: number }
-/** Where two roads meet at less than this, a click makes the joint smooth instead of rounding it. */
-const JOINT = (40 * Math.PI) / 180
+type Found = { turn: number; layer: LayerName; id: string; ring: number; vertex: number; x: number; z: number }
+type Result = { edits: Edit[]; arc: Place[]; radius: number }
 
 export type RoundToolEnv = {
   view: WorldMapView
@@ -37,6 +35,29 @@ export function createRoundTool(env: RoundToolEnv): EditorTool {
   /** The radius a click gives, metres. */
   let radius = 10
 
+  /** The corner of the two roads at a point, with the tangent length of a radius of 1; null where there is none. */
+  function joint(id: string) {
+    const node = store.net.node(id),
+      list = store.net.at(id)
+    if (!node || node.roundabout || list.length !== 2) return null
+    const [p, q] = list.map((r) => store.net.node(r.a === id ? r.b : r.a))
+    return p && q ? jointOf(p, node, q, 1) : null
+  }
+
+  /** A road point takes the radius; `from`: how far from it the arc is to leave the straight. */
+  function bend(spot: Found, size: Size): Result | null {
+    const node = store.net.node(spot.id),
+      j = joint(spot.id)
+    if (!node || !j) return null
+    const r = 'from' in size ? radiusFor(j.turn, size.from, 0) : size.radius
+    const edit = setBend(node, r)
+    // What fits on its roads, which may be less than asked.
+    const after = edit.after as typeof node
+    const made = bendAt({ node: (id) => (id === node.id ? after : store.net.node(id)), at: (id) => store.net.at(id) }, node.id)
+    const arc = made ? made.arc : r > 0 ? arcOf(j, j.tangent * r) : [node.x, node.z]
+    return { edits: [edit as unknown as Edit], arc: Array.from({ length: arc.length / 2 }, (_, i) => ({ x: arc[2 * i], z: arc[2 * i + 1] })), radius: after.r ?? 0 }
+  }
+
   /** The sharp point at the pointer: the nearest one, a sharper one winning from one as near. */
   function find(at: Point): Found | null {
     const tol = PICK_PX / view.cam.scale
@@ -52,49 +73,26 @@ export function createRoundTool(env: RoundToolEnv): EditorTool {
       }
     }
     const box = { x0: at.x - tol, z0: at.z - tol, x1: at.x + tol, z1: at.z + tol }
-    if (env.pickable('roads')) {
-      for (const road of store.net.roadsIn(box)) {
-        const line = lineOf(store.net, road)
-        if (!line) continue
-        const along = chain(line)
-        for (let i = 1; i < along.length - 1; i++)
-          if (Math.hypot(line[2 * i] - at.x, line[2 * i + 1] - at.z) <= tol) offer({ kind: 'point', road: road.id, index: i, x: line[2 * i], z: line[2 * i + 1], turn: turnAt(line, along, along[i]) })
+    // A point between two roads: its bend.
+    if (env.pickable('roadNodes'))
+      for (const node of store.net.nodesIn(box)) {
+        const j = joint(node.id)
+        if (j) offer({ layer: 'roadNodes', id: node.id, ring: 0, vertex: 0, x: node.x, z: node.z, turn: j.turn })
       }
-      for (const n of store.net.nodesIn(box)) if (throughRoads(store.net, n.id)) offer({ kind: 'node', node: n.id, x: n.x, z: n.z, turn: turnAtNode(store.net, n.id) })
-    }
     for (const k of store.hash.query(box.x0, box.z0, box.x1, box.z1)) {
       const colon = k.indexOf(':'),
         layer = k.slice(0, colon) as LayerName,
         id = k.slice(colon + 1)
       if (!SHAPES.includes(layer) || !env.pickable(layer)) continue
       ringsOf(layer, store.get(layer, id)).forEach((ring, r) => {
-        for (let i = 0; i < ring.length / 2; i++) offer({ kind: 'ring', layer, id, ring: r, vertex: i, x: ring[2 * i], z: ring[2 * i + 1], turn: turnOfRing(ring, i) })
+        for (let i = 0; i < ring.length / 2; i++) offer({ layer, id, ring: r, vertex: i, x: ring[2 * i], z: ring[2 * i + 1], turn: turnOfRing(ring, i) })
       })
-    }
-    if (best || !env.pickable('roads')) return best
-    // No sharp point: a joint of roads that carry on into one another, at a crossing too.
-    for (const n of store.net.nodesIn(box)) {
-      const d = Math.hypot(n.x - at.x, n.z - at.z),
-        joint = d <= tol && d < least ? jointOf(store.net, n.id) : null
-      if (!joint) continue
-      least = d
-      best = { kind: 'node', node: n.id, x: n.x, z: n.z, turn: joint.turn }
     }
     return best
   }
 
-  /** What a click makes: a smooth joint where two roads carry on into one another, else an arc of the last radius. */
-  function click(spot: Found): Result | null {
-    if (spot.kind !== 'node' || spot.turn > JOINT) return build(spot, { radius })
-    const made = smoothJoint(store.net, spot.node, roadSettings.reach)
-    return made && { arc: made.arc, edits: made.edits as Edit[] }
-  }
-
   function build(spot: Found, size: Size): Result | null {
-    if (spot.kind !== 'ring') {
-      const made = roundRoad(store.net, spot, size)
-      return made && { ...made, edits: made.edits as Edit[] }
-    }
+    if (spot.layer === 'roadNodes') return bend(spot, size)
     const f = store.get(spot.layer, spot.id)
     const rings: Ring[] = f ? ringsOf(spot.layer, f) : []
     const made = rings[spot.ring] && roundRing(rings[spot.ring], spot.vertex, size)
@@ -120,12 +118,9 @@ export function createRoundTool(env: RoundToolEnv): EditorTool {
     cursor: 'crosshair',
     pointerDown(at, ev) {
       const spot = find(at)
-      if (!spot) {
-        const crossing = store.net.nodesIn({ x0: at.x - 1, z0: at.z - 1, x1: at.x + 1, z1: at.z + 1 }).some((n) => Math.hypot(n.x - at.x, n.z - at.z) < 1 && store.net.at(n.id).length > 2)
-        return void env.say(crossing ? 'That is a crossing: round its kerbs with the Corner tool (C).' : 'No sharp point there. Point at a corner of a road or a shape.', true)
-      }
+      if (!spot) return void env.say('No sharp point there. Point at a corner of a shape, or at a point between two roads.', true)
       held = { spot, x: ev.clientX, y: ev.clientY, dragged: false, result: null }
-      show(click(spot))
+      show(build(spot, { radius }))
     },
     pointerMove(at, ev) {
       if (!held) {
@@ -141,16 +136,10 @@ export function createRoundTool(env: RoundToolEnv): EditorTool {
       const done = held
       if (!done) return
       reset()
-      if (!done.result) {
-        const joint = done.spot.kind === 'node' && done.spot.turn <= JOINT
-        if (joint && !done.dragged) return void env.say('That joint is smooth already.')
-        const crossing = done.spot.kind === 'node' && !throughRoads(store.net, done.spot.node)
-        return void env.say(crossing ? 'A crossing has no radius: click it to smooth the road that runs through, or round its kerbs with the Corner tool (C).' : 'Too tight to round there.', true)
-      }
-      const name = done.spot.kind === 'point' ? done.spot.road : done.spot.kind === 'node' ? done.spot.node : done.spot.id
+      if (!done.result) return void env.say('Too tight to round there.', true)
+      const name = done.spot.id
       const r = done.result.radius
-      if (!store.commit(r === undefined ? `Smooth joint ${name}` : `Round ${name}`, done.result.edits)) return
-      if (r === undefined) return void env.say(`Smoothed the joint ${name}, ${roadSettings.reach} m to either side.`)
+      if (!store.commit(`Round ${name}`, done.result.edits)) return
       if (done.dragged) radius = r
       env.say(`Rounded ${name}, radius ${r.toFixed(1)} m.`)
     },
@@ -174,7 +163,7 @@ export function createRoundTool(env: RoundToolEnv): EditorTool {
       ctx.lineWidth = 2.5 * g.px
       ctx.strokeStyle = '#ffd23f'
       ctx.stroke(path)
-      g.label(result.radius === undefined ? 'smooth joint' : `r ${result.radius.toFixed(1)} m`, held!.spot.x, held!.spot.z, { dy: -18, size: 12, fill: '#ffe08a' })
+      g.label(`r ${result.radius.toFixed(1)} m`, held!.spot.x, held!.spot.z, { dy: -18, size: 12, fill: '#ffe08a' })
     },
     activate: reset,
     deactivate: reset,
@@ -183,13 +172,11 @@ export function createRoundTool(env: RoundToolEnv): EditorTool {
       reset()
       return true
     },
-    hint: () => (held ? 'Drag further for a rounder corner. Release to keep it, Esc cancels.' : `Press on a sharp point and drag away from it to round it. A click rounds it by ${radius.toFixed(1)} m, or smooths a joint of two roads.`),
+    hint: () => (held ? 'Drag further for a rounder corner. Release to keep it, Esc cancels.' : `Press on a sharp point and drag away from it to round it. A click rounds it by ${radius.toFixed(1)} m.`),
     help: [
-      'Press on a sharp point of a road, or on a corner of a building, area, zone or island (a yellow ring shows it), and drag away: the further, the rounder.',
+      'Press on a corner of a building, area, zone or island (a yellow ring shows it) and drag away: the further, the rounder.',
       'A click without dragging uses the last radius.',
-      'Where two roads meet end to end, both are rounded and the point between them moves onto the arc.',
-      'Click a joint where one road carries on into another, at a crossing too, to make them one smooth line. The drag reach (Properties of a road) is how far to either side.',
-      'For the kerbs of a crossing use Corner (C).',
+      'On a point between two roads it sets the radius of the bend there. For the kerbs of a crossing use Corner (C).',
       'Ctrl+Z takes a rounding back.',
     ],
   }

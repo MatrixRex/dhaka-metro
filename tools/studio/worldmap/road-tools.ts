@@ -1,4 +1,4 @@
-// The road tools: draw a road (crossings get nodes, both roads are split there) and split a road in two.
+// The road tools: draw a road (crossings get nodes, both roads are split there) and add a point to a road.
 // The geometry is in src/worldmap/roadedit.ts.
 import { crossingsOf, drawRoad, lineOf, project, settle, snapEnd, splitAt } from '../../../src/worldmap/roadedit.ts'
 import type { Projection, Snap } from '../../../src/worldmap/roadedit.ts'
@@ -58,16 +58,14 @@ export function createRoadTools(env: RoadToolEnv): EditorTool[] {
       if (refused()) return
       const res = drawRoad(store.net, pts, { type: factory.defaults.road.type, tol: tol() }, (layer) => store.newId(layer))
       if ('error' in res) return void env.say(res.error, true)
-      const settled = settle(store.net, res.edits, { join: true })
+      const settled = settle(store.net, res.edits)
       if (!store.commit('Draw road', settled.edits)) return
       reset()
-      const now = (id: string): string => (settled.into.has(id) ? now(settled.into.get(id)!) : id)
-      const ids = [...new Set(res.roads.map(now))].filter((id) => store.net.road(id))
+      const ids = res.roads.filter((id) => store.net.road(id))
       select.select(ids.map((id) => ({ layer: 'roads' as const, id })))
       const notes = [
         res.crossings ? `, with ${res.crossings} ${res.crossings === 1 ? 'crossing' : 'crossings'}` : '',
         settled.merged ? `, ${settled.merged} merged with a crossing close by` : '',
-        settled.joined ? `, ${settled.joined} short ${settled.joined === 1 ? 'piece' : 'pieces'} joined to the road (same type and median)` : '',
       ]
       env.say(`Drew ${ids.join(', ')}${notes.join('')}.`)
     }
@@ -152,8 +150,8 @@ export function createRoadTools(env: RoadToolEnv): EditorTool[] {
         'Click points along the road; Enter or double-click finishes, Backspace removes the last point, Esc cancels.',
         'The two ends snap to a crossing, or else to a road, which is split there. Alt (or snapping off) leaves a click where it is.',
         'Every road crossed (yellow dots) gets a crossing, and both roads are split there.',
-        'Crossings closer than 3 m become one. A short piece that carries a road on into a crossing joins it and takes its type and median.',
-        'The type comes from "New: Road" in Properties. After drawing a road press D again to see it there.',
+        'Crossings closer than 3 m become one.',
+        'A road that starts on another one is like it: type, width, median and the rest. Else the type comes from "New: Road" in Properties.',
       ],
     }
   }
@@ -191,7 +189,7 @@ export function createRoadTools(env: RoadToolEnv): EditorTool[] {
         if (!store.commit(`Split ${hit.id}`, res.edits)) return
         hover = null
         select.select({ layer: 'roadNodes', id: res.node })
-        env.say(`Split ${res.roads[0]} into ${res.roads.join(' and ')}. Select (V) a part to change it.`)
+        env.say(`Split ${res.roads[0]} into ${res.roads.join(', ')}. Select (V) a part to change it.`)
       },
       pointerMove(at) {
         hover = find(at)

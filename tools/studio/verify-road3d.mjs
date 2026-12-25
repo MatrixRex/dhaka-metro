@@ -1,5 +1,5 @@
-// Roads edited in the live 3D view, by real mouse and key input: click one, bend it, move and remove a
-// point, move a crossing, orbit beside it, Escape, undo, a locked layer, 3D alone. Nothing is saved.
+// Roads edited in the live 3D view, by real mouse and key input: click one, drag its kerbs and mouth points,
+// add a point by dragging its line, set its bend radius, remove it, move a crossing, orbit beside it, Escape, undo, a locked layer, 3D alone. Nothing is saved.
 // Starts its own dev server on the port and stops it at the end:
 //   node tools/studio/verify-road3d.mjs [port] [outDir]
 import { chromium } from 'playwright'
@@ -111,9 +111,9 @@ try {
     const { lineOf, lengthOf, chain, placeAt } = await import('/src/worldmap/roadedit.ts')
     const { store, view, split } = window.__worldmap
     const pick = store.state.roads.features
-      .filter((r) => r.a !== r.b && !r.spans.some((s) => s.metro || s.internal) && store.net.at(r.a).length > 2 && store.net.at(r.b).length > 2)
+      .filter((r) => r.a !== r.b && !r.metro && !r.internal && !r.median && !r.ends && store.net.at(r.a).length > 2 && store.net.at(r.b).length > 2)
       .map((r) => ({ r, line: lineOf(store.net, r) }))
-      .filter(({ line }) => lengthOf(line) > 90 && lengthOf(line) < 130)
+      .filter(({ line }) => lengthOf(line) > 80 && lengthOf(line) < 140)
       .map(({ r, line }) => ({ id: r.id, ...placeAt(line, chain(line), lengthOf(line) / 2) }))
       .sort((a, b) => Math.hypot(a.x - view.cam.x, a.z - view.cam.z) - Math.hypot(b.x - view.cam.x, b.z - view.cam.z))[0]
     view.centreOn(pick.x, pick.z, 4)
@@ -148,15 +148,15 @@ try {
     check(d < 2, `the outline goes along with the pointer (${d.toFixed(1)} m off)`)
   })
   let s = await state()
-  let bent = await along(id)
   check(s.undo === `Bend ${id}` && s.sel === `roads:${id}`, `letting go is one step: ${s.undo}`)
   check((await pose()) === before, 'the camera stood still')
-  const off = await M(async ({ id, to }) => {
+  /** How far the roads as drawn are from a place. */
+  const off = await M(async (to) => {
     const { lineOf, project } = await import('/src/worldmap/roadedit.ts')
     const { store } = window.__worldmap
-    return project(lineOf(store.net, store.net.road(id)), to.x, to.z).d
-  }, { id, to })
-  check(off < 0.6, `the road runs where it was dropped (${off.toFixed(2)} m off)`)
+    return Math.min(...store.state.roads.features.map((r) => project(lineOf(store.net, r), to.x, to.z).d))
+  }, to)
+  check(off < 3, `the road runs where it was dropped (${off.toFixed(2)} m off)`)
   await page.waitForTimeout(300)
   await shot('3-let-go')
   await page.waitForTimeout(600)
@@ -201,18 +201,122 @@ try {
   check((await pose()) !== calm && s.sel === `roads:${id}`, 'dragging beside it turns the camera and keeps the selection')
   await above(mid)
 
-  // --- One point: Alt moves it, Ctrl removes it ---
-  await page.keyboard.down('Alt')
-  await drag3d(mid, { x: mid.x + 4, z: mid.z + 4 })
-  await page.keyboard.up('Alt')
-  const pointed = await road(id)
-  check((await state()).undo === `Move a point of ${id}`, `Alt moves one point: ${(await state()).undo}`)
-  const k = pointed.pts.findIndex((v, i) => i % 2 === 0 && near({ x: v, z: pointed.pts[i + 1] }, { x: mid.x + 4, z: mid.z + 4 }) < 3)
-  p = await in3d({ x: pointed.pts[k], z: pointed.pts[k + 1] })
-  await page.keyboard.down('Control')
+  // --- The handles: kerbs, mouth points, bend ---
+  /** The round handles as 3D draws them, by kind, in map places. */
+  const dots = () =>
+    M(() => {
+      const { world } = window.__worldmap.split
+      const points = world.overlays.getObjectByName('Handles').children[0]
+      const { position, size, tint } = points.geometry.attributes
+      const out = []
+      for (let i = 0; i < points.geometry.drawRange.count; i++) {
+        const [r, g, b] = [tint.getX(i), tint.getY(i), tint.getZ(i)]
+        const px = size.getX(i)
+        const kind = px === 13 ? 'mouth' : px !== 15 ? (px === 17 ? 'end' : 'other') : r > 0.9 && b > 0.9 ? 'kerb' : g > 0.9 ? 'bend' : 'lit'
+        out.push({ kind, x: position.getX(i) + points.position.x, z: position.getZ(i) + points.position.z })
+      }
+      return out
+    })
+  const kerbs = () => M(() => window.__worldmap.select.handles().kerbs)
+  /** A kerb `by` metres further out, pointed at where it is. */
+  const pull = async (k, by, key) => {
+    const sign = k.side === 'left' ? 1 : -1
+    const to = { x: k.x + k.way.tz * by * sign, z: k.z - k.way.tx * by * sign }
+    await above(k, 90)
+    if (key) await page.keyboard.down(key)
+    await drag3d(k, to)
+    if (key) await page.keyboard.up(key)
+    await page.waitForTimeout(500)
+  }
+  const ctrlClick = async (q) => {
+    const at = await in3d(q)
+    await page.keyboard.down('Control')
+    await page.mouse.click(at.x, at.y)
+    await page.keyboard.up('Control')
+  }
+  await above(mid, 90)
+  p = await in3d(mid)
   await page.mouse.click(p.x, p.y)
-  await page.keyboard.up('Control')
-  check((await road(id)).pts.length === pointed.pts.length - 2, 'Ctrl-click removes one')
+  await page.waitForTimeout(400)
+  let seen = await dots()
+  const count = (k) => seen.filter((d) => d.kind === k).length
+  check(count('end') === 2 && count('mouth') >= 2 && count('kerb') === 4, `a selected road has its ends, mouth points and kerbs (${count('end')}, ${count('mouth')}, ${count('kerb')})`)
+  await shot('5-handles')
+
+  let k = (await kerbs())[0]
+  const endOf = (spot) => spot.target.arm.split(':')[1]
+  const key = endOf(k)
+  await pull(k, 1.5)
+  let set = (await road(id)).ends?.[key]
+  check(set && Math.abs(set.left - set.right) < 0.21 && Math.abs(set[k.side] - k.out - 1.5) < 0.3, `a kerb drag moves both kerbs: ${JSON.stringify(set)} (${(await state()).undo})`)
+  await page.waitForTimeout(600)
+  await settle()
+  const one = (await kerbs()).find((h) => h.side === 'left' && h.target.arm === k.target.arm)
+  const was = (await road(id)).ends[key]
+  await pull(one, 1, 'Shift')
+  set = (await road(id)).ends?.[key]
+  check(set.right === was.right && Math.abs(set.left - was.left - 1) < 0.3, `with Shift only the grabbed one: ${JSON.stringify(set)}`)
+  await page.waitForTimeout(600)
+  await settle()
+  await ctrlClick((await kerbs()).find((h) => h.side === 'left' && h.target.arm === k.target.arm))
+  await page.waitForTimeout(400)
+  check((await road(id)).ends?.[key]?.left === undefined, `Ctrl-click makes it automatic (${(await state()).undo})`)
+  await M(() => { for (let i = 0; i < 6 && window.__worldmap.store.history.canUndo; i++) window.__worldmap.store.undo() })
+  await page.waitForTimeout(600)
+  await settle()
+
+  // A mouth point, along its road.
+  await M((id) => window.__worldmap.select.select({ layer: 'roads', id }), id)
+  await page.waitForTimeout(400)
+  const mouth = (await M((n) => window.__worldmap.select.mouthDots(n), start.a)).find((m) => m.target.arm === `${id}:a`)
+  await above(mouth, 90)
+  const far = await node(start.b)
+  const near0 = await node(start.a)
+  const l = near(far, near0)
+  await drag3d(mouth, { x: mouth.x + ((far.x - near0.x) / l) * 6, z: mouth.z + ((far.z - near0.z) / l) * 6 })
+  check((await road(id)).ends?.a?.at !== undefined, `a mouth point goes along its road: ${(await state()).undo}`)
+  await page.waitForTimeout(600)
+  await settle()
+  await shot('6-mouth')
+  await page.keyboard.press('Control+z')
+  check(JSON.stringify(await road(id)) === JSON.stringify(start), 'undo puts it back')
+  await page.waitForTimeout(600)
+  await settle()
+
+  // A point made by dragging the line: its bend radius.
+  await M((id) => window.__worldmap.select.select({ layer: 'roads', id }), id)
+  await page.waitForTimeout(300)
+  await drag3d(mid, { x: mid.x + 9, z: mid.z + 9 })
+  await page.waitForTimeout(600)
+  await settle()
+  const made = (await road(id)).b
+  const q = await node(made)
+  await above(q, 90)
+  p = await in3d(q)
+  await page.mouse.click(p.x, p.y)
+  await page.waitForTimeout(400)
+  check((await state()).sel === `roadNodes:${made}`, 'the new point is selected by its round dot')
+  seen = await dots()
+  const grip = seen.find((d) => d.kind === 'bend')
+  check(!!grip && seen.filter((d) => d.kind === 'kerb').length === 2, 'it has a bend handle and its kerbs')
+  await shot('7-bend-handle')
+  const reach = near(grip, q)
+  await drag3d(grip, { x: q.x + ((grip.x - q.x) / reach) * (reach + 6), z: q.z + ((grip.z - q.z) / reach) * (reach + 6) })
+  const r = (await node(made)).r
+  check(r > 0, `dragged along the road: r ${r} (${(await state()).undo})`)
+  await page.waitForTimeout(600)
+  await settle()
+  await page.waitForTimeout(600)
+  p = await in3d((await dots()).find((d) => d.kind === 'bend'))
+  await page.mouse.dblclick(p.x, p.y)
+  check((await node(made)).r === undefined, `double-click makes it automatic (${(await state()).undo})`)
+  await ctrlClick(q)
+  check((await node(made)) === null, `Ctrl-click takes the point out: ${(await state()).undo}`)
+  await M(() => { for (let i = 0; i < 6 && window.__worldmap.store.history.canUndo; i++) window.__worldmap.store.undo() })
+  check(JSON.stringify(await road(id)) === JSON.stringify(start), 'undo puts it all back')
+  await page.waitForTimeout(600)
+  await settle()
+  await M((id) => window.__worldmap.select.select({ layer: 'roads', id }), id)
 
   // --- The crossing at its end ---
   const end = start.a

@@ -84,19 +84,18 @@ try {
 
   // --- A road with walls on both sides, away from the line ---
   const spot = await M(async () => {
-    const { lineOf, lengthOf, project } = await import('/src/worldmap/roadedit.ts')
+    const { lineOf, lengthOf, project, chain, placeAt } = await import('/src/worldmap/roadedit.ts')
     const { store, view, split } = window.__worldmap
     let best = null
     for (const r of store.state.roads.features) {
       const line = lineOf(store.net, r)
       const length = line ? lengthOf(line) : 0
-      if (length < 120 || length > 400 || r.spans.some((s) => s.metro) || r.spans[0].type !== 'residential') continue
-      const k = 2 * (line.length >> 2)
-      const [x, z] = [line[k], line[k + 1]]
+      if (length < 70 || length > 400 || r.metro || r.type !== 'residential') continue
+      const { x, z } = placeAt(line, chain(line), length / 2)
       // Clear of any other road there.
       if (store.net.roadsIn({ x0: x - 45, z0: z - 45, x1: x + 45, z1: z + 45 }).some((o) => o.id !== r.id && project(lineOf(store.net, o), x, z).d < 30)) continue
       const near = store.state.walls.features.filter((w) => project(line, w.line[0], w.line[1]).d < 9 && Math.hypot(w.line[0] - x, w.line[1] - z) < 45)
-      if (!best || near.length > best.n) best = { id: r.id, x, z, n: near.length, dir: Math.atan2(line[k + 3] - line[k - 1], line[k + 2] - line[k - 2]) }
+      if (!best || near.length > best.n) best = { id: r.id, x, z, n: near.length, dir: Math.atan2(line.at(-1) - line[1], line.at(-2) - line[0]) }
     }
     view.centreOn(best.x, best.z, 7)
     split.goTo(best.x, best.z, 50)
@@ -119,13 +118,14 @@ try {
     M(async (id) => {
       const { lineOf, project } = await import('/src/worldmap/roadedit.ts')
       const { store } = window.__worldmap
-      const road = store.previewOf('roads', id) ?? store.get('roads', id)
-      const line = lineOf(store.net, road)
+      // The road, and the pieces a drag has made of it.
+      const lines = [store.previewOf('roads', id) ?? store.get('roads', id), ...[...store.previews.values()].filter((p) => p.target.layer === 'roads' && !store.get('roads', p.target.id)).map((p) => p.feature), ...store.state.roads.features.filter((r) => window.__pieces?.includes(r.id) && r.id !== id)].map((r) => lineOf(store.shownNet, r))
+      const at = (x, z) => Math.min(...lines.map((line) => project(line, x, z).d))
       const out = {}
       for (const w0 of store.state.walls.features) {
         const w = store.previewOf('walls', w0.id) ?? w0
         const d = []
-        for (let i = 0; i < w.line.length; i += 2) d.push(project(line, w.line[i], w.line[i + 1]).d)
+        for (let i = 0; i < w.line.length; i += 2) d.push(at(w.line[i], w.line[i + 1]))
         if (Math.min(...d) < 9) out[w0.id] = { d: Math.min(...d), line: String(w.line), gen: w.gen }
       }
       return out
@@ -138,6 +138,7 @@ try {
   await page.mouse.click(p.x, p.y)
   check((await M(() => window.__worldmap.select.selection.map((t) => t.id).join())) === spot.id, 'the road is selected')
   await M(() => { const t = (window.__t = []); let l = performance.now(); const go = () => { const n = performance.now(); t.push(n - l); l = n; if (window.__t === t) requestAnimationFrame(go) }; requestAnimationFrame(go) })
+  const had = await M(() => window.__worldmap.store.state.roads.features.map((r) => r.id))
   let bent
   await drag(p, await on2d(to(7)), async () => {
     const t = await M(() => { const t = window.__t.sort((a, b) => a - b); window.__t = null; return { frames: t.length, median: Math.round(t[t.length >> 1]), worst: Math.round(t.at(-1)) } })
@@ -155,6 +156,7 @@ try {
     await shot('2-bending')
   })
   check((await undoLabel()) === `Bend ${spot.id}`, `one step: ${await undoLabel()}`)
+  await M((had) => { const old = new Set(had); window.__pieces = window.__worldmap.store.state.roads.features.filter((r) => !old.has(r.id)).map((r) => r.id) }, had)
   let now = await facts()
   check(Object.keys(bent).every((id) => now[id]?.line === bent[id].line), 'the walls are where the drag showed them')
   check(Object.keys(before).every((id) => !now[id] || now[id].gen === before[id].gen), 'generated walls are still generated ones')
@@ -163,6 +165,7 @@ try {
   await shot('3-bent')
   await page.keyboard.press('Control+z')
   await quiet()
+  await M(() => (window.__pieces = []))
   now = await facts()
   check(Object.keys(before).every((id) => now[id]?.line === before[id].line) && near(await feature('footbridges', f0.id), f0) < 0.01, 'one undo puts all of it back')
   await page.keyboard.press('Escape')
@@ -178,7 +181,7 @@ try {
       for (let i = 0; i < n; i++) (x += j.outline[2 * i] / n), (z += j.outline[2 * i + 1] / n)
       const radius = Math.max(...Array.from({ length: n }, (_, i) => Math.hypot(j.outline[2 * i] - x, j.outline[2 * i + 1] - z)))
       if (radius < 14 || radius > 22 || j.corners.length < 4) continue
-      const node = store.state.roadNodes.features.filter((v) => Math.hypot(v.x - x, v.z - z) < 4 && store.net.at(v.id).length >= 4 && store.net.at(v.id).every((r) => main[r.spans[0].type] && !r.spans[0].metro))[0]
+      const node = store.state.roadNodes.features.filter((v) => Math.hypot(v.x - x, v.z - z) < 4 && store.net.at(v.id).length >= 4 && store.net.at(v.id).every((r) => main[r.type] && !r.metro))[0]
       const d = Math.hypot(x - view.cam.x, z - view.cam.z)
       if (node && (!best || d < best.d)) best = { x, z, d, radius, node: node.id }
     }
@@ -255,7 +258,8 @@ try {
   await drag(p, await on2d({ x: node.x + 5, z: node.z }), async () => { await quiet(500); await shot('7-crossing-moved') })
   const m = await feature('footbridges', id)
   const by = lands(m).map((l, i) => near(l, lands(k)[i]))
-  check(m.x === k.x && m.z === k.z && by.every((d) => d > 1.5 && d < 7), `the middle stays, the landings go ${by.map((d) => d.toFixed(1)).join(', ')} m`)
+  // One landing may stay: a road beside it that does not move holds it (here the piece beyond a short arm).
+  check(m.x === k.x && m.z === k.z && by.filter((d) => d > 1.5).length >= by.length - 1 && by.every((d) => d < 7), `the middle stays, the landings go ${by.map((d) => d.toFixed(1)).join(', ')} m`)
   await settle()
   await quiet(800)
   await shot('8-roads-done')

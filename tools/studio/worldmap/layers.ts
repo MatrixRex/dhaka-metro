@@ -10,9 +10,9 @@ import { cornerLine, roundRing } from '../../../src/worldmap/corner.ts'
 import { CHUNK, START, chunkLayout } from '../../../src/worldmap/layout.ts'
 import type { Retouched } from '../../../src/worldmap/trial.ts'
 import { extent, simplify } from '../../../src/worldmap/outline.ts'
-import { SECTION_HALF, boxOf, key, ringsOf, roadLine } from '../../../src/worldmap/spatial.ts'
+import { SECTION_HALF, boxOf, key, ringsOf } from '../../../src/worldmap/spatial.ts'
 import type { Box } from '../../../src/worldmap/spatial.ts'
-import type { LayerName, RoadNode } from '../../../src/worldmap/types.ts'
+import type { LayerName, Road, RoadNode } from '../../../src/worldmap/types.ts'
 import { openRuns, pointAt } from '../../../src/worldmap/walls.ts'
 import type { DrawContext, MapLayer, WorldMapView } from './view'
 import type { Change, MapStore } from './store'
@@ -192,7 +192,7 @@ class Grid {
   }
 
   private add(f: Feature) {
-    const box = boxOf(this.layer, f, this.store.nodes)
+    const box = boxOf(this.layer, f, this.store.nodes, this.store.net)
     if (!box) return
     const ck = `${Math.floor((box.x0 + box.x1) / 2 / CELL)},${Math.floor((box.z0 + box.z1) / 2 / CELL)}`
     let cell = this.cells.get(ck)
@@ -267,6 +267,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     viaductSections: new Grid(store, 'viaductSections'),
   }
   const unsubscribe = store.subscribe((change) => {
+    dataRev++
     if (change.touched.length || change.reset) for (const grid of Object.values(grids)) grid.update(change)
     view.redraw()
   })
@@ -522,7 +523,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     },
   }
 
-  const isInternal = (f: Feature) => (f.spans as { internal?: boolean }[]).some((s) => s.internal)
+  const isInternal = (f: Feature) => !!f.internal
 
   /** The centre lines of the roads data, with their junction nodes. */
   const roadLines: MapLayer = {
@@ -537,7 +538,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
         ctx.stroke(
           grids.roads.path(cell, `r:${lvl}`, (path, f) => {
             if (isInternal(f)) return
-            const line = roadLine(store.state, f as unknown as { a: string; b: string; pts: number[] }, store.nodes)
+            const line = store.line(f as unknown as Road)
             if (line) ringPath(path, lvl ? simplify(line, TOLERANCE[lvl]) : line, false)
           }),
         )
@@ -548,7 +549,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       for (const cell of grids.roads.visible(g))
         ctx.stroke(
           grids.roads.path(cell, `i:${lvl}`, (path, f) => {
-            const line = isInternal(f) && roadLine(store.state, f as unknown as { a: string; b: string; pts: number[] }, store.nodes)
+            const line = isInternal(f) && store.line(f as unknown as Road)
             if (line) ringPath(path, lvl ? simplify(line, TOLERANCE[lvl]) : line, false)
           }),
         )
@@ -580,14 +581,16 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
   /** Roads whose widths are being changed, as they will be between the crossings, until the solver has them. */
   let retouched: Retouched = { gone: new Set(), edges: [], islands: [] }
   let retouchedPieces: Piece[] = []
-  /** Which medians run on at the ends of the edges: of the network, and of it with the retouched roads put in. */
+  /** The roads in hand, drawn over that: made anew at every step of a drag. */
+  let inHand: RoadNetwork = { edges: [], junctions: [], islands: [] }
+  let handPieces: Piece[] = []
+  let handKerbs: Map<string, EdgeCell> = new Map()
+  /** Asks for them before the roads are drawn, when something changed. */
+  let standIn: ((network: RoadNetwork) => { base: Retouched; live: RoadNetwork }) | null = null
+  let dataRev = 0,
+    standRev = ''
+  /** Which medians run on at the ends of the edges: of the whole network. */
   let ends: MedianEnds | null = null
-  let retouchedEnds: MedianEnds | null = null
-  const shownEnds = () => {
-    const { gone, edges, islands } = retouched
-    if (!gone.size) return (ends ??= medianEnds(network))
-    return (retouchedEnds ??= medianEnds({ edges: [...network.edges.filter((e) => !gone.has(e)), ...edges], islands: [...(network.islands ?? []).filter((i) => !gone.has(i)), ...islands] }))
-  }
   let gates: { x: number; z: number }[] | null = null
   const boxOfPoints = (p: ArrayLike<number>, pad: number): Piece['box'] => {
     let x0 = Infinity,
@@ -663,6 +666,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       })
     for (const j of junctions)
       out.push({
+        of: j,
         box: boxOfPoints(j.outline, 10),
         build() {
           const paths = { road: new Path2D(), foot: new Path2D(), median: new Path2D() }
@@ -705,12 +709,13 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
   const roadFill: MapLayer = {
     id: 'roadFill',
     draw(g) {
+      sync()
       if (!settings.roadFill || g.cam.scale < 0.4) return
       const { ctx } = g
       cutUnbuilt(g)
       const inSight = ({ box }: Piece) => box[2] >= g.lo.x && box[0] <= g.hi.x && box[3] >= g.lo.z && box[1] <= g.hi.z
       const { gone } = retouched
-      const shown = (pieces ??= buildPieces(network, () => (ends ??= medianEnds(network)))).filter((p) => inSight(p) && !gone.has(p.of as never)).concat(retouchedPieces.filter(inSight))
+      const shown = (pieces ??= buildPieces(network, () => (ends ??= medianEnds(network)))).filter((p) => inSight(p) && !gone.has(p.of as never)).concat(retouchedPieces.filter(inSight), handPieces.filter(inSight))
       for (const kind of ['foot', 'road', 'concrete', 'median'] as const) {
         ctx.fillStyle = PALETTE.finished[kind]
         for (const piece of shown) {
@@ -755,7 +760,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     return out
   }
   /** All of them, or `only` some again, without the roads that are being changed. */
-  function buildEdgeCells(only?: Map<string, EdgeCell>) {
+  function buildEdgeCells(only?: Map<string, EdgeCell>, list?: RoadNetwork) {
     const map = only ?? new Map<string, EdgeCell>()
     let elsewhere: EdgeCell | undefined
     const cellOf = (x: number, z: number) => {
@@ -768,12 +773,14 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       return c
     }
     const { gone } = retouched
-    const all = gone.size ? [...network.edges.filter((e) => !gone.has(e)), ...retouched.edges] : network.edges
-    const joints = shownEnds()
+    let all = list?.edges ?? (gone.size ? [...network.edges.filter((e) => !gone.has(e)), ...retouched.edges] : network.edges)
+    if (only && !list) all = all.filter((e) => cellsOf(e.points).some((k) => only.has(k)))
+    // Only what is drawn again needs to know which of its medians run on.
+    const joints = list ? medianEnds(list) : only ? medianEnds({ edges: all, islands: network.islands }) : gone.size ? medianEnds({ edges: all, islands: [...network.islands.filter((i) => !gone.has(i)), ...retouched.islands] }) : (ends ??= medianEnds(network))
     for (const e of all) {
       const p = e.points
       const n = p.length / 2
-      if (n < 2 || (only && !cellsOf(e.points).some((k) => only.has(k)))) continue
+      if (n < 2) continue
       const w = widthsAlong(e)
       const half = (i: number) => w[i].median / 2
       const lines: number[][] = []
@@ -812,6 +819,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
   const roadEdges: MapLayer = {
     id: 'roadEdges',
     draw(g) {
+      sync()
       if (!settings.roadEdges) return
       cutUnbuilt(g)
       const all = (edgeCells ??= buildEdgeCells())
@@ -819,8 +827,9 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       const maxRank = g.cam.scale < 0.1 ? 1 : g.cam.scale < 0.3 ? 3 : 4
       const margin = 60
       const visible: EdgeCell[] = []
-      for (const c of all.values())
-        if (c.x0 + CELL + margin >= g.lo.x && c.x0 - margin <= g.hi.x && c.z0 + CELL + margin >= g.lo.z && c.z0 - margin <= g.hi.z) visible.push(c)
+      for (const cells of [all, handKerbs])
+        for (const c of cells.values())
+          if (c.x0 + CELL + margin >= g.lo.x && c.x0 - margin <= g.hi.x && c.z0 + CELL + margin >= g.lo.z && c.z0 - margin <= g.hi.z) visible.push(c)
       for (let rank = maxRank; rank >= 0; rank--) {
         ctx.strokeStyle = RANK_COLOUR[rank]
         ctx.lineWidth = (rank < 2 ? 1.4 : 1) * g.px
@@ -834,8 +843,40 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       const rings = new Path2D()
       for (const island of network.islands ?? []) if (!retouched.gone.has(island)) addRing(rings, island.ring)
       for (const island of retouched.islands) addRing(rings, island.ring)
+      for (const island of inHand.islands) addRing(rings, island.ring)
       ctx.stroke(rings)
     },
+  }
+
+  // --- The stand-in for roads in hand and roads the solver does not have yet ---
+
+  /** Takes the finished roads it replaces out; only these, and the kerbs in their cells, are drawn anew. */
+  function setRetouched(next: Retouched) {
+    if (next === retouched || (!next.gone.size && !retouched.gone.size)) return
+    const touched = new Set<string>()
+    for (const r of [retouched, next]) for (const e of [...r.gone, ...r.edges]) if ('points' in e) for (const k of cellsOf(e.points)) touched.add(k)
+    retouched = next
+    retouchedPieces = buildPieces({ edges: next.edges, islands: next.islands, junctions: [] }, () => medianEnds(next))
+    if (edgeCells) {
+      const again = new Map([...touched].map((k) => [k, emptyCell(...(k.split(',').map(Number) as [number, number]))]))
+      for (const [k, cell] of buildEdgeCells(again)) edgeCells.set(k, cell)
+    }
+  }
+  function setInHand(next: RoadNetwork) {
+    inHand = next
+    const around = { edges: [...next.edges, ...retouched.edges], junctions: [], islands: next.islands }
+    let joints: MedianEnds | null = null
+    handPieces = buildPieces(next, () => (joints ??= medianEnds(around)))
+    handKerbs = next.edges.length ? buildEdgeCells(undefined, { ...next, edges: next.edges }) : new Map()
+  }
+  function sync() {
+    if (!standIn) return
+    const rev = `${store.previewRev}:${dataRev}`
+    if (rev === standRev) return
+    standRev = rev
+    const { base, live } = standIn(network)
+    setRetouched(base)
+    if (live.edges.length || live.junctions.length || live.islands.length || handPieces.length) setInHand(live)
   }
 
   // --- Corners and islands set by hand (few, so drawn straight from the data) ---
@@ -904,7 +945,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
         if (warning && !near) continue
         ctx.beginPath()
         for (const i of store.issues) {
-          if ((i.level === 'warning') !== warning || !Number.isFinite(i.x) || !Number.isFinite(i.z)) continue
+          if (i.rings || (i.level === 'warning') !== warning || !Number.isFinite(i.x) || !Number.isFinite(i.z)) continue
           if (i.x < g.lo.x || i.x > g.hi.x || i.z < g.lo.z || i.z > g.hi.z) continue
           const r = (warning ? 5 : 8) * g.px
           ctx.moveTo(i.x + r, i.z)
@@ -917,6 +958,26 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
         ctx.fill()
         ctx.stroke()
       }
+      // A pillar on the road: its footprint, with a ring round it that is seen from further off.
+      ctx.beginPath()
+      for (const i of store.issues) {
+        for (const ring of i.rings ?? []) {
+          const x = (ring[0] + ring[4]) / 2,
+            z = (ring[1] + ring[5]) / 2
+          if (x < g.lo.x || x > g.hi.x || z < g.lo.z || z > g.hi.z) continue
+          ringPath(ctx as unknown as Path2D, ring, true)
+          // A station has a hundred piers: only a pillar of the line gets a circle round it.
+          if (i.rings!.length > 1) continue
+          const r = Math.max(2.5, 7 * g.px)
+          ctx.moveTo(x + r, z)
+          ctx.arc(x, z, r, 0, Math.PI * 2)
+        }
+      }
+      ctx.lineWidth = 2.5 * g.px
+      ctx.strokeStyle = PALETTE.issuePillar.stroke
+      ctx.fillStyle = PALETTE.issuePillar.fill
+      ctx.fill()
+      ctx.stroke()
     },
   }
 
@@ -1047,25 +1108,19 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       network = next
       retouched = { gone: new Set(), edges: [], islands: [] }
       retouchedPieces = []
-      ends = retouchedEnds = null
+      inHand = { edges: [], junctions: [], islands: [] }
+      handPieces = []
+      handKerbs = new Map()
+      standRev = ''
+      ends = null
       edgeCells = null
       pieces = null
       gates = null
       view.redraw()
     },
-    /** Shows some roads of the network with other widths: only these, and the kerbs in their cells, are drawn anew. */
-    setRetouched(next: Retouched) {
-      if (!next.gone.size && !retouched.gone.size) return
-      const touched = new Set<string>()
-      for (const r of [retouched, next]) for (const e of [...r.gone, ...r.edges]) if ('points' in e) for (const k of cellsOf(e.points)) touched.add(k)
-      retouched = next
-      retouchedEnds = null
-      retouchedPieces = buildPieces({ edges: next.edges, islands: next.islands, junctions: [] }, shownEnds)
-      if (edgeCells) {
-        const again = new Map([...touched].map((k) => [k, emptyCell(...(k.split(',').map(Number) as [number, number]))]))
-        for (const [k, cell] of buildEdgeCells(again)) edgeCells.set(k, cell)
-      }
-      view.redraw()
+    /** Where the stand-in for roads that are not as the network has them comes from. */
+    follow(from: NonNullable<typeof standIn>) {
+      standIn = from
     },
     /** Marks the corners that found no crossing. */
     setIgnored(ids: readonly string[]) {

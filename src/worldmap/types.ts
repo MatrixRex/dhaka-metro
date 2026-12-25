@@ -58,11 +58,11 @@ export type Tree = {
 export type Street = { id: Id; rank: number; width: number; line: Ring }
 
 /** What a road span may be set to by hand, metres. */
-export const ROAD_WIDTH_RANGE = [2, 50] as const
+export const ROAD_WIDTH_RANGE = [2, 80] as const
 export const ROAD_FOOT_RANGE = [0, 8] as const
 export const ROAD_MEDIAN_RANGE = [0, 8] as const
 /** From the middle line of a road to its kerb at a width point, metres. */
-export const ROAD_SIDE_RANGE = [1, 40] as const
+export const ROAD_SIDE_RANGE = [1, 60] as const
 
 /** A roundabout: island radius, width of the road round it and of the footpath on the island's edge, metres. */
 export const ROUNDABOUT_RANGE = { r: [2, 60], ring: [4, 20], foot: [0, 8] } as const
@@ -73,6 +73,8 @@ export type RoadNode = {
   id: Id
   x: number
   z: number
+  /** The bend where exactly two roads meet: its radius in metres. Without it the road types decide; 0 is sharp (./bend.ts). */
+  r?: number
   /**
    * The opening in the median of the road that runs through here, in metres; 0 for none. Without it, the
    * median is closed, and open only at a crossing: where main roads meet it from both sides.
@@ -81,52 +83,31 @@ export type RoadNode = {
   /** The crossing here is a roundabout with its middle on this point. */
   roundabout?: Roundabout
 }
-export type RoadSpan = {
-  /** Index of the first point of the road this span covers. */
-  from: number
+/** The radius of a bend, metres. */
+export const BEND_RADIUS_RANGE = [0, 500] as const
+/**
+ * What holds at one end of a road: metres from its middle line to the kerbs (left and right as it runs from
+ * a to b), the footpath on each side, and at a crossing the metres from its node to the mouth, when dragged.
+ */
+export type RoadEnd = { left?: number; right?: number; foot?: number; at?: number }
+/** A road as one straight piece from node a to node b; bends are at the nodes. */
+export type Road = {
+  id: Id
+  a: Id
+  b: Id
   type: string
   link?: boolean
   metro?: boolean
   oneway?: boolean
   name?: string
-  /** Set by hand: kerb to kerb in metres, any median included. Without it the type and the buildings decide. */
-  width?: number
-  /** Set by hand: the footpath wanted on each side in metres (0 for none); buildings may still narrow it. */
-  foot?: number
-  /** The raised median in metres; without it the road has none, and is two-way all the same. Not used on the metro's own road. */
-  median?: number
-  /** A fence down the middle in place of a median. */
-  fence?: boolean
-  /** What the carriageway is made of; without it, asphalt. */
   surface?: 'concrete'
-  /** A private road inside a compound (a shopping complex, say): without traffic. */
   internal?: boolean
-  /** An internal road with a boom barrier at each entrance; without it the compound's own gates do. */
   barrier?: boolean
-}
-/** A width point: at the point `at` of a road the kerbs are this far from its middle line; left and right as its points run. */
-export type RoadWidth = { at: number; left: number; right: number }
-/** A stretch without a median, by the points of a road's line. */
-export type RoadBreak = { from: number; to: number }
-/** pts are the interior points; the end points come from the nodes a and b. */
-export type Road = {
-  id: Id
-  a: Id
-  b: Id
-  pts: Ring
-  spans: RoadSpan[]
-  /** Width points in order along the road, for one whose width changes (./roadwidth.ts). With them no span has a width. */
-  widths?: RoadWidth[]
-  /**
-   * Where the median ends at the crossing at either end of the road, when it is set by hand: x, z metres from
-   * that end's node (./nose.ts). Without it, it ends where the kerbs beside it turn.
-   */
-  nose?: { a?: [number, number]; b?: [number, number] }
-  /**
-   * Stretches whose median is cut out by hand: from the point `from` to the point `to` of the full line (both
-   * ends included), in order along the road and apart. The kerbs stay where they are.
-   */
-  breaks?: RoadBreak[]
+  median?: number
+  fence?: boolean
+  /** Metres from node a and from node b without the median. */
+  inset?: [number, number]
+  ends?: { a?: RoadEnd; b?: RoadEnd }
   /** Drawn or bent by hand: the finished road stays on this line instead of being smoothed up to 2 m off it. */
   hand?: boolean
 }

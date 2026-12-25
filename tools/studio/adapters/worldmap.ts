@@ -21,11 +21,12 @@ import { createJunctionIndex, createRoadIndex, measureRoads } from '../worldmap/
 import { createFootbridgeTool } from '../worldmap/footbridge-tool'
 import { createPreviews } from '../worldmap/previews'
 import { createRoadLive } from '../worldmap/road-live'
+import { createMedianTool } from '../worldmap/median-tool'
 import { retouch, withRetouched } from '../../../src/worldmap/trial.ts'
+import { createProvisional } from '../../../src/worldmap/provisional.ts'
 import { createRoadNote } from '../worldmap/road-note'
 import { createRoadTools } from '../worldmap/road-tools'
 import { createRoundTool } from '../worldmap/round-tool'
-import { createMedianTool } from '../worldmap/median-tool'
 import { createProperties } from '../worldmap/properties'
 import { createSelectTool } from '../worldmap/select-tool'
 import { createSplitView, type SplitSettings } from '../worldmap/split-view'
@@ -246,9 +247,9 @@ export const adapter: StudioAdapter = {
     toolbox.register(createFootbridgeTool({ view, store, index: roads, junctions, blocked, commit: toolbox.commit, say }))
     toolbox.register(createViaductTool({ view, store, select, snap, blocked, say }))
     for (const tool of createRoadTools({ view, store, select, factory, snap, blocked, say })) toolbox.register(tool)
+    toolbox.register(createMedianTool({ view, store, network: () => cachedRoads!, points: select.points, blocked, say, tried: () => touchUp() }))
     toolbox.register(createCornerTool({ view, store, snap, network: () => cachedRoads!, blocked, commit: toolbox.commit, say }))
     toolbox.register(createRoundTool({ view, store, pickable, say }))
-    toolbox.register(createMedianTool({ view, store, network: () => cachedRoads, blocked, say, tried: () => touchUp() }))
     const properties = createProperties(panel, store, inPanel, factory, { previews, roads, junctions, network: () => cachedRoads!, reveal: blocked, supportsOf: (id) => check?.supportsOf(id) ?? null, say, redraw: () => view.redraw(), tried: () => touchUp() })
 
     const undoBtn = data.addButton({ title: 'Undo' })
@@ -358,13 +359,16 @@ export const adapter: StudioAdapter = {
     /** Roads of other widths than the network has them are shown so at once, but for their crossings, which the solver blends. */
     let fitted: RoadNetwork | null = null
     function touchUp(quiet = false) {
+      view.redraw()
       const change = retouch(cachedRoads!, live.trials())
       if (!change.gone.size && !fitted) return
       fitted = change.gone.size ? withRetouched(cachedRoads!, change) : null
-      outline.setRetouched(change)
       if (!quiet) split.networkTried()
     }
     store.subscribe(() => touchUp())
+    // The 2D map's roads follow at once, also in the middle of a drag.
+    const provisional = createProvisional()
+    outline.follow((net) => provisional(net, live.stale()))
 
     // An undo in the middle of a drag would be undone in turn by letting go.
     const undo = () => {
@@ -493,7 +497,7 @@ export const adapter: StudioAdapter = {
         z1 = -Infinity
       for (const t of select.selection) {
         const f = store.get(t.layer, t.id)
-        const box = f ? boxOf(t.layer, f, store.nodes) : null
+        const box = f ? boxOf(t.layer, f, store.nodes, store.net) : null
         if (!box) continue
         x0 = Math.min(x0, box.x0)
         z0 = Math.min(z0, box.z0)
@@ -571,7 +575,9 @@ export const adapter: StudioAdapter = {
       const k = e.key.toLowerCase()
       if (e.ctrlKey || e.metaKey) {
         if (e.altKey) return
-        if (k === 'z' && !e.shiftKey) undo()
+        if (e.shiftKey && k === 'c') select.copyProperties()
+        else if (e.shiftKey && k === 'v') select.pasteProperties()
+        else if (k === 'z' && !e.shiftKey) undo()
         else if ((k === 'z' && e.shiftKey) || k === 'y') redo()
         else return
         e.preventDefault()

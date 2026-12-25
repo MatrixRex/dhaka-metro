@@ -3,11 +3,12 @@ import { createRoadSections } from '../../../src/roads/section.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { planLine6 } from '../../../src/viaductgen/plan.ts'
 import { sectionAt } from '../../../src/worldmap/viaduct.ts'
+import { type OnRoad, type Pillar, pillarsOnRoad, stationPillars } from '../../../src/worldmap/pillars.ts'
 import type { ViaductSection } from '../../../src/worldmap/types.ts'
 
 export type PlanRequest = { id: number; marks: ViaductSection[]; /** Only sent when the roads changed. */ network?: RoadNetwork }
 export type PlanReply = { id: number } & (
-  | { issues: { id: string; msg: string; s: number }[]; counts: [string, { supports: number; asMarked: number }][] }
+  | { issues: { id: string; msg: string; s: number }[]; counts: [string, { supports: number; asMarked: number }][]; onRoad: OnRoad[] }
   | { error: string }
 )
 
@@ -28,7 +29,17 @@ onmessage = ({ data }: MessageEvent<PlanRequest>) => {
         if (m.type !== 'bridge' && (p.plan.type === m.type || (m.type === 'heavy' && p.kind === 'heavy'))) c.asMarked++
         counts.set(m.id, c)
       }
-    postMessage({ id: data.id, issues: plan.sectionIssues.map(({ id, msg, s }) => ({ id, msg, s })), counts: [...counts] } satisfies PlanReply)
+    const pillars: Pillar[] = plan.segments
+      .flatMap((seg) => seg.plans)
+      .flatMap(({ s, plan: p }): Pillar[] =>
+        p.type === 'pier'
+          ? [{ kind: 'pier', s, u: p.x, width: p.half * 2, length: 2.3 }]
+          : p.type === 'heavy'
+            ? [{ kind: 'heavy pier', s, u: (p.x0 + p.x1) / 2, width: p.x1 - p.x0, length: 3.4 }]
+            : p.legs.map((u) => ({ kind: 'portal leg', s, u, width: p.a * 2, length: p.heavy ? 3.2 : 2.2 })),
+      )
+    const onRoad = sections ? pillarsOnRoad([...pillars, ...stationPillars()], sections.groundAt) : []
+    postMessage({ id: data.id, onRoad, issues: plan.sectionIssues.map(({ id, msg, s }) => ({ id, msg, s })), counts: [...counts] } satisfies PlanReply)
   } catch (e) {
     postMessage({ id: data.id, error: e instanceof Error ? e.message : String(e) } satisfies PlanReply)
   }

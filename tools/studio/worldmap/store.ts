@@ -1,6 +1,7 @@
 // The map data in the browser: every mapdata/ layer loaded from the dev server, the edits made to
 // it with undo and redo, the issues the checks find, a draft kept in localStorage, and saving.
 // Data is only ever fetched, never imported, so saving a layer does not hot-reload anything.
+import { affectedRoads, roadPath } from '../../../src/worldmap/bend.ts'
 import { History, applyDraft, applyEdits, applyOps, diffSinceSave, invertOps, mendRoads } from '../../../src/worldmap/edits.ts'
 import type { Draft, Op } from '../../../src/worldmap/edits.ts'
 import { followRoads, type Measure } from '../../../src/worldmap/follow.ts'
@@ -9,14 +10,16 @@ import type { Box as NetBox, RoadEdit, RoadNet } from '../../../src/worldmap/roa
 import { SpatialHash, boxOf, fillHash, key } from '../../../src/worldmap/spatial.ts'
 import type { Box, Target } from '../../../src/worldmap/spatial.ts'
 import { LAYERS, LAYER_NAMES } from '../../../src/worldmap/types.ts'
-import type { Footbridge, Layers, LayerName, Road, RoadNode, Roundabout, Wall } from '../../../src/worldmap/types.ts'
+import type { Footbridge, Layers, LayerName, Ring, Road, RoadNode, Roundabout, Wall } from '../../../src/worldmap/types.ts'
 import { makeSite } from '../../../src/worldmap/site.ts'
 import type { Site } from '../../../src/worldmap/site.ts'
 import { validateAll } from '../../../src/worldmap/validate.ts'
 import { ownEdits } from '../../../src/worldmap/wallfill.ts'
 import type { Issue } from '../../../src/worldmap/validate.ts'
 
-export const DRAFT_KEY = 'dhaka-studio.worldmap-draft.v1'
+export const DRAFT_KEY = 'dhaka-studio.worldmap-draft.v2'
+/** Drafts of roads with points of their own, from before roads were straight from point to point. */
+const OLD_DRAFT_KEY = 'dhaka-studio.worldmap-draft.v1'
 const URL_MAP = '/__editor/mapdata'
 const SAVE_DELAY = 500
 const SITE_DELAY = 300
@@ -84,7 +87,9 @@ export async function createMapStore() {
     roadsAt.clear()
     for (const road of state.roads.features) link(road, true)
   }
-  const boxFor = (layer: LayerName, f: unknown) => boxOf(layer, f, nodes)
+  const boxFor = (layer: LayerName, f: unknown): Box | null => boxOf(layer, f, nodes, net)
+  /** The lines of the roads as they are in the data. */
+  const lines = new Map<string, Ring | null>()
 
   const hash: SpatialHash = new SpatialHash()
   const history = new History()
@@ -154,6 +159,14 @@ export async function createMapStore() {
     }
   } catch {
     // A broken draft is ignored.
+  }
+  try {
+    if (localStorage.getItem(OLD_DRAFT_KEY) !== null) {
+      localStorage.removeItem(OLD_DRAFT_KEY)
+      restored = `${restored} A draft from before roads changed shape was dropped.`.trim()
+    }
+  } catch {
+    // No storage to look in.
   }
   /** Puts back end points that roads have lost; what is put back is not saved yet. */
   function mend() {
@@ -225,16 +238,21 @@ export async function createMapStore() {
     const ids = new Set<string>()
     // Boxes as they were, all taken before anything moves: a road's box depends on its nodes.
     const befores = ops.map((op) => (op.before ? boxFor(op.layer, op.before) : null))
-    // Roads on a changed node move with it, even when they were not edited themselves.
+    // Roads near a changed node or road move with it, even when they were not edited themselves.
     const edited = new Set(ops.filter((op) => op.layer === 'roads').map((op) => op.id))
     const attached = new Map<string, Box | null>()
-    const attach = (nodeId: string) => {
-      for (const id of roadsAt.get(nodeId) ?? []) {
+    const touchedNodes = ops.flatMap((op) => {
+      if (op.layer === 'roadNodes') return [op.id]
+      if (op.layer !== 'roads') return []
+      return [op.before, op.after].flatMap((r) => (r ? [(r as Road).a, (r as Road).b] : []))
+    })
+    const attach = () => {
+      for (const id of affectedRoads(net, touchedNodes)) {
         const road = index.roads.get(id)
         if (!edited.has(id) && road && !attached.has(id)) attached.set(id, boxFor('roads', road))
       }
     }
-    for (const op of ops) if (op.layer === 'roadNodes') attach(op.id)
+    attach()
     for (const op of ops) {
       if (op.layer === 'roads') {
         if (op.before) link(op.before as Road, false)
@@ -243,7 +261,8 @@ export async function createMapStore() {
       if (op.after) index[op.layer].set(op.id, op.after as AnyFeature)
       else index[op.layer].delete(op.id)
     }
-    for (const op of ops) if (op.layer === 'roadNodes') attach(op.id)
+    lines.clear()
+    attach()
     ops.forEach((op, i) => {
       const k = key(op.layer, op.id)
       const after = op.after ? boxFor(op.layer, op.after) : null
@@ -295,14 +314,16 @@ export async function createMapStore() {
   let trialRoads: ReadonlyMap<string, Road> = new Map()
   function setPreviews(list: { target: Target; feature: AnyFeature }[] | null) {
     const next = new Map((list ?? []).map((p) => [key(p.target.layer, p.target.id), p]))
-    // A node that is being dragged takes its roads with it, so they are drawn as previews too.
-    for (const p of list ?? []) {
-      if (p.target.layer !== 'roadNodes') continue
-      for (const id of roadsAt.get(p.target.id) ?? []) {
-        const k = key('roads', id)
-        const road = index.roads.get(id)
-        if (road && !next.has(k)) next.set(k, { target: { layer: 'roads', id }, feature: road })
-      }
+    // A node or road that is being dragged takes the roads near it along, so they are drawn as previews too.
+    const moved = (list ?? []).flatMap((p) => {
+      if (p.target.layer === 'roadNodes') return [p.target.id]
+      if (p.target.layer !== 'roads') return []
+      return [p.feature, index.roads.get(p.target.id)].flatMap((r) => (r ? [(r as unknown as Road).a, (r as unknown as Road).b] : []))
+    })
+    for (const id of affectedRoads(net, moved)) {
+      const k = key('roads', id)
+      const road = index.roads.get(id)
+      if (road && !next.has(k)) next.set(k, { target: { layer: 'roads', id }, feature: road })
     }
     previewRev++
     let changed = next.size !== previews.size
@@ -328,6 +349,25 @@ export async function createMapStore() {
     emit({ touched: boxes, reset: false })
   }
 
+  /** The roads and points as they are shown: with what is being dragged in place. */
+  const shownRoad = (id: string) => (previews.get(key('roads', id))?.feature ?? index.roads.get(id)) as unknown as Road | undefined
+  const shownNet = {
+    node: (id: string): RoadNode | undefined => api.shownNode(id),
+    road: shownRoad,
+    at: (id: string): Road[] => {
+      const ids = new Set(roadsAt.get(id))
+      for (const p of previews.values()) if (p.target.layer === 'roads') ids.add(p.target.id)
+      return [...ids].map((r) => shownRoad(r)!).filter((r) => r && (r.a === id || r.b === id))
+    },
+  }
+  /** The line of a road as shown; those of the data are kept until it changes. */
+  function line(road: Road): Ring | null {
+    if (previews.has(key('roads', road.id)) || index.roads.get(road.id) !== (road as unknown as AnyFeature)) return roadPath(shownNet, road)
+    let found = lines.get(road.id)
+    if (found === undefined) lines.set(road.id, (found = roadPath(net, road)))
+    return found
+  }
+
   const api = {
     state,
     base,
@@ -336,6 +376,8 @@ export async function createMapStore() {
     index,
     nodes,
     net,
+    shownNet,
+    line,
     /** The previews being shown, by key. */
     previews: previews as ReadonlyMap<string, { target: Target; feature: AnyFeature }>,
     get(layer: LayerName, id: string) {
@@ -472,6 +514,7 @@ export async function createMapStore() {
         reindex(name)
       }
       history.clear()
+      lines.clear()
       restoredLayers.clear()
       previews.clear()
       hidden.clear()

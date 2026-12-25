@@ -1,104 +1,83 @@
-import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { addKerbPoint, dropKerbPoint, kerbPoints, moveKerb, withKerbPoints, type Built } from './kerbedit.ts'
-import { chain, dissolve, insertPoint, lineOf, removePoint, setWidth, simplifyRoad, smoothRoad, splitAt, type RoadNet } from './roadedit.ts'
-import { sidesAt } from './roadwidth.ts'
+import assert from 'node:assert/strict'
+import { bendGrip, dragKerb, mouthAt, mouthShown, radiusFor } from './kerbedit.ts'
+import { netOf } from './bend.ts'
+import { pointRef, setMouth } from './roadedit.ts'
+import { pastePoints, placeOf, pointProps, roadProps, withRoadProps, writePoint } from './roadprops.ts'
 import type { Road, RoadNode } from './types.ts'
 
-const nodes: RoadNode[] = [{ id: 'n1', x: 0, z: 0 }, { id: 'n2', x: 100, z: 0 }, { id: 'n3', x: 220, z: 0 }, { id: 'n4', x: 0, z: 80 }, { id: 'n5', x: 0, z: -80 }]
-const road = (id: string, a: string, b: string, more: Partial<Road> = {}): Road => ({ id, a, b, pts: [], spans: [{ from: 0, type: 'primary', width: 20 }], ...more })
-const netOf = (roads: Road[]): RoadNet => ({
-  node: (id) => nodes.find((n) => n.id === id),
-  road: (id) => roads.find((r) => r.id === id),
-  at: (id) => roads.filter((r) => r.a === id || r.b === id),
-  roadsIn: () => roads,
-  nodesIn: () => nodes,
-})
-/** Between a crossing at n1 and a joint at n2. */
-const built = (net: RoadNet) => (r: Road): Built => {
-  const length = chain(lineOf(net, r)!).at(-1)!
-  const clear = (id: string) => (net.at(id).length > 2 ? 10 : 0)
-  return { s0: clear(r.a), s1: length - clear(r.b), sides: () => ({ left: 7, right: 7 }) }
-}
-const crossing = [road('x1', 'n4', 'n1'), road('x2', 'n5', 'n1')]
-const wide = (net: RoadNet, r: Road, s: number) => {
-  const v = sidesAt(r, chain(lineOf(net, r)!), s)!
-  return [v.left, v.right].map((x) => Math.round(x * 100) / 100)
+const node = (id: string, x: number, z: number, more: Partial<RoadNode> = {}): RoadNode => ({ id, x, z, ...more })
+const road = (id: string, a: string, b: string, more: Partial<Road> = {}): Road => ({ id, a, b, type: 'residential', ...more })
+function net(nodes: RoadNode[], roads: Road[]) {
+  const base = netOf(nodes, roads)
+  return { ...base, at: (id: string) => [...base.at(id)], road: (id: string) => roads.find((r) => r.id === id), roadsIn: () => roads, nodesIn: () => nodes }
 }
 
-test('a road shows a width point inside each crossing, and one kerb of it can be dragged', () => {
-  const net = netOf([road('r1', 'n1', 'n2'), ...crossing])
-  const r = net.road('r1')!
-  const points = kerbPoints(net, r, built(net)(r))
-  assert.deepEqual(points, [{ s: 10, left: 10, right: 10 }, { s: 100, left: 10, right: 10 }])
-  const { roads } = moveKerb(net, r, points, 1, { side: 'left', out: 19 }, built(net))
-  assert.equal(roads.length, 1)
-  assert.equal(roads[0].spans[0].width, undefined)
-  // The same up to the first point, then evenly wider on that side only.
-  assert.deepEqual([0, 10, 55, 100].map((s) => wide(net, roads[0], s)), [[10, 10], [10, 10], [14.5, 10], [19, 10]])
-  assert.deepEqual(wide(net, moveKerb(net, r, points, 1, { side: 'left', out: 19, both: true }, built(net)).roads[0], 100), [19, 19])
+test('a kerb drag moves both kerbs, or with one only the grabbed one', () => {
+  assert.deepEqual(dragKerb({ left: 5, right: 6 }, 'left', 7, false), { left: 7, right: 8 })
+  assert.deepEqual(dragKerb({ left: 5, right: 6 }, 'right', 4, true), { right: 4 })
+  assert.deepEqual(dragKerb({ left: 5, right: 5 }, 'left', 0, false), { left: 1, right: 1 })
+  const wide = dragKerb({ left: 20, right: 20 }, 'left', 40, false)
+  assert.equal(wide.left! + wide.right!, 80)
+  // Past the limit the grabbed kerb stays put instead of coming back.
+  const uneven = { left: 18, right: 32 }
+  assert.deepEqual(dragKerb(uneven, 'left', 40, false), dragKerb(uneven, 'left', 55, false))
+  assert.deepEqual(dragKerb(uneven, 'left', 55, false), { left: 33, right: 47 })
 })
 
-test('a point added on the kerb changes nothing until it is dragged, and taking it out gives the road back', () => {
-  const net = netOf([road('r1', 'n1', 'n2'), ...crossing])
-  const r = net.road('r1')!
-  const added = addKerbPoint(kerbPoints(net, r, built(net)(r)), 60)!
-  assert.equal(addKerbPoint(added.points, 61), null)
-  const same = withKerbPoints(net, r, added.points)
-  assert.equal(same.widths!.length, 3)
-  assert.deepEqual(wide(net, same, 60), [10, 10])
-  // It slides along the road, but not past its neighbours.
-  const slid = moveKerb(net, same, added.points, 1, { side: 'right', out: 12, s: 500 }, built(net))
-  assert.equal(slid.points[1].s, 97)
-  assert.deepEqual(wide(net, slid.roads[0], 97), [10, 12])
-  const back = dropKerbPoint(net, slid.roads[0], slid.points, 1)!
-  assert.deepEqual([back.widths, back.spans[0].width], [undefined, 20])
+test('a mouth dragged out begins the road there, dragged in takes the median on', () => {
+  const m = { mouth: 12, half: 1 }
+  assert.equal(mouthAt(m, 20), 18.5)
+  assert.equal(mouthAt(m, 6), 6)
+  assert.equal(mouthShown({ ...m, at: 6 }), 6)
+  assert.equal(mouthShown({ mouth: 20, at: 18.5, half: 1 }), 20)
+  assert.equal(mouthAt({ mouth: 20, half: 0 }, 30), 29.5)
+  assert.equal(mouthShown({ mouth: 12, at: 3, half: 0 }), 12)
 })
 
-test('where one road carries on into another both get the width there, whichever way they are drawn', () => {
-  for (const next of [road('r2', 'n2', 'n3'), road('r2', 'n3', 'n2')]) {
-    const net = netOf([road('r1', 'n1', 'n2'), next, ...crossing])
-    const r = net.road('r1')!
-    const points = kerbPoints(net, r, built(net)(r))
-    const { roads } = moveKerb(net, r, points, 1, { side: 'left', out: 16 }, built(net))
-    assert.equal(roads.length, 2)
-    const flip = next.a === 'n3'
-    assert.deepEqual(wide(net, roads[1], flip ? 120 : 0), flip ? [10, 16] : [16, 10])
-    assert.deepEqual(wide(net, roads[1], flip ? 0 : 120), [10, 10])
-    assert.equal(moveKerb(net, r, points, 1, { side: 'left', out: 16, alone: true }, built(net)).roads.length, 1)
-  }
+test('the bend handle gives the radius, onto the point it is sharp', () => {
+  const nodes = [node('n1', 0, 0), node('n2', 100, 0, { r: 20 }), node('n3', 100, 100)]
+  const roads = [road('r1', 'n1', 'n2'), road('r2', 'n2', 'n3')]
+  const grip = bendGrip(net(nodes, roads), 'n2')!
+  assert.ok(Math.abs(grip.tangent - 20) < 1e-6 && Math.abs(grip.x - 80) < 1e-6 && Math.abs(grip.z) < 1e-6)
+  assert.equal(radiusFor(grip.turn, 20, 1), 20)
+  assert.equal(radiusFor(grip.turn, 0.5, 1), 0)
 })
 
-test('width points stay where they are when the road is edited', () => {
-  const net = netOf([road('r1', 'n1', 'n2'), road('r2', 'n3', 'n2'), ...crossing])
-  const r = withKerbPoints(net, net.road('r1')!, [{ s: 10, left: 10, right: 10 }, { s: 50, left: 10, right: 10 }, { s: 90, left: 18, right: 10 }])
-  const same = (q: Road, what: string) => assert.deepEqual([10, 50, 70, 90, 100].map((s) => wide(net, q, s)), [[10, 10], [10, 10], [14, 10], [18, 10], [18, 10]], what)
-  same(r, 'as made')
-  same(insertPoint(r, 1, 30, 0), 'a point added')
-  same(simplifyRoad(net, insertPoint(r, 1, 30, 0)), 'simplified')
-  same(removePoint(insertPoint(r, 1, 30, 0), 2), 'a point removed')
-  const smooth = smoothRoad(net, r)
-  assert.ok(Math.abs(wide(net, smooth, 70)[0] - 14) < 0.5, String(wide(net, smooth, 70)))
-  // The point of a width removed: the width goes to the point beside it.
-  assert.equal(removePoint(r, 2).widths!.length, 2)
+test('the point speaks by its first road, and a crossing has none', () => {
+  const nodes = [node('n1', 0, 0), node('n2', 100, 0), node('n3', 200, 0), node('n4', 100, 100)]
+  const two = [road('r2', 'n2', 'n3'), road('r1', 'n1', 'n2')]
+  assert.deepEqual(pointRef(net(nodes, two), 'n2'), { road: 'r1', end: 'b' })
+  assert.equal(pointRef(net(nodes, [...two, road('r3', 'n2', 'n4')]), 'n2'), null)
+  assert.deepEqual(setMouth(road('r1', 'n1', 'n2'), 'b', 12.34).ends, { b: { at: 12.3 } })
+  assert.equal(setMouth(road('r1', 'n1', 'n2', { ends: { b: { at: 3 } } }), 'b', undefined).ends, undefined)
+})
 
-  let n = 10
-  const cut = splitAt(netOf([r]), 'r1', 70, 0, () => 'new' + n++)
-  assert.ok('edits' in cut)
-  const [head, tail] = cut.edits.filter((e) => e.layer === 'roads').map((e) => e.after as Road)
-  const mid = { ...net, node: (id: string) => (id === head.b ? { id, x: 70, z: 0 } : net.node(id)) }
-  assert.deepEqual([wide(mid, head, 60), wide(mid, head, 70), wide(mid, tail, 0), wide(mid, tail, 20), wide(mid, tail, 30)], [[12, 10], [14, 10], [14, 10], [18, 10], [18, 10]])
-  const plain = splitAt(netOf([r]), 'r1', 30, 0, () => 'new' + n++) as Extract<typeof cut, { edits: unknown }>
-  assert.equal((plain.edits.find((e) => e.id === 'r1')!.after as Road).spans[0].width, 20)
+test('writing a point turns left and right for a road that runs the other way', () => {
+  const nodes = [node('n1', 0, 0), node('n2', 100, 0), node('n3', 200, 0)]
+  const roads = [road('r1', 'n1', 'n2'), road('r2', 'n3', 'n2')]
+  const g = net(nodes, roads)
+  const edits = writePoint(g, [{ ref: { road: 'r2', end: 'b' }, turn: true }], { left: 6, right: 4 })
+  const made = new Map(edits.map((e) => [e.id, e.after as Road]))
+  assert.deepEqual(made.get('r2')!.ends, { b: { left: 4, right: 6 } })
+  assert.deepEqual(made.get('r1')!.ends, { b: { left: 6, right: 4 } })
+})
 
-  // Made one with a road that runs the other way.
-  const other = { ...net.road('r2')!, widths: [{ at: 0, left: 5, right: 6 }, { at: 1, left: 10, right: 18 }], spans: [{ from: 0, type: 'primary' }] }
-  const both = dissolve(netOf([r, other, ...crossing]), ['n2']).edits.find((e) => e.after && 'spans' in e.after)!.after as Road
-  const east = both.a === 'n1',
-    at = (s: number) => {
-      const v = wide(net, both, east ? s : 220 - s)
-      return east ? v : v.reverse()
-    }
-  assert.deepEqual([at(10), at(70), at(100), at(220)], [[10, 10], [14, 10], [18, 10], [6, 5]])
-  assert.deepEqual(setWidth(both, 12).widths, undefined)
+test('the properties of a point are pasted on several, and what it has not is automatic', () => {
+  const nodes = [node('n1', 0, 0), node('n2', 100, 0, { r: 9 }), node('n3', 200, 50), node('n4', 300, 0)]
+  const roads = [road('r1', 'n1', 'n2', { ends: { b: { left: 5, right: 7, foot: 2 } } }), road('r2', 'n2', 'n3'), road('r3', 'n3', 'n4', { ends: { b: { left: 3 } } })]
+  const g = net(nodes, roads)
+  const props = pointProps(g, placeOf(g, 'n2')!)
+  assert.deepEqual(props, { left: 5, right: 7, foot: 2, r: 9 })
+  const edits = pastePoints(g, [placeOf(g, 'n3')!, placeOf(g, 'n4')!], props)
+  const after = new Map(edits.map((e) => [e.id, e.after]))
+  assert.equal((after.get('n3') as RoadNode).r, 9)
+  assert.equal(after.has('n4'), false)
+  assert.deepEqual((after.get('r3') as Road).ends, { a: { left: 5, right: 7, foot: 2 }, b: { left: 5, right: 7, foot: 2 } })
+})
+
+test('the properties of a road go over without its points, ends or insets', () => {
+  const from = road('r1', 'n1', 'n2', { type: 'primary', name: 'A', median: 2, oneway: true, ends: { a: { left: 5 } } })
+  const to = road('r2', 'n3', 'n4', { fence: true, surface: 'concrete', ends: { b: { left: 3 } }, inset: [4, 0] })
+  assert.deepEqual(withRoadProps(to, roadProps(from)), { id: 'r2', a: 'n3', b: 'n4', type: 'primary', name: 'A', median: 2, oneway: true, ends: { b: { left: 3 } }, inset: [4, 0] })
 })

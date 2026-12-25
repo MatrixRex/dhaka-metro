@@ -4,12 +4,35 @@
 // changes. Its sectionIssues are published to the store.
 import { lineToWorld } from '../../../src/roads/section.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
+import type { OnRoad } from '../../../src/worldmap/pillars.ts'
 import type { Issue } from '../../../src/worldmap/validate.ts'
 import type { MapStore } from './store'
 import type { PlanReply, PlanRequest } from './viaduct-plan.worker'
 
 const EDIT_DELAY = 250
 const FIRST_DELAY = 400
+
+/** One warning for each pillar of the line, and one for all the piers of a station. */
+function pillarIssues(onRoad: readonly OnRoad[]): Issue[] {
+  const groups = new Map<string, OnRoad[]>()
+  for (const p of onRoad) {
+    const id = p.station ?? `${p.kind}@${Math.round(p.s)}@${Math.round(p.u)}`
+    groups.set(id, [...(groups.get(id) ?? []), p])
+  }
+  return [...groups.values()].map((list) => {
+    const p = list[list.length >> 1]
+    const what = p.station ? `${p.station} station: ${list.length} piers stand` : `${p.kind} stands`
+    return {
+      level: 'warning',
+      layer: 'viaductSections',
+      id: `pillar@${Math.round(p.s)}`,
+      msg: `${what} on the carriageway (s ${Math.round(p.s)}, x ${p.x.toFixed(1)}, z ${p.z.toFixed(1)})`,
+      x: p.x,
+      z: p.z,
+      rings: list.map((q) => q.ring),
+    }
+  })
+}
 
 export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwork) {
   /** The worker does not have the present network yet. */
@@ -43,12 +66,14 @@ export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwor
     }
     counts = new Map(data.counts)
     status = `${data.issues.length} notes from the planner`
-    store.setExtraIssues(
-      data.issues.map((i): Issue => {
+    status += `, ${data.onRoad.length} pillars on the road`
+    store.setExtraIssues([
+      ...data.issues.map((i): Issue => {
         const at = lineToWorld(i.s)
         return { level: 'warning', layer: 'viaductSections', id: i.id, msg: `${i.msg} (s ${Math.round(i.s)})`, x: at.x, z: at.z }
       }),
-    )
+      ...pillarIssues(data.onRoad),
+    ])
     for (const fn of listeners) fn()
   }
   const schedule = (delay: number) => {

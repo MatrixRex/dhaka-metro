@@ -34,7 +34,7 @@ function world(): Layers {
   l.areas.features = [{ id: 'a1', kind: 'green', rings: [[-100, -100, -100, 100, 100, 100, 100, -100]] }]
   l.trees.features = [{ id: 't1', x: 30, z: 30, park: false }, { id: 't2', x: -50, z: -50, park: true }]
   l.roadNodes.features = [{ id: 'n1', x: 200, z: 0 }, { id: 'n2', x: 300, z: 0 }]
-  l.roads.features = [{ id: 'r1', a: 'n1', b: 'n2', pts: [250, 20], spans: [{ from: 0, type: 'primary' }] }]
+  l.roads.features = [{ id: 'r1', a: 'n1', b: 'n2', type: 'primary' }]
   l.streets.features = [{ id: 's1', rank: 2, width: 6, line: [0, 200, 100, 200] }]
   return l
 }
@@ -65,7 +65,7 @@ test('pick: road nodes, then roads, then streets', () => {
   const s = world()
   const h = buildHash(s)
   assert.deepEqual(pick(s, h, 201, 1, 3), { layer: 'roadNodes', id: 'n1' })
-  assert.deepEqual(pick(s, h, 250, 19, 3), { layer: 'roads', id: 'r1' })
+  assert.deepEqual(pick(s, h, 250, 1, 3), { layer: 'roads', id: 'r1' })
   assert.deepEqual(pick(s, h, 50, 201, 3), { layer: 'streets', id: 's1' })
   assert.equal(pick(s, h, 500, 500, 3), null)
 })
@@ -73,7 +73,6 @@ test('pick: road nodes, then roads, then streets', () => {
 test('pick: near its line a road comes before land cover and zones, after buildings', () => {
   const s = world()
   s.roadNodes.features = [{ id: 'n1', x: -90, z: 60 }, { id: 'n2', x: 90, z: 60 }]
-  s.roads.features[0].pts = []
   s.zones.features = [{ id: 'z1', kind: 'buildings', floors: [2, 3], density: 1, lot: [10, 12], gap: 2, styles: [1], seed: 1, ring: [-90, 40, -90, 80, 0, 80, 0, 40] }]
   const h = buildHash(s)
   assert.deepEqual(pick(s, h, -50, 61, 3), { layer: 'roads', id: 'r1' })
@@ -233,7 +232,7 @@ test('a wall has a box padded by half its thickness, is picked by its line, and 
 test('between a wall and the road beside it, a click means the nearer one', () => {
   const l = world()
   l.roadNodes.features = [{ id: 'n901', x: 900, z: 900 }, { id: 'n902', x: 960, z: 900 }]
-  l.roads.features = [{ id: 'r901', a: 'n901', b: 'n902', pts: [], spans: [] } as any]
+  l.roads.features = [{ id: 'r901', a: 'n901', b: 'n902', type: 'primary' }]
   l.walls.features = [{ id: 'w1', type: 'plastered-concrete', h: 2.4, t: 0.2, seed: 1, overlays: 0, line: [890, 906, 970, 906] }]
   const hash = buildHash(l)
   // Far out, both are within reach.
