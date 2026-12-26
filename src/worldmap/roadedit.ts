@@ -124,6 +124,13 @@ export function setBend(node: RoadNode, radius: number | undefined): RoadEdit {
   return nodeEdit(radius === undefined ? rest : { ...rest, r: clamp(r1(radius), ...BEND_RADIUS_RANGE) })
 }
 
+/** How a dead end is closed; square is the default and is not stored. */
+export function setCap(node: RoadNode, cap: EndCap): RoadEdit {
+  const { cap: _, ...rest } = node
+  return nodeEdit(cap === 'square' ? rest : { ...rest, cap })
+}
+export type EndCap = 'square' | NonNullable<RoadNode['cap']>
+
 // --- The measures at the ends ---
 
 const KEYS = ['left', 'right', 'foot'] as const

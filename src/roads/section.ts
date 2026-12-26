@@ -161,7 +161,7 @@ function groundIndex(network: RoadNetwork) {
   }
   network.edges.forEach(addEdge)
   network.junctions.forEach((junction, j) => {
-    add(KIND.carriageway, junction.rank, j, Array.from(junction.outline))
+    add(KIND.carriageway, junction.rank, junction.cap ? -1 : j, Array.from(junction.outline))
     for (const c of junction.corners) add(KIND.footpath, junction.rank, -1, Array.from(c.ring))
   })
   // Only for groundAt: they lie on the asphalt and are no part of the cross-sections.

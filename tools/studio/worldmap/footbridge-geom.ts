@@ -247,6 +247,8 @@ export function createJunctionIndex(getNetwork: () => RoadNetwork) {
     net = now
     cache.clear()
     centres = now.junctions.map((j) => {
+      // A dead end is no junction: never the nearest.
+      if (j.cap) return { x: Infinity, z: Infinity, radius: 0 }
       let sx = 0,
         sz = 0
       const n = j.outline.length / 2

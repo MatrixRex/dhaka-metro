@@ -64,6 +64,8 @@ export type Junction = {
   /** Footpath areas round the corners. */
   corners: Corner[]
   rank: number
+  /** The end of a road and no crossing: a junction of one arm. */
+  cap?: boolean
 }
 
 export type RoadIsland = {

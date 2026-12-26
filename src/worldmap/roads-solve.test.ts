@@ -273,7 +273,7 @@ const kerbNear = (raw: Uint8Array, x: number, z: number) => {
 test('a corner set by hand is the kerb of the crossing, with the slip road inside it', () => {
   const { raw, ignored } = shaped([sweep])
   assert.deepEqual(ignored, [])
-  assert.equal(network(raw).junctions.length, 1)
+  assert.equal(network(raw).junctions.filter((j) => !j.cap).length, 1)
   assert.equal(network(raw).edges.length, 4)
   const line = cornerLine(sweep)
   for (let i = 0; i < line.length; i += 2) assert.ok(kerbNear(raw, line[i], line[i + 1]) < 0.06, `point ${i / 2}`)
@@ -668,4 +668,53 @@ test('a small loop drawn by hand is built', () => {
     }, 0)
   assert.ok(total(true) > 130, `${total(true)} m built`)
   assert.ok(total(false) < 60, 'an imported loop this small stays inside its junction')
+})
+
+test('a dead end is closed: the kerb across with the footpath round behind it, a half circle, or left open', () => {
+  const made = (cap: RoadNode['cap'], foot: number) => {
+    const points = [node('n1', 0, 0), { ...node('n2', 100, 0), ...(cap && { cap }) }]
+    const roads = file('roads', [road('r1', 'n1', 'n2', { width: 8, foot })])
+    return network(solveRoads(file('road-nodes', points), roads, none).raw as Uint8Array)
+  }
+  /** The furthest a ring reaches past the road's end, and to either side of its middle. */
+  const reach = (ring: Float32Array) => {
+    const u = ring.filter((_, i) => i % 2 === 0),
+      v = ring.filter((_, i) => i % 2 === 1)
+    return [Math.max(...u) - X - 100, Math.min(...v) - Z, Math.max(...v) - Z]
+  }
+  const caps = (net: ReturnType<typeof made>) => net.junctions.filter((j) => j.cap && j.outline.some((v, i) => i % 2 === 0 && v > X + 50))
+  const lastOf = (net: ReturnType<typeof made>) => Math.max(...net.edges.flatMap((e) => [...e.points.filter((_, i) => i % 2 === 0)])) - X
+
+  for (const [cap, foot, far, back] of [
+    [undefined, 3, 0.1, 3.1],
+    [undefined, 0, 0.1, 0.9],
+    ['round', 3, 4, 7],
+  ] as const) {
+    const net = made(cap, foot)
+    const [end] = caps(net)
+    assert.equal(net.junctions.length, 2)
+    close(lastOf(net), 99, 0.02)
+    const [ahead, south, north] = reach(end.outline)
+    close(ahead, far, 0.02)
+    close(south, -4, 0.02)
+    close(north, 4, 0.02)
+    // The footpath is one piece, from one side of the road to the other round its end.
+    assert.equal(end.corners.length, 1)
+    const [behind, left, right] = reach(end.corners[0].ring)
+    const wide = foot || 0.8
+    close(behind, back, 0.02)
+    close(left, -4 - wide, 0.02)
+    close(right, 4 + wide, 0.02)
+  }
+  const open = made('open', 3)
+  assert.equal(caps(open).length, 0)
+  assert.equal(open.junctions.length, 1)
+  close(lastOf(open), 100, 0.02)
+})
+
+test('where two roads meet there is no cap', () => {
+  const raw = solve(town())
+  const { junctions } = network(raw)
+  assert.equal(junctions.filter((j) => j.cap).length, 3)
+  assert.equal(junctions.filter((j) => !j.cap).length, 1)
 })

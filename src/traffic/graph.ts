@@ -605,7 +605,8 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
   const ends: End[] = links.map((out) => ({ x: out.x[0], z: out.z[0], out }))
 
   // Which junction outline each end lies on.
-  const found = network.junctions.map((j) => {
+  // The cap of a dead end is no junction.
+  const found = network.junctions.filter((j) => !j.cap).map((j) => {
     const b = boxOf(j.outline)
     return { j, box: [b[0] - ARM_REACH, b[1] - ARM_REACH, b[2] + ARM_REACH, b[3] + ARM_REACH], ends: [] as End[] }
   })

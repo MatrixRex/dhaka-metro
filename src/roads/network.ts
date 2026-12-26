@@ -10,6 +10,7 @@
 // entry of header.strips, are medians that run on through a junction: the ring is the left side from
 // one end to the other, then the right side back, as many points each. Those after them, one per entry of
 // header.circles, are the islands of roundabouts.
+// The last header.caps junctions (absent = 0) close dead ends.
 import { assetUrl } from '../assets.ts'
 import type { Circle, Junction, MedianKind, Profile, RoadEdge, RoadIsland, RoadNetwork } from './types.ts'
 
@@ -19,6 +20,7 @@ export function decodeRoads(bytes: ArrayBuffer): RoadNetwork {
     version: number
     edges: number
     junctions: number
+    caps?: number
     islands?: number
     strips?: { type: MedianKind; painted: boolean }[]
     circles?: Circle[]
@@ -65,7 +67,7 @@ export function decodeRoads(bytes: ArrayBuffer): RoadNetwork {
         const kerb = words[at++]
         return { kerb, ring: line() }
       })
-    junctions.push({ id, outline, corners, rank })
+    junctions.push({ id, outline, corners, rank, ...(id >= header.junctions - (header.caps ?? 0) && { cap: true }) })
   }
   const islands = Array.from({ length: header.islands ?? 0 }, (_, k): RoadIsland => {
     const ring = line(),

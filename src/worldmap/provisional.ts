@@ -360,7 +360,30 @@ export function createProvisional() {
         }
         return out
       }
-      moved.set(j, { ...j, outline: shift(j.outline), corners: j.corners.map((c) => ({ ...c, ring: shift(c.ring) })) })
+      // The cap of a dead end turns with its road, about the road's end.
+      const dead = j.cap ? ends.find((v) => v.j === j && v.s.wasLine && v.s.line) : undefined
+      let place = shift
+      if (dead) {
+        const before = dead.s.wasLine!,
+          after = dead.s.line!
+        const heading = (l: Ring) => (dead.end === 'a' ? Math.atan2(l[1] - l[3], l[0] - l[2]) : Math.atan2(l[l.length - 1] - l[l.length - 3], l[l.length - 2] - l[l.length - 4]))
+        const turn = heading(after) - heading(before),
+          cos = Math.cos(turn),
+          sin = Math.sin(turn),
+          [ox, oz] = endOf(before, dead.end),
+          [nx, nz] = endOf(after, dead.end)
+        place = (ring) => {
+          const out = shift(ring)
+          for (let i = 0; i < out.length; i += 2) {
+            const x = out[i] - dx - ox,
+              z = out[i + 1] - dz - oz
+            out[i] = nx + x * cos - z * sin
+            out[i + 1] = nz + x * sin + z * cos
+          }
+          return out
+        }
+      }
+      moved.set(j, { ...j, outline: place(j.outline), corners: j.corners.map((c) => ({ ...c, ring: place(c.ring) })) })
     }
 
     const edges: RoadEdge[] = [],

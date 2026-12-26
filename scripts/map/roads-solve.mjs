@@ -43,6 +43,15 @@ const SHARP = Math.cos((15 * Math.PI) / 180)
 /** An end point is handed on no further than this along the roads that carry on from its own, metres. */
 const HANDED = 100
 /**
+ * A dead end's cap: the road is cut this far short of its end, the kerb across a square end stands CAP_PAST
+ * beyond the end (so that the end is inside the cap), its corners are rounded by CAP_TURN, and its points
+ * are no further apart than CAP_STEP, metres.
+ */
+const CAP_BACK = 1,
+  CAP_PAST = 0.1,
+  CAP_TURN = 1,
+  CAP_STEP = 0.7
+/**
  * A crossing can take in a whole short road. The end point that is set on it then holds for the road that
  * carries on from it, with the line of the short one (`over`) from the crossing's node to there.
  */
@@ -2097,9 +2106,25 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     flush()
     return pieces
   }
+  // ---- Dead ends -------------------------------------------------------------
+  // A road point with one road, unless it is set to be open: the road stops short and a cap closes it.
+  const degree = new Map()
+  for (const r of roadsLayer.features) for (const id of [r.a, r.b]) degree.set(id, (degree.get(id) ?? 0) + 1)
+  const capped = new Map() // chain -> whether its start and its end are capped
+  const reached = gather()
+  for (const chain of chains)
+    chain.ends.forEach((n, end) => {
+      const node = nodesLayer.features[n],
+        root = find(n)
+      if (!node || degree.get(node.id) !== 1 || node.cap === 'open' || junctions.has(root) || reached.get(root).length !== 1) return
+      if (chain.profile[0].rank === 4 || lengths(chain.points).at(-1) - chain.trim[0] - chain.trim[1] < CAP_BACK + 1) return
+      chain.trim[end] = CAP_BACK
+      if (!capped.has(chain)) capped.set(chain, [false, false])
+      capped.get(chain)[end] = node.cap === 'round' ? 'round' : 'square'
+    })
   const finished = new Map() // the pieces of each road
   for (const chain of chains) {
-    const [x, y] = chain.ends.map((n) => junctions.has(find(n)))
+    const [x, y] = chain.ends.map((n, end) => junctions.has(find(n)) || !!capped.get(chain)?.[end])
     const { pieces, eased } = remembered(cache.edges, [chain.sectionKey, ...chain.trim, x, y, chain.breaks ? JSON.stringify(chain.breaks) : ''].join('|'), () => {
       const was = stats.eased ?? 0
       const pieces = piecesOf(chain, x, y)
@@ -2154,6 +2179,69 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     for (const [k, v] of done.counted) stats[k] = (stats[k] ?? 0) + v
     hulls += done.hulls
   }
+
+  // The caps of the dead ends, after the crossings: each a junction of one arm.
+  /** The line of a cap's kerb, seen going out: u to the left of the road, v on from where it is cut, with the way off the kerb. */
+  function capLine(hl, hr, shape) {
+    const out = []
+    const put = (u, v, nu, nv) => {
+      const last = out.at(-1)
+      if (!last || Math.hypot(u - last.u, v - last.v) > 0.06) out.push({ u, v, nu, nv })
+    }
+    const straight = (a, b, nu, nv) => {
+      const n = Math.max(1, Math.ceil(dist(a, b) / CAP_STEP))
+      for (let k = 0; k <= n; k++) put(a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n, nu, nv)
+    }
+    /** At most 10 degrees a step. */
+    const arc = (u, v, r, from, to) => {
+      const n = Math.ceil((to - from) / 10 - 1e-9)
+      for (let k = 0; k <= n; k++) {
+        const w = ((from + ((to - from) * k) / n) * Math.PI) / 180
+        put(u + r * Math.cos(w), v + r * Math.sin(w), Math.cos(w), Math.sin(w))
+      }
+    }
+    put(hl, 0, 1, 0)
+    if (shape === 'round') {
+      // A half circle on the road's end, as wide as the carriageway; its middle half way between the kerbs.
+      arc((hl - hr) / 2, CAP_BACK, (hl + hr) / 2, 0, 180)
+    } else {
+      const far = CAP_BACK + CAP_PAST,
+        r = Math.min(CAP_TURN, (hl + hr) / 2)
+      arc(hl - r, far - r, r, 0, 90)
+      straight([hl - r, far], [r - hr, far], 0, 1)
+      arc(r - hr, far - r, r, 90, 180)
+    }
+    put(-hr, 0, -1, 0)
+    return out
+  }
+  let caps = 0
+  for (const [chain, shapes] of capped)
+    shapes.forEach((shape, end) => {
+      const e = shape && finished.get(chain)?.at(end ? -1 : 0)
+      if (!e) return
+      const pts = e.points,
+        p = pts.at(end ? -1 : 0),
+        d = unit(sub(p, pts.at(end ? -2 : 1)))
+      const w = end && e.body.end ? e.body.end : e.body
+      // Read going out: at its first point the edge's left is on the right.
+      const [hl, hr] = (end ? [w.left, w.right] : [w.right, w.left]).map((v) => w.median / 2 + v)
+      const [fl, fr] = (end ? [p[2], p[3]] : [p[3], p[2]]).map((v) => v || FOOT.min)
+      const line = capLine(hl, hr, shape),
+        left = leftOf(d)
+      const at = (u, v) => [0, 1].map((k) => Math.round((p[k] + left[k] * u + d[k] * v) * 100) / 100)
+      const kerb = line.map((q) => at(q.u, q.v))
+      const along = lengths(kerb),
+        total = along.at(-1) || 1
+      // With no footpath there is still the kerb across.
+      const back = line.map((q, i) => {
+        const wide = fl + ((fr - fl) * along[i]) / total
+        return at(q.u + q.nu * wide, q.v + q.nv * wide)
+      })
+      const outline = kerb.slice()
+      if (areaOf(outline) > 0) outline.reverse()
+      outlines.push({ outline, corners: [{ ring: [...kerb, ...back.reverse()], kerb: kerb.length }], rank: e.rank })
+      caps++
+    })
 
   // ---- Write -----------------------------------------------------------------
   let words = []
@@ -2214,7 +2302,7 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
   }
   for (const ring of islands) line(ring)
   const rings = strips.length + circles.length + islands.length
-  let header = JSON.stringify({ version: 2, edges: edges.length, junctions: outlines.length, ...(rings ? { islands: rings } : {}), ...(strips.length ? { strips: strips.map(({ type, painted }) => ({ type, painted })) } : {}), ...(circles.length ? { circles } : {}), profiles })
+  let header = JSON.stringify({ version: 2, edges: edges.length, junctions: outlines.length, ...(caps ? { caps } : {}), ...(rings ? { islands: rings } : {}), ...(strips.length ? { strips: strips.map(({ type, painted }) => ({ type, painted })) } : {}), ...(circles.length ? { circles } : {}), profiles })
   while (header.length % 4) header += ' '
   const head = new TextEncoder().encode(header)
   if (head.length !== header.length) throw new Error('The header is not plain ASCII')
@@ -2245,7 +2333,7 @@ export function solveRoads(nodesLayer, roadsLayer, corridor, cache = createSolve
     raw,
     /** Corners set by hand that join no two roads side by side at a crossing. */
     ignored: handCorners.filter((c) => !usedCorners.has(c.id)).map((c) => c.id),
-    stats: { ...stats, islands: islands.length, closedMedians: strips.length, edges: edges.length, junctions: outlines.length, profiles: profiles.length, hulls, dropped, km, largest: sizes.slice(0, 8) },
+    stats: { ...stats, islands: islands.length, closedMedians: strips.length, edges: edges.length, junctions: outlines.length - caps, caps, profiles: profiles.length, hulls, dropped, km, largest: sizes.slice(0, 8) },
   }
 
 }

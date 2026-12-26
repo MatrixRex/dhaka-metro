@@ -322,3 +322,9 @@ Checkpoint before it: commit bf7b598. Where this differs from anything above, th
 - The user's wish: the 2D map's finished roads follow while they are edited, not only after the solve.
 - `src/worldmap/provisional.ts` draws a stand-in for every road that is not where or as wide as the network shown has it (`stale` in `road-live.ts`), from the same draw on each frame, through the same drawing code as the finished roads. It stays until the network with the edit arrives. Undo and redo use it too.
 - Crossings at the ends of such roads are the finished ones, moved along with their point and stretched at a mouth. Arm angles, corner curves, new or vanished crossings, buildings and piers wait for the solver. 3D is as before (`trial.ts`).
+
+## Dead-end caps (approved by the user, 2026-12-26)
+
+- A point with one road has `cap` on its node: absent = square (kerb across, footpath round behind), `round` (half circle on the road's end, as wide as the carriageway), `open` (cut off, as before). Ignored where 2+ roads meet.
+- The solver cuts such a road 1 m short and writes the cap as a junction of one arm, the last `header.caps` junctions of `roads.bin` (`Junction.cap`). Traffic, pillar planning, bollards and footbridge placing leave caps out.
+- Separate footways get no cap. The stand-in while dragging moves and turns the cap with its road; a new or newly set end waits for the solver.
