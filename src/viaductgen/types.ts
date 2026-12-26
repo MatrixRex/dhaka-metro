@@ -30,7 +30,7 @@ export type RoadInput = RoadSection | ((s: number) => RoadSection | null | undef
  * portal frame where none does; 'pier' and 'portal' ask for one (a pier that cannot stand clear of
  * the carriageway still becomes a portal, with a warning).
  */
-export type SupportChoice = 'auto' | 'pier' | 'portal'
+export type SupportChoice = 'auto' | 'pier' | 'portal' | 'heavy' | 'L'
 
 interface Base {
   /** OHE masts (default by type) */
@@ -41,6 +41,31 @@ interface Base {
   road?: RoadSection
   /** support type for the supports this piece draws (default 'auto') */
   support?: SupportChoice
+  /** largest distance between OHE masts (default by type) */
+  mastGap?: number
+  /** where portal frames stand their outer legs, instead of automatically */
+  legsAt?: LegsAt
+  /** the column of an 'L' support */
+  column?: ColumnAt
+  /** centre of a pier's shaft or a heavy block from the line centre, + right of travel */
+  x?: number
+  /** width of a heavy block */
+  width?: number
+  /** no support where the piece starts */
+  noStart?: boolean
+  /** build the support type asked for where it is asked: no other type, no moving off the road, only warnings */
+  exact?: boolean
+  /** the support at the far end of the line's last piece, where it differs from the piece's own */
+  endSupport?: SupportAt & { none?: boolean }
+}
+
+/** What one support has of its own. */
+export type SupportAt = Pick<Base, 'support' | 'legsAt' | 'column' | 'x' | 'width'>
+
+/** The one column of an L pillar: the side of travel it stands on and how far from the line centre. */
+export interface ColumnAt {
+  side: 1 | -1
+  out?: number
 }
 
 /** Box girder on single piers, simply supported spans with joints at each pier (≈30 m). */
@@ -52,6 +77,14 @@ export interface CommonPiece extends Base {
   pier?: PierStyle
 }
 
+/** Distance of a portal leg's centre from the line centre, left and right of travel; absent: automatic. */
+export interface LegsAt {
+  left?: number
+  right?: number
+  /** legs between the outer two, + right of travel (an exact frame stands these and no others) */
+  mid?: number[]
+}
+
 /** End span of a continuous bridge-like unit: common depth at the common end, haunch to the heavy pier. */
 export interface TransitionPiece extends Base {
   type: 'transition'
@@ -59,12 +92,16 @@ export interface TransitionPiece extends Base {
   dir: 'deepen' | 'shallow'
   length?: number
   pier?: PierStyle
+  /** the haunched unit's heavy pier meets the soffit (a flat length over it, no bearings) */
+  flush?: boolean
 }
 
 /** Continuous variable-depth spans between heavy piers (balanced cantilever, Karwan Bazar / Shahbag). */
 export interface BridgePiece extends Base {
   type: 'bridge'
   spans?: number[]
+  /** its heavy piers meet the soffit (a flat length over each, no bearings) */
+  flush?: boolean
 }
 
 /** Double-track deck widening until the tracks reach ±to (split), or narrowing back (merge). */
@@ -120,6 +157,8 @@ export interface CrossoverPiece extends Base {
   kind?: CrossoverKind
   spans?: number
   span?: number
+  /** its supports after the first, `at` metres from its start, instead of one at every span */
+  inner?: (SupportAt & { at: number })[]
   /** point settings (default: all straight) */
   points?: Partial<Record<SwitchId, PointState>>
 }
@@ -149,4 +188,12 @@ export interface Support {
   bearings: Bearing[]
   /** the piece's support override */
   choice: SupportChoice
+  /** the piece's leg places, for a portal frame */
+  legsAt?: LegsAt
+  /** the girder sits straight on it */
+  flush?: boolean
+  column?: ColumnAt
+  x?: number
+  width?: number
+  exact?: boolean
 }

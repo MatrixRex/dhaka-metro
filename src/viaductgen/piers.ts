@@ -7,6 +7,7 @@ import * as T from 'three'
 import type { Ctx, Style } from '../stationgen/geom'
 import { v3 } from '../stationgen/geom'
 import { DIM, V } from './kit'
+import { PIER_TABLE } from './layout'
 import type { Path } from './path'
 import { PIER, planSupport, type HeavyPlan, type PierPlan, type PortalPlan, type SupportPlan } from './road'
 import { portalOutline } from './sections'
@@ -14,9 +15,9 @@ import { atFrame, roundedRect, sweep, tint, upMapper, zMapper, type P2, type Pro
 import type { RoadSection, Support, SupportChoice } from './types'
 import { lodOf } from './lod'
 
-/** Top of the support: under its lowest bearing by the pedestal height. */
+/** Top of the support: under its lowest bearing by the pedestal height, or just into a girder sitting on it. */
 export function supportTop(sup: Support) {
-  return Math.min(...sup.bearings.map((b) => b.y)) - DIM.bearing
+  return Math.min(...sup.bearings.map((b) => b.y)) + (sup.flush ? 0.02 : -DIM.bearing)
 }
 
 /** Pedestals and pads from the support top up to each girder soffit (local frame at sup.s). */
@@ -150,9 +151,12 @@ function singlePier(ctx: Ctx, sup: Support, plan: PierPlan, ground: number, top:
   const headZ = 1.15
   const A = headX - shaftX
   const off = headC - plan.x
-  const headBand = street ? 0.7 : 1.0
+  // an L pillar: the same shaft, its head an arm with a curved haunch, deeper as it reaches further
+  const arm = plan.l ? Math.max(plan.x - shaftX - plan.head[0], plan.head[1] - plan.x - shaftX) : 0
+  const curved = street || plan.l
+  const headBand = plan.l ? 0.9 + Math.max(0, arm - 6) * 0.1 : street ? 0.7 : 1.0
   // an off-centre shaft gets a taller flare so that the head leans over gently
-  const B = street ? Math.min(3.2 + Math.abs(off) * 0.5, Math.max(1.5 * A, 1.2 * Math.abs(off) + 0.8)) : 0.7 + 0.6 * Math.abs(off)
+  const B = plan.l ? Math.min(3.5, Math.max(1.9, 1.6 + 0.2 * arm)) : street ? Math.min(3.2 + Math.abs(off) * 0.5, Math.max(1.5 * A, 1.2 * Math.abs(off) + 0.8)) : 0.7 + 0.6 * Math.abs(off)
   const flareTop = top - headBand,
     flareBot = flareTop - B
   const prof = (y: number) => {
@@ -162,7 +166,7 @@ function singlePier(ctx: Ctx, sup: Support, plan: PierPlan, ground: number, top:
     if (y > flareBot) {
       const t = Math.min(1, (y - flareBot) / B)
       // street: quarter ellipse, vertical at the shaft and flat where it meets the head band
-      const k = street ? 1 - Math.sqrt(Math.max(0, 1 - t * t)) : t
+      const k = curved ? 1 - Math.sqrt(Math.max(0, 1 - t * t)) : t
       hx = shaftX + A * k
       hz = shaftZ + (headZ - shaftZ) * k
       // same easing as the width, so neither edge of the shaft turns back inwards
@@ -172,9 +176,9 @@ function singlePier(ctx: Ctx, sup: Support, plan: PierPlan, ground: number, top:
   }
   const map = upMapper(ctx)
   const st0: number[] = [ground - 0.3, flareBot]
-  const n0 = street ? 10 + Math.ceil(Math.abs(off) * 2) : 2 + Math.ceil(Math.abs(off) * 2)
+  const n0 = curved ? 10 + Math.ceil(Math.abs(off) * 2) : 2 + Math.ceil(Math.abs(off) * 2)
   const n = lod ? Math.max(2, Math.ceil(n0 * (lod === 1 ? 0.6 : 0.35))) : n0
-  for (let i = 1; i <= n; i++) st0.push(flareBot + B * (street ? Math.sin(((i / n) * Math.PI) / 2) : i / n))
+  for (let i = 1; i <= n; i++) st0.push(flareBot + B * (curved ? Math.sin(((i / n) * Math.PI) / 2) : i / n))
   // flutes on the faces seen along the road, a few on the narrow faces (far: none)
   const g0 = ground + 0.9,
     g1 = flareBot - 0.3
@@ -189,6 +193,20 @@ function singlePier(ctx: Ctx, sup: Support, plan: PierPlan, ground: number, top:
   }
   sweep(ctx, map, prof, st0, { style: V.pier, caps: [false, false] })
   sweep(ctx, map, () => shiftX(roundedRect(headX, headZ, 0.14, rn), headC), [flareTop, top], { style: V.pier, caps: [false, true] })
+}
+
+/** The pier of a haunched girder (Bijoy Sarani): a smooth block up into the soffit, its drain pipe on the face. */
+function flushPier(ctx: Ctx, plan: HeavyPlan, ground: number, top: number) {
+  const hx = (plan.x1 - plan.x0) / 2,
+    cx = (plan.x0 + plan.x1) / 2
+  const shaft = shiftX(roundedRect(hx, PIER_TABLE, 0.3, [4, 2, 1][lodOf(ctx)]), cx)
+  sweep(ctx, upMapper(ctx), () => shaft, [ground - 0.3, top], { style: V.pier, caps: [false, true] })
+  const x = cx - hx * 0.25,
+    z = PIER_TABLE + 0.12,
+    r = 0.11
+  drainPipe(ctx, x, z, top - 0.8, ground, 1, r)
+  // the offset near the top, into the soffit
+  ctx.pipe([v3(x, top - 0.8, z), v3(x + 0.3, top - 0.35, z), v3(x + 0.3, top + 0.1, z)], r, V.pipe, 8)
 }
 
 /** Heavy rectangular pier of the bridge-like unit (bridge-curved-roundabout). */
@@ -214,8 +232,7 @@ function heavyPier(ctx: Ctx, plan: HeavyPlan, ground: number, top: number) {
 }
 
 /** Vertical rainwater pipe with brackets, offset from a face, elbow into the ground. */
-function drainPipe(ctx: Ctx, x: number, z: number, yTop: number, ground: number, dir: 1 | -1) {
-  const r = 0.075
+function drainPipe(ctx: Ctx, x: number, z: number, yTop: number, ground: number, dir: 1 | -1, r = 0.075) {
   ctx.tube(v3(x, ground + 0.35, z), v3(x, yTop, z), r, V.pipe, 8, true)
   ctx.pipe([v3(x, ground + 0.35, z), v3(x, ground + 0.12, z + dir * 0.12), v3(x, ground + 0.02, z + dir * 0.35)], r, V.pipe, 8)
   if (lodOf(ctx) < 2) for (let y = ground + 1.5; y < yTop - 0.5; y += 2.5) ctx.boxC(x, y, z - dir * 0.08, 0.2, 0.06, 0.12, V.pipeDark, '')
@@ -249,10 +266,11 @@ export function support(ctx: Ctx, path: Path, sup: Support, road: RoadSection | 
   const plan = planSupport(sup, road, ground, top, choice)
   atFrame(ctx, path, sup.s, 0, 0, () => {
     ctx.group = 'piers'
-    if (plan.type === 'heavy') heavyPier(ctx, plan, ground, top)
+    if (plan.type === 'heavy' && sup.flush) flushPier(ctx, plan, ground, top)
+    else if (plan.type === 'heavy') heavyPier(ctx, plan, ground, top)
     else if (plan.type === 'portal') portalFrame(ctx, plan, ground, top)
     else singlePier(ctx, sup, plan, ground, top)
-    bearings(ctx, sup, top)
+    if (!sup.flush) bearings(ctx, sup, top)
   })
   return plan
 }

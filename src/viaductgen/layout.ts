@@ -3,7 +3,7 @@
 import { DIM } from './kit'
 import { boxProfile, commonBox, singleBox, wideBox, type BoxParams } from './sections'
 import { smooth, type Profile } from './sweep'
-import type { OheStyle, PieceSpec, PierStyle, Support, SupportKind } from './types'
+import type { OheStyle, PieceSpec, PierStyle, Support, SupportAt, SupportKind } from './types'
 
 export interface GirderRun {
   /** structural start and end (support lines) */
@@ -15,6 +15,8 @@ export interface GirderRun {
   capA: boolean
   capB: boolean
   params: (s: number) => BoxParams
+  /** places the sweep must have a section at */
+  breaks?: number[]
   /** track index for single-track girders (their section is centred on the track) */
   track?: number
 }
@@ -73,6 +75,8 @@ export function bridgeDepth(t: number) {
 }
 
 const STACK_DROP = 1.4
+/** Half the flat length of soffit over a flush heavy pier (the pier's half thickness). */
+export const PIER_TABLE = 1.7
 
 /** Start kind of a piece's first support (before neighbour rules). */
 function startKind(p: PieceSpec, T: number): SupportKind {
@@ -158,16 +162,37 @@ export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
     const pier: PierStyle = sp.type === 'common' || sp.type === 'transition' ? sp.pier ?? 'street' : 'street'
     const legs = sp.type === 'portal' ? sp.legs ?? 2 : 2
     const choice = sp.type === 'station' ? 'auto' : sp.support ?? 'auto'
-    const add = (q: number, kind: SupportKind, through = false) =>
-      p.supports.push({ s: q, kind, pier, legs, joint: kind !== 'heavy' && !through, piece: p.i, bearings: [], choice })
+    const flush = (sp.type === 'transition' || sp.type === 'bridge') && sp.flush
+    // a heavy block asked for stands under girder ends like any pier, so the joint stays
+    const add = (q: number, kind: SupportKind, through = false, own?: SupportAt) => {
+      const at = sp.type === 'station' ? undefined : (own ?? sp)
+      const want = own ? own.support ?? 'auto' : choice
+      p.supports.push({
+        s: q,
+        kind: want === 'heavy' && kind === 'common' ? 'heavy' : kind,
+        pier,
+        legs,
+        joint: kind !== 'heavy' && !through,
+        piece: p.i,
+        bearings: [],
+        choice: want,
+        ...(at?.legsAt && { legsAt: at.legsAt }),
+        ...(at?.column && { column: at.column }),
+        ...(at?.x !== undefined && { x: at.x }),
+        ...(at?.width !== undefined && { width: at.width }),
+        ...(sp.type !== 'station' && sp.exact && { exact: true }),
+        ...(flush && kind === 'heavy' && { flush }),
+      })
+    }
     const lines = supportLines(p)
     lines.forEach((q, k) => {
       let kind = startKind(sp, p.T(q))
-      if (k === 0 && p.prevStation) kind = 'none'
+      if (k === 0 && (p.prevStation || (sp.type !== 'station' && sp.noStart))) kind = 'none'
       // a crossover's girder runs continuously over its interior supports (no joint under a turnout)
-      add(q, kind, sp.type === 'crossover' && k > 0)
+      add(q, kind, sp.type === 'crossover' && k > 0, k > 0 && sp.type === 'crossover' ? sp.inner?.[k - 1] : undefined)
     })
-    if (p.i === n - 1) add(p.s1, sp.type === 'split' ? (p.T(p.s1) > 3.4 ? 'portal' : 'common') : endKind(sp, p.T(p.s1)))
+    const end = sp.type === 'station' ? undefined : sp.endSupport
+    if (p.i === n - 1) add(p.s1, end?.none ? 'none' : sp.type === 'split' ? (p.T(p.s1) > 3.4 ? 'portal' : 'common') : endKind(sp, p.T(p.s1)), false, end)
   }
   // a stacked portal piece's lowered beam also lowers the beam where it starts
   // (handled at build time from the bearings: the beam sits under the lowest girder)
@@ -202,16 +227,20 @@ export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
       case 'transition': {
         const L = p.s1 - p.s0
         const deepen = sp.dir === 'deepen'
-        run(p.s0, p.s1, deepen || first, !deepen || last, (q) => commonBox(transitionDepth(deepen ? (q - p.s0) / L : (p.s1 - q) / L)))
+        const f = sp.flush ? PIER_TABLE : 0
+        run(p.s0, p.s1, deepen || first, !deepen || last, (q) => commonBox(transitionDepth(Math.min(1, (deepen ? q - p.s0 : p.s1 - q) / (L - f)))))
+        if (f) p.girders.at(-1)!.breaks = [deepen ? p.s1 - f : p.s0 + f]
         break
       }
       case 'bridge': {
         const ls = lines
+        const f = sp.flush ? PIER_TABLE : 0
         run(p.s0, p.s1, first, last, (q) => {
           let k = 0
           while (k < ls.length - 2 && q > ls[k + 1]) k++
-          return commonBox(bridgeDepth((q - ls[k]) / (ls[k + 1] - ls[k])))
+          return commonBox(bridgeDepth(Math.max(0, Math.min(1, (q - ls[k] - f) / (ls[k + 1] - ls[k] - 2 * f)))))
         })
+        if (f) p.girders.at(-1)!.breaks = ls.slice(1).flatMap((b, k) => [ls[k] + f, b - f])
         break
       }
       case 'split':
@@ -254,8 +283,30 @@ export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
     }
 
   // ---- OHE masts: on each support (just past a joint), more on long spans
+  // a chosen mast spacing runs on through the pieces that share it: the next place and its spacing
+  let run: { gap: number; s: number } | null = null
   for (const p of out) {
-    if (p.ohe === 'none') continue
+    const gap = 'mastGap' in p.spec ? p.spec.mastGap : undefined
+    if (p.ohe === 'none') {
+      run = null
+      continue
+    }
+    if (gap) {
+      let q: number = run?.gap === gap ? run.s : p.s0 + 1.5
+      if (p.prevStation) q = Math.max(q, p.s0 + 6)
+      const end = p.nextStation ? p.s1 - 1.5 : p.s1 - 1e-6
+      const joints = [...supportLines(p), p.s1]
+      // masts stand anywhere on the deck; one falling on a girder joint moves just past it
+      for (; q <= end; q += gap) {
+        const joint = joints.find((j) => Math.abs(j - q) < 0.6)
+        p.masts.push(joint === undefined ? q : Math.min(joint + 0.6, p.s1 - 0.6))
+      }
+      run = { gap, s: q }
+      // the wires are anchored at the end of the line
+      if (p.i === n - 1 && !(p.masts.at(-1)! > p.s1 - 4)) p.masts.push(p.s1 - 1.5)
+      continue
+    }
+    run = null
     // gantries over a crossover stand close (Tejgaon photo), every 15 m at most
     const maxGap = p.spec.type === 'split' ? 16 : p.spec.type === 'crossover' ? 15 : 32
     const lines = [...supportLines(p), p.s1]
@@ -286,6 +337,7 @@ export function supportLines(p: Placed): number[] {
       return Array.from({ length: sp.spans }, (_, k) => p.s0 + k * span)
     }
     case 'crossover': {
+      if (sp.inner) return [p.s0, ...sp.inner.map((x) => p.s0 + x.at)]
       const span = sp.span ?? DIM.span
       return Array.from({ length: sp.spans ?? 3 }, (_, k) => p.s0 + k * span)
     }

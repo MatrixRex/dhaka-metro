@@ -1,0 +1,236 @@
+// What both views share: what is derived from a model, where its handles are and what dragging
+// each of them does.
+import { frameAt, nearest, type Sampled } from '../../../src/metro/spline.ts'
+import { dimsFor } from '../../../src/stationgen/types.ts'
+import { layoutLine, type Placed } from '../../../src/viaductgen/layout.ts'
+import { planSupport, type SupportPlan } from '../../../src/viaductgen/road.ts'
+import { supportTop } from '../../../src/viaductgen/piers.ts'
+import { DIM } from '../../../src/viaductgen/kit.ts'
+import type { PieceSpec, Support } from '../../../src/viaductgen/types.ts'
+import { COLUMN, cutSpan, LEG, moveEntrance, movePoint, setLength, setPillar, shiftStation, slideStation, type DemoModel, type Entrance } from './model.ts'
+import { sampled } from './model.ts'
+import { piecesOf, type Pillar, type SpanRange } from './pieces.ts'
+
+// a median wide enough for the heavy block (4.6 m and its clearance)
+export const ROAD = { width: 24, median: 6 }
+export const HALF = dimsFor('side').half
+
+export type Derived = {
+  curve: Sampled
+  specs: PieceSpec[]
+  centre: number
+  spans: SpanRange[]
+  pieces: Placed[]
+  supports: { sup: Support; plan: SupportPlan }[]
+  /** every pillar standing, with what is built for it */
+  pillars: (Pillar & { sup: Support; plan: SupportPlan })[]
+  masts: { s: number; piece: Placed }[]
+}
+
+const cache = new WeakMap<DemoModel, Derived>()
+export function derive(m: DemoModel): Derived {
+  let d = cache.get(m)
+  if (d) return d
+  const curve = sampled(m)
+  const { specs, centre, spans, pillars: laid } = piecesOf(m, curve)
+  const pieces = layoutLine(specs)
+  const supports = pieces.flatMap((p) =>
+    p.supports
+      .filter((sup) => sup.kind !== 'none' && sup.bearings.length)
+      .map((sup) => ({ sup, plan: planSupport(sup, ROAD, DIM.ground, supportTop(sup), sup.choice) })),
+  )
+  const pillars = laid.flatMap((p) => {
+    const found = supports.find((x) => Math.abs(x.sup.s - p.s) < 0.01)
+    return found ? [{ ...p, ...found }] : []
+  })
+  const masts = pieces.flatMap((p) => p.masts.map((s) => ({ s, piece: p })))
+  cache.set(m, (d = { curve, specs, centre, spans, pieces, supports, pillars, masts }))
+  return d
+}
+
+/** World point at arc length s, u metres right of travel. */
+export function at(c: Sampled, s: number, u = 0) {
+  const f = frameAt(c, s)
+  return { x: f.x - f.dz * u, z: f.z + f.dx * u, dx: f.dx, dz: f.dz }
+}
+
+export function entrancePlace(d: Derived, e: Entrance) {
+  return at(d.curve, d.centre + e.along, e.side * e.out)
+}
+
+const within = (d: Derived, i: number, s: number) => {
+  const r = d.spans[i]
+  return s >= r.s0 - 0.01 && (s < r.s1 - 0.01 || (i === d.spans.length - 1 && s <= r.s1 + 0.01))
+}
+
+export const pillarOf = (d: Derived, i: number, k: number) => d.pillars.find((p) => p.i === i && p.k === k)
+
+/** How far the outer leg on a side stands from the line centre now. */
+export const legDistance = (legs: number[], side: -1 | 1) => side * (side < 0 ? legs[0] : legs[legs.length - 1])
+
+export function spanCounts(d: Derived, i: number) {
+  const inside = (s: number) => within(d, i, s)
+  return { pillars: d.pillars.filter((p) => p.i === i).length, masts: d.masts.filter((x) => inside(x.s)).length }
+}
+
+export type Selection = { type: 'span'; i: number } | { type: 'pillar'; i: number; k: number } | { type: 'point'; id: string } | { type: 'station' } | { type: 'entrance'; id: string } | null
+
+export type Hit =
+  | { kind: 'entrance'; id: string }
+  | { kind: 'move' | 'station' }
+  | { kind: 'end'; sign: 1 | -1 }
+  | { kind: 'point'; id: string }
+  | { kind: 'control'; i: number }
+  | { kind: 'pillar'; i: number; k: number }
+  | { kind: 'leg'; i: number; k: number; side: -1 | 1; s: number }
+  | { kind: 'column'; i: number; k: number; s: number }
+
+export type Handle = { hit: Hit; x: number; z: number; y: number }
+
+/** Every round handle, in the order they are picked. */
+export function handles(m: DemoModel): Handle[] {
+  const d = derive(m)
+  const c = d.centre,
+    half = m.station.length / 2
+  const out: Handle[] = m.station.entrances.map((e) => ({ hit: { kind: 'entrance', id: e.id }, ...entrancePlace(d, e), y: -3 }))
+  out.push({ hit: { kind: 'move' }, ...at(d.curve, c, -(HALF + 7)), y: 1 })
+  for (const sign of [-1, 1] as const) out.push({ hit: { kind: 'end', sign }, ...at(d.curve, c + sign * half, HALF + 3), y: 1 })
+  for (const p of m.points) out.push({ hit: { kind: 'point', id: p.id }, x: p.x, z: p.z, y: 0.4 })
+  for (const { i, k, s, plan } of d.pillars) {
+    const y = DIM.ground + 2.5
+    if (plan.type === 'pier' && plan.l) out.push({ hit: { kind: 'column', i, k, s }, ...at(d.curve, s, plan.x), y })
+    if (plan.type !== 'portal') continue
+    for (const side of [-1, 1] as const) out.push({ hit: { kind: 'leg', i, k, side, s }, ...at(d.curve, s, side * legDistance(plan.legs, side)), y })
+  }
+  return out
+}
+
+function segment(x: number, z: number, ax: number, az: number, bx: number, bz: number) {
+  const dx = bx - ax,
+    dz = bz - az,
+    l = dx * dx + dz * dz
+  const f = l ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l)) : 0
+  return Math.hypot(x - ax - dx * f, z - az - dz * f)
+}
+
+/** The pillar, control piece or station body under a map point. */
+export function areaHit(m: DemoModel, x: number, z: number, tol: number): Hit | null {
+  const found = pillarAt(m, x, z)
+  if (found) return { kind: 'pillar', i: found.i, k: found.k }
+  let best = tol,
+    i = -1
+  m.points.slice(1).forEach((b, k) => {
+    const d = segment(x, z, m.points[k].x, m.points[k].z, b.x, b.z)
+    if (d < best) {
+      best = d
+      i = k
+    }
+  })
+  if (i >= 0) return { kind: 'control', i }
+  const d = derive(m)
+  const n = nearest(d.curve, x, z)
+  return n.d < HALF && Math.abs(n.s - d.centre) < m.station.length / 2 ? { kind: 'station' } : null
+}
+
+/** The pillar standing at a map point: across its footprint, or anywhere along a portal's beam. */
+export function pillarAt(m: DemoModel, x: number, z: number, along = 1.5) {
+  const d = derive(m)
+  const n = nearest(d.curve, x, z),
+    u = n.side * n.d
+  return d.pillars.find((p) => Math.abs(p.s - n.s) <= along && (p.plan.type === 'portal' ? [p.plan.top] : [...p.plan.footprints, p.plan.top]).some(([a, b]) => u >= a - 0.3 && u <= b + 0.3))
+}
+
+/** The span under a map point near the line. */
+export function spanAt(m: DemoModel, x: number, z: number): number {
+  const d = derive(m)
+  const { s } = nearest(d.curve, x, z)
+  const i = d.spans.findIndex((r) => s <= r.s1)
+  return i < 0 ? d.spans.length - 1 : i
+}
+
+export type Drag = {
+  /** The model with the pointer at this map point. */
+  to(x: number, z: number): DemoModel
+  selection: Selection
+}
+
+/** A drag of what was hit at (x0, z0), from the model as it was then. */
+export function startDrag(start: DemoModel, hit: Hit, x0: number, z0: number): Drag {
+  const d = derive(start)
+  const delta = (x: number, z: number) => [x - x0, z - z0]
+  switch (hit.kind) {
+    case 'point': {
+      const p = start.points.find((q) => q.id === hit.id)!
+      return { selection: { type: 'point', id: p.id }, to: (x, z) => movePoint(start, p.id, p.x + x - x0, p.z + z - z0) }
+    }
+    case 'control': {
+      const cut = cutSpan(start, hit.i, x0, z0)
+      const p = cut.points[hit.i + 1]
+      return { selection: { type: 'point', id: p.id }, to: (x, z) => movePoint(cut, p.id, x, z) }
+    }
+    case 'pillar':
+      return { selection: { type: 'pillar', i: hit.i, k: hit.k }, to: () => start }
+    case 'leg':
+    case 'column': {
+      const f = frameAt(d.curve, hit.s)
+      const { plan } = pillarOf(d, hit.i, hit.k)!
+      // metres right of travel where the drag took hold
+      const from = plan.type === 'pier' ? plan.x : plan.type === 'portal' && hit.kind === 'leg' ? hit.side * legDistance(plan.legs, hit.side) : 0
+      return {
+        selection: { type: 'pillar', i: hit.i, k: hit.k },
+        to: (x, z) => {
+          const [dx, dz] = delta(x, z)
+          const u = from - dx * f.dz + dz * f.dx
+          const tenth = (v: number, range: { min: number; max: number }) => Math.round(Math.min(range.max, Math.max(range.min, v)) * 10) / 10
+          if (hit.kind === 'column') return setPillar(start, hit.i, hit.k, { side: u < 0 ? -1 : 1, out: tenth(Math.abs(u), COLUMN) })
+          return setPillar(start, hit.i, hit.k, { [hit.side < 0 ? 'legLeft' : 'legRight']: tenth(hit.side * u, LEG) })
+        },
+      }
+    }
+    case 'entrance': {
+      const e = start.station.entrances.find((q) => q.id === hit.id)!
+      const p = entrancePlace(d, e)
+      return {
+        selection: { type: 'entrance', id: e.id },
+        to: (x, z) => {
+          const [dx, dz] = delta(x, z)
+          const n = nearest(d.curve, p.x + dx, p.z + dz)
+          return moveEntrance(start, e.id, { along: n.s - d.centre, out: n.d, side: n.side })
+        },
+      }
+    }
+    case 'station': {
+      const s0 = nearest(d.curve, x0, z0).s
+      return { selection: { type: 'station' }, to: (x, z) => slideStation(start, d.centre + nearest(d.curve, x, z).s - s0) }
+    }
+    case 'move': {
+      const f = frameAt(d.curve, d.centre)
+      return {
+        selection: { type: 'station' },
+        to: (x, z) => {
+          const [dx, dz] = delta(x, z)
+          const along = dx * f.dx + dz * f.dz,
+            across = -dx * f.dz + dz * f.dx
+          // a small sideways wobble while sliding does not bend the line
+          const u = Math.abs(across) < 1 ? 0 : across
+          const m = u ? shiftStation(start, -f.dz * u, f.dx * u) : start
+          return slideStation(m, derive(m).centre + along)
+        },
+      }
+    }
+    case 'end': {
+      const s0 = nearest(d.curve, x0, z0).s
+      return {
+        selection: { type: 'station' },
+        to: (x, z) => setLength(start, Math.round(start.station.length + 2 * hit.sign * (nearest(d.curve, x, z).s - s0))),
+      }
+    }
+  }
+}
+
+/** How far the new curve is from the old one at most. */
+export function shiftOf(from: Sampled, to: Sampled) {
+  let max = 0
+  for (let i = 0; i < to.xz.length; i += 10) max = Math.max(max, nearest(from, to.xz[i], to.xz[i + 1]).d)
+  return max
+}

@@ -1,0 +1,60 @@
+# Editable metro infrastructure: notes
+
+## Request (user, 2026-12-26)
+Make the whole metro infrastructure editable in the World Editor, with 3D following the edits.
+
+- **Line:** points, like the road system, evaluated as a **B-spline**. Cutting the control line adds points that shape the final curve.
+- **Spans:** mark the stretch between two points to use a different pillar kind. The spline carries: pillar type, pillar spacing, overhead catenary spacing, catenary type.
+- **Stations:** move and rotate as a whole; set entry/exit points; entry/exit type per point (single stair, double stair, lift, "elevator"/escalator, ...); distance of stairs from the main station; station length; bend following the track spline (not all stations are straight); custom approach/exit per station (e.g. Agargaon, Tejgaon).
+- **2D:** all of it visible in the map, in its own layers.
+- **Bug:** there are 4 pillars under a station; reality has **3** (reference photo: Agargaon, street view looking along the road: left column, middle column beside the service room, right column).
+  Photo: `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-8d069965-2b70-4c48-b5cc-f97fde45d3bd.png`
+
+## Delivery order (user)
+1. **Plan**, then a **demo editor** the user can check visually, before the real feature is built.
+
+## Constraints
+- Demo and previews live in the Studio Workbench (`tools/studio/`), no standalone HTML (AGENTS.md).
+- Drawn road centre lines are the truth; metro pillars move to the median.
+- No one-off "clean-up" buttons; data conversion is done on the files.
+- The working tree has uncommitted road-editing work; don't disturb it.
+
+## Decisions after the demo (user, 2026-12-26)
+- Demo "looks good".
+- Curve: **cubic**.
+- Conversion may lose accuracy (about 0.5 m).
+- A cut tightening a nearby bend is fine.
+- Viaduct sections: keep only those that differ from the automatic choice.
+- Pillar spacing must not "step": the chosen value is used exactly.
+- All three support types (pier, portal, heavy) must be selectable.
+- Portal frames: each of the two legs' distance adjustable on its own.
+
+## Open
+- In the demo's 2D close-ups, what looks like the real viaduct in the imagery sits about 15-20 m west of the surveyed line. Unconfirmed; check before conversion (P2).
+
+## Go-ahead for the real build (user, 2026-12-26)
+- Demo approved ("all good"): merge it into the World Map.
+- **No station rotate** (the spline sets direction). Applies to PLAN.md sections A, C, E.
+- Build order: P1+P2, then P3, P4, P5, P6, P7 (PLAN.md F). P8 (custom approaches, island station) comes after, not part of this run.
+- Demo features PLAN.md predates, to carry over: cubic curve; exact pillar/mast spacing (pieces.ts); heavy support; per-leg portal distance (`legsAt`), draggable in 2D and 3D.
+
+## Heavy pillar look (user, 2026-12-26)
+A heavy pillar comes with a **haunched girder**: deck deepens into the pier with a curved (parabolic) soffit and rises between piers, pier top flush with it (the kit's transition + bridge pieces). Not a thicker block under flat girders. Reference (Bijoy Sarani):
+`C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-a3415893-13c6-4c8c-b4a1-7249a3421bc3.png`
+
+## Pillars are set one by one (user, 2026-12-26; overrides per-span automatic pillar types in PLAN.md)
+- Every pillar is a selectable object with its **own type** (pier, portal, heavy, **L**) and its own distances. Nothing picks or swaps a type automatically: no fallback to portal, only warnings.
+- Span attributes: spacing only lays the pillar positions (and a default type for new ones); catenary stays on the span.
+- Data: a pillar is its own feature (layer `metro-pillars`: id, span, distance along the span, type, distances). Changing a span's spacing re-lays that span's pillars, keeping the types in order.
+- Conversion writes one pillar per pillar standing today, with today's type, so nothing changes until the user edits.
+- **L pillar:** one column at one side of the deck with a cantilever arm under it; column on either side, its distance from the line centre settable and draggable like a portal leg. Reference:
+  `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-8e850db3-2f5d-4ef3-ad46-b1c4bcf69c26.png`
+
+## Commits (user, 2026-12-26)
+Make incremental commits (no push). After P3: split into the user's road work, the demo + kit, the line conversion (P1+P2), and P3. Then one commit per finished phase.
+
+## P3 built
+- The viaduct is planned from `metro-pillars` and `metro-spans` (`src/metro/plan-input.ts`, baked to `src/metro/pillars.data.ts`). The viaduct sections layer, its M tool, data file and scripts are gone.
+- Editing: `src/metro/edit.ts` and `tools/studio/worldmap/metro-edit.ts`, `metro-handles.ts`; check `tools/studio/verify-viaduct3d.mjs`.
+- Changing a span's default pillar type affects new pillars only. A re-laid pillar keeps its span even if it lands past the span's end.
+- Chainages of pillars follow from the control points (`along` is from the span's start), so P4 moves pillars with the line.

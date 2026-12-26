@@ -42,6 +42,13 @@ export function girderRun(ctx: Ctx, path: Path, g: GirderRun, seed: number) {
   stations.push(g.to)
   kinds.push('seg')
   segIndex.push(k)
+  for (const x of g.breaks ?? []) {
+    const i = stations.findIndex((q) => q > x)
+    if (i < 1 || x - stations[i - 1] < 0.01 || stations[i] - x < 0.01) continue
+    stations.splice(i, 0, x)
+    kinds.splice(i, 0, kinds[i - 1])
+    segIndex.splice(i, 0, segIndex[i - 1])
+  }
   const map = pathMapper(path)
   const base = V.girder
   const jointStyle = V.joint
