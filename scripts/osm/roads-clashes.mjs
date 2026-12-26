@@ -121,7 +121,7 @@ const OUTER = 10, // the side station's outer piers, half width 0.68 with cleara
 const wide = [],
   stairs = []
 for (const station of line6.stations) {
-  const [from, to] = R.stationSpan(station.at).map(Math.round)
+  const [from, to] = R.stationSpan(station).map(Math.round)
   const centre = R.centreS(station.at)
   let widest = 0,
     over = 0,

@@ -99,7 +99,7 @@ export const OUTLINE_HINTS: Record<OutlineId, string> = {
   chunks: 'Where the game streams the world in pieces, labelled with the chainage in metres.',
   track: 'The metro line centre line.',
   stations: 'The sixteen stations.',
-  metroStations: 'The station boxes on the metro line of the map data (read-only).',
+  metroStations: 'The station boxes on the metro line. Click one to edit it, drag it along the line, drag an end for its length.',
   metroPillars: 'Every pillar of the viaduct with its type. Click one to edit it, drag it along the line.',
   metroCurve: 'The viaduct centre: the curve of the metro control points. Click the deck beside it for the span.',
   metroControl: 'The control points of the metro line and the straight line through them. Drag a point, drag the line to cut it, Ctrl-click a point to remove it.',

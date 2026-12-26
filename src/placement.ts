@@ -12,8 +12,8 @@ export const DECK_UNDERSIDE = 10.6
 
 /** Whether this chainage runs through a station. */
 export function inStation(s: number) {
-  return line6.stations.some(({ at }) => {
-    const [from, to] = stationSpan(at)
+  return line6.stations.some((station) => {
+    const [from, to] = stationSpan(station)
     return s >= from && s <= to
   })
 }

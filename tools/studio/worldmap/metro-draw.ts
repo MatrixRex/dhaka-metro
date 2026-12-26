@@ -4,8 +4,7 @@ import { centreCurve, chainPoints } from '../../../src/metro/line.ts'
 import { curveChange } from '../../../src/metro/line-edit.ts'
 import { frameAt, nearest } from '../../../src/metro/spline.ts'
 import { geometryOf, pillarParts, placeOf } from '../../../src/metro/edit.ts'
-import { metroData } from './metro-edit'
-import { STATION_HALF } from '../../../src/stationsite.ts'
+import { metroData, shownStation, stationOutline } from './metro-edit'
 import type { DrawContext, MapLayer } from './view'
 import type { MapStore } from './store'
 import { PALETTE } from './palette'
@@ -29,26 +28,12 @@ function pathOf(xz: readonly number[], skip?: [number, number]) {
 
 export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boolean) {
   function build() {
-    const { metroPoints, metroSpans, metroStations } = store.state
+    const { metroPoints, metroSpans } = store.state
     const chain = chainPoints(metroPoints.features, metroSpans.features)
     const centre = centreCurve(chain)
     const curve = pathOf(centre.xz)
     const control = pathOf(chain.flatMap((p) => [p.x, p.z]))
-    const stations = metroStations.features.map((st) => {
-      const mid = nearest(centre, st.x, st.z).s
-      const n = Math.ceil(st.length / 5)
-      const sides = [-STATION_HALF, STATION_HALF].map((u) =>
-        Array.from({ length: n + 1 }, (_, i) => {
-          const f = frameAt(centre, mid + st.length * (i / n - 0.5))
-          return [f.x - f.dz * u, f.z + f.dx * u]
-        }),
-      )
-      const outline = new Path2D()
-      ;[...sides[0], ...sides[1].reverse()].forEach(([x, z], i) => (i ? outline.lineTo(x, z) : outline.moveTo(x, z)))
-      outline.closePath()
-      return { st, outline }
-    })
-    return { chain, centre, curve, control, stations }
+    return { chain, centre, curve, control }
   }
   function buildPillars() {
     const d = metroData(store, true)
@@ -75,10 +60,24 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       return [{ pillar, x, z, body, beam }]
     })
   }
+  /** The station boxes as shown, a dragged one where it is now. */
+  function buildStations() {
+    const g = geometryOf(metroData(store))
+    return store.state.metroStations.features.map((f) => {
+      const st = shownStation(store, f.id)!
+      const line = stationOutline(g, st)
+      const outline = pathOf(line)
+      outline.closePath()
+      return { st, outline }
+    })
+  }
+  let stations: ReturnType<typeof buildStations> | undefined
+  let stationsRev = -1
   let pillars: ReturnType<typeof buildPillars> | undefined
   let rev = -1
   store.subscribe(({ reset, touched }) => {
     if (reset || touched.some((t) => t.layer === 'metroPillars')) pillars = undefined
+    if (reset || touched.some((t) => t.layer.startsWith('metro'))) stations = undefined
     // An edit of the line, not a drag of one of its points, which only previews it.
     if (!store.previewCount && touched.some((t) => t.layer === 'metroPoints' || t.layer === 'metroSpans' || t.layer === 'metroStations')) {
       built = undefined
@@ -130,11 +129,13 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       ctx.lineWidth = 1.5 * g.px
       ctx.fillStyle = PALETTE.metro.station.fill
       ctx.strokeStyle = PALETTE.metro.station.stroke
-      for (const { st, outline } of b.stations) {
+      if (stationsRev !== store.previewRev) stations = undefined
+      stationsRev = store.previewRev
+      for (const { st, outline } of (stations ??= buildStations())) {
         if (!inView(g, st.x, st.z, 150)) continue
         ctx.fill(outline)
         ctx.stroke(outline)
-        if (g.cam.scale >= 0.6) g.label(`${st.id} ${st.kind} ${st.length} m`, st.x, st.z, { fill: PALETTE.metro.station.stroke, size: 10 })
+        if (g.cam.scale >= 0.6) g.label(`${st.en} · ${st.length} m`, st.x, st.z, { fill: PALETTE.metro.station.stroke, size: 10, dy: 18 })
       }
     }),
     layer('metroPillars', (g, b) => {
@@ -196,6 +197,7 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     /** The data was replaced. */
     reset() {
       built = undefined
+      stations = undefined
       pillars = undefined
     },
   }

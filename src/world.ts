@@ -16,6 +16,7 @@ import { createDayNight, DEFAULT_HOUR } from './daynight'
 import { createSky } from './sky'
 import { atmosphere, envTuning, setAtmosphere } from './env/atmosphere'
 import { bend } from './guideway'
+import { DIMS_SIDE } from './stationgen/types'
 import { fogSky } from './agx'
 import { night } from './nightlight'
 import { loadKits, type View } from './kits'
@@ -359,7 +360,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     const ride = rideFeel(p, s.speed, s.reverser < 0 ? -1 : 1)
     if (calm.matches) ride.rush = ride.x = ride.y = ride.pitch = ride.yaw = ride.roll = 0
     const shake = ride.y * 0.5
-    const gap = Math.min(...stations.map(({ at }) => Math.abs(p - (at - 60))))
+    // A longer station's end wall is further out, and the camera comes in that much sooner.
+    const gap = Math.min(...stations.map(({ at, length }) => Math.abs(p - (at - 60)) - (length - DIMS_SIDE.length) / 2))
     const blend = 1 - T.MathUtils.smoothstep(gap, 81, 113)
 
     const mix = (a: number, b: number) => T.MathUtils.lerp(a, b, blend)

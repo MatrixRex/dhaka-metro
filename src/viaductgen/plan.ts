@@ -8,7 +8,6 @@ import { CROSSOVER_SPAN } from '../metro/plan-input'
 import type { PillarFootprint } from '../roads/islands'
 import type { RoadSections } from '../roads/section'
 import { stations } from '../sim'
-import { dimsFor } from '../stationgen/types'
 import { centreS } from '../stationsite'
 import { DIM } from './kit'
 import { layoutLine, type Placed } from './layout'
@@ -154,15 +153,17 @@ function layPieces(input: MetroPlanInput, marks: PlanPillar[], start: number, en
 
 /** The segments of the line: run-in, the gaps between the stations and run-out, each with its pillars. */
 function layLine(input: MetroPlanInput): Layout[] {
-  const stLen = dimsFor('side').length
-  const stHalf = stLen / 2
+  const ends = stations.map(({ at, length }) => [centreS(at) - length / 2, centreS(at) + length / 2])
+  const first = stations[0],
+    last = stations.at(-1)!
+  // `before`, `after`: the lengths of the stations at the two ends of a gap.
   const gaps = [
-    { label: 'Run-in -> ' + stations[0].en, a: -Infinity, b: centreS(stations[0].at) - stHalf },
-    ...stations.slice(1).map((st, i) => ({ label: `${stations[i].en} -> ${st.en}`, a: centreS(stations[i].at) + stHalf, b: centreS(st.at) - stHalf })),
-    { label: stations.at(-1)!.en + ' -> Run-out', a: centreS(stations.at(-1)!.at) + stHalf, b: Infinity },
+    { label: 'Run-in -> ' + first.en, a: -Infinity, b: ends[0][0], before: 0, after: first.length },
+    ...stations.slice(1).map((st, i) => ({ label: `${stations[i].en} -> ${st.en}`, a: ends[i][1], b: ends[i + 1][0], before: stations[i].length, after: st.length })),
+    { label: last.en + ' -> Run-out', a: ends.at(-1)![1], b: Infinity, before: last.length, after: 0 },
   ]
   const loose = new Set(input.pillars)
-  return gaps.map(({ label, a, b }, id) => {
+  return gaps.map(({ label, a, b, before, after }, id) => {
     const stStart = a > -Infinity,
       stEnd = b < Infinity
     const issues: PillarIssue[] = []
@@ -179,16 +180,16 @@ function layLine(input: MetroPlanInput): Layout[] {
     const specs = layPieces(input, single, start, end, stStart, stEnd, issues)
     // Zero-drawn station markers at the ends next to a station, so that layoutLine insets the
     // trackway 0.2 m and draws no support of its own at the station end.
-    const marker: PieceSpec = { type: 'station', kind: 'side', length: stLen }
-    if (stStart) specs.unshift(marker)
-    if (stEnd) specs.push(marker)
+    const marker = (length: number): PieceSpec => ({ type: 'station', kind: 'side', length })
+    if (stStart) specs.unshift(marker(before))
+    if (stEnd) specs.push(marker(after))
     // pillars nothing builds are reported with the last segment
     if (id === gaps.length - 1)
       for (const p of loose) {
-        const st = stations.find((v) => Math.abs(centreS(v.at) - p.s) <= stHalf + 0.5)
+        const st = stations.find((v) => Math.abs(centreS(v.at) - p.s) <= v.length / 2 + 0.5)
         issues.push({ id: p.id, s: p.s, msg: `stands inside ${st?.en ?? 'a'} station: not built` })
       }
-    return { id, label, start, end, specs, from: stStart ? -stLen : 0, marks: single, issues }
+    return { id, label, start, end, specs, from: stStart ? -before : 0, marks: single, issues }
   })
 }
 

@@ -1,7 +1,6 @@
 // Where the viaduct runs along the line: its station-free stretches and the ranges the stations cover.
 // Pure. Only .ts imports.
 import { line6 } from '../route.ts'
-import { dimsFor } from '../stationgen/types.ts'
 import { centreS } from '../stationsite.ts'
 import { nearTrack } from './layout.ts'
 
@@ -12,13 +11,11 @@ export const RUN_OUT = 270
 
 /** The ranges between stations (and the run-in and run-out), in chainage: the 17 station-free stretches. */
 export function runSpans(): [number, number][] {
-  const half = dimsFor('side').length / 2
-  const st = line6.stations
   const out: [number, number][] = []
   let from = -RUN_IN
-  for (const { at } of st) {
-    out.push([from, centreS(at) - half])
-    from = centreS(at) + half
+  for (const [a, b] of stationRanges()) {
+    out.push([from, a])
+    from = b
   }
   out.push([from, from + RUN_OUT])
   return out
@@ -26,8 +23,7 @@ export function runSpans(): [number, number][] {
 
 /** The chainage ranges the stations cover. */
 export function stationRanges(): [number, number][] {
-  const half = dimsFor('side').length / 2
-  return line6.stations.map(({ at }): [number, number] => [centreS(at) - half, centreS(at) + half])
+  return line6.stations.map(({ at, length }): [number, number] => [centreS(at) - length / 2, centreS(at) + length / 2])
 }
 
 /** Chainage of the nearest point of the track. */

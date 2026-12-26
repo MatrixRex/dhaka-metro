@@ -3,8 +3,8 @@
 import type { PillarFootprint } from '../roads/islands.ts'
 import { type Ground, lineToWorld } from '../roads/section.ts'
 import { stations } from '../sim.ts'
-import { centreS, SITES } from '../stationsite.ts'
-import { INNER_COLUMNS, dimsFor } from '../stationgen/types.ts'
+import { centreS, dimsOf } from '../stationsite.ts'
+import { INNER_COLUMNS } from '../stationgen/types.ts'
 
 export type Pillar = PillarFootprint & { kind: 'pier' | 'heavy pier' | 'portal leg' | 'station pier'; /** The name of its station. */ station?: string }
 export type OnRoad = Pillar & { x: number; z: number; /** The footprint on the ground, x, z pairs. */ ring: number[] }
@@ -16,8 +16,9 @@ const STEP = 0.25
 
 /** The ground-level piers of the station kit (src/stationgen/structure.ts): the facade rows and the inner columns. */
 export function stationPillars(): Pillar[] {
-  return stations.flatMap(({ at, en }, i) => {
-    const { length, bay, joints, half } = dimsFor(SITES[i].kind)
+  return stations.flatMap((st) => {
+    const { at, en } = st
+    const { length, bay, joints, half } = dimsOf(st)
     const out: Pillar[] = []
     // Station space: z = -chainage about the middle of the platform.
     const put = (z: number, u: number, width: number, long: number) => out.push({ kind: 'station pier', station: en, s: centreS(at) - z, u, width, length: long })

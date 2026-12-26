@@ -20,8 +20,8 @@ export function contactLine(plan: Line6ViaductPlan): Contact {
       tracks[k].push({ from: start + from, to: start + to, a: c0, b: c1 })
     }
   }
-  for (const { at } of line6.stations) {
-    const [start, end] = stationSpan(at)
+  for (const station of line6.stations) {
+    const [start, end] = stationSpan(station)
     for (const k of [0, 1]) {
       const point = (s: number) => {
         const f = frameAt(s)

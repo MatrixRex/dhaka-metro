@@ -6,7 +6,7 @@ import type { FolderApi } from 'tweakpane'
 import { builtAt } from '../../../src/worldmap/kerb.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { AREA_KINDS, CORNER_RADIUS_RANGE, ISLAND_ROUND_RANGE, BEND_RADIUS_RANGE, ROAD_FOOT_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, METRO_LIMITS, METRO_PIERS, PILLAR_TYPES, WALL_LIMITS, WALL_TYPES } from '../../../src/worldmap/types.ts'
-import type { Corner, JunctionArm, LayerName, MetroPillar, MetroPoint, MetroSpan, Road, Wall, RoadNode } from '../../../src/worldmap/types.ts'
+import type { Corner, JunctionArm, LayerName, MetroPillar, MetroPoint, MetroSpan, MetroStation, Road, Wall, RoadNode } from '../../../src/worldmap/types.ts'
 import { addGate } from '../../../src/worldmap/wall-edit.ts'
 import { largestRadius } from '../../../src/worldmap/corner.ts'
 import { clockwise, convexHull, rowFromPolygon } from '../../../src/worldmap/convert.ts'
@@ -223,7 +223,7 @@ function convertOptions(sel: readonly Target[]): Record<string, string> | null {
   return null
 }
 
-const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', metroPillars: 'pillar', metroSpans: 'span', metroPoints: 'metro point', roads: 'road', roadNodes: 'road node', corners: 'corner', islands: 'island', walls: 'wall' }
+const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', metroStations: 'station', metroPillars: 'pillar', metroSpans: 'span', metroPoints: 'metro point', roads: 'road', roadNodes: 'road node', corners: 'corner', islands: 'island', walls: 'wall' }
 
 /** The opening a median gets when it is given one, metres. */
 const GAP = 12
@@ -865,7 +865,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       return
     }
     const only = sel[0].layer
-    if (only === 'metroPillars' || only === 'metroSpans' || only === 'metroPoints') return addMetro(sel)
+    if (only === 'metroStations' || only === 'metroPillars' || only === 'metroSpans' || only === 'metroPoints') return addMetro(sel)
     let list = EDITABLE.has(only) || only === 'roads' ? (FIELDS[only] ?? []) : []
     if (only === 'footbridges') {
       const kinds = new Set(sel.map((t) => (store.get('footbridges', t.id) as Feature | undefined)?.kind === 'junction'))
@@ -962,7 +962,8 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       return
     }
     folder.title = `Properties: ${t.id}`
-    if (t.layer === 'metroPillars') addPillar(t)
+    if (t.layer === 'metroStations') addStation(t)
+    else if (t.layer === 'metroPillars') addPillar(t)
     else if (t.layer === 'metroSpans') addSpan(t)
     else addControlPoint(t)
   }
@@ -977,6 +978,35 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     infoFor = t
     infoText()
     folder.addBinding(info, 'issues', { label: 'checks', readonly: true, multiline: true, rows: 3 })
+  }
+
+  function addStation(t: Target) {
+    const st = store.get('metroStations', t.id) as MetroStation | undefined
+    if (!st) return
+    const set = (patch: Partial<MetroStation>) => {
+      if (!refused(['metroStations'])) metro.stationSet(st.id, patch)
+    }
+    const name = (label: string, key: 'en' | 'bn') => {
+      const m = { value: st[key] }
+      folder.addBinding(m, 'value', { label }).on('change', (ev: { value: string; last?: boolean }) => {
+        if (applying || ev.last === false) return
+        const value = ev.value.trim()
+        if (!value) ctx.say('A station needs a name.', true)
+        else if (value !== st[key]) set({ [key]: value })
+        later()
+      })
+    }
+    name('name', 'en')
+    name('name (Bangla)', 'bn')
+    const [short, long] = METRO_LIMITS.length
+    addNumber('length m', st.length, 1, (v) => {
+      if (!refused(['metroStations'])) metro.station(st.id, `Set the length of ${st.en}`, { length: v })
+    }, `${short} to ${long} m, the middle stays. The platforms stay as long as the six-car train needs.`)
+    addChoice('roof', st.roof, { 'Green vault': 'vault', 'Green and red shells': 'shells' }, (roof) => set({ roof: roof as MetroStation['roof'] }))
+    addChoice('roof edge', st.edge, { Red: 'red', Green: 'green' }, (edge) => set({ edge: edge as MetroStation['edge'] }))
+    addChoice('lifts per side', st.lifts, { None: 0, One: 1, Two: 2 }, (lifts) => set({ lifts }))
+    folder.addBinding({ at: `x ${st.x.toFixed(1)}, z ${st.z.toFixed(1)}` }, 'at', { label: 'middle', readonly: true })
+    addChecks(t)
   }
 
   function addPillar(t: Target) {
@@ -1064,7 +1094,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     // The measures of a point are kept on its roads.
     const roadHere = only?.layer === 'roadNodes' && touched.some((t) => t.layer === 'roads' && store.net.at(only.id).some((r) => r.id === t.id))
     const spanPillars = only?.layer === 'metroSpans' && touched.some((t) => t.layer === 'metroPillars')
-    if (only && (only.layer === 'metroPillars' || only.layer === 'metroSpans' || only.layer === 'metroPoints') && (reset || spanPillars || touched.some((t) => t.layer === only.layer && t.id === only.id))) return later()
+    if (only && (only.layer === 'metroStations' || only.layer === 'metroPillars' || only.layer === 'metroSpans' || only.layer === 'metroPoints') && (reset || spanPillars || touched.some((t) => t.layer === only.layer && t.id === only.id))) return later()
     if (reset || roadHere || touched.some((t) => select.selection.some((s) => s.layer === t.layer && s.id === t.id))) {
       // The gap of the median comes and goes with its setting, and the arms of a junction are fields of their own.
       if (only?.layer === 'roadNodes' || (only && junctionOf(only))) return later()

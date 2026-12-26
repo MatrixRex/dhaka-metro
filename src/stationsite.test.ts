@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { line6 } from './route.ts'
-import { SITES, centreS, stationHeadroom, stationSpan, glareSpots, lightSpots } from './stationsite.ts'
+import { centreS, siteOf, stationHeadroom, stationSpan, glareSpots, lightSpots } from './stationsite.ts'
 
 const { at } = line6.stations[5]
 const c = centreS(at)
 
 test('every stop has a site, and its span covers the box', () => {
-  assert.equal(SITES.length, line6.stations.length)
-  const [from, to] = stationSpan(at)
+  assert.ok(line6.stations.every((s) => siteOf(s).kind === 'side' && s.length === 183))
+  const [from, to] = stationSpan(line6.stations[5])
   assert.ok(Math.abs((from + to) / 2 - (at - 60)) < 1e-9)
   assert.ok(Math.abs(to - from - 183.4) < 1e-9)
 })

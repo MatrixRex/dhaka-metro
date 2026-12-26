@@ -7,7 +7,7 @@ import { stations } from '../sim.ts'
 import { stationSpec } from '../stationgen/layout'
 import { INNER_COLUMNS } from '../stationgen/types.ts'
 import { frameLines, pierLines } from '../stationgen/structure'
-import { SITES, centreS, stationSpan } from '../stationsite.ts'
+import { centreS, dimsOf, siteOf, stationSpan } from '../stationsite.ts'
 import { placeDecals, type Decal } from './decals.ts'
 import { alongLine, crossbeams, pillarIslands, roadIslands, type Island, type PillarFootprint } from './islands.ts'
 import { buildRoadGeometry, splitRoads, type Lod, type RoadGeometry, type RoadPart } from './mesh.ts'
@@ -25,7 +25,7 @@ export function collectPillarFootprints(viaductFootprints?: PillarFootprint[]): 
   if (viaductFootprints) {
     pillars.push(...viaductFootprints)
   } else {
-    const spans = stations.map(({ at }) => stationSpan(at))
+    const spans = stations.map(stationSpan)
     const covered = (s: number) => spans.some(([a, b]) => s > a && s < b)
     // Legacy guideway hammerhead piers every 30 m (guideway.ts: 2.5 m wide across, 2.2 m long along).
     for (let s = Math.ceil(-300 / 30) * 30; s <= line6.length + 300; s += 30) {
@@ -36,8 +36,8 @@ export function collectPillarFootprints(viaductFootprints?: PillarFootprint[]): 
   // Station outer piers and inner concourse columns (stationgen/structure.ts).
   const first = stations[0]
   const last = stations[stations.length - 1]
-  stations.forEach((st, i) => {
-    const site = SITES[i]
+  stations.forEach((st) => {
+    const site = siteOf(st)
     const spec = stationSpec(
       site.kind,
       {
@@ -46,7 +46,7 @@ export function collectPillarFootprints(viaductFootprints?: PillarFootprint[]): 
         north: { en: first.en, bn: first.bn },
         south: { en: last.en, bn: last.bn },
       },
-      undefined,
+      dimsOf(st),
       site.lifts,
     )
     const mid = centreS(st.at)

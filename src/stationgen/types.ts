@@ -78,8 +78,13 @@ export const DIMS_SIDE: StationDims = {
   eave: 12.7,
 }
 
-export function dimsFor(kind: PlatformKind): StationDims {
-  return kind === 'island' ? DIMS : DIMS_SIDE
+/** The dimensions of a station; another length has as many bays as fit it, with the joints a quarter in. */
+export function dimsFor(kind: PlatformKind, length?: number): StationDims {
+  const base = kind === 'island' ? DIMS : DIMS_SIDE
+  if (length === undefined || length === base.length) return base
+  const bays = Math.round(length / base.bay),
+    end = Math.round(bays / 4)
+  return { ...base, length, bay: length / bays, joints: [end, bays - end], platformHalf: Math.min(base.platformHalf, length / 2 - 1.5) }
 }
 
 export type PlatformKind = 'island' | 'side'

@@ -110,7 +110,7 @@ export function* guideway(
   const centred = (u: number, y: number, w: number, h: number, color: string, m = paint, a = from, z = to) =>
     sweep(u - w / 2, u + w / 2, y - h / 2, y + h / 2, color, m, a, z)
   // Stations bring their own deck, track and wires, so the line's stop short of them.
-  const spans = stations.map(({ at }) => stationSpan(at))
+  const spans = stations.map(stationSpan)
   const covered = (s: number) => spans.some(([a, z]) => s > a && s < z)
   let open = [[from, to]]
   for (const [a, z] of spans) {

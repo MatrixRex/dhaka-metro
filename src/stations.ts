@@ -12,7 +12,7 @@ import {
 } from './stationgen/index'
 import { ENTRANCE } from './stationgen/entrance'
 import type { Entrance } from './stationgen/types'
-import { SITES, centreS } from './stationsite'
+import { centreS, dimsOf, siteOf } from './stationsite'
 import { bendGeometry, bendMoving, frameAt } from './stationbend'
 import { BUILDING, type Corridor } from './corridor'
 import { stations } from './sim'
@@ -155,10 +155,10 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
   const { en, bn, at } = stations[index],
     first = stations[0],
     last = stations[stations.length - 1],
-    site = SITES[index]
+    site = siteOf(stations[index])
   const names = { en, bn, north: { en: first.en, bn: first.bn }, south: { en: last.en, bn: last.bn } }
   const mats = (materials ??= createStationMaterials())
-  const spec = stationSpec(site.kind, names, undefined, site.lifts)
+  const spec = stationSpec(site.kind, names, dimsOf(stations[index]), site.lifts)
   spec.roofType = site.roofType
   spec.roofEdge = site.roofEdge
   fitEntrances(corridor, at, spec, en)

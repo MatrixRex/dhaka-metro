@@ -1,18 +1,22 @@
 // The surveyed line: s is chainage in metres from Uttara North, x east, z south.
 import { signOf } from './keep.ts'
+import type { RoofEdge, RoofType } from './stationgen/types.ts'
 import { data } from './route/line6.data.ts'
 
-export type Station = { en: string; bn: string; at: number; side: number }
+/** A stop: `at` is the stop mark's chainage, the rest how its station is built. */
+export type Station = { en: string; bn: string; at: number; side: number; length: number; roof: RoofType; edge: RoofEdge; lifts: number }
 export type Frame = { x: number; z: number; dirX: number; dirZ: number; heading: number }
 /** The line as line6.data.ts has it. */
 export type RouteData = { step: number; start: number; xz: string; stations: Station[]; limits: [number, number, number][] }
 
+const baked = data as unknown as RouteData
+
 export class Route {
   // Copies: set() changes them in place, for those who hold on to them.
-  readonly stations: Station[] = data.stations.map((s) => ({ ...s }))
-  readonly limits: [number, number, number][] = [...data.limits]
-  step: number = data.step
-  start: number = data.start
+  readonly stations: Station[] = baked.stations.map((s) => ({ ...s }))
+  readonly limits: [number, number, number][] = [...baked.limits]
+  step: number = baked.step
+  start: number = baked.start
   /** Chainage of the last sample, past the end of the passenger line. */
   length = 0
   private xz!: Float32Array
@@ -21,7 +25,7 @@ export class Route {
   private listeners: (() => void)[] = []
 
   constructor() {
-    this.read(data)
+    this.read(baked)
   }
 
   private read(from: RouteData) {

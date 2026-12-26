@@ -1,17 +1,15 @@
 // Which station kit stands at each stop, and what room it takes. Pure, so that tests can load it.
 // Station space is the kit's: x' across from the centre line (2.15 m right of the surveyed track),
 // z along the line about the middle of the platform, z = -chainage.
-import { line6 } from './route.ts'
+import { line6, type Station } from './route.ts'
 import { dimsFor, type PlatformKind, type RoofEdge, type RoofType } from './stationgen/types.ts'
 
 export type Site = { kind: PlatformKind; roofType: RoofType; roofEdge: RoofEdge; lifts: number }
 
-export const SITES: Site[] = line6.stations.map(({ en }) => ({
-  kind: 'side',
-  roofType: en === 'Bijoy Shoroni' ? 'shells' : 'vault',
-  roofEdge: en === 'Agargaon' ? 'green' : 'red',
-  lifts: 1,
-}))
+/** How the station of a stop is built, as the line has it. Only side platforms are built so far. */
+export const siteOf = ({ roof, edge, lifts }: Station): Site => ({ kind: 'side', roofType: roof, roofEdge: edge, lifts })
+
+export const dimsOf = ({ length }: Pick<Station, 'length'>) => dimsFor('side', length)
 
 /** Half the width of the station box. */
 export const STATION_HALF = 10.65
@@ -20,8 +18,8 @@ export const STATION_HALF = 10.65
 export const centreS = (at: number) => at - 60
 
 /** The chainages a station covers. */
-export function stationSpan(at: number, kind: PlatformKind = 'side'): [number, number] {
-  const half = dimsFor(kind).length / 2 + 0.2
+export function stationSpan({ at, length }: Pick<Station, 'at' | 'length'>): [number, number] {
+  const half = length / 2 + 0.2
   return [centreS(at) - half, centreS(at) + half]
 }
 
@@ -54,8 +52,9 @@ export function glareSpots() {
  */
 export function stationHeadroom(s: number, gap: number) {
   let room = Infinity
-  line6.stations.forEach(({ at }, i) => {
-    const { length, bay, joints, eave } = dimsFor(SITES[i].kind)
+  line6.stations.forEach((st) => {
+    const { at } = st
+    const { length, bay, joints, eave } = dimsOf(st)
     const dz = Math.abs(s - centreS(at))
     if (dz > length / 2 + 0.2) return
     // Where the footbridges cross, as in stationgen/layout.ts.

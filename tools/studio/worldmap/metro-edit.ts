@@ -6,11 +6,13 @@ import { metroPlanInput, type MetroGeometry, type MetroPlanInput } from '../../.
 import { cut, followLine, removed, type Line } from '../../../src/metro/line-edit.ts'
 import { chainPoints } from '../../../src/metro/line.ts'
 import { frameAt, nearest } from '../../../src/metro/spline.ts'
+import { editStation, stationArc, type StationEdit } from '../../../src/metro/station-edit.ts'
+import { STATION_HALF } from '../../../src/stationsite.ts'
 import { createRoadSections, type RoadSections } from '../../../src/roads/section.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { line6 } from '../../../src/route.ts'
 import { planLine6 } from '../../../src/viaductgen/plan.ts'
-import type { MetroPillar, MetroSpan, Ring } from '../../../src/worldmap/types.ts'
+import type { MetroPillar, MetroSpan, MetroStation, Ring } from '../../../src/worldmap/types.ts'
 import type { Target } from '../../../src/worldmap/spatial.ts'
 import type { Edit, MapStore } from './store'
 import type { Point } from './view'
@@ -19,14 +21,25 @@ import type { Point } from './view'
 export const DECK_HALF = 5.1
 export const TYPE_NAME: Record<PillarType, string> = { pier: 'Pier', portal: 'Portal', heavy: 'Heavy', L: 'L pillar' }
 
-/** The layers the pillars are worked out from; `shown`: a pillar that is being dragged where it is now. */
+/** A pillar that a drag takes away is previewed with this. */
+type Previewed = MetroPillar & { gone?: boolean }
+
+/** The pillars with what a drag does to them: moved, added and taken away. */
+function shownPillars(store: MapStore): MetroPillar[] {
+  const added = [...store.previews.values()].filter((p) => p.target.layer === 'metroPillars' && !store.get('metroPillars', p.target.id))
+  return [...store.state.metroPillars.features.map((p) => (store.previewOf('metroPillars', p.id) as Previewed | undefined) ?? p), ...added.map((p) => p.feature as unknown as Previewed)].filter((p: Previewed) => !p.gone)
+}
+
+export const shownStation = (store: MapStore, id: string) => (store.previewOf('metroStations', id) ?? store.get('metroStations', id)) as MetroStation | undefined
+
+/** The layers the pillars are worked out from; `shown`: the pillars as a drag has them now. */
 export function metroData(store: MapStore, shown = false): MetroData {
   const { metroPoints, metroSpans, metroStations, metroPillars } = store.state
   return {
     points: metroPoints.features,
     spans: metroSpans.features,
     stations: metroStations.features,
-    pillars: shown && store.previewCount ? metroPillars.features.map((p) => (store.previewOf('metroPillars', p.id) as MetroPillar | undefined) ?? p) : metroPillars.features,
+    pillars: shown && store.previewCount ? shownPillars(store) : metroPillars.features,
   }
 }
 
@@ -97,8 +110,65 @@ export function spanLines(g: MetroGeometry, id: string, half = DECK_HALF): Ring[
   )
 }
 
-export function metroOutlines(d: MetroData, t: Target): { line: Ring; closed: boolean }[] {
+/** The box of a station on the map, bent along the line. */
+export function stationOutline(g: MetroGeometry, st: MetroStation): Ring {
+  const mid = stationArc(g, st)
+  const n = Math.ceil(st.length / 5)
+  const [a, b] = [-STATION_HALF, STATION_HALF].map((u) => Array.from({ length: n + 1 }, (_, i) => beside(frameAt(g.centre, mid + st.length * (i / n - 0.5)), u)))
+  return [...a, ...b.reverse()].flatMap((p) => [p.x, p.z])
+}
+
+/** The station whose box is under a place. */
+export function stationAt(d: MetroData, at: Point): string | null {
+  if (!d.stations.length) return null
   const g = geometryOf(d)
+  const hit = nearest(g.centre, at.x, at.z)
+  if (hit.d > STATION_HALF) return null
+  return d.stations.find((st) => Math.abs(stationArc(g, st) - hit.s) <= st.length / 2)?.id ?? null
+}
+
+export type StationHandle = 'move' | -1 | 1
+
+/** The round handles of a station: its middle and its two ends, on the line. */
+export function stationHandles(store: MapStore, id: string): { x: number; z: number; part: StationHandle }[] {
+  const st = shownStation(store, id)
+  if (!st) return []
+  const g = geometryOf(metroData(store))
+  const mid = stationArc(g, st)
+  return ([['move', 0], [-1, -1], [1, 1]] as const).map(([part, k]) => ({ ...beside(frameAt(g.centre, mid + (k * st.length) / 2), 0), part }))
+}
+
+export type StationPlan = { edit: StationEdit; edits: Edit[] }
+
+/** A station moved or made longer, as edits. `ids` keeps the ids of added pillars from one step of a drag to the next. */
+export function planStation(store: MapStore, id: string, to: { arc?: number; length?: number }, ids: string[] = []): StationPlan | null {
+  const edit = editStation(metroData(store), id, to)
+  if (!edit) return null
+  while (ids.length < edit.added.length) ids.push(store.newId('metroPillars'))
+  const edits: Edit[] = []
+  if (JSON.stringify(edit.station) !== JSON.stringify(store.get('metroStations', id))) edits.push({ layer: 'metroStations', id, after: edit.station as unknown as Edit['after'] })
+  for (const p of edit.changed) edits.push({ layer: 'metroPillars', id: p.id, after: p })
+  edit.added.forEach((p, i) => edits.push({ layer: 'metroPillars', id: ids[i], after: { id: ids[i], ...p } }))
+  for (const gone of edit.removed) edits.push({ layer: 'metroPillars', id: gone, after: null })
+  return { edit, edits }
+}
+
+/** The same edits as what is shown while dragging. */
+export const stationPreviews = (store: MapStore, plan: StationPlan) =>
+  plan.edits.map((e) => ({ target: { layer: e.layer, id: e.id }, feature: (e.after ?? { ...store.get('metroPillars', e.id), gone: true }) as unknown as NonNullable<Edit['after']> }))
+
+/** "Farmgate: 203 m, 2 pillars added": what an edit of a station does. */
+export function stationText({ edit }: StationPlan): string {
+  const count = (n: number, what: string) => (n ? `, ${n} ${n === 1 ? 'pillar' : 'pillars'} ${what}` : '')
+  return `${edit.station.en}: ${edit.station.length} m${count(edit.changed.length, 'moved')}${count(edit.added.length, 'added')}${count(edit.removed.length, 'removed')}`
+}
+
+export function metroOutlines(d: MetroData, t: Target, station?: MetroStation): { line: Ring; closed: boolean }[] {
+  const g = geometryOf(d)
+  if (t.layer === 'metroStations') {
+    const st = station ?? d.stations.find((v) => v.id === t.id)
+    return st ? [{ line: stationOutline(g, st), closed: true }] : []
+  }
   if (t.layer === 'metroSpans') return spanLines(g, t.id).map((line) => ({ line, closed: false }))
   const p = d.pillars.find((v) => v.id === t.id)
   return p ? partsOnMap(g, p).map((part) => ({ line: part.ring, closed: true })) : []
@@ -207,6 +277,17 @@ export function createMetroActions(store: MapStore, network: () => RoadNetwork) 
   const get = (id: string) => store.get('metroPillars', id) as MetroPillar | undefined
 
   return {
+    /** The station slid along the line or made another length, with the pillars beside it fitted again. */
+    station(id: string, label: string, to: { arc?: number; length?: number }) {
+      const plan = planStation(store, id, to)
+      if (plan?.edits.length && store.commit(label, plan.edits)) return plan
+      return null
+    },
+    /** How a station is built, or its names. */
+    stationSet(id: string, patch: Partial<MetroStation>) {
+      const st = store.get('metroStations', id) as MetroStation | undefined
+      if (st) store.commit(`Set ${Object.keys(patch).join(', ')} of ${id}`, [{ layer: 'metroStations', id, after: { ...st, ...patch } as unknown as Edit['after'] }])
+    },
     /** A new pillar of the span, at an arc or in its longest bay. Null when there is no room. */
     add(spanId: string, arc?: number): string | null {
       const made = newPillar(metroData(store), spanId, arc, frameAtArc)

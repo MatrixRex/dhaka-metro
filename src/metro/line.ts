@@ -1,6 +1,7 @@
 // The metro line from its map layers: the track the game runs on (src/route/line6.data.ts), its
 // station stops and speed limits. Chainage is arc length of the southbound track, 0 at the first
 // station's stop mark. Pure.
+import type { Station } from '../route.ts'
 import type { MetroPillar, MetroPoint, MetroSpan, MetroStation } from '../worldmap/types.ts'
 import { frameAt, nearest, sampleSpline, type Pt, type Sampled } from './spline.ts'
 
@@ -105,7 +106,7 @@ function curveLimits(samples: readonly Pt[]): number[] {
 export type LineData = {
   /** x, z of the track every STEP metres from chainage -RUN_IN. */
   samples: Pt[]
-  stations: { en: string; bn: string; at: number; side: number }[]
+  stations: Station[]
   limits: [number, number, number][]
 }
 
@@ -145,7 +146,7 @@ export function lineData(points: readonly MetroPoint[], spans: readonly MetroSpa
     }
   return {
     samples,
-    stations: placed.map(({ st, arc }) => ({ en: st.en, bn: st.bn, at: Math.round((arc + STOP - zero) * 10) / 10, side: -1 })),
+    stations: placed.map(({ st, arc }) => ({ en: st.en, bn: st.bn, at: Math.round((arc + STOP - zero) * 10) / 10, side: -1, length: st.length, roof: st.roof, edge: st.edge, lifts: st.lifts })),
     limits,
   }
 }

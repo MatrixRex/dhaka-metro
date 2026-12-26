@@ -52,13 +52,14 @@ let cachedRoads: RoadNetwork | null = null
 let unbaked = false
 
 /** Layers that can be locked so that clicks and boxes pass over them. */
-const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges', 'metroPillars', 'metroSpans', 'metroPoints', 'roads', 'corners', 'islands', 'walls'] as const
+const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges', 'metroStations', 'metroPillars', 'metroSpans', 'metroPoints', 'roads', 'corners', 'islands', 'walls'] as const
 const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   buildings: 'Lock buildings',
   areas: 'Lock land cover and water',
   trees: 'Lock trees',
   zones: 'Lock building zones',
   footbridges: 'Lock footbridges',
+  metroStations: 'Lock metro stations',
   metroPillars: 'Lock viaduct pillars',
   metroSpans: 'Lock viaduct spans',
   metroPoints: 'Lock metro line',
@@ -68,7 +69,7 @@ const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   walls: 'Lock walls',
 }
 /** What is edited in the 3D view. */
-const IN_3D: ReadonlySet<LayerName> = new Set<LayerName>(['roads', 'roadNodes', 'footbridges', 'buildings', 'zones', 'trees', 'areas', 'metroPillars', 'metroSpans', 'walls'])
+const IN_3D: ReadonlySet<LayerName> = new Set<LayerName>(['roads', 'roadNodes', 'footbridges', 'buildings', 'zones', 'trees', 'areas', 'metroStations', 'metroPillars', 'metroSpans', 'walls'])
 type Locks = Record<(typeof LOCKABLE)[number], boolean>
 
 function read<T>(key: string): Partial<T> | null {
@@ -117,7 +118,7 @@ export const adapter: StudioAdapter = {
     const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean; split: Partial<SplitSettings>; group: GroupId; dataOpacity: number }>(SETTINGS_KEY)
     const outlines: OutlineSettings = { ...DEFAULT_OUTLINES, ...saved?.layers }
     const imagerySettings: ImagerySettings = { on: true, opacity: 0.85, maxZoom: 18, ...saved?.imagery }
-    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, metroPillars: false, metroSpans: false, metroPoints: false, roads: false, corners: false, islands: false, walls: false, ...saved?.locks }
+    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, metroStations: false, metroPillars: false, metroSpans: false, metroPoints: false, roads: false, corners: false, islands: false, walls: false, ...saved?.locks }
     const snap = { on: saved?.snap !== false }
     const splitSettings: SplitSettings = { mode: '2d', share: 0.5, follow: true, ...saved?.split }
     /** What is being edited: only its features can be picked and only its tools are shown. */

@@ -214,7 +214,7 @@ function stream(scene: T.Object3D, includeLegacyGuideway = true) {
     for (let j = -3; j <= Math.ceil((end + AHEAD) / CHUNK); j++)
       piece(CHUNK * (j - 1), CHUNK * j, true, (group) => chunk(group, j))
   }
-  stations.forEach(({ at }, i) => piece(...stationSpan(at), false, (group) => station(group, i)))
+  stations.forEach((st, i) => piece(...stationSpan(st), false, (group) => station(group, i)))
 
   const built = new Set<Piece>()
   let job: { piece: Piece; work: Generator } | undefined

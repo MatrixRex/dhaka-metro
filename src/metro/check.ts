@@ -1,4 +1,5 @@
 // Checks of the metro layers (mapdata/metro-*.json). Pure.
+import { dimsFor } from '../stationgen/types.ts'
 import { ENTRANCE_TYPES, METRO_LIMITS, METRO_PIERS, PILLAR_TYPES } from '../worldmap/types.ts'
 import type { MetroPillar, MetroPoint, MetroSpan, MetroStation } from '../worldmap/types.ts'
 import { centreCurve, chainPoints } from './line.ts'
@@ -17,6 +18,8 @@ function radiusAt(c: Sampled, s: number): number {
   return cross > 1e-6 ? (Math.hypot(b.x - a.x, b.z - a.z) * Math.hypot(d.x - b.x, d.z - b.z) * Math.hypot(d.x - a.x, d.z - a.z)) / (2 * cross) : Infinity
 }
 
+/** The six-car train, metres (src/sim.ts). */
+const TRAIN = 120
 export type MetroIssue = { level: 'error' | 'warning'; layer: 'metroPoints' | 'metroSpans' | 'metroStations' | 'metroPillars'; id: string; msg: string; x: number; z: number }
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
@@ -104,6 +107,20 @@ export function checkMetro(points: readonly MetroPoint[], spans: readonly MetroS
     else if (d > 0.5) add('warning', 'metroStations', st.id, `${d.toFixed(1)} m off the line`, st.x, st.z)
     const next = at[i + 1]
     if (next && next.s - s < (st.length + next.st.length) / 2) add('error', 'metroStations', st.id, `overlaps ${next.st.id}`, st.x, st.z)
+    const warn = (msg: string) => add('warning', 'metroStations', st.id, msg, st.x, st.z)
+    if (s - st.length / 2 < -0.5 || s + st.length / 2 > curve.length + 0.5) warn('reaches past the end of the line')
+    const platform = 2 * dimsFor('side', st.length).platformHalf
+    if (platform < TRAIN) warn(`its platforms are ${Math.round(platform)} m, shorter than the ${TRAIN} m train`)
+    if (st.kind === 'island') warn('island platforms are not built yet: it gets side platforms')
   })
+  const index = new Map(chain.map((p, i) => [p.id, i]))
+  const starts = new Map(spans.map((v) => [v.id, curve.sAt[index.get(v.a)!]]))
+  for (const p of pillars) {
+    const arc = starts.get(p.span)! + p.along
+    const inside = at.find((e) => Math.abs(e.s - arc) < e.st.length / 2 - 1)
+    if (!inside) continue
+    const f = frameAt(curve, arc)
+    add('warning', 'metroPillars', p.id, `stands inside ${inside.st.en} station: not built`, f.x, f.z)
+  }
   return issues
 }

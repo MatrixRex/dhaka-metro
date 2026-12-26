@@ -36,6 +36,7 @@ import { createSceneHandles, fatLine, fatLines } from './scene-handles'
 import type { SelectTool } from './select-tool'
 import { createTreeHandles } from './tree-handles'
 import { createMetroHandles } from './metro-handles'
+import { createStationHandles } from './station-handles'
 import { metroOutlines, metroData, planInput } from './metro-edit'
 import { createWallHandles } from './wall-handles'
 import type { MapStore } from './store'
@@ -260,7 +261,7 @@ export function createSplitView(env: {
           : error
             ? `The 3D view could not be built: ${error}`
             : lineMoved()
-              ? 'The metro line moved since this was built.'
+              ? 'The metro line or a station changed since this was built.'
               : cityStale
               ? 'Landmarks or streets changed since this was built.'
               : roads?.busy || solving.busy
@@ -306,7 +307,9 @@ export function createSplitView(env: {
     if (!world) return
     if (viaductRev !== store.previewRev) {
       viaductRev = store.previewRev
-      const now = [...store.previews.values()].some((p) => p.target.layer === 'metroPillars')
+      // A dragged station waits: its box in 3D is as it was until the edit is made and 3D built again.
+      const held = [...store.previews.values()]
+      const now = held.some((p) => p.target.layer === 'metroPillars') && !held.some((p) => p.target.layer === 'metroStations')
       viaductDue ||= now || viaductHeld
       viaductHeld = now
     }
@@ -614,6 +617,7 @@ export function createSplitView(env: {
       createWallHandles({ store, select: env.select, world: () => world }),
       createBuildingHandles({ store, select: env.select, world: () => world }),
       createMetroHandles({ store, select: env.select, world: () => world }),
+      createStationHandles({ store, select: env.select, world: () => world }),
       createAreaHandles({ store, select: env.select, layer: 'zones' }),
       createAreaHandles({ store, select: env.select, layer: 'areas' }),
     ],
@@ -644,6 +648,7 @@ export function createSplitView(env: {
     }
     if (layer === 'roadNodes') return [{ line: [f.x - 2, f.z - 2, f.x + 2, f.z - 2, f.x + 2, f.z + 2, f.x - 2, f.z + 2], closed: true }]
     if (layer === 'footbridges' && f.kind !== 'junction') return [{ line: footbridgeSpan(f).flat(), closed: false }]
+    if (layer === 'metroStations') return metroOutlines(metroData(store, true), { layer, id: f.id }, f)
     if (layer === 'metroPillars' || layer === 'metroSpans') {
       const d = metroData(store, true)
       return metroOutlines({ ...d, pillars: d.pillars.map((p) => (p.id === f.id ? f : p)) }, { layer, id: f.id })
@@ -661,7 +666,7 @@ export function createSplitView(env: {
     const list = selection()
     // Dragged roads, and a single road, round point, footbridge, section or shape, are drawn with their handles; so are trees.
     const others = (layer: LayerName, dragging: boolean) =>
-      layer === 'roads' || layer === 'roadNodes' ? !dragging && list.length > 1 : ['footbridges', 'areas', 'buildings', 'zones', 'metroPillars', 'metroSpans', 'walls'].includes(layer) ? list.length > 1 : layer !== 'trees' || !list.every((t) => t.layer === 'trees')
+      layer === 'roads' || layer === 'roadNodes' ? !dragging && list.length > 1 : ['footbridges', 'areas', 'buildings', 'zones', 'metroPillars', 'metroSpans', 'walls', 'metroStations'].includes(layer) ? list.length > 1 : layer !== 'trees' || !list.every((t) => t.layer === 'trees')
     const add = (layer: LayerName, f: unknown, look: typeof selected) => {
       const outlines = outlinesOf(layer, f).map(({ line, closed }) => (closed ? [...Array.from(line), line[0], line[1]] : line))
       const o = fatLines(outlines, look, lines.position.x, lines.position.z)
