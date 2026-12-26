@@ -140,11 +140,21 @@ export function nearTrack(x: number, z: number, reach = REACH + 20): Near {
 
 export type ChunkLayout = { count: number; origins: [number, number][] }
 let layout: ChunkLayout | undefined
+let held = false
 line6.onChange(() => {
   sample()
   fillCells()
-  layout = undefined
+  if (!held) layout = undefined
 })
+/**
+ * Keeps the chunks as they are while the line is edited under a world that was built with them (the Studio's
+ * live view): they only file absolute places.
+ */
+export function holdLayout(on: boolean) {
+  held = on
+  if (!on) layout = undefined
+  else chunkLayout()
+}
 /** How many 200 m chunks there are and where each has its origin (whole metres on the track). */
 export function chunkLayout(): ChunkLayout {
   if (layout) return layout

@@ -17,6 +17,7 @@ import { night, patch } from './nightlight'
 import { createTerrainMaterial } from './terrain/material'
 import { buildKitStation, updateStations } from './stations'
 import { stationSpan } from './stationsite'
+import { alike, lineStretch } from './linefollow'
 import type { Corridor } from './corridor'
 import type { FleetKit } from './kits'
 import { LOD_CONFIG, getActiveProfile, pickThresholdsLod } from './lod/index.ts'
@@ -189,42 +190,49 @@ function* chunk(railGroup: T.Group, j: number) {
   yield* rails.finish(railGroup)
 }
 
-type Piece = { from: number; to: number; rail: boolean; groups: T.Group[]; build: () => Generator }
+type Piece = {
+  from: number
+  to: number
+  rail: boolean
+  groups: T.Group[]
+  build: (group: T.Group) => Generator
+  /** A station: what it is built of and where it lies, and that of the one shown. */
+  shape?: () => unknown
+  made?: unknown
+  /** Built from a line that has changed since: shown until the new one is ready. */
+  stale?: boolean
+}
 
 /** Builds the line around the train a few milliseconds at a time and drops what falls behind. */
 function stream(scene: T.Object3D, includeLegacyGuideway = true) {
   const pieces: Piece[] = []
   const piece = (from: number, to: number, rail: boolean, build: (group: T.Group) => Generator) => {
-    const p: Piece = {
-      from,
-      to,
-      rail,
-      groups: [],
-      build: () => {
-        const group = new T.Group()
-        group.userData.layer = rail ? 'deck' : 'stations'
-        p.groups = [group]
-        return build(group)
-      },
-    }
+    const p: Piece = { from, to, rail, groups: [], build }
     pieces.push(p)
+    return p
   }
   const end = stations[stations.length - 1].at + 250
   if (includeLegacyGuideway) {
     for (let j = -3; j <= Math.ceil((end + AHEAD) / CHUNK); j++)
       piece(CHUNK * (j - 1), CHUNK * j, true, (group) => chunk(group, j))
   }
-  stations.forEach((st, i) => piece(...stationSpan(st), false, (group) => station(group, i)))
+  stations.forEach((st, i) => {
+    piece(...stationSpan(st), false, (group) => station(group, i)).shape = () => {
+      const { at, ...own } = stations[i]
+      return [own, stations[0].en, stations.at(-1)!.en, lineStretch(...stationSpan(stations[i]))]
+    }
+  })
 
   const built = new Set<Piece>()
-  let job: { piece: Piece; work: Generator } | undefined
+  let job: { piece: Piece; work: Generator; group: T.Group; made: unknown } | undefined
   const near = (p: Piece, at: number, keep: number) =>
     p.to >= at - BEHIND - keep && p.from <= at + AHEAD + keep
+  const wanted = (p: Piece) => !built.has(p) || !!p.stale
   function next(at: number) {
     let best: Piece | undefined
     const gap = (p: Piece) => Math.abs((p.from + p.to) / 2 - at)
     for (const p of pieces)
-      if (!built.has(p) && near(p, at, 0) && (!best || gap(p) < gap(best))) best = p
+      if (wanted(p) && near(p, at, 0) && (!best || gap(p) < gap(best))) best = p
     return best
   }
   function dispose(p: Piece) {
@@ -242,9 +250,10 @@ function stream(scene: T.Object3D, includeLegacyGuideway = true) {
       }
     }
     built.delete(p)
+    p.stale = false
   }
   function update(at: number, budget: number) {
-    for (const p of built) if (!near(p, at, KEEP)) dispose(p)
+    for (const p of built) if (!near(p, at, p.stale ? 0 : KEEP)) dispose(p)
     if (job && !near(job.piece, at, KEEP)) {
       // Lets a half built station free what it took.
       job.work.return(undefined)
@@ -255,17 +264,37 @@ function stream(scene: T.Object3D, includeLegacyGuideway = true) {
       if (!job) {
         const p = next(at)
         if (!p) return
-        job = { piece: p, work: p.build() }
+        const group = new T.Group()
+        group.userData.layer = p.rail ? 'deck' : 'stations'
+        job = { piece: p, group, made: p.shape?.(), work: p.build(group) }
       }
       if (job.work.next().done) {
-        scene.add(...job.piece.groups)
-        built.add(job.piece)
+        const { piece: p, group, made } = job
+        if (built.has(p)) dispose(p)
+        p.groups = [group]
+        p.made = made
+        scene.add(group)
+        built.add(p)
         job = undefined
       }
     } while (performance.now() - start < budget)
   }
-  const pending = (at: number) => pieces.filter((p) => !built.has(p) && near(p, at, 0)).length
-  return { built, update, pending }
+  /** The line is another now: the stations that lie elsewhere or are built otherwise are built again. */
+  function reline() {
+    for (const p of pieces) {
+      if (!p.shape) continue
+      const i = pieces.filter((q) => q.shape).indexOf(p)
+      ;[p.from, p.to] = stationSpan(stations[i])
+      const now = p.shape()
+      p.stale = built.has(p) && !alike(p.made, now)
+      if (job?.piece === p && !alike(job.made, now)) {
+        job.work.return(undefined)
+        job = undefined
+      }
+    }
+  }
+  const pending = (at: number) => pieces.filter((p) => wanted(p) && near(p, at, 0)).length
+  return { built, update, pending, reline }
 }
 
 /** An edited map to show in place of the baked one: no traffic, and the roads worked out elsewhere. */
@@ -444,6 +473,8 @@ export async function scenery(
     steel: surfaces.steel,
     /** Station and guideway sections still to be built around chainage `at`. */
     linePending: line.pending,
+    /** The line was edited while the world stands (the Studio). */
+    relineStations: line.reline,
     setStationDebug(on: boolean) {
       if (on === stationDebugOn) return
       stationDebugOn = on

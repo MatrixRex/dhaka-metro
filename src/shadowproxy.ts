@@ -199,7 +199,8 @@ export function createShadowScene(renderer: T.WebGLRenderer, scene: T.Scene, wor
   const material = new T.MeshBasicMaterial()
   const built = new Map<number, T.Group>()
   const from = { value: 180 }
-  world.add(viaductShade(from))
+  let shade = viaductShade(from)
+  world.add(shade)
 
   const seen = new WeakSet<T.Object3D>([root])
   /** Lets scenery that has just appeared receive shadows, and instances and landmarks cast. */
@@ -284,5 +285,13 @@ export function createShadowScene(renderer: T.WebGLRenderer, scene: T.Scene, wor
     for (const map of maps) map.dispose()
   }
 
-  return { update, refresh, dispose }
+  /** The line was edited while the world stands (the Studio). */
+  function reline() {
+    world.remove(shade)
+    shade.geometry.dispose()
+    ;(shade.material as T.Material).dispose()
+    world.add((shade = viaductShade(from)))
+  }
+
+  return { update, refresh, reline, dispose }
 }

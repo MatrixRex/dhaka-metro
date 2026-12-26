@@ -193,6 +193,7 @@ async function build(
       setStationDebug,
       stationLodCounts,
       linePending,
+      relineStations,
       trafficDebug,
       trees,
       setLand,
@@ -347,6 +348,8 @@ async function build(
       lastX = Infinity,
       lastZ = Infinity,
       jumping = false,
+      // Set while an edited line is being followed: more of each frame goes to building then.
+      hurry = false,
       qualityNow = stage.getQuality(),
       frameMs = 16.7
     traffic.setQuality(setActiveQuality(qualityNow))
@@ -424,6 +427,7 @@ async function build(
       if (now < left) stage.invalidateShadows()
       left = now
       if (!left) {
+        hurry = false
         allStreamed = performance.now()
         timings.mark('all streamed')
       }
@@ -472,7 +476,7 @@ async function build(
         at = next
       }
       if (Math.hypot(camera.position.x, camera.position.z) > 1000) rebase(sx, sz)
-      stream(8, dt)
+      stream(hurry ? 120 : 8, dt)
       watchStreaming()
     }
 
@@ -553,6 +557,18 @@ async function build(
 
     return {
       update,
+      /** The line or a station is another now: what was built where it changed is built again, the rest stands. */
+      followLine(marks: MetroPlanInput) {
+        marked = marks
+        viaduct?.reline(marks)
+        relineStations()
+        casters.reline()
+        // The chainage under the camera is another.
+        lastX = Infinity
+        hurry = true
+        left = Math.max(left, 1)
+        stage.invalidateShadows()
+      },
       /** The list of footbridges was changed. */
       refreshFootbridges() {
         footbridges.refresh()
@@ -631,6 +647,10 @@ async function build(
       },
       /** Turns a render-space point into surveyed metres, in place. */
       toSurveyed: (v: T.Vector3) => v.add(origin),
+      /** Viaduct segments and stations around the camera still to be built (again). */
+      get metroLeft() {
+        return (viaduct?.pending(at) ?? 0) + linePending(at)
+      },
       /** Pieces still to be streamed around the first view. */
       get left() {
         return left

@@ -17,6 +17,7 @@ import { wallSites, type WallSite } from '../../../src/walls.data'
 import { nearestChainage } from '../../../src/worldmap/goto.ts'
 import { createHouses, type Houses } from '../../../src/worldmap/houses.ts'
 import { createLand, noChange, type Land } from '../../../src/worldmap/land.ts'
+import { holdLayout } from '../../../src/worldmap/layout.ts'
 import { footbridgeSite, landmarkSite, packCorridor } from '../../../src/worldmap/pack.ts'
 import { lineOf } from '../../../src/worldmap/roadedit.ts'
 import { siteOver, type Site } from '../../../src/worldmap/site.ts'
@@ -37,6 +38,8 @@ import type { SelectTool } from './select-tool'
 import { createTreeHandles } from './tree-handles'
 import { createMetroHandles } from './metro-handles'
 import { createStationHandles } from './station-handles'
+import { createMetroGhost } from './metro-ghost'
+import { createMetroLineHandles } from './metro-line-handles'
 import { metroOutlines, metroData, planInput } from './metro-edit'
 import { createWallHandles } from './wall-handles'
 import type { MapStore } from './store'
@@ -222,6 +225,7 @@ export function createSplitView(env: {
     world?.refreshFootbridges()
   }
   function catchUp() {
+    followLine()
     if (roadsDue) sendRoads()
     if (bridgesDue) sendFootbridges()
   }
@@ -247,9 +251,28 @@ export function createSplitView(env: {
   /** Landmarks or streets changed since the world was built. */
   let cityStale = false
   let shownNote = ''
-  /** The metro line the world was built along. While it is another, nothing is put into that world: Update 3D builds anew. */
-  let builtLine = ''
+  /** The metro line the world is built along. Edits of it are followed; only where that failed is Update 3D offered. */
+  let builtLine = '',
+    lineFailed = ''
   const lineMoved = () => !!world && builtLine !== line6.sign()
+  /** Puts the edited line into the world: the viaduct and stations where it changed, at once. */
+  function followLine() {
+    if (!world || !lineMoved() || settings.mode === '2d' || lineFailed === line6.sign() || store.previewCount) return
+    const began = performance.now()
+    try {
+      world.followLine(planInput(store))
+      builtLine = line6.sign()
+      viaductRev = store.previewRev
+      viaductDue = false
+      drawnStale = true
+      sendFootbridges()
+      console.info(`[line] followed in ${Math.round(performance.now() - began)} ms, rebuilding`)
+    } catch (e) {
+      console.error('[line]', e)
+      lineFailed = line6.sign()
+    }
+    refreshNote()
+  }
 
   function refreshNote() {
     const solving = env.roadState()
@@ -261,7 +284,7 @@ export function createSplitView(env: {
           : error
             ? `The 3D view could not be built: ${error}`
             : lineMoved()
-              ? 'The metro line or a station changed since this was built.'
+              ? 'The metro line or a station changed and could not be followed here.'
               : cityStale
               ? 'Landmarks or streets changed since this was built.'
               : roads?.busy || solving.busy
@@ -505,6 +528,8 @@ export function createSplitView(env: {
       if (!current()) return
       cityStale = false
       builtLine = line6.sign()
+      lineFailed = ''
+      holdLayout(true)
       const { buildings, streets, areas, trees } = store.state
       const packed = packCorridor({ streets, buildings: { ...buildings, features: [] }, areas: { ...areas, features: [] }, trees: { ...trees, features: [] } })
       filled = null
@@ -558,6 +583,7 @@ export function createSplitView(env: {
     houses = null
     walls = null
     corridor = null
+    holdLayout(false)
   }
 
   const unsubscribe = store.subscribe((c) => {
@@ -578,6 +604,7 @@ export function createSplitView(env: {
     const viaductTouched = touched('metroPillars') || touched('metroSpans')
     if (viaductTouched) viaductDue = true
     if (store.previewCount) return
+    followLine()
     if (touched('footbridges')) sendFootbridges()
     if (viaductTouched) sendRoads()
     if (c.reset || c.touched.some((t) => CITY.has(t.layer))) {
@@ -616,6 +643,8 @@ export function createSplitView(env: {
       createTreeHandles({ store, select: env.select, world: () => world }),
       createWallHandles({ store, select: env.select, world: () => world }),
       createBuildingHandles({ store, select: env.select, world: () => world }),
+      // Before the pillars and spans: the points and control line are taken first.
+      createMetroLineHandles({ store, select: env.select, world: () => world, camera: stage.camera, editing: () => settings.mode !== '2d' && env.selecting() && env.editing('metroPoints') && env.pickable('metroPoints') }),
       createMetroHandles({ store, select: env.select, world: () => world }),
       createStationHandles({ store, select: env.select, world: () => world }),
       createAreaHandles({ store, select: env.select, layer: 'zones' }),
@@ -635,7 +664,8 @@ export function createSplitView(env: {
     },
     say: env.say,
   })
-  drawn.add(lines, mark, handles.group)
+  const ghost = createMetroGhost(store)
+  drawn.add(lines, mark, handles.group, ghost.group)
   let drawnStale = true
   let drawnRev = -1
   const HEIGHT = GROUND + 0.08
@@ -885,6 +915,7 @@ export function createSplitView(env: {
         moveLand()
       }
       if (drawnStale || drawnRev !== store.previewRev) redrawLines()
+      ghost.update()
       world.update(step)
       // The camera has moved: the handles keep their size and place on the screen.
       handles.update()
@@ -901,6 +932,7 @@ export function createSplitView(env: {
       canvas.removeEventListener('pointerleave', onLeave)
       canvas.removeEventListener('dblclick', onDouble)
       handles.dispose()
+      ghost.dispose()
       close()
       for (const o of lines.children) (o as T.Mesh).geometry.dispose()
       for (const o of [ring, post]) o.geometry.dispose()

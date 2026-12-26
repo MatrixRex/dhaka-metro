@@ -69,7 +69,7 @@ export function createStationHandles(env: { store: MapStore; select: SelectTool;
       const t = held()
       if (!t) return ''
       const st = metroData(store).stations.find((v) => v.id === t.id)!
-      return `${st.en}, ${st.length} m. Drag the white handle along the line, a blue one for the length. Roof, lifts and names are in Properties; 3D follows with Update 3D.`
+      return `${st.en}, ${st.length} m. Drag the white handle along the line, a blue one for the length. Roof, lifts and names are in Properties.`
     },
     update() {},
     dispose() {},

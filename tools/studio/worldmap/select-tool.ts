@@ -672,6 +672,21 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     drag = { kind: 'pillar', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, orig, part, off: { x: held.x - at.x, z: held.z - at.z }, preview: null }
     view.redraw()
   }
+  /** The left button goes down on a control point of the metro line in the 3D view; Ctrl removes it. */
+  function pressLinePoint(target: Target, p: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY' | 'ctrlKey' | 'shiftKey'>) {
+    activeVertex = null
+    if (ev.ctrlKey) return void (editable(target) && removePoint([target.id]))
+    select([target])
+    if (editable(target)) drag = { kind: 'point', at: p, client: { x: ev.clientX, y: ev.clientY }, active: false, target, off: { x: 0, z: 0 }, next: null }
+    view.redraw()
+  }
+  /** The left button goes down on the control line in the 3D view: a drag cuts the span there. */
+  function pressCut(target: Target, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
+    activeVertex = null
+    select([target])
+    if (env.usable('metroPoints')) drag = { kind: 'cut', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, next: null }
+    view.redraw()
+  }
   /** The left button goes down on a station, or on a handle of it, on the map or in the 3D view. */
   function pressStation(target: Target, part: StationHandle, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
     const st = store.get('metroStations', target.id) as unknown as MetroStation | undefined
@@ -1188,8 +1203,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       'Footbridge: drag it along its road, or on to another: it stays square on the road and takes its widths. Alt moves it freely. Drag a white square at an end to move that landing out or in, or to turn the footbridge.',
       'Footbridge over a crossing: drag a square to put that landing anywhere; near a footpath it stands on it, its stairs along the road. The round point beyond it turns the stairs, the one in the middle moves the middle alone, and a deck moves all of it. Alt: freely.',
       'Walls beside a road and footbridges over it go along when the road is bent, moved or made wider.',
-      'Metro line: drag a round control point to bend it; drag the dashed control line to cut a span and add a point there; Ctrl-click or Delete on a point removes it. Stations and pillars stay on the line. In 3D press Update 3D afterwards.',
-      'Metro station: drag it along the line, or drag the handle at an end for its length; pillars beside it are fitted again. Roof, lifts and names are in Properties. In 3D press Update 3D afterwards.',
+      'Metro line: drag a round control point to bend it; drag the dashed control line to cut a span and add a point there; Ctrl-click or Delete on a point removes it. Stations and pillars stay on the line.',
+      'Metro station: drag it along the line, or drag the handle at an end for its length; pillars beside it are fitted again. Roof, lifts and names are in Properties.',
       'Viaduct pillar: click it and drag it along the line; drag the round handle on a portal leg or an L column across. Delete removes it. Click the deck for its span: type, spacing and catenary are in Properties.',
       'Drag a white square (corner) to reshape; drag a pale diamond (edge middle) to add a corner.',
       'Ctrl-click a corner, or Delete on a clicked corner, removes it (never below 3 points, 2 for a wall).',
@@ -1604,6 +1619,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     pressVertex,
     pressPillar,
     pressStation,
+    pressLinePoint,
+    pressCut,
     pillarHandles,
     pressHeight,
     pressGate,

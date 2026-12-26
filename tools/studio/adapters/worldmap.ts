@@ -69,7 +69,7 @@ const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   walls: 'Lock walls',
 }
 /** What is edited in the 3D view. */
-const IN_3D: ReadonlySet<LayerName> = new Set<LayerName>(['roads', 'roadNodes', 'footbridges', 'buildings', 'zones', 'trees', 'areas', 'metroStations', 'metroPillars', 'metroSpans', 'walls'])
+const IN_3D: ReadonlySet<LayerName> = new Set<LayerName>(['roads', 'roadNodes', 'footbridges', 'buildings', 'zones', 'trees', 'areas', 'metroStations', 'metroPillars', 'metroSpans', 'metroPoints', 'walls'])
 type Locks = Record<(typeof LOCKABLE)[number], boolean>
 
 function read<T>(key: string): Partial<T> | null {

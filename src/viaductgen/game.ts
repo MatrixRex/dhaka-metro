@@ -6,6 +6,7 @@
 import * as T from 'three'
 import { assetUrl } from '../assets'
 import { keeperNow, signOf } from '../keep.ts'
+import { alike, lineStretch, SAME } from '../linefollow.ts'
 import { patch } from '../nightlight'
 import { lineToWorld, type RoadSections } from '../roads/section'
 import { line6 } from '../route'
@@ -50,11 +51,15 @@ type BuiltSegment = {
   lod: LineLod
   /** Made when its supports are first changed. */
   path?: Path
+  /** Where the line lay under it when it was built. */
+  shape: number[]
 }
 
 const segmentPath = (seg: ViaductSegmentPlan) => routePath(line6, seg.start, () => 0, 0, 0)
 /** Whether a support is drawn: those of a segment's pieces that are, in order, go with its `plans`. */
 const stands = (sup: Support) => sup.kind !== 'none' && sup.bearings.length > 0
+/** What a segment's girder and track are made of, wherever on the line it is. */
+const deckShape = (seg: ViaductSegmentPlan) => ({ length: seg.end - seg.start, pieces: seg.pieces.length, specs: JSON.parse(deckOf(seg)) })
 /** Whether two plans of a segment can differ in what holds it up only. */
 const SUPPORT_KEYS = new Set(['support', 'legsAt', 'column', 'x', 'width', 'endSupport'])
 const deckOf = (seg: ViaductSegmentPlan) => JSON.stringify(seg.specs, (key, value) => (SUPPORT_KEYS.has(key) ? undefined : value))
@@ -74,6 +79,8 @@ export type GameViaduct = {
   stats: () => { segments: number; chunks: number; warnings: number }
   /** Puts another plan in place of this one: the segments that differ are built again, and shown as before until then. */
   replan: (next: Line6ViaductPlan, sections: RoadSections) => void
+  /** The line itself is another now: segments that still lie where they were stay, the rest are built again and shown as before until then. */
+  reline: (input: MetroPlanInput) => void
   /** Plans with other pillars: supports that change are put in place at once, and where the girder changes too the segment is built again. */
   remark: (input: MetroPlanInput) => void
   /** Where a ray in render space first meets the girders, supports or track as they are shown; `s` is the surveyed chainage there. */
@@ -136,7 +143,7 @@ export async function createGameViaduct(
   }
 
   /** Turns a built segment into another plan of the same deck: the supports of the chunks where one changed are drawn again. */
-  function refit(b: BuiltSegment, next: ViaductSegmentPlan) {
+  function refit(b: BuiltSegment, next: ViaductSegmentPlan, tol = 0) {
     const was = b.plan
     if (was === next) return
     b.plan = next
@@ -145,7 +152,8 @@ export async function createGameViaduct(
     const supports = next.pieces.flatMap((p) => (p.spec.type === 'station' ? [] : p.supports.filter(stands)))
     const changed = new Set<LineChunk>()
     supports.forEach((sup, i) => {
-      if (JSON.stringify(next.plans[i].plan) !== JSON.stringify(was.plans[i].plan)) changed.add(chunkOf(sup))
+      // (warnings are not drawn)
+      if (!alike({ ...next.plans[i].plan, warnings: 0 }, { ...was.plans[i]?.plan, warnings: 0 }, tol)) changed.add(chunkOf(sup))
     })
     for (const c of changed) {
       const path = (b.path ??= segmentPath(next))
@@ -156,6 +164,22 @@ export async function createGameViaduct(
       })
       replaceGroup(c, ctxs, 'piers')
     }
+  }
+
+  /**
+   * The segment shown, after another plan of the line: it stays, with the supports that changed drawn again, when
+   * its girder lies where it did; else it is built again. What differs by a few centimetres of a line sampled
+   * anew, or only in the road under it, is the same.
+   */
+  function keep(seg: ViaductSegmentPlan) {
+    const b = built.get(seg.id)
+    if (!b) return
+    // Holds places of the line as it was.
+    b.path = undefined
+    if (alike(b.shape, lineStretch(seg.start, seg.end)) && alike(deckShape(b.plan), deckShape(seg))) {
+      refit(b, seg, SAME)
+      stale.delete(seg.id)
+    } else stale.add(seg.id)
   }
 
   // --- Segments kept from an earlier page load (the Studio only) ---
@@ -178,6 +202,7 @@ export async function createGameViaduct(
 
   function* buildSegment(seg: ViaductSegmentPlan): Generator<void, BuiltSegment> {
     const sign = keeper ? signFor(seg) : ''
+    const shape = lineStretch(seg.start, seg.end)
     const had = left.get(seg.id)
     // Used once: its arrays are the segment's now.
     if (had) left.set(seg.id, { sign: '', parts: [] })
@@ -194,7 +219,7 @@ export async function createGameViaduct(
 
     const lod = new LineLod(chunks, LEVELS.length)
     if (debugOn) lod.setDebug(true)
-    return { plan: seg, group, origin, lod }
+    return { plan: seg, group, origin, lod, shape }
   }
 
   function* drawSegment(seg: ViaductSegmentPlan): Generator<void, LineChunk[]> {
@@ -313,9 +338,15 @@ export async function createGameViaduct(
       sections = nextSections
       for (const seg of plan.segments) {
         if (before.get(seg.id) === segmentKey(seg)) continue
-        if (built.has(seg.id)) stale.add(seg.id)
         if (job?.seg.id === seg.id) job = undefined
+        keep(seg)
       }
+    },
+    reline(input) {
+      plan = planLine6(sections, input)
+      job = undefined
+      left.clear()
+      for (const seg of plan.segments) keep(seg)
     },
     remark(input) {
       plan = remarkPlan(plan, sections, input)

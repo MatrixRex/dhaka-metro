@@ -59,8 +59,8 @@ export type Aim = {
   y: number
   /** The place under the pointer at a height; null above the horizon or far away. */
   at(y?: number): Point | null
-  /** Points of a line in pixels of the view; null behind the camera. */
-  onScreen(pts: ArrayLike<number>): Screen[]
+  /** Points of a line in pixels of the view, at a height; null behind the camera. */
+  onScreen(pts: ArrayLike<number>, y?: number): Screen[]
   /** Metres from the camera to a place on the ground. */
   reach(p: Point): number
 }
@@ -279,7 +279,7 @@ export function createSceneHandles(env: {
       if (lit?.mark) {
         let p: Point | null = lit.at
         if (pressed && select.dragged) for (const ed of editors) p = ed.follow?.(pressed.last) ?? p
-        put(p.x, p.z, 14, AMBER)
+        put(p.x, p.z, 14, AMBER, lit.y)
       }
     }
     geometry.setDrawRange(0, n)
