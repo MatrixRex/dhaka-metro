@@ -7,6 +7,9 @@
 // The kit works in station-local x' = x - 2.15 (symmetric about the centre line) and local z
 // (0 = middle of the platform); the scene group is placed at x = 2.15.
 
+/** The inner column rows under a station: one in the middle, between the two facade rows. */
+export const INNER_COLUMNS: readonly number[] = [0]
+
 export interface StationNames {
   en: string
   bn: string
@@ -144,6 +147,6 @@ export interface StationSpec {
   platformGlazing: boolean
   /** the train in the preview stops on this track (index into tracks) */
   trainTrack: number
-  /** x' of the inner column rows under the concourse (default [-4.5, 4.5]; moved off a road) */
+  /** x' of the inner column rows under the concourse (default INNER_COLUMNS; moved off a road) */
   columns?: number[]
 }

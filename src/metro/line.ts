@@ -1,0 +1,173 @@
+// The metro line from its map layers: the track the game runs on (src/route/line6.data.ts), its
+// station stops and speed limits. Chainage is arc length of the southbound track, 0 at the first
+// station's stop mark. Pure.
+import type { MetroPillar, MetroPoint, MetroSpan, MetroStation } from '../worldmap/types.ts'
+import { frameAt, nearest, sampleSpline, type Pt, type Sampled } from './spline.ts'
+
+/** The viaduct centre, metres right of the southbound track. */
+export const OFFSET = 2.15
+export const STEP = 5
+/** The track runs this far before the first stop mark. */
+export const RUN_IN = 400
+/** A stop mark is this far past the middle of its station. */
+export const STOP = 60
+export const ORIGIN = [23.78195, 90.38343]
+const FINE = 0.5
+/** Comfortable sideways acceleration (m/s²), shortest limit (m), samples either side for the radius. */
+const LATERAL = 1.0,
+  MERGE = 150,
+  SPAN = 4
+
+/** The points in the direction of travel, as the spans chain them. Throws when they are not one open chain. */
+export function chainPoints(points: readonly MetroPoint[], spans: readonly MetroSpan[]): MetroPoint[] {
+  const byId = new Map(points.map((p) => [p.id, p]))
+  const next = new Map(spans.map((s) => [s.a, s.b]))
+  const ends = new Set(spans.map((s) => s.b))
+  const heads = points.filter((p) => !ends.has(p.id))
+  const out: MetroPoint[] = []
+  for (let id: string | undefined = heads[0]?.id; id !== undefined && out.length <= points.length; id = next.get(id)) {
+    const p = byId.get(id)
+    if (!p) break
+    out.push(p)
+  }
+  if (heads.length !== 1 || next.size !== spans.length || ends.size !== spans.length || out.length !== points.length || spans.length !== points.length - 1)
+    throw new Error('the metro spans do not form one open chain through every point')
+  return out
+}
+
+/** The viaduct centre curve through the control points, every FINE metres. */
+export const centreCurve = (chain: readonly MetroPoint[]): Sampled =>
+  sampleSpline(chain.map((p) => [p.x, p.z] as Pt), 3, FINE)
+
+/** Where each pillar stands: the centre line's frame there (right of travel is (-dz, dx)). */
+export function pillarPlaces(chain: readonly MetroPoint[], spans: readonly MetroSpan[], centre: Sampled, pillars: readonly MetroPillar[]) {
+  const index = new Map(chain.map((p, i) => [p.id, i]))
+  const starts = new Map(spans.map((s) => [s.id, centre.sAt[index.get(s.a)!]]))
+  return pillars.map((pillar) => ({ pillar, ...frameAt(centre, starts.get(pillar.span)! + pillar.along) }))
+}
+
+/** The southbound track: the centre curve shifted left, sampled evenly again. */
+export function trackCurve(centre: Sampled): Sampled {
+  const n = centre.xz.length / 2
+  const pts: Pt[] = []
+  for (let i = 0; i < n; i++) {
+    const f = frameAt(centre, i * centre.step)
+    // Right of travel is (-dz, dx).
+    pts.push([f.x + f.dz * OFFSET, f.z - f.dx * OFFSET])
+  }
+  const at = [0]
+  for (let i = 1; i < n; i++) at.push(at[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]))
+  const length = at[n - 1],
+    count = Math.round(length / FINE),
+    step = length / count
+  const xz: number[] = []
+  for (let i = 0, j = 1; i <= count; i++) {
+    const s = Math.min(length, i * step)
+    while (j < n - 1 && at[j] < s) j++
+    const f = (s - at[j - 1]) / (at[j] - at[j - 1] || 1)
+    xz.push(pts[j - 1][0] + (pts[j][0] - pts[j - 1][0]) * f, pts[j - 1][1] + (pts[j][1] - pts[j - 1][1]) * f)
+  }
+  return { xz, step, length, sAt: [] }
+}
+
+/** The limit at every sample from the curvature (scripts/osm/build.mjs), km/h. */
+function curveLimits(samples: readonly Pt[]): number[] {
+  const dist = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1])
+  const limit = samples.map((b, i) => {
+    const a = samples[Math.max(0, i - SPAN)],
+      c = samples[Math.min(samples.length - 1, i + SPAN)]
+    const cross = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+    const radius = cross > 1e-6 ? (dist(a, b) * dist(b, c) * dist(a, c)) / (2 * cross) : Infinity
+    return Math.max(35, Math.min(80, Math.floor((Math.sqrt(radius * LATERAL) * 3.6) / 5) * 5))
+  })
+  // Remove segments shorter than MERGE. Limits are only ever lowered.
+  const minimum = Math.ceil(MERGE / STEP)
+  for (;;) {
+    const runs: { from: number; to: number; v: number }[] = []
+    for (let i = 0; i < limit.length; i++)
+      if (i && limit[i] === limit[i - 1]) runs[runs.length - 1].to = i + 1
+      else runs.push({ from: i, to: i + 1, v: limit[i] })
+    const short = runs
+      .map((r, i) => ({ ...r, i }))
+      .filter((r) => r.to - r.from < minimum && runs.length > 1)
+      .sort((a, b) => a.to - a.from - (b.to - b.from) || a.from - b.from)[0]
+    if (!short) return limit
+    const near = [runs[short.i - 1]?.v, runs[short.i + 1]?.v].filter((v) => v !== undefined)
+    const lower = near.filter((v) => v < short.v)
+    if (lower.length) limit.fill(Math.max(...lower), short.from, short.to)
+    else {
+      const from = Math.max(0, Math.min(limit.length - minimum, short.from - Math.floor((minimum - short.to + short.from) / 2)))
+      for (let i = from; i < from + minimum; i++) limit[i] = Math.min(limit[i], short.v)
+    }
+  }
+}
+
+export type LineData = {
+  /** x, z of the track every STEP metres from chainage -RUN_IN. */
+  samples: Pt[]
+  stations: { en: string; bn: string; at: number; side: number }[]
+  limits: [number, number, number][]
+}
+
+export function lineData(points: readonly MetroPoint[], spans: readonly MetroSpan[], stations: readonly MetroStation[]): LineData {
+  const chain = chainPoints(points, spans)
+  const centre = centreCurve(chain),
+    track = trackCurve(centre)
+  const placed = stations.map((st) => ({ st, arc: nearest(track, st.x, st.z).s })).sort((a, b) => a.arc - b.arc)
+  /** The arc length of chainage 0. */
+  const zero = placed[0].arc + STOP
+  const count = Math.round((track.length - zero + RUN_IN) / STEP) + 1
+  const samples: Pt[] = Array.from({ length: count }, (_, i) => {
+    const f = frameAt(track, zero - RUN_IN + i * STEP)
+    return [f.x, f.z]
+  })
+  const limit = curveLimits(samples)
+  // A span's own limit overrides the curvature.
+  const chainageOf = (i: number) => {
+    const f = frameAt(centre, centre.sAt[i])
+    return nearest(track, f.x, f.z).s - zero
+  }
+  const byStart = new Map(spans.map((s) => [s.a, s]))
+  chain.forEach((p, i) => {
+    const v = byStart.get(p.id)?.limit
+    if (v === undefined) return
+    const a = chainageOf(i),
+      b = chainageOf(i + 1)
+    for (let k = 0; k < count; k++) if (-RUN_IN + k * STEP >= a && -RUN_IN + k * STEP < b) limit[k] = v
+  })
+  const end = -RUN_IN + (count - 1) * STEP
+  const limits: [number, number, number][] = []
+  for (let i = 0; i < count; i++)
+    if (!i || limit[i] !== limit[i - 1]) {
+      const from = -RUN_IN + i * STEP
+      if (limits.length) limits[limits.length - 1][1] = from
+      limits.push([from, end, limit[i]])
+    }
+  return {
+    samples,
+    stations: placed.map(({ st, arc }) => ({ en: st.en, bn: st.bn, at: Math.round((arc + STOP - zero) * 10) / 10, side: -1 })),
+    limits,
+  }
+}
+
+/** The text of src/route/line6.data.ts. */
+export function lineModule({ samples, stations, limits }: LineData): string {
+  const bytes = new Uint8Array(Float32Array.from(samples.flat()).buffer)
+  let binary = ''
+  for (const b of bytes) binary += String.fromCharCode(b)
+  return [
+    '// Generated by scripts/map/bake-line.mjs from mapdata/metro-*.json. Do not edit.',
+    '// Map data (c) OpenStreetMap contributors, ODbL.',
+    'export const data = {',
+    '  origin: [' + ORIGIN.join(', ') + '],',
+    '  step: ' + STEP + ',',
+    '  start: ' + -RUN_IN + ',',
+    "  xz: '" + btoa(binary) + "',",
+    '  stations: [',
+    ...stations.map((s) => '    ' + JSON.stringify(s) + ','),
+    '  ],',
+    '  limits: ' + JSON.stringify(limits) + ' as [number, number, number][],',
+    '}',
+    '',
+  ].join('\n')
+}

@@ -5,7 +5,7 @@
 // wall linings in facade.ts.
 import { Ctx, v3 } from './geom'
 import { C } from './kit'
-import type { StationSpec } from './types'
+import { INNER_COLUMNS, type StationSpec } from './types'
 import { frameLines } from './structure'
 import { DOOR_TOP } from './facade'
 import { wellRects } from './vertical'
@@ -22,10 +22,10 @@ export function concourse(ctx: Ctx, spec: StationSpec) {
 
   // clad interior columns
   for (const z of frameLines(spec))
-    for (const s of [-1, 1]) {
+    for (const x of spec.columns ?? INNER_COLUMNS) {
       if (Math.abs(z) > L2 - 12) continue
-      ctx.box(s * 4.5 - 0.7, s * 4.5 + 0.7, y, CEIL, z - 0.7, z + 0.7, C.tile)
-      ctx.box(s * 4.5 - 0.72, s * 4.5 + 0.72, y, y + 0.12, z - 0.72, z + 0.72, C.stone)
+      ctx.box(x - 0.7, x + 0.7, y, CEIL, z - 0.7, z + 0.7, C.tile)
+      ctx.box(x - 0.72, x + 0.72, y, y + 0.12, z - 0.72, z + 0.72, C.stone)
     }
 
   // ceiling: baffles in the middle, sloped white soffits towards the windows (int061, int064)
