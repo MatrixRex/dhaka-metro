@@ -697,6 +697,7 @@ export function createSplitView(env: {
     // Dragged roads, and a single road, round point, footbridge, section or shape, are drawn with their handles; so are trees.
     const others = (layer: LayerName, dragging: boolean) =>
       layer === 'roads' || layer === 'roadNodes' ? !dragging && list.length > 1 : ['footbridges', 'areas', 'buildings', 'zones', 'metroPillars', 'metroSpans', 'walls', 'metroStations'].includes(layer) ? list.length > 1 : layer !== 'trees' || !list.every((t) => t.layer === 'trees')
+    // A selected entrance has its own outline (station-handles.ts), not that of its station.
     const add = (layer: LayerName, f: unknown, look: typeof selected) => {
       const outlines = outlinesOf(layer, f).map(({ line, closed }) => (closed ? [...Array.from(line), line[0], line[1]] : line))
       const o = fatLines(outlines, look, lines.position.x, lines.position.z)
@@ -710,7 +711,7 @@ export function createSplitView(env: {
     else
       for (const t of list.slice(0, 200)) {
         const f = store.get(t.layer, t.id)
-        if (f && others(t.layer, false)) add(t.layer, f, selected)
+        if (f && !(t.layer === 'metroStations' && t.arm) && others(t.layer, false)) add(t.layer, f, selected)
       }
   }
 

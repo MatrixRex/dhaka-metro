@@ -1,10 +1,11 @@
 // The surveyed line: s is chainage in metres from Uttara North, x east, z south.
 import { signOf } from './keep.ts'
 import type { RoofEdge, RoofType } from './stationgen/types.ts'
+import type { MetroEntrance } from './worldmap/types.ts'
 import { data } from './route/line6.data.ts'
 
 /** A stop: `at` is the stop mark's chainage, the rest how its station is built. */
-export type Station = { en: string; bn: string; at: number; side: number; length: number; roof: RoofType; edge: RoofEdge; lifts: number }
+export type Station = { en: string; bn: string; at: number; side: number; length: number; roof: RoofType; edge: RoofEdge; lifts: number; entrances?: MetroEntrance[] }
 export type Frame = { x: number; z: number; dirX: number; dirZ: number; heading: number }
 /** The line as line6.data.ts has it. */
 export type RouteData = { step: number; start: number; xz: string; stations: Station[]; limits: [number, number, number][] }

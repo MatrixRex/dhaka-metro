@@ -1,5 +1,6 @@
 // Checks of the metro layers (mapdata/metro-*.json). Pure.
 import { dimsFor } from '../stationgen/types.ts'
+import { EXIT_LETTERS, footprint, kitEntrances } from '../stationgen/entrance-shape.ts'
 import { ENTRANCE_TYPES, METRO_LIMITS, METRO_PIERS, PILLAR_TYPES } from '../worldmap/types.ts'
 import type { MetroPillar, MetroPoint, MetroSpan, MetroStation } from '../worldmap/types.ts'
 import { centreCurve, chainPoints } from './line.ts'
@@ -18,6 +19,32 @@ function radiusAt(c: Sampled, s: number): number {
   return cross > 1e-6 ? (Math.hypot(b.x - a.x, b.z - a.z) * Math.hypot(d.x - b.x, d.z - b.z) * Math.hypot(d.x - a.x, d.z - a.z)) / (2 * cross) : Infinity
 }
 
+function inside(x: number, z: number, ring: readonly number[]) {
+  let odd = false
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2)
+    if (ring[i + 1] > z !== ring[j + 1] > z && x < ((ring[j] - ring[i]) * (z - ring[i + 1])) / (ring[j + 1] - ring[i + 1]) + ring[i]) odd = !odd
+  return odd
+}
+
+/** Whether any of these station-space rectangles, of a station at arc `mid`, lies in a building. */
+function standsIn(curve: Sampled, mid: number, rects: { x0: number; x1: number; z0: number; z1: number }[], buildings: readonly { rings: readonly (readonly number[])[] }[]) {
+  if (!buildings.length) return false
+  const c = frameAt(curve, mid)
+  const near = buildings.filter((b) => Math.hypot(b.rings[0][0] - c.x, b.rings[0][1] - c.z) < 300)
+  return rects.some(({ x0, x1, z0, z1 }) => {
+    const nx = Math.ceil((x1 - x0) / 0.7),
+      nz = Math.ceil((z1 - z0) / 0.7)
+    for (let k = 0; k <= nz; k++) {
+      const f = frameAt(curve, mid - (z0 + ((z1 - z0) * k) / nz))
+      for (let i = 0; i <= nx; i++) {
+        const u = x0 + ((x1 - x0) * i) / nx
+        if (near.some((b) => inside(f.x - f.dz * u, f.z + f.dx * u, b.rings[0]))) return true
+      }
+    }
+    return false
+  })
+}
+
 /** The six-car train, metres (src/sim.ts). */
 const TRAIN = 120
 export type MetroIssue = { level: 'error' | 'warning'; layer: 'metroPoints' | 'metroSpans' | 'metroStations' | 'metroPillars'; id: string; msg: string; x: number; z: number }
@@ -25,7 +52,14 @@ export type MetroIssue = { level: 'error' | 'warning'; layer: 'metroPoints' | 'm
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const within = (v: unknown, [lo, hi]: readonly [number, number]) => finite(v) && v >= lo && v <= hi
 
-export function checkMetro(points: readonly MetroPoint[], spans: readonly MetroSpan[], stations: readonly MetroStation[], pillars: readonly MetroPillar[] = []): MetroIssue[] {
+export function checkMetro(
+  points: readonly MetroPoint[],
+  spans: readonly MetroSpan[],
+  stations: readonly MetroStation[],
+  pillars: readonly MetroPillar[] = [],
+  /** Outlines of buildings, for the entrances that stand in one. */
+  buildings: readonly { rings: readonly (readonly number[])[] }[] = [],
+): MetroIssue[] {
   const issues: MetroIssue[] = []
   const add = (level: MetroIssue['level'], layer: MetroIssue['layer'], id: string, msg: string, x = NaN, z = NaN) => issues.push({ level, layer, id, msg, x, z })
   for (const p of points) if (!finite(p.x) || !finite(p.z)) add('error', 'metroPoints', p.id, 'x or z is not a finite number')
@@ -112,6 +146,18 @@ export function checkMetro(points: readonly MetroPoint[], spans: readonly MetroS
     const platform = 2 * dimsFor('side', st.length).platformHalf
     if (platform < TRAIN) warn(`its platforms are ${Math.round(platform)} m, shorter than the ${TRAIN} m train`)
     if (st.kind === 'island') warn('island platforms are not built yet: it gets side platforms')
+    // Entrances are built as they are written: nothing moves them or takes them away, so say what is wrong.
+    const dims = dimsFor('side', st.length)
+    const taken: { id: string; x0: number; x1: number; z0: number; z1: number }[] = []
+    for (const e of st.entrances ?? []) {
+      if (!EXIT_LETTERS.includes(e.id)) warn(`entrance ${e.id}: exits are lettered ${EXIT_LETTERS[0]} to ${EXIT_LETTERS.at(-1)}`)
+      if (Math.abs(e.along) > st.length / 2 - 2.5) warn(`entrance ${e.id}: its footbridge misses the station`)
+      const rects = footprint(kitEntrances([e])[0], dims)
+      const other = taken.find((t) => rects.some((r) => r.x0 < t.x1 - 0.2 && r.x1 > t.x0 + 0.2 && r.z0 < t.z1 - 0.2 && r.z1 > t.z0 + 0.2))
+      if (other) warn(`entrances ${other.id} and ${e.id} run into each other`)
+      taken.push(...rects.map((r) => ({ id: e.id, ...r })))
+      if (standsIn(curve, s, rects, buildings)) warn(`entrance ${e.id} stands in a building`)
+    }
   })
   const index = new Map(chain.map((p, i) => [p.id, i]))
   const starts = new Map(spans.map((v) => [v.id, curve.sAt[index.get(v.a)!]]))

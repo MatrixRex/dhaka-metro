@@ -6,7 +6,7 @@ import type { FolderApi } from 'tweakpane'
 import { builtAt } from '../../../src/worldmap/kerb.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { AREA_KINDS, CORNER_RADIUS_RANGE, ISLAND_ROUND_RANGE, BEND_RADIUS_RANGE, ROAD_FOOT_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, METRO_LIMITS, METRO_PIERS, PILLAR_TYPES, WALL_LIMITS, WALL_TYPES } from '../../../src/worldmap/types.ts'
-import type { Corner, JunctionArm, LayerName, MetroPillar, MetroPoint, MetroSpan, MetroStation, Road, Wall, RoadNode } from '../../../src/worldmap/types.ts'
+import type { Corner, JunctionArm, LayerName, MetroEntrance, MetroPillar, MetroPoint, MetroSpan, MetroStation, Road, Wall, RoadNode } from '../../../src/worldmap/types.ts'
 import { addGate } from '../../../src/worldmap/wall-edit.ts'
 import { largestRadius } from '../../../src/worldmap/corner.ts'
 import { clockwise, convexHull, rowFromPolygon } from '../../../src/worldmap/convert.ts'
@@ -54,6 +54,11 @@ const isBlank = (v: unknown) => typeof v === 'number' && Number.isNaN(v)
 /** A field's list of choices, as the panel library takes it when it changes. */
 const choices = (list: Record<string, unknown>, mixed: boolean) => [...(mixed ? [{ text: MIXED, value: MIXED as unknown }] : []), ...Object.entries(list).map(([text, value]) => ({ text, value }))]
 const decimals = (step: unknown) => (String(step).split('.')[1] ?? '').length
+
+/** The types of entrance as they are chosen: a stair with lifts is a stair in the data. */
+const ENTRANCE_NAME = { stair: 'Stair', 'stair-lift': 'Stair + lift', 'double-stair': 'Double stair', lift: 'Lift only', escalator: 'Escalator' }
+type EntranceKind = keyof typeof ENTRANCE_NAME
+const entranceKind = (e: MetroEntrance): EntranceKind => (e.type === 'stair' && e.lifts ? 'stair-lift' : e.type)
 
 const options = (list: readonly string[]) => Object.fromEntries(list.map((v) => [v, v]))
 const plain = (key: string, params: Record<string, unknown>, name = key): Field => ({
@@ -962,7 +967,8 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       return
     }
     folder.title = `Properties: ${t.id}`
-    if (t.layer === 'metroStations') addStation(t)
+    if (t.layer === 'metroStations' && t.arm) addEntrance(t)
+    else if (t.layer === 'metroStations') addStation(t)
     else if (t.layer === 'metroPillars') addPillar(t)
     else if (t.layer === 'metroSpans') addSpan(t)
     else addControlPoint(t)
@@ -1004,9 +1010,59 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     }, `${short} to ${long} m, the middle stays. The platforms stay as long as the six-car train needs.`)
     addChoice('roof', st.roof, { 'Green vault': 'vault', 'Green and red shells': 'shells' }, (roof) => set({ roof: roof as MetroStation['roof'] }))
     addChoice('roof edge', st.edge, { Red: 'red', Green: 'green' }, (edge) => set({ edge: edge as MetroStation['edge'] }))
-    addChoice('lifts per side', st.lifts, { None: 0, One: 1, Two: 2 }, (lifts) => set({ lifts }))
     folder.addBinding({ at: `x ${st.x.toFixed(1)}, z ${st.z.toFixed(1)}` }, 'at', { label: 'middle', readonly: true })
+    for (const e of st.entrances)
+      folder.addButton({ title: `Exit ${e.id}: ${ENTRANCE_NAME[entranceKind(e)]}, ${e.side < 0 ? 'west' : 'east'}` }).on('click', () => select.select({ layer: 'metroStations', id: st.id, arm: e.id }))
+    for (const side of [-1, 1] as const)
+      folder.addButton({ title: `Add entrance ${side < 0 ? 'west' : 'east'}` }).on('click', () => {
+        if (refused(['metroStations'])) return
+        const made = metro.addEntrance(st.id, side)
+        if (typeof made === 'string') ctx.say(made, true)
+        else select.select({ layer: 'metroStations', id: st.id, arm: made.letter })
+      })
     addChecks(t)
+  }
+
+  function addEntrance(t: Target) {
+    const st = store.get('metroStations', t.id) as MetroStation | undefined
+    const e = st?.entrances.find((v) => v.id === t.arm)
+    if (!st || !e) return
+    folder.title = `Properties: exit ${e.id}, ${st.en}`
+    const set = (patch: Partial<MetroEntrance>) => {
+      if (!refused(['metroStations'])) metro.entrance(st.id, e.id, patch)
+    }
+    const number = (label: string, value: number, step: number, patch: (v: number) => Partial<MetroEntrance>, hint: string) => {
+      const row = folder.addBinding({ value }, 'value', { label, step, format: (v: number) => v.toFixed(decimals(step)) })
+      row.element.title = hint
+      row.on('change', (ev: { last?: boolean; value: number }) => {
+        if (applying || ev.last === false || !Number.isFinite(ev.value)) return
+        set(patch(ev.value))
+        later()
+      })
+    }
+    const choice = <V extends string | number>(label: string, value: V, list: Record<string, V>, patch: (v: V) => Partial<MetroEntrance>) =>
+      folder.addBinding({ value }, 'value', { label, options: list }).on('change', (ev: { value: V }) => {
+        if (applying) return
+        set(patch(ev.value))
+        later()
+      })
+    const kind = entranceKind(e)
+    choice('type', kind, Object.fromEntries(Object.entries(ENTRANCE_NAME).map(([k, v]) => [v, k])) as Record<string, EntranceKind>, (v) =>
+      v === 'stair-lift'
+        ? { type: 'stair', lifts: Math.max(1, e.lifts) }
+        : { type: v, lifts: v === 'stair' ? 0 : v === 'lift' ? 1 : Math.min(1, e.lifts) },
+    )
+    if (kind !== 'stair' && kind !== 'lift') choice('lifts', e.lifts, kind === 'stair-lift' ? { One: 1, Two: 2 } : { None: 0, One: 1 }, (lifts) => ({ lifts }))
+    choice('side', e.side, { West: -1, East: 1 }, (side) => ({ side: side as -1 | 1 }))
+    number('out m', e.out, 0.1, (out) => ({ out }), `From the station's centre line to the middle of the stairs, ${METRO_LIMITS.out.join(' to ')} m.`)
+    number('along m', e.along, 0.1, (along) => ({ along }), 'From the middle of the station, towards Motijheel. It goes to the middle of a bay, between two piers.')
+    if (kind !== 'lift' && kind !== 'double-stair') {
+      const ends = store.state.metroStations.features as unknown as MetroStation[]
+      choice('foot towards', e.dir, { [ends[0].en]: 1, [ends[ends.length - 1].en]: -1 }, (dir) => ({ dir: dir as -1 | 1 }))
+    }
+    folder.addButton({ title: 'Remove entrance' }).on('click', () => select.deleteSelected())
+    folder.addButton({ title: `Back to ${st.en}` }).on('click', () => select.select({ layer: 'metroStations', id: st.id }))
+    addChecks({ layer: t.layer, id: t.id })
   }
 
   function addPillar(t: Target) {

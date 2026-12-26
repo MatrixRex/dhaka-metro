@@ -222,7 +222,7 @@ export async function createMapStore() {
   /** The program's line follows the map's (src/route.ts). True when it changed. */
   function applyLine(): boolean {
     const { metroPoints, metroSpans, metroStations } = state
-    const from = JSON.stringify([metroPoints.features, metroSpans.features.map((s) => [s.a, s.b, s.limit]), metroStations.features.map((s) => [s.en, s.bn, s.x, s.z, s.length, s.roof, s.edge, s.lifts])])
+    const from = JSON.stringify([metroPoints.features, metroSpans.features.map((s) => [s.a, s.b, s.limit]), metroStations.features.map((s) => [s.en, s.bn, s.x, s.z, s.length, s.roof, s.edge, s.lifts, s.entrances])])
     if (from === lineMade || !metroPoints.features.length || !metroStations.features.length) return false
     lineMade = from
     try {

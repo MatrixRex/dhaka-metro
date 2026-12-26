@@ -20,11 +20,12 @@ import { roof } from './roof'
 import { platformLevel } from './platform'
 import { concourse } from './concourse'
 import { circulationSet } from './vertical'
-import { entrances } from './entrance'
+import { entrances, type EntranceLod } from './entrance'
 import { ground, approach } from './ground'
 
 export * from './types'
 export { stationSpec } from './layout'
+export * from './entrance-shape'
 export { createStationMaterials, STEP_PITCH, ESC_SPEED } from './materials'
 export type { StationMaterials, StationLook } from './materials'
 export { createSignAtlas } from './signs'
@@ -55,6 +56,10 @@ export interface BuildOptions {
   approach?: boolean
   entrances?: boolean
   concourse?: boolean
+  /** The entrances' far levels too, as the parts 'entrances_LOD1' and 'entrances_LOD2'; 'entrances' is LOD0. */
+  lods?: boolean
+  /** Which level of detail the part 'entrances' is built at, without `lods`. */
+  entranceLod?: EntranceLod
 }
 
 /** The game's centre line between the tracks (src/scenery.ts, src/guideway.ts). */
@@ -89,8 +94,15 @@ export function* buildStationSteps(
     yield
   }
   if (opts.concourse !== false) concourse(ctx, spec)
-  if (opts.entrances !== false) entrances(ctx, spec, atlas)
-  yield
+  if (opts.entrances !== false) {
+    entrances(ctx, spec, atlas, opts.entranceLod)
+    yield
+    if (opts.lods)
+      for (const lod of [1, 2] as const) {
+        entrances(ctx, spec, atlas, lod, 'entrances_LOD' + lod)
+        yield
+      }
+  }
   if (opts.ground !== false) ground(ctx, spec)
   if (opts.approach !== false) approach(ctx, spec)
   const parts = ctx.finish(materials)

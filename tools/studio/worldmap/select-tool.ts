@@ -33,7 +33,7 @@ import type { Edit, MapStore } from './store'
 import type { EditorTool, SnapState } from './toolbox'
 import { geometryOf, placeOf, type PillarPart } from '../../../src/metro/edit.ts'
 import { moved as movedPoint, type Line as MetroLine } from '../../../src/metro/line-edit.ts'
-import { dragged as draggedPillar, metroData, metroOutlines, partsOnMap, pillarAt, pillarText, spanAt, beside as besideLine, controlAt, controlPointAt, cutEdits, lineEdits, removePoints, planStation, shownStation, stationAt, stationHandles, stationPreviews, stationText, type StationHandle, type StationPlan } from './metro-edit'
+import { dragged as draggedPillar, metroData, metroOutlines, partsOnMap, pillarAt, pillarText, spanAt, beside as besideLine, controlAt, controlPointAt, cutEdits, lineEdits, removePoints, planStation, shownStation, stationAt, stationHandles, stationPreviews, stationText, type StationHandle, type StationPlan, draggedEntrance, entranceAt, entranceRings, entranceSpot, entranceText } from './metro-edit'
 import { stationArc } from '../../../src/metro/station-edit.ts'
 import { nearest } from '../../../src/metro/spline.ts'
 import type { MetroPillar, MetroStation } from '../../../src/worldmap/types.ts'
@@ -102,6 +102,7 @@ type Drag =
   | { kind: 'pillar'; at: Point; client: Client; active: boolean; target: Target; orig: MetroPillar; part?: PillarPart; off: Point; preview: MetroPillar | null }
   /** A station along the line (`move`), or one of its ends for its length. `from`: where on the line it was taken hold of. */
   | { kind: 'station'; at: Point; client: Client; active: boolean; target: Target; part: StationHandle; from: number; arc: number; length: number; ids: string[]; plan: StationPlan | null }
+  | { kind: 'entrance'; at: Point; client: Client; active: boolean; target: Target; off: Point; next: MetroStation | null }
   /** A control point of the metro line. `off`: from the pointer to it. */
   | { kind: 'point'; at: Point; client: Client; active: boolean; target: Target; off: Point; next: MetroLine | null }
   /** A piece of the control line: dragged, it is cut and gets a point. The ids are taken at the first move. */
@@ -154,6 +155,7 @@ const reshape = (layer: LayerName, f: Feature, rings: Ring[]): Feature => (layer
 /** One line about a feature for the panel: id, kind, height, style. */
 export function describe(store: MapStore, t: Target | null): string {
   if (!t) return 'nothing selected'
+  if (t.layer === 'metroStations' && t.arm) return `${t.id} · entrance ${t.arm}`
   if (t.arm) return `${t.id} · mouth of ${t.arm.split(':')[0]}`
   const f = store.get(t.layer, t.id) as Feature | undefined
   if (!f) return `${KIND[t.layer]} ${t.id}`
@@ -262,6 +264,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     // A mouth goes with its road: when the road is gone or leaves the crossing.
     const there = (t: Target) => {
       if (!t.arm) return true
+      if (t.layer === 'metroStations') return !!(store.get('metroStations', t.id) as unknown as MetroStation | undefined)?.entrances.some((e) => e.id === t.arm)
       const [road, end] = t.arm.split(':') as [string, 'a' | 'b']
       return store.net.road(road)?.[end] === t.id
     }
@@ -381,6 +384,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       const id = pillarAt(d, at, tol / 2)
       if (id) return { layer: 'metroPillars', id }
     }
+    const entrance = view.cam.scale >= 0.3 && env.pickable('metroStations') ? entranceAt(d, at, tol / 3) : null
+    if (entrance) return { layer: 'metroStations', ...entrance }
     if (hit && !['areas', 'zones', 'trees'].includes(hit.layer)) return null
     // The control line selects the span it belongs to, also inside a station's box.
     const piece = line ? controlAt(d, at, tol) : null
@@ -696,6 +701,21 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     drag = { kind: 'station', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, part, from: nearest(g.centre, at.x, at.z).s, arc: stationArc(g, st), length: st.length, ids: [], plan: null }
     view.redraw()
   }
+  /** The round handles on the entrances of a station, or of the one an entrance of which is selected. */
+  function entranceHandles(id: string): { x: number; z: number; arm: string }[] {
+    const st = shownStation(store, id)
+    if (!st) return []
+    const g = geometryOf(metroData(store))
+    return st.entrances.map((e) => ({ ...entranceSpot(g, st, e), arm: e.id }))
+  }
+  /** The left button goes down on an entrance, on the map or in the 3D view: a drag takes its stairs along and out. */
+  function pressEntrance(target: Target, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
+    activeVertex = null
+    select([target])
+    const spot = entranceHandles(target.id).find((h) => h.arm === target.arm)
+    if (spot && editable(target)) drag = { kind: 'entrance', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, off: { x: spot.x - at.x, z: spot.z - at.z }, next: null }
+    view.redraw()
+  }
   /** The round handles of a selected pillar: itself on the line, and the legs or the column beside it. */
   function pillarHandles(id: string, shown = false): { x: number; z: number; part?: PillarPart }[] {
     const d = metroData(store, shown)
@@ -751,6 +771,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     }
     if (d.kind === 'point' || d.kind === 'cut') return ''
     if (d.kind === 'station') return d.plan ? stationText(d.plan) : ''
+    if (d.kind === 'entrance') return d.next ? entranceText(d.next, d.target.arm!) : ''
     if (d.kind === 'pillar') {
       const p = d.preview ?? d.orig
       if (d.part === undefined) return pillarText(metroData(store), p)
@@ -839,7 +860,12 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       }
       // A selected station has a handle in the middle and one at each end.
       if (sel?.layer === 'metroStations' && editable(sel) && !ev.shiftKey) {
-        const near = stationHandles(store, sel.id)
+        const dot = entranceHandles(sel.id)
+          .map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) }))
+          .filter((h) => h.d <= (HANDLE_PX * 1.6) / view.cam.scale)
+          .sort((a, b) => a.d - b.d)[0]
+        if (dot) return pressEntrance({ layer: 'metroStations', id: sel.id, arm: dot.arm }, at, ev)
+        const near = (sel.arm ? [] : stationHandles(store, sel.id))
           .map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) }))
           .filter((h) => h.d <= (HANDLE_PX * 1.6) / view.cam.scale)
           .sort((a, b) => a.d - b.d)[0]
@@ -851,7 +877,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         if (ev.shiftKey) return select(selection.some((t) => same(t, metro)) ? selection.filter((t) => !same(t, metro)) : [...selection, metro])
         select([metro])
         if (metro.layer === 'metroPillars' && editable(metro)) pressPillar(metro, undefined, at, ev)
-        if (metro.layer === 'metroStations' && editable(metro)) pressStation(metro, 'move', at, ev)
+        if (metro.layer === 'metroStations' && editable(metro)) metro.arm ? pressEntrance(metro, at, ev) : pressStation(metro, 'move', at, ev)
         if (metro.layer === 'metroPoints' && editable(metro)) {
           const p = store.get('metroPoints', metro.id) as unknown as { x: number; z: number }
           drag = { kind: 'point', at, client, active: false, target: metro, off: { x: p.x - at.x, z: p.z - at.z }, next: null }
@@ -957,6 +983,13 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         // An end takes the other one with it: the middle stays.
         d.plan = planStation(store, d.target.id, d.part === 'move' ? { arc: d.arc + by } : { length: d.length + 2 * d.part * by }, d.ids)
         store.setPreviews(d.plan ? stationPreviews(store, d.plan) : null)
+        view.redraw()
+        return
+      }
+      if (drag.kind === 'entrance') {
+        const d = drag
+        d.next = draggedEntrance(store, d.target.id, d.target.arm!, { x: at.x + d.off.x, z: at.z + d.off.z })
+        store.setPreviews(d.next ? [{ target: { layer: 'metroStations', id: d.target.id }, feature: d.next as unknown as Feature }] : null)
         view.redraw()
         return
       }
@@ -1124,6 +1157,12 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           const label = d.kind === 'point' ? `Move point ${d.target.id}` : `Cut span ${d.target.id}`
           if (store.commit(label, lineEdits(store, d.next)) && d.kind === 'cut') select([{ layer: 'metroPoints', id: d.ids!.point }])
         }
+        view.redraw()
+        return
+      }
+      if (d.kind === 'entrance') {
+        const was = store.get('metroStations', d.target.id)
+        if (d.next && JSON.stringify(d.next) !== JSON.stringify(was)) store.commit(`Move entrance ${d.target.arm} of ${d.next.en}`, [{ layer: 'metroStations', id: d.target.id, after: d.next as unknown as Edit['after'] }])
         view.redraw()
         return
       }
@@ -1377,6 +1416,16 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           const f = (store.previewOf(t.layer, t.id) ?? store.get(t.layer, t.id)) as Feature | undefined
           if (!f) return
           if (n === selection.length - 1) primary = f
+          if (t.arm && t.layer === 'metroStations') {
+            const st = shownStation(store, t.id)
+            const e = st?.entrances.find((v) => v.id === t.arm)
+            if (st && e)
+              for (const { ring } of entranceRings(geometryOf(metroData(store)), st, e)) {
+                for (let i = 0; i < ring.length; i += 2) shapes[i ? 'lineTo' : 'moveTo'](ring[i], ring[i + 1])
+                shapes.closePath()
+              }
+            return
+          }
           if (t.arm) {
             const spot = points.spot(t)
             if (spot) {
@@ -1521,6 +1570,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
             ctx.stroke()
           }
         if (s && s.layer === 'metroStations')
+          for (const h of entranceHandles(s.id)) dot(ctx, h.x, h.z, 5 * g.px, s.arm === h.arm ? accent : PALETTE.handle.vertex, PALETTE.handle.outline, 2 * g.px)
+        if (s && s.layer === 'metroStations' && !s.arm)
           for (const h of stationHandles(store, s.id)) dot(ctx, h.x, h.z, (h.part === 'move' ? 6 : 5) * g.px, drag?.kind === 'station' && drag.part === h.part ? accent : PALETTE.handle.vertex, PALETTE.handle.outline, 2 * g.px)
         if (s && s.layer === 'metroPillars')
           for (const h of pillarHandles(s.id, true)) dot(ctx, h.x, h.z, 5 * g.px, drag?.kind === 'pillar' && drag.part === h.part ? accent : PALETTE.handle.vertex, PALETTE.handle.outline, 2 * g.px)
@@ -1619,6 +1670,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     pressVertex,
     pressPillar,
     pressStation,
+    pressEntrance,
     pressLinePoint,
     pressCut,
     pillarHandles,
@@ -1654,6 +1706,17 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       said = false
       const s = single()
       if (s && activeVertex) return removeVertex(s, activeVertex)
+      const exits = selection.filter((t) => t.layer === 'metroStations' && t.arm)
+      if (exits.length && exits.length === selection.length) {
+        said = true
+        if (!env.usable('metroStations')) return (env.say?.(refusal(['metroStations']), true), false)
+        cancel()
+        const edits = [...new Set(exits.map((t) => t.id))].map((id): Edit => {
+          const st = store.get('metroStations', id) as unknown as MetroStation
+          return { layer: 'metroStations', id, after: { ...st, entrances: st.entrances.filter((e) => !exits.some((t) => t.id === id && t.arm === e.id)) } as unknown as Edit['after'] }
+        })
+        return store.commit(exits.length === 1 ? `Remove entrance ${exits[0].arm}` : `Remove ${exits.length} entrances`, edits)
+      }
       // A mouth point cannot be taken away: it goes back to automatic.
       if (selection.length && selection.every((t) => t.arm)) {
         said = true

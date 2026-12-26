@@ -1,7 +1,7 @@
 // Vertical circulation parts: stair flights, escalators, lift shafts, and the set that links
 // concourse and platform (stair beside escalators in one well, as in the Agargaon platform-stair
 // photo and int025/int045/int081).
-import { Ctx, MOVE, v3, type Style } from './geom'
+import { Ctx, MOVE, lit, v3, type Style } from './geom'
 import { STEP_PITCH } from './materials'
 import { C } from './kit'
 import type { Circulation, StationSpec } from './types'
@@ -44,11 +44,11 @@ export function side(ctx: Ctx, prof: [number, number][], x0: number, x1: number,
 }
 
 /** Glass panel in the plane x = const through points (z, y), split into convex quads along a band. */
-function bandGlass(ctx: Ctx, x: number, line: [number, number][], h0: number, h1: number) {
+function bandGlass(ctx: Ctx, x: number, line: [number, number][], h0: number, h1: number, s: Style = C.glass) {
   for (let i = 0; i < line.length - 1; i++) {
     const [za, ya] = line[i],
       [zb, yb] = line[i + 1]
-    ctx.quad(v3(x, ya + h0, za), v3(x, yb + h0, zb), v3(x, yb + h1, zb), v3(x, ya + h1, za), C.glass, 'glass')
+    ctx.quad(v3(x, ya + h0, za), v3(x, yb + h0, zb), v3(x, yb + h1, zb), v3(x, ya + h1, za), s, 'glass')
   }
 }
 
@@ -132,6 +132,10 @@ export function escalator(ctx: Ctx, x: number, height: number, outdoor = false, 
   const L = ESC_LANDING
   const total = L * 2 + run
   const body = outdoor ? C.stainlessOut : C.stainless
+  // in the street nothing is under the station's lights
+  const step = outdoor ? lit(C.steelGrey, 0) : C.steelGrey
+  const rubber = outdoor ? lit(C.rubber, 0) : C.rubber
+  const glass = outdoor ? lit(C.glass, 0) : C.glass
   const x0 = x - ESC_W / 2,
     x1 = x + ESC_W / 2
   // truss body and cladding (stainless underside, int045/int081)
@@ -143,12 +147,12 @@ export function escalator(ctx: Ctx, x: number, height: number, outdoor = false, 
   const chain = Math.ceil((2.4 + 2 * height) / STEP_PITCH - 1e-3)
   for (let i = 0; i < chain; i++)
     ctx.moving(x, 0, 0, MOVE.step, [i * STEP_PITCH, running, height], () => {
-      ctx.box(-0.5, 0.5, -0.23, 0.02, -STEP_PITCH, 0, C.steelGrey, 'ny')
+      ctx.box(-0.5, 0.5, -0.23, 0.02, -STEP_PITCH, 0, step, 'ny')
       ctx.box(-0.5, 0.5, 0.02, 0.025, -STEP_PITCH, -STEP_PITCH + 0.04, C.yellowMark, 'ny')
     })
   // comb plates at the landings: the steps pass under them
-  ctx.box(ix0 - 0.1, ix1 + 0.1, -0.02, 0.03, 0, L - ESC_FLAT, C.stainless)
-  ctx.box(ix0 - 0.1, ix1 + 0.1, height - 0.02, height + 0.03, L + run + ESC_FLAT, total, C.stainless)
+  ctx.box(ix0 - 0.1, ix1 + 0.1, -0.02, 0.03, 0, L - ESC_FLAT, body)
+  ctx.box(ix0 - 0.1, ix1 + 0.1, height - 0.02, height + 0.03, L + run + ESC_FLAT, total, body)
   // yellow comb edges
   ctx.box(ix0, ix1, 0.03, 0.036, L - ESC_FLAT - 0.12, L - ESC_FLAT, C.yellowMark)
   ctx.box(ix0, ix1, height + 0.03, height + 0.036, L + run + ESC_FLAT, L + run + ESC_FLAT + 0.12, C.yellowMark)
@@ -162,9 +166,9 @@ export function escalator(ctx: Ctx, x: number, height: number, outdoor = false, 
   for (const s of [-1, 1]) {
     const sx = x + s * 0.62
     side(ctx, [[0.2, 0], [L, 0], [L + run, height], [total - 0.2, height], [total - 0.2, height + 0.18], [L + run, height + 0.18], [L, 0.18], [0.2, 0.18]], Math.min(sx, sx + s * 0.18), Math.max(sx, sx + s * 0.18), body)
-    bandGlass(ctx, sx + s * 0.09, line, 0.18, 0.92)
+    bandGlass(ctx, sx + s * 0.09, line, 0.18, 0.92, glass)
     const hr = [v3(sx + s * 0.09, 0.85, 0.1), ...line.map(([z, y]) => v3(sx + s * 0.09, y + 0.97, z)), v3(sx + s * 0.09, height + 0.85, total - 0.1)]
-    ctx.pipe(hr, 0.045, C.rubber, 6)
+    ctx.pipe(hr, 0.045, rubber, 6)
   }
 }
 

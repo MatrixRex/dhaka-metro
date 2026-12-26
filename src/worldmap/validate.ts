@@ -515,7 +515,7 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
   const metro = [metroPoints, metroSpans, metroStations, metroPillars]
   // A map without a metro line has nothing to check.
   if (metroPoints && metroSpans && metroStations && metro.some((l) => l?.features.length) && (!changedIds || metro.some((l) => l?.features.some((f) => changedIds.has(f.id)))))
-    issues.push(...checkMetro(metroPoints.features, metroSpans.features, metroStations.features, metroPillars?.features))
+    issues.push(...checkMetro(metroPoints.features, metroSpans.features, metroStations.features, metroPillars?.features, state.buildings?.features))
 
   // Walls: far off the track, or across a road.
   const wl = new Report('walls')

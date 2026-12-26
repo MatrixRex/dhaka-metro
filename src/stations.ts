@@ -5,113 +5,30 @@ import {
   createSignAtlas,
   createStationMaterials,
   stationSpec,
+  kitEntrances,
+  CENTRE_X,
+  STAIR_X,
   ESC_SPEED,
   STEP_PITCH,
   type StationMaterials,
   type StationSpec,
 } from './stationgen/index'
-import { ENTRANCE } from './stationgen/entrance'
-import type { Entrance } from './stationgen/types'
 import { centreS, dimsOf, siteOf } from './stationsite'
-import { bendGeometry, bendMoving, frameAt } from './stationbend'
-import { BUILDING, type Corridor } from './corridor'
+import { bendGeometry, bendMoving } from './stationbend'
+import { LodController } from './lod/index'
+import { line6 } from './route'
 import { stations } from './sim'
 
 let materials: StationMaterials | undefined
+/** Switches the entrances' levels of detail; every station's are one item. */
+const lods = new LodController()
+const lodCamera = new T.PerspectiveCamera()
+let made = 0
 
-/** Buildings that could stand where an entrance of the station at `at` would. */
-function buildingsNear(corridor: Corridor, at: number) {
-  const s = centreS(at),
-    c = frameAt(s)
-  const out: Float32Array[] = []
-  for (let j = 0; j < corridor.count; j++) {
-    if (Math.abs(corridor.middle(j) - s) > 1500) continue
-    for (const { kind, rings } of corridor.features(j)) {
-      if (kind !== BUILDING) continue
-      const ring = rings[0]
-      for (let i = 0; i < ring.length; i += 2)
-        if (Math.hypot(ring[i] - c.x, ring[i + 1] - c.z) < 400) {
-          out.push(ring)
-          break
-        }
-    }
-  }
-  return out
-}
-
-function inside(x: number, z: number, ring: Float32Array) {
-  let odd = false
-  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2)
-    if (ring[i + 1] > z !== ring[j + 1] > z)
-      if (x < ((ring[j] - ring[i]) * (z - ring[i + 1])) / (ring[j + 1] - ring[i + 1]) + ring[i]) odd = !odd
-  return odd
-}
-
-/** Whether any of the station-space rectangle lies in a building. */
-function built(rings: Float32Array[], at: number, x0: number, x1: number, z0: number, z1: number) {
-  const nx = Math.ceil(Math.abs(x1 - x0) / 0.7),
-    nz = Math.ceil(Math.abs(z1 - z0) / 0.7)
-  for (let k = 0; k <= nz; k++) {
-    const f = frameAt(centreS(at) - (z0 + ((z1 - z0) * k) / nz))
-    for (let i = 0; i <= nx; i++) {
-      const u = 2.15 + x0 + ((x1 - x0) * i) / nx,
-        x = f.x - f.dz * u,
-        z = f.z + f.dx * u
-      if (rings.some((ring) => inside(x, z, ring))) return true
-    }
-  }
-  return false
-}
-
-/** How far out the entrance's stair must stand to miss the buildings, or nothing if it cannot. */
-function fit(rings: Float32Array[], at: number, spec: StationSpec, e: Entrance, lifts: number) {
-  const { APRON, LANDING, STAIR_W } = ENTRANCE
-  const { yConcourse, yGround, half } = spec.dims
-  // The stair's run, as in stationgen/entrance.ts.
-  const steps = Math.round((yConcourse - yGround) / 0.155),
-    run = steps * 0.3 + (Math.ceil(steps / 24) - 1) * 1.8
-  const foot = e.z - e.dir * (run + LANDING / 2)
-  const wide = Math.max(STAIR_W / 2 + 0.55, lifts ? (lifts - 1) * 1.6 + 1.5 : 0),
-    far = run + LANDING + (lifts ? 3.15 : 0.25)
-  return [ENTRANCE.STAIR_X, 21.5, 23.5].find(
-    (x) =>
-      !built(rings, at, e.side * (x - wide), e.side * (x + wide), foot - e.dir * APRON, foot + e.dir * far) &&
-      !built(rings, at, e.side * (half + 0.3), e.side * (x - STAIR_W / 2), e.z - 2.1, e.z + 2.1),
-  )
-}
-
-/** Moves the entrances clear of the mapped buildings, and drops those with no room. */
-function fitEntrances(corridor: Corridor, at: number, spec: StationSpec, name: string) {
-  const rings = buildingsNear(corridor, at)
-  const kept: Entrance[] = [],
-    notes: string[] = []
-  for (const side of [-1, 1]) {
-    const mine: Entrance[] = []
-    let lifts = 0
-    for (const e of spec.entrances.filter((en) => en.side === side)) {
-      const x = fit(rings, at, spec, e, e.lifts)
-      if (x === undefined) {
-        lifts += e.lifts
-        notes.push(e.letter + ' dropped')
-      } else {
-        mine.push({ ...e, x })
-        if (x !== ENTRANCE.STAIR_X) notes.push(e.letter + ' at ' + x + ' m')
-      }
-    }
-    if (lifts) {
-      const moved = mine.find((e) => {
-        const x = fit(rings, at, spec, e, e.lifts + lifts)
-        if (x === undefined) return false
-        e.x = x
-        e.lifts += lifts
-        return true
-      })
-      if (!moved) notes.push('no room for the ' + (side < 0 ? 'west' : 'east') + ' lift')
-    }
-    kept.push(...mine)
-  }
-  spec.entrances = kept
-  if (notes.length) console.info(name + ' entrances: ' + notes.join(', '))
+/** Picks the entrances' levels for an eye in surveyed metres; true while one is still changing. */
+export function presentEntrances(eye: T.Vector3, dt = 0) {
+  lodCamera.position.copy(eye)
+  return lods.update(lodCamera, undefined, dt)
 }
 
 /** Cuts a mesh into three lengths along the station, so that what is out of view is not drawn. */
@@ -151,8 +68,8 @@ function slabs(g: T.BufferGeometry, length: number) {
 }
 
 /** Builds the station at `index` into `group`, whose meshes then stand relative to `origin`. */
-export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vector3, corridor: Corridor) {
-  const { en, bn, at } = stations[index],
+export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vector3) {
+  const { en, bn, at, entrances } = stations[index],
     first = stations[0],
     last = stations[stations.length - 1],
     site = siteOf(stations[index])
@@ -161,11 +78,15 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
   const spec = stationSpec(site.kind, names, dimsOf(stations[index]), site.lifts)
   spec.roofType = site.roofType
   spec.roofEdge = site.roofEdge
-  fitEntrances(corridor, at, spec, en)
-  yield
+  // What the map data has is built as it is (mapdata/metro-stations.json).
+  if (entrances) spec.entrances = kitEntrances(entrances)
   const atlas = createSignAtlas(names)
   const rec = mats.withAtlas(atlas.texture)
-  group.userData.release = () => mats.release(rec)
+  let unregister: (() => void) | undefined
+  group.userData.release = () => {
+    unregister?.()
+    mats.release(rec)
+  }
   let done = false
   try {
     yield
@@ -173,12 +94,22 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
       spec,
       { ...rec, setTime: mats.setTime },
       atlas,
-      { ground: false, approach: false, concourse: false },
+      { ground: false, approach: false, concourse: false, lods: true },
     )
     yield
     group.position.copy(origin)
-    for (const [part, meshes] of station.parts)
+    const levels = [0, 1, 2].map((l) => {
+      const level = new T.Group()
+      level.name = 'entrances_LOD' + l
+      level.visible = l === 0
+      level.userData.noSpot = true
+      return level
+    })
+    for (const [part, meshes] of station.parts) {
+      const level = part.startsWith('entrances') ? levels[+(part.split('_LOD')[1] ?? 0)] : undefined
+      const into = level ?? group
       for (const mesh of [...meshes.children] as T.Mesh[]) {
+        if (level) mesh.name = level.name + mesh.name.slice(mesh.name.indexOf(':'))
         const surface = mesh.material === rec.surface
         // Reflect the whole station shell (canopy, trusses, facade, entrances, platforms).
         const shell =
@@ -186,26 +117,39 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
           part === 'roof' ||
           part === 'facade' ||
           part === 'structure' ||
-          part === 'entrances'
+          !!level
         if (shell) mesh.layers.enable(7)
-        if (part === 'roof' || part === 'facade' || part === 'structure' || part === 'entrances') mesh.userData.noSpot = true
+        if (part === 'roof' || part === 'facade' || part === 'structure' || level) mesh.userData.noSpot = true
         // Small things that are not missed from far off (scenery.ts).
         if (part === 'circulation' || (part === 'platform' && !surface)) mesh.userData.detail = true
         if (mesh.material === rec.move) {
           bendMoving(mesh.geometry, at, origin)
-          group.add(mesh)
+          into.add(mesh)
           yield
         } else
           for (const piece of surface ? slabs(mesh.geometry, spec.dims.length) : [mesh.geometry]) {
             const copy = mesh.clone()
             copy.geometry = bendGeometry(piece, at, origin)
-            group.add(copy)
+            into.add(copy)
             yield
           }
       }
+    }
+    if (levels[0].children.length) {
+      // One box per entrance, in surveyed metres like the eye: the nearest of them sets the level.
+      const bounds = spec.entrances.map((e) => {
+        const f = line6.frame(centreS(at) + -e.z),
+          u = CENTRE_X + e.side * (e.x ?? STAIR_X)
+        const c = new T.Vector3(f.x - f.dirZ * u, (spec.dims.yGround + spec.dims.yConcourse) / 2, f.z + f.dirX * u)
+        return new T.Box3().setFromCenterAndSize(c, new T.Vector3(30, 14, 30))
+      })
+      group.add(...levels)
+      const triangles = levels.map((_, l) => station.stats.perGroup[l ? 'entrances_LOD' + l : 'entrances'])
+      unregister = lods.register({ id: en + ' ' + made++, lodClass: 'large', levels, bounds, manageShadows: true, triangles })
+    }
     done = true
   } finally {
-    if (!done) mats.release(rec)
+    if (!done) group.userData.release()
   }
 }
 

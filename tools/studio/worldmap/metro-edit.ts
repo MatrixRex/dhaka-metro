@@ -8,11 +8,13 @@ import { chainPoints } from '../../../src/metro/line.ts'
 import { frameAt, nearest } from '../../../src/metro/spline.ts'
 import { editStation, stationArc, type StationEdit } from '../../../src/metro/station-edit.ts'
 import { STATION_HALF } from '../../../src/stationsite.ts'
+import { EXIT_LETTERS, LANDING, STAIR_X, footprint, kitEntrances, snapAlong } from '../../../src/stationgen/entrance-shape.ts'
+import { dimsFor } from '../../../src/stationgen/types.ts'
 import { createRoadSections, type RoadSections } from '../../../src/roads/section.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { line6 } from '../../../src/route.ts'
 import { planLine6 } from '../../../src/viaductgen/plan.ts'
-import type { MetroPillar, MetroSpan, MetroStation, Ring } from '../../../src/worldmap/types.ts'
+import { METRO_LIMITS, type MetroEntrance, type MetroPillar, type MetroSpan, type MetroStation, type Ring } from '../../../src/worldmap/types.ts'
 import type { Target } from '../../../src/worldmap/spatial.ts'
 import type { Edit, MapStore } from './store'
 import type { Point } from './view'
@@ -125,6 +127,93 @@ export function stationAt(d: MetroData, at: Point): string | null {
   const hit = nearest(g.centre, at.x, at.z)
   if (hit.d > STATION_HALF) return null
   return d.stations.find((st) => Math.abs(stationArc(g, st) - hit.s) <= st.length / 2)?.id ?? null
+}
+
+// --- Entrances: they live in station space (`along` from the middle, `out` to one side), bent with the line ---
+
+/** The place `along` metres from a station's middle, u right of the line. */
+const inStation = (g: MetroGeometry, mid: number, along: number, u: number) => beside(frameAt(g.centre, mid + along), u)
+
+/** The rectangles an entrance takes, as rings on the map: the footbridge and the ways up. */
+export function entranceRings(g: MetroGeometry, st: MetroStation, e: MetroEntrance): { ring: Ring; part: 'way' | 'bridge' }[] {
+  const mid = stationArc(g, st)
+  return footprint(kitEntrances([e])[0], dimsFor('side', st.length)).map(({ x0, x1, z0, z1, part }) => {
+    const n = Math.max(1, Math.ceil((z1 - z0) / 4))
+    // station z runs against the line
+    const run = (u: number) => Array.from({ length: n + 1 }, (_, i) => inStation(g, mid, -(z0 + ((z1 - z0) * i) / n), u))
+    return { ring: [...run(x0), ...run(x1).reverse()].flatMap((p) => [p.x, p.z]), part }
+  })
+}
+
+/** Where an entrance is held: the middle of its stairs at the landing. */
+export function entranceSpot(g: MetroGeometry, st: MetroStation, e: MetroEntrance): Point {
+  return inStation(g, stationArc(g, st), e.along, e.side * e.out)
+}
+
+/** The entrance under a place, as a target's station and letter. */
+export function entranceAt(d: MetroData, at: Point, tol: number): { id: string; arm: string } | null {
+  if (!d.stations.length) return null
+  const g = geometryOf(d)
+  const hit = nearest(g.centre, at.x, at.z)
+  const u = hit.side * hit.d
+  for (const st of d.stations) {
+    const along = hit.s - stationArc(g, st)
+    if (Math.abs(along) > st.length / 2 + 40) continue
+    const dims = dimsFor('side', st.length)
+    for (const e of st.entrances)
+      if (footprint(kitEntrances([e])[0], dims).some((r) => u >= r.x0 - tol && u <= r.x1 + tol && -along >= r.z0 - tol && -along <= r.z1 + tol)) return { id: st.id, arm: e.id }
+  }
+  return null
+}
+
+const clampOut = (v: number) => Math.round(Math.max(METRO_LIMITS.out[0], Math.min(METRO_LIMITS.out[1], v)) * 10) / 10
+
+/** The station with one entrance changed. A new `along` goes to the middle of its bay. */
+export function withEntrance(st: MetroStation, letter: string, patch: Partial<MetroEntrance>): MetroStation {
+  return {
+    ...st,
+    entrances: st.entrances.map((e) => {
+      if (e.id !== letter) return e
+      const next = { ...e, ...patch }
+      if (patch.along !== undefined && patch.along !== e.along) next.along = snapAlong(patch.along, st.length)
+      if (patch.out !== undefined) next.out = clampOut(patch.out)
+      return next
+    }),
+  }
+}
+
+/** The station with an entrance's stairs taken to a place: along, out, and across to the other side. */
+export function draggedEntrance(store: MapStore, id: string, letter: string, to: Point): MetroStation | null {
+  const d = metroData(store)
+  const st = d.stations.find((v) => v.id === id)
+  if (!st) return null
+  const g = geometryOf(d)
+  const hit = nearest(g.centre, to.x, to.z)
+  const along = snapAlong(hit.s - stationArc(g, st), st.length)
+  return withEntrance(st, letter, { along, side: hit.side < 0 ? -1 : 1, out: hit.d })
+}
+
+export function entranceText(st: MetroStation, letter: string): string {
+  const e = st.entrances.find((v) => v.id === letter)
+  return e ? `Exit ${letter}: ${e.side < 0 ? 'west' : 'east'}, ${e.out} m out, ${e.along.toFixed(1)} m from the middle` : ''
+}
+
+/** A new stair on one side, in the free bay nearest the middle; or why there is none. */
+export function newEntrance(st: MetroStation, side: -1 | 1): MetroEntrance | string {
+  const id = [...EXIT_LETTERS].find((c) => !st.entrances.some((e) => e.id === c))
+  if (!id) return `There are signs for ${EXIT_LETTERS.length} exits only.`
+  const dims = dimsFor('side', st.length)
+  const taken = st.entrances.flatMap((e) => footprint(kitEntrances([e])[0], dims))
+  const places: MetroEntrance[] = []
+  for (let along = -st.length / 2 + dims.bay / 2; along < st.length / 2; along += dims.bay)
+    for (const dir of [along < 0 ? -1 : 1, along < 0 ? 1 : -1] as const) places.push({ id, side, along: snapAlong(along, st.length), out: STAIR_X, dir, type: 'stair', lifts: 0 })
+  // the stair coming down towards the middle of the station goes first
+  places.sort((a, b) => Math.abs(a.along) - Math.abs(b.along))
+  return (
+    places.find((p) => footprint(kitEntrances([p])[0], dims).every((r) => taken.every((t) => r.x1 <= t.x0 || r.x0 >= t.x1 || r.z1 <= t.z0 || r.z0 >= t.z1))) ??
+    // nowhere free: beside the middle, to be dragged where it belongs
+    { id, side, along: snapAlong(LANDING, st.length), out: STAIR_X, dir: 1, type: 'stair', lifts: 0 }
+  )
 }
 
 export type StationHandle = 'move' | -1 | 1
@@ -287,6 +376,22 @@ export function createMetroActions(store: MapStore, network: () => RoadNetwork) 
     stationSet(id: string, patch: Partial<MetroStation>) {
       const st = store.get('metroStations', id) as MetroStation | undefined
       if (st) store.commit(`Set ${Object.keys(patch).join(', ')} of ${id}`, [{ layer: 'metroStations', id, after: { ...st, ...patch } as unknown as Edit['after'] }])
+    },
+    /** An entrance changed, added or (with no patch) taken away. */
+    entrance(stationId: string, letter: string, patch: Partial<MetroEntrance> | null) {
+      const st = store.get('metroStations', stationId) as MetroStation | undefined
+      if (!st) return
+      const next = patch ? withEntrance(st, letter, patch) : { ...st, entrances: st.entrances.filter((e) => e.id !== letter) }
+      if (JSON.stringify(next) === JSON.stringify(st)) return
+      store.commit(`${patch ? 'Set' : 'Remove'} entrance ${letter} of ${st.en}`, [{ layer: 'metroStations', id: stationId, after: next as unknown as Edit['after'] }])
+    },
+    /** The letter of the new entrance, or why there is none. */
+    addEntrance(stationId: string, side: -1 | 1): { letter: string } | string {
+      const st = store.get('metroStations', stationId) as MetroStation | undefined
+      if (!st) return 'No such station.'
+      const e = newEntrance(st, side)
+      if (typeof e === 'string') return e
+      return store.commit(`Add entrance ${e.id} to ${st.en}`, [{ layer: 'metroStations', id: stationId, after: { ...st, entrances: [...st.entrances, e] } as unknown as Edit['after'] }]) ? { letter: e.id } : 'It could not be added.'
     },
     /** A new pillar of the span, at an arc or in its longest bay. Null when there is no room. */
     add(spanId: string, arc?: number): string | null {

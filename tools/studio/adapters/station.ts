@@ -11,6 +11,7 @@ import {
   GROUPS,
   stationSpec,
   type BuiltStation,
+  type EntranceType,
   type PlatformKind,
   type RoofEdge,
   type RoofType,
@@ -188,6 +189,8 @@ export const adapter: StudioAdapter = {
 
     const initialStation = Math.max(0, stations.findIndex((s) => s.en === 'Agargaon'))
     const state: {
+      entrance: EntranceType | 'kit' | 'stair-lift'
+      entranceLod: 0 | 1 | 2
       station: number
       kind: PlatformKind
       lifts: number
@@ -195,6 +198,8 @@ export const adapter: StudioAdapter = {
       edge: 'auto' | RoofEdge
       show: Record<ExtraGroup, boolean>
     } = {
+      entrance: 'kit',
+      entranceLod: 0,
       station: initialStation,
       kind: stations[initialStation]?.en === 'Agargaon' ? 'island' : 'side',
       lifts: 1,
@@ -306,9 +311,16 @@ export const adapter: StudioAdapter = {
       if (state.edge !== 'auto') spec.roofEdge = state.edge
       spec.roofType = state.roof
 
+      // One type at all four entrances, to look at it.
+      if (state.entrance !== 'kit') {
+        const type = state.entrance === 'stair-lift' ? 'stair' : state.entrance
+        const lifts = state.entrance === 'stair-lift' || state.entrance === 'lift' ? 1 : 0
+        spec.entrances = spec.entrances.map((e) => ({ ...e, type, lifts }))
+      }
+
       atlas = createSignAtlas(nm)
       materials.setAtlas(atlas.texture)
-      built = buildStation(spec, materials, atlas)
+      built = buildStation(spec, materials, atlas, { entranceLod: state.entranceLod })
       stage.adapterRoot.add(built.group)
 
       // Front of the train at z = -60 (chainage 60 past the platform centre), matching the game.
@@ -350,6 +362,10 @@ export const adapter: StudioAdapter = {
     })
 
     const rebuildBusy = () => void stage.runBusy('Rebuilding station…', () => rebuild())
+    panel
+      .addBinding(state, 'entrance', { label: 'Entrances', options: { 'As the kit': 'kit', Stair: 'stair', 'Stair + lift': 'stair-lift', 'Double stair': 'double-stair', 'Lift only': 'lift', Escalator: 'escalator' } })
+      .on('change', () => rebuildBusy())
+    panel.addBinding(state, 'entranceLod', { label: 'Entrance LOD', options: { LOD0: 0, LOD1: 1, LOD2: 2 } }).on('change', () => rebuildBusy())
 
     stationBinding.on('change', () => {
       state.kind = stations[state.station]?.en === 'Agargaon' ? 'island' : 'side'
@@ -388,7 +404,8 @@ export const adapter: StudioAdapter = {
         const nm = stations[state.station]?.en ?? 'Station'
         const tris = (built.stats.triangles / 1000).toFixed(0)
         const clk = clockText(stage.getHour() * 3600 + lastElapsed)
-        return `${nm} (${state.kind}): ${built.stats.meshes} meshes, ${tris}k tris · clock ${clk}`
+        const exits = built.stats.perGroup.entrances ?? 0
+        return `${nm} (${state.kind}): ${built.stats.meshes} meshes, ${tris}k tris · entrances ${exits} tris · clock ${clk}`
       },
       dispose() {
         if (built) {

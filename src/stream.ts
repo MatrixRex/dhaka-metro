@@ -10,6 +10,7 @@ import type { IslandObstacle } from './traffic/types'
 import { createTrees } from './trees'
 import { createFootbridges } from './footbridges'
 import { createWalls } from './walls'
+import { presentEntrances } from './stations'
 import { createTreeline } from './treeline'
 import type { FleetKit, View } from './kits'
 import {
@@ -173,7 +174,8 @@ export function cityStream(
       if (vehicles.fleet.visible) traffic.present(view)
       // Walls always pick their levels, whatever the others report.
       const wallsMoved = walls.present(view.eye, dt)
-      return trees.present(view, dt) || footbridges.present(view.eye, dt) || wallsMoved
+      const entrancesMoved = presentEntrances(view.eye, dt)
+      return trees.present(view, dt) || footbridges.present(view.eye, dt) || wallsMoved || entrancesMoved
     },
     setQuality(next: LodQualityProfile) {
       profile = next

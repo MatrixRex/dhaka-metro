@@ -48,6 +48,10 @@ export type SignKey =
   | 'entryB'
   | 'entryC'
   | 'entryD'
+  | 'entryE'
+  | 'entryF'
+  | 'entryG'
+  | 'entryH'
 
 const SIZE = 2048
 const GREEN = '#0b6b57',
@@ -85,6 +89,10 @@ const LAYOUT: Record<SignKey, [number, number, number, number]> = {
   entryB: [1280, 384, 512, 128],
   entryC: [0, 544, 512, 128],
   entryD: [512, 544, 512, 128],
+  entryE: [0, 1440, 512, 128],
+  entryF: [512, 1440, 512, 128],
+  entryG: [1024, 1440, 512, 128],
+  entryH: [896, 1568, 512, 128],
 }
 
 function logo(c: CanvasRenderingContext2D, x: number, y: number, r: number) {
@@ -250,7 +258,7 @@ export function createSignAtlas(names: SignNames, bnFont = '"Noto Sans Bengali",
   draw('lift', (c, w, h) => board(c, w, h, 'লিফট', 'Lift', pictLift, 'up', bnFont))
 
   // Street entrance sign: green, the emblem on a white disc, Bangla over English, exit letter.
-  for (const L of ['A', 'B', 'C', 'D'] as const)
+  for (const L of 'ABCDEFGH')
     draw(('entry' + L) as SignKey, (c, w, h) => {
       c.fillStyle = GREEN
       c.fillRect(0, 0, w, h)

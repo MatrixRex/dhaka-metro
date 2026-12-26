@@ -146,7 +146,7 @@ export function lineData(points: readonly MetroPoint[], spans: readonly MetroSpa
     }
   return {
     samples,
-    stations: placed.map(({ st, arc }) => ({ en: st.en, bn: st.bn, at: Math.round((arc + STOP - zero) * 10) / 10, side: -1, length: st.length, roof: st.roof, edge: st.edge, lifts: st.lifts })),
+    stations: placed.map(({ st, arc }) => ({ en: st.en, bn: st.bn, at: Math.round((arc + STOP - zero) * 10) / 10, side: -1, length: st.length, roof: st.roof, edge: st.edge, lifts: st.lifts, entrances: st.entrances })),
     limits,
   }
 }

@@ -135,7 +135,7 @@ function* station(scene: T.Object3D, index: number) {
     // Small fittings receive shadows but stay out of the shadow pass.
     fittings = new Batch(origin),
     fit = fittings.add.bind(fittings)
-  yield* buildKitStation(scene, index, origin, corridor)
+  yield* buildKitStation(scene, index, origin)
   for (const s of [-1, 1]) {
     for (let j = 0; j < 23; j++) {
       const px = 2.15 + s * (4.45 + rand() * 0.6),
@@ -219,7 +219,7 @@ function stream(scene: T.Object3D, includeLegacyGuideway = true) {
   stations.forEach((st, i) => {
     piece(...stationSpan(st), false, (group) => station(group, i)).shape = () => {
       const { at, ...own } = stations[i]
-      return [own, stations[0].en, stations.at(-1)!.en, lineStretch(...stationSpan(stations[i]))]
+      return [JSON.stringify(own.entrances), own, stations[0].en, stations.at(-1)!.en, lineStretch(...stationSpan(stations[i]))]
     }
   })
 
@@ -239,15 +239,16 @@ function stream(scene: T.Object3D, includeLegacyGuideway = true) {
     for (const group of p.groups) {
       scene.remove(group)
       group.userData.release?.()
-      for (const child of group.children) {
+      group.traverse((child) => {
         const mesh = child as T.Mesh<T.BufferGeometry, T.MeshLambertMaterial>
+        if (!mesh.isMesh) return
         // Materials are shared, apart from each station's banner.
         if (mesh.material.userData.own) {
           mesh.material.map!.dispose()
           mesh.material.dispose()
         }
         mesh.geometry.dispose()
-      }
+      })
     }
     built.delete(p)
     p.stale = false

@@ -4,12 +4,12 @@ import { centreCurve, chainPoints } from '../../../src/metro/line.ts'
 import { curveChange } from '../../../src/metro/line-edit.ts'
 import { frameAt, nearest } from '../../../src/metro/spline.ts'
 import { geometryOf, pillarParts, placeOf } from '../../../src/metro/edit.ts'
-import { metroData, shownStation, stationOutline } from './metro-edit'
+import { entranceRings, entranceSpot, metroData, shownStation, stationOutline } from './metro-edit'
 import type { DrawContext, MapLayer } from './view'
 import type { MapStore } from './store'
 import { PALETTE } from './palette'
 
-export type MetroId = 'metroCurve' | 'metroControl' | 'metroStations' | 'metroPillars'
+export type MetroId = 'metroCurve' | 'metroControl' | 'metroStations' | 'metroPillars' | 'metroEntrances'
 
 /** A line through x, z pairs, without those from `skip[0]` to `skip[1]`. */
 function pathOf(xz: readonly number[], skip?: [number, number]) {
@@ -71,13 +71,63 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       return { st, outline }
     })
   }
+  /** Every entrance of the stations as shown: its ground, its treads and its letter. */
+  function buildEntrances() {
+    const g = geometryOf(metroData(store))
+    return store.state.metroStations.features.flatMap((f) => {
+      const st = shownStation(store, f.id)!
+      return st.entrances.map((e) => {
+        const bridge = new Path2D(),
+          way = new Path2D(),
+          marks = new Path2D()
+        for (const { ring, part } of entranceRings(g, st, e)) {
+          const path = part === 'bridge' ? bridge : way
+          for (let i = 0; i < ring.length; i += 2) path[i ? 'lineTo' : 'moveTo'](ring[i], ring[i + 1])
+          path.closePath()
+          if (part === 'bridge') continue
+          // treads across a stair, chevrons up an escalator, a cross in a lift
+          const half = ring.length / 4
+          const at = (side: 0 | 1, k: number) => {
+            const i = side ? 2 * half - 1 - k : k
+            return [ring[2 * i], ring[2 * i + 1]] as const
+          }
+          if (e.type === 'lift') {
+            marks.moveTo(...at(0, 0))
+            marks.lineTo(...at(1, half - 1))
+            marks.moveTo(...at(0, half - 1))
+            marks.lineTo(...at(1, 0))
+            continue
+          }
+          for (let k = 0; k + 1 < half; k++)
+            for (let j = 0; j < (e.type === 'escalator' ? 1 : 3); j++) {
+              const mix = (side: 0 | 1, t: number) => {
+                const a = at(side, k),
+                  b = at(side, k + 1)
+                return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t] as const
+              }
+              const t = j / 3
+              marks.moveTo(...mix(0, t))
+              if (e.type === 'escalator') {
+                const l = mix(0, 0.6),
+                  r = mix(1, 0.6)
+                marks.lineTo((l[0] + r[0]) / 2, (l[1] + r[1]) / 2)
+              }
+              marks.lineTo(...mix(1, t))
+            }
+        }
+        return { e, spot: entranceSpot(g, st, e), bridge, way, marks }
+      })
+    })
+  }
+  let entrances: ReturnType<typeof buildEntrances> | undefined
+  let entrancesRev = -1
   let stations: ReturnType<typeof buildStations> | undefined
   let stationsRev = -1
   let pillars: ReturnType<typeof buildPillars> | undefined
   let rev = -1
   store.subscribe(({ reset, touched }) => {
     if (reset || touched.some((t) => t.layer === 'metroPillars')) pillars = undefined
-    if (reset || touched.some((t) => t.layer.startsWith('metro'))) stations = undefined
+    if (reset || touched.some((t) => t.layer.startsWith('metro'))) stations = entrances = undefined
     // An edit of the line, not a drag of one of its points, which only previews it.
     if (!store.previewCount && touched.some((t) => t.layer === 'metroPoints' || t.layer === 'metroSpans' || t.layer === 'metroStations')) {
       built = undefined
@@ -136,6 +186,34 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
         ctx.fill(outline)
         ctx.stroke(outline)
         if (g.cam.scale >= 0.6) g.label(`${st.en} · ${st.length} m`, st.x, st.z, { fill: PALETTE.metro.station.stroke, size: 10, dy: 18 })
+      }
+    }),
+    layer('metroEntrances', (g) => {
+      if (g.cam.scale < 0.3) return
+      const { ctx } = g
+      if (entrancesRev !== store.previewRev) entrances = undefined
+      entrancesRev = store.previewRev
+      const colour = PALETTE.metro.entrance
+      for (const { e, spot, bridge, way, marks } of (entrances ??= buildEntrances())) {
+        if (!inView(g, spot.x, spot.z, 60)) continue
+        ctx.lineWidth = 1.5 * g.px
+        ctx.strokeStyle = colour.stroke
+        ctx.fillStyle = colour.bridge
+        ctx.fill(bridge)
+        ctx.stroke(bridge)
+        ctx.fillStyle = e.type === 'lift' ? colour.lift : colour.fill
+        ctx.fill(way)
+        ctx.stroke(way)
+        ctx.lineWidth = g.px
+        if (g.cam.scale >= 1) ctx.stroke(marks)
+        if (e.lifts && e.type !== 'lift') {
+          ctx.beginPath()
+          ctx.arc(spot.x, spot.z, 1.3, 0, Math.PI * 2)
+          ctx.fillStyle = colour.lift
+          ctx.fill()
+          ctx.stroke()
+        }
+        if (g.cam.scale >= 0.8) g.label(e.id, spot.x, spot.z, { fill: '#ffffff', size: 12 })
       }
     }),
     layer('metroPillars', (g, b) => {
@@ -198,6 +276,7 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     reset() {
       built = undefined
       stations = undefined
+      entrances = undefined
       pillars = undefined
     },
   }

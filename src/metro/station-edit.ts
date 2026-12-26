@@ -1,6 +1,7 @@
 // Editing a station of the line: sliding it along the line, changing its length, and fitting the
 // pillars in the two gaps beside it again. A station has no rotation: the line gives its direction.
 // Places are arc lengths of the viaduct centre. Pure.
+import { snapAlong } from '../stationgen/entrance-shape.ts'
 import { METRO_LIMITS, type MetroApproach, type MetroPillar, type MetroStation } from '../worldmap/types.ts'
 import { SPACING, arcOf, baysOf, defaultType, geometryOf, retype, spanOfArc, type MetroData, type NewPillar } from './edit.ts'
 import type { MetroGeometry } from './plan-input.ts'
@@ -52,6 +53,8 @@ export function editStation(d: MetroData, id: string, to: { arc?: number; length
     ...st,
     ...(f && { x: r2(f.x), z: r2(f.z) }),
     length,
+    // The entrances move out or in with the ends, each still in the middle of a bay.
+    ...(length !== st.length && { entrances: st.entrances.map((e) => ({ ...e, along: snapAlong((e.along * length) / st.length, length) })) }),
     north: gapped(st.north, startBy),
     south: gapped(st.south, -endBy),
   }

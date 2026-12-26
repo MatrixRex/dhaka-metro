@@ -105,6 +105,9 @@ export interface Circulation {
   stairSide: -1 | 1
 }
 
+/** How people get up from the street. A stair or escalator with lifts has them beside it. */
+export type EntranceType = 'stair' | 'double-stair' | 'lift' | 'escalator'
+
 export interface Entrance {
   /** -1 west, +1 east */
   side: -1 | 1
@@ -117,6 +120,8 @@ export interface Entrance {
   letter: string
   /** stair centre from the line centre (default 19.6; further out to clear a wide road) */
   x?: number
+  /** default 'stair' */
+  type?: EntranceType
 }
 
 /**

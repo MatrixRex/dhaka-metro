@@ -65,6 +65,7 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
       { mark: line(PALETTE.metro.curve, 1.5), name: 'Viaduct centre', text: 'the curve of the metro line in the map data; while a point is dragged the old stretch is dashed white' },
       { mark: line(PALETTE.metro.control, 1.5, true), name: 'Metro control line', text: 'the control points that shape the curve: drag one, or drag the line to add one' },
       { mark: poly(PALETTE.metro.station), name: 'Station outlines', text: 'the station boxes, bent along the line' },
+      { mark: poly({ fill: PALETTE.metro.entrance.fill, stroke: PALETTE.metro.entrance.stroke }), name: 'Entrances', text: 'stairs (treads), escalators (chevrons) and lifts (blue) with the footbridge to the station and the exit letter; a blue dot is a lift beside a stair' },
       { mark: circle({ fill: PALETTE.metro.pillar.pier, stroke: PALETTE.metro.pillar.pier }, 4), name: 'Pillar: pier', text: 'a single pier' },
       { mark: circle({ fill: PALETTE.metro.pillar.portal, stroke: PALETTE.metro.pillar.portal }, 4), name: 'Pillar: portal', text: 'a frame, its legs and crossbeam' },
       { mark: circle({ fill: PALETTE.metro.pillar.heavy, stroke: PALETTE.metro.pillar.heavy }, 4), name: 'Pillar: heavy', text: 'a heavy block or heavy frame' },

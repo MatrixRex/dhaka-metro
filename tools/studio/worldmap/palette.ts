@@ -46,6 +46,7 @@ export const PALETTE = {
     control: '#ffd60a',
     station: { fill: 'rgba(61,139,253,0.14)', stroke: '#9ec5ff' } as FillStroke,
     pillar: { pier: '#e8eaed', portal: '#ff9f0a', heavy: '#ff453a', L: '#bf5af2' },
+    entrance: { stroke: '#7dffc0', fill: 'rgba(63,180,135,0.55)', bridge: 'rgba(63,180,135,0.3)', lift: 'rgba(127,208,255,0.8)' },
   },
   chunk: { line: 'rgba(255,90,200,0.7)', label: '#ff9be0' },
   issueError: { fill: 'rgba(255,59,48,0.3)', stroke: '#ff3b30' } as FillStroke,
