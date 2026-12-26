@@ -451,9 +451,14 @@ def interior_light(u, v, bars=None):
     return out
 
 
+def cabin_sill(u, v):
+    """The dark across the foot of the windscreen: level from side to side, dipping at the pillars."""
+    return np.clip((v - .64 - np.clip(.19 - u, 0, 1)) * 20, 0, 1)
+
+
 def windscreen_light(u, v):
-    """Dimmer, as drivers keep the front dark: the glow comes from behind the seat and dashboard."""
-    seat = np.clip((v - .42 - 3 * np.clip(np.abs(u - .47) - .14, 0, 1) ** 1.4) * 20, 0, 1)
+    """Dimmer, as drivers keep the front dark: the glow comes from above the dark band and dashboard."""
+    seat = cabin_sill(u, v)
     dash = np.clip((v - .83 - .05 * (1 - u)) * 30, 0, 1)
     return .34 * (.3 + .7 * np.clip(1 - v, 0, 1) ** 1.2) * (1 - .9 * seat) * (1 - dash) * np.clip(.35 + u, 0, 1)
 
@@ -475,14 +480,14 @@ def interior(u, v, bars=None):
 
 
 def windscreen(u, v):
-    """Dark cabin from the pillar (u 0) to the centreline (u 1): far window, seats, dashboard."""
+    """Dark cabin from the pillar (u 0) to the centreline (u 1): far window, one dark band, dashboard."""
     soft = lambda x, a, b, k: np.clip((x - a) * k, 0, 1) * np.clip((b - x) * k, 0, 1)
     out = np.array([15, 18, 22], np.float32) * (1.2 - .5 * v)[..., None]
     sheen = np.clip(1 - np.abs(u * .9 + v * .5 - .62) * 3.2, 0, 1) * (1 - v)
     out = out + sheen[..., None] * np.array([15, 19, 23], np.float32)
     far = soft(u, .5, 1.4, 14) * soft(v, .13, .42, 14)
     out = out + far[..., None] * np.array([34, 42, 48], np.float32)
-    seat = np.clip((v - .42 - 3 * np.clip(np.abs(u - .47) - .14, 0, 1) ** 1.4) * 20, 0, 1)
+    seat = cabin_sill(u, v)
     out = out * (1 - seat[..., None]) + np.array([24, 14, 15], np.float32) * seat[..., None]
     dash = np.clip((v - .83 - .05 * (1 - u)) * 30, 0, 1)
     return out * (1 - dash[..., None]) + np.array([54, 41, 31], np.float32) * (1.5 - .7 * v)[..., None] * dash[..., None]

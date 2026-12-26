@@ -40,6 +40,8 @@ def triangulate(pts):
 class Part:
     """One closed mesh. Set `origin` (the z of the rear axle) and `material` before use."""
     origin = 0
+    round_above = None      # a height from which every edge is shaded round
+    crease = None           # the sharpest bend shaded round, when not CREASE
     material = None
 
     def __init__(self, name):
@@ -84,7 +86,8 @@ class Part:
         for f in bm.faces:
             f.smooth = True
         for e in bm.edges:
-            e.smooth = e.calc_face_angle() < CREASE
+            high = self.round_above is not None and min(v.co.z for v in e.verts) >= self.round_above
+            e.smooth = high or e.calc_face_angle() < (self.crease or CREASE)
         me = bpy.data.meshes.new(self.name)
         bm.to_mesh(me)
         obj = bpy.data.objects.new(self.name, me)

@@ -20,8 +20,8 @@ RAD, ARCH = S['wheel']['radius'], S['arch']['radius']
 K = 4       # working pixels per sheet pixel
 FINE = 4    # samples per atlas pixel, each way
 GLOSS = {'paint': .92, 'glass': .82, 'lens': .88, 'chrome': .9, 'frame': .6, 'trim': .3, 'grille': .16, 'plate': .4,
-         'rubber': .07, 'rim': .55, 'steel': .32, 'dark': .05}
-PANE, SEAT = (35, 42, 45), (22, 24, 25)
+         'rubber': .07, 'rim': .55, 'dark': .05}
+PANE = (35, 42, 45)
 rgb = lambda c: np.asarray(c, np.float32)
 
 
@@ -134,19 +134,10 @@ class View(Layer):
         elif do in ('fill', 'line'):
             part.put(m, s['colour'], gloss)
         elif do == 'pane':
-            # See-through glass: a dim cabin with the dark shapes of seats in it.
-            xs, ys = zip(*pts)
-            y, x = np.mgrid[cut]
-            x, y = x / K + self.x0, (y / K + self.y0 - min(ys)) / (max(ys) - min(ys))
-            half, top = s.get('wide', 15), s.get('top', .2)
-            seat = np.zeros_like(m)
-            for c in s['seats']:
-                d = np.abs(x - c)
-                head = ramp(half * .55 - d, -1, 1) * ramp(y, top, top + .06)
-                back = ramp(half - half * .4 * np.clip(top + .55 - y, 0, 1) - d, -1, 1) * ramp(y, top + .34, top + .42)
-                seat = np.maximum(seat, np.maximum(head, back))
-            col = rgb(PANE) * (1.12 - .3 * y)[..., None] * (1 - seat[..., None]) + rgb(SEAT) * seat[..., None]
-            part.put(m, col, GLOSS['glass'], .17 * (1 - .75 * seat) * (1.1 - .6 * np.clip(y, 0, 1)))
+            # See-through glass: a dim, empty cabin.
+            ys = [p[1] for p in pts]
+            y = (np.mgrid[cut][0] / K + self.y0 - min(ys)) / (max(ys) - min(ys))
+            part.put(m, rgb(PANE) * (1.12 - .3 * y)[..., None], GLOSS['glass'], .17 * (1.1 - .6 * np.clip(y, 0, 1)))
         elif do == 'shade':
             part.shade(m, s['amount'])
         elif do == 'lamp':
@@ -216,7 +207,7 @@ def side(views, a, b):
         out.shade(ramp(-d, -ARCH - .045, -ARCH), .3)
         out.put(ramp(-d, -ARCH - .004, -ARCH + .008), (13, 12, 11), GLOSS['dark'])
         # The far level has no opening: it shows this wheel.
-        disc = wheel(tile, views['sheet'], .5 + dz / (2 * RAD), .5 - dh / (2 * RAD))
+        disc = wheel(views['sheet'], .5 + dz / (2 * RAD), .5 - dh / (2 * RAD))
         out.put(ramp(-d, -RAD, -RAD + .01), disc.over, disc.gloss)
     return out
 
@@ -269,19 +260,14 @@ def barred(views, a, b):
 
 def windscreen(views, a, b):
     out = Layer(a.shape)
-    # Light from the windows at the other end of the cabin, seats, the mirror and the dashboard.
+    # Light from the windows at the other end of the cabin, the mirror and the dashboard.
     far = ramp(b, .15, .24) * ramp(-b, -.66, -.56) * ramp(-a, -.82, -.7)
     col = rgb((22, 27, 30)) * (1.2 - .4 * b)[..., None] + rgb((22, 27, 30)) * far[..., None]
-    def seat(d, top, half):
-        head = ramp(half * .62 - np.abs(d), -.015, .015) * ramp(b, top - .02, top + .02)
-        return np.maximum(head, ramp(half - .25 * np.clip(top + .3 - b, 0, 1) - np.abs(d), -.015, .015) * ramp(b, top + .27, top + .31))
-    seats = np.maximum(seat((a - .56) * .7, .27, .17), seat(a * .7, .38, .13))
-    col = col * (1 - .8 * seats[..., None]) + rgb((25, 26, 27)) * (.8 * seats)[..., None]
     glass = ramp(.17 - a, -.01, .01) * ramp(b, .13, .145) * ramp(-b, -.24, -.225)
     col = col * (1 - glass[..., None]) + rgb((12, 13, 14)) * glass[..., None]
     dash = ramp(b, .74, .79)
     col = col * (1 - dash[..., None]) + rgb((30, 30, 30)) * dash[..., None]
-    out.put(np.ones_like(a), col, GLOSS['glass'], .18 * (1 - .8 * seats) * (1 - glass) * (1.1 - .7 * b) * (1 - dash))
+    out.put(np.ones_like(a), col, GLOSS['glass'], .18 * (1 - glass) * (1.1 - .7 * b) * (1 - dash))
     trim = rgb((15, 16, 18))
     out.put(np.maximum.reduce([ramp(a, .93, .955), ramp(-b, -.05, -.03), ramp(b, .875, .895)]), trim, GLOSS['trim'])
     for x0, b0, x1, b1 in ((-.05, .86, .46, .915), (.36, .845, .9, .885)):      # wipers at rest
@@ -302,13 +288,13 @@ def roof(views, a, b):
     return out
 
 
-def wheel(tile, sheet, a, b):
-    """The wheel from the side view. Turning it onto itself by its spokes takes the baked light off."""
-    cx, cy, r, spokes = MARKS['wheels'][tile]
+def wheel(sheet, a, b):
+    """The front wheel of the side view, for all four, with its white cap. Turning it onto itself by its spokes takes the baked light off."""
+    cx, cy, r, spokes = MARKS['wheel']
     crop = np.asarray(sheet.crop((int(cx) - 60, int(cy) - 60, int(cx) + 60, int(cy) + 60)).resize((120 * K, 120 * K), Image.LANCZOS), np.float32).mean(-1)
     dx, dy = (a - .5) * 2, (b - .5) * 2
     far, turn = np.hypot(dx, dy), np.arctan2(dy, dx)
-    n = spokes if spokes > 1 else 20
+    n = spokes
     img = 0
     for k in range(n):
         t = turn + k * 2 * math.pi / n
@@ -316,21 +302,15 @@ def wheel(tile, sheet, a, b):
         x = np.clip((q * np.cos(t) + 60 + cx % 1) * K, 0, 120 * K - 1).astype(int)
         y = np.clip((q * np.sin(t) + 60 + cy % 1) * K, 0, 120 * K - 1).astype(int)
         img = img + crop[y, x] / n
-    lit = tile == 'wheelFront'
-    size = .64 if lit else .6
-    img = np.clip((img - 105) * 1.35 + (118 if lit else 112), 12, 208)
+    size = .64
+    img = np.clip((img - 105) * 1.35 + 118, 12, 208)
     rim = ramp(-far, -size - .02, -size + .02)
-    if lit:
-        cap = ramp(-far, -.13, -.1)      # plain, where the badge was
-        img = img * (1 - cap) + 158 * cap
-    else:                                # dark steel: a dish, its ring of holes and five nuts
-        hole = ramp(np.cos(turn * 14), .1, .5) * ramp(far, .42, .45) * ramp(-far, -.53, -.5)
-        nut = ramp(np.cos(turn * 5), .75, .9) * ramp(far, .13, .15) * ramp(-far, -.23, -.21)
-        img = np.clip(img, 26, 92) * (1 - .8 * hole) + 60 * nut
+    cap = ramp(-far, -.13, -.1)      # plain, where the badge was
+    img = img * (1 - cap) + 158 * cap
     img = img * rim + (1 - rim) * (36 + 6 * np.sin(far * 60)) * (1 - .35 * ramp(far, .94, 1))
     out = Layer(a.shape)
     out.put(np.ones_like(a), img[..., None] * rgb((1, .99, .97)), GLOSS['rubber'])
-    out.gloss = GLOSS['rubber'] + (GLOSS['rim' if lit else 'steel'] - GLOSS['rubber']) * rim * np.clip((img - 25) / 70, 0, 1)
+    out.gloss = GLOSS['rubber'] + (GLOSS['rim'] - GLOSS['rubber']) * rim * np.clip((img - 25) / 70, 0, 1)
     return out
 
 
@@ -357,7 +337,7 @@ def plain(tile):
 
 TILES = {'side': side, 'front': end('front'), 'rear': end('rear'), 'bar': bar, 'barred': barred, 'windscreen': windscreen,
          'roof': roof, 'mirror': plain('mirror'), 'tread': plain('tread'), 'dark': plain('dark'), 'under': plain('under'),
-         **{t: lambda views, a, b, t=t: wheel(t, views['sheet'], a, b) for t in ('wheelFront', 'wheelRear')}}
+         **{t: lambda views, a, b, t=t: wheel(views['sheet'], a, b) for t in ('wheelFront', 'wheelRear')}}
 
 
 def coords(tile):

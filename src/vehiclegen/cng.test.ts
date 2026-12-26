@@ -25,7 +25,7 @@ test('CNG worker geometry keeps the footprint, budget and axle pivots at every L
     const buffers: ArrayBuffer[] = []
     const packed = pack(buildVehicle('cng', lod), buffers)
     const g = unpack(structuredClone(packed, { transfer: buffers }))
-    assert.equal(g.index!.count / 3, [598, 288, 132][lod])
+    assert.equal(g.index!.count / 3, [612, 292, 132][lod])
     const { min, max } = g.boundingBox!
     // Inside the traffic footprint and close to filling it, so that no level jumps in size.
     assert.ok(max.z < L / 2 && max.z > L / 2 - .07)

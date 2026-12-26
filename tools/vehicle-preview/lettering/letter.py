@@ -11,7 +11,8 @@ from PIL import Image
 HERE = Path(__file__).parent
 ROOT = HERE.parents[2]
 # The only texts a vehicle may carry. No company names, phone numbers, routes or plates.
-ALLOWED = ('ভাড়ায় চালিত', 'আল্লাহ হাফেজ', 'ধন্যবাদ', 'নিরাপদ দূরত্ব বজায় রাখুন')
+ALLOWED = ('ভাড়ায় চালিত', 'আল্লাহ হাফেজ', 'ধন্যবাদ', 'নিরাপদ দূরত্ব বজায় রাখুন',
+           'আল্লাহ সর্বশক্তিমান', 'নতুন অফার')
 # Both are under the SIL Open Font License 1.1 and come from npm, so no font is in the repository.
 FONTS = {
     'sign': ('@fontsource/baloo-da-2/files/baloo-da-2-bengali-800-normal.woff2', 800),

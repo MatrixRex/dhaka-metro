@@ -19,10 +19,11 @@ RAD = S['wheel']['radius']
 WIDE = S['wheel']['width']
 OUTER = S['wheel']['rearOuter']
 BOTTOM, BELT = S['bottom'], S['belt']
-ARCH, INNER, WELL = S['arch']['front'], S['arch']['inner'], S['arch']['top']
+INNER = S['arch']['inner']
 QUARTER = S['flank']['z']       # where the canopy comes down to the belt
 FLANK = S['flank']['x']
-TAIL_FLOOR = .3
+TAIL_FLOOR = S['arch']['rear'][-1][1]    # the underside behind the rear wheels
+SOFT = math.radians(75)     # body and fender are shaded round; only the arches' lips stay sharp
 HAIR = .003                     # attached parts stop this far off the body, so that nothing cuts
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -69,6 +70,7 @@ def flip(s):
 # ---- body ----
 def shell(lod):
     b = Part(f'Body_LOD{lod}')
+    b.crease = SOFT
     step = lod == 0             # the canopy's hem stands proud of the body
     across = [[0, 1, 2, 3, 4], [0, 2.4, 4], [0, 2.4, 4]][lod]
     rows = [[0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5], [0, 2, 3, 5]][lod]
@@ -154,15 +156,17 @@ def shell(lod):
         strip(tail[i][first:], tail[i + 1][first:], round_[first:], round_[first:], (.1, .3, -1), m)
 
     # ---- sides ----
-    inset = .013 if step else 0
     edge = [p[-1] for p in sections[1:]]         # the canopy's edge above the gates
-    hem = (S['hem'][0], BELT, QUARTER)
-    body = lambda p: (p[0] - inset, p[1], p[2])
-    ring = [at(RING if step else REAR[1], k) for k in round_]
+    hem = (FLANK, BELT, QUARTER)
+    ring = [at(REAR[1], k) for k in round_]
     pillar = [at(FRONT[r], 4) for r in rows]
-    rise = [(FLANK - .013, BOTTOM, ARCH), (FLANK, .39, -.775), (FLANK, WELL, -.87)] if lod == 0 else \
-           [(FLANK - .013, BOTTOM, ARCH), (FLANK, WELL, -.8)]
     foot = lambda p, y: (p[0], y, p[2])
+    lip = lambda points: [(FLANK, y, z) for z, y in points]
+    A = S['arch']
+    front_lip = lip(A['front'] if lod == 0 else [A['front'][0], A['front'][-1]])
+    front_lip[0] = (FLANK - .013, *front_lip[0][1:])
+    rear_lip = lip([A['rear'][0], A['rear'][-1]] if lod else A['rear'])
+    rear_lip[-1] = foot(ring[-1], TAIL_FLOOR)
     belt_front = pillar[rows.index(3)]
     for s in (1, -1):
         f = flip(s)
@@ -172,26 +176,16 @@ def shell(lod):
             b.face([f(p) for p in [*pillar, *edge, *[t[-1] for t in tail], foot(ring[-1], BOTTOM)]], out, side)
             continue
         low = [p for p in pillar if p[1] < BELT] + [belt_front]
-        b.face([f(p) for p in [*rise[::-1], *low, body(hem), ring[-1], foot(ring[-1], WELL)]], out, side)
+        b.face([f(p) for p in [*front_lip[::-1], *low, hem, ring[-1], *rear_lip[::-1]]], out, side)
         high = [p for p in pillar if p[1] > BELT]
-        b.face([f(p) for p in [belt_front, *high, *[body(p) for p in edge], body(hem)]], out, side)
+        b.face([f(p) for p in [belt_front, *high, *edge, hem]], out, side)
         b.face([f(p) for p in [hem, edge[-1], *[t[-1] for t in tail]]], out, side)
-        if step:
-            under_edge = [(pillar[-1], sections[0][-1]), *[(body(p), p) for p in edge], (body(hem), hem)]
-            for (p0, q0), (p1, q1) in zip(under_edge, under_edge[1:]):
-                forward = p1 is not p0 and abs(p1[1] - p0[1]) > .3
-                b.face([f(p) for p in (p0, p1, q1, q0)], (0, 0, 1) if forward else (0, -1, 0), dark(.3))
-            b.face([f(p) for p in (body(hem), ring[-1], tail[-1][-1], hem)], (0, -1, 0), dark(.3))
-            for i in range(len(round_) - 1, 0, -1):
-                p = [ring[i], ring[i - 1], tail[-1][i - 1], tail[-1][i]]
-                b.face([f(q) for q in p], (0, -1, 0), dark(.3))
+        if lod == 0:     # where the canopy's front bow leaves the windscreen pillar
+            b.face([f(p) for p in (pillar[-1], edge[0], sections[0][-1])], (0, -1, 0), dark(.3))
 
     # ---- back below the belt ----
     nose = [at(FRONT[0], k) for k in across]
     m = lambda p, k: uv('rear', between(REAR_U, k), REAR_V[0] + (REAR_V[1] - REAR_V[0]) * (p[1] - BOTTOM) / (BELT - BOTTOM))
-    last = len(round_) - 1
-    back = lambda x, y: (x, y, ring[1][2])
-    cut = round_[1]
     if lod == 2:
         base = [foot(p, BOTTOM) for p in ring]
         strip(tail[-1], base, round_, round_, (.1, 0, -1), rear_uv(2, 0))
@@ -199,30 +193,28 @@ def shell(lod):
         return b
     for s in (1, -1):
         f = flip(s)
-        for i in range(1, last):
-            quad = [(ring[i], round_[i]), (ring[i + 1], round_[i + 1]), (foot(ring[i + 1], WELL), round_[i + 1]), (foot(ring[i], WELL), round_[i])]
-            b.face([f(p) for p, _ in quad], (s, 0, -1), coords=[m(p, k) for p, k in quad])
-        half = [(ring[0], 0), (ring[1], cut), (foot(ring[1], WELL), cut)]
-        t = INNER / ring[1][0] * cut
-        half += [(back(INNER, WELL), t), (back(INNER, TAIL_FLOOR), t), (foot(ring[0], TAIL_FLOOR), 0)]
-        b.face([f(p) for p, _ in half], (0, 0, -1), coords=[m(p, k) for p, k in half])
+        for i in range(len(round_) - 1):
+            quad = [(ring[i], round_[i]), (ring[i + 1], round_[i + 1]), (foot(ring[i + 1], TAIL_FLOOR), round_[i + 1]), (foot(ring[i], TAIL_FLOOR), round_[i])]
+            b.face([f(p) for p, _ in quad], (s * .5 * i, 0, -1), coords=[m(p, k) for p, k in quad])
 
     # ---- wheel wells and underside ----
     around = [*[mirror(p) for p in nose[:0:-1]], *nose]
     down = (0, -1, 0)
+    lips = [*front_lip, *rear_lip]
+    inner = lambda p: (INNER, *p[1:])
     for s in (1, -1):
         f = flip(s)
         deep = lambda p: uv('dark', .5, .15 + .7 * (FLANK - abs(p[0])) / (FLANK - INNER))
-        for p, q in zip(rise, rise[1:]):
-            b.face([f(p), f(q), f((INNER, *q[1:])), f((INNER, *p[1:]))], (0, -.3, -1), deep)
-        ceiling = [rise[-1], *[foot(p, WELL) for p in ring[:0:-1]], back(INNER, WELL), (INNER, WELL, rise[-1][2])]
-        b.face([f(p) for p in ceiling], down, deep)
-        b.face([f((INNER, *p[1:])) for p in rise] + [f(back(INNER, WELL)), f(back(INNER, TAIL_FLOOR))], (s, 0, 0), dark(.7))
-    sill = [(FLANK - .013, BOTTOM, ARCH), (INNER, BOTTOM, ARCH)]
+        for p, q in zip(lips, lips[1:]):
+            out = (0, -1, (p[2] + q[2]) / 2 - RZ and (RZ - (p[2] + q[2]) / 2) * 3)
+            b.face([f(p), f(q), f(inner(q)), f(inner(p))], out, deep)
+        b.face([f(inner(p)) for p in lips], (s, 0, 0), dark(.7))
+    sill = [(FLANK - .013, BOTTOM, front_lip[0][2]), (INNER, BOTTOM, front_lip[0][2])]
     b.face([*around, *sill, *[mirror(p) for p in sill[::-1]]], down, under)
-    end_floor = back(INNER, TAIL_FLOOR)
-    centre = foot(ring[0], TAIL_FLOOR)
-    b.face([sill[1], end_floor, centre, mirror(end_floor), mirror(sill[1])], down, under)
+    end = inner(rear_lip[-1])
+    b.face([sill[1], end, mirror(end), mirror(sill[1])], down, under)
+    tail_floor = [end, *[foot(p, TAIL_FLOOR) for p in ring[::-1]]]
+    b.face([*tail_floor, *[mirror(p) for p in tail_floor[-2::-1]]], down, under)
     return b
 
 
@@ -249,6 +241,7 @@ def wheel(name, lod, x0, x1, z0):
 
 def fender(lod):
     b = Part(f'Fender_LOD{lod}')
+    b.crease = SOFT
     F = S['fender']
     arc = F['arc'] if lod == 0 else [F['arc'][0], (77, .13), (123, .132), F['arc'][5]]
     # Fewer segments sag inwards, so they stand further out to keep clear of the tyre.
@@ -347,6 +340,29 @@ def guard(lod, name, y0, y1, v0, v1):
     return b
 
 
+def bar(name, points, away, deep=.024):
+    """A closed three-sided tube through some points, one side facing `away`."""
+    b = Part(name)
+    pts = [Vector(p) for p in points]
+    away = Vector(away).normalized()
+    rings = []
+    for i, p in enumerate(pts):
+        d = (pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)]).normalized()
+        side_ = d.cross(away).normalized()
+        rings.append([tuple(p + away * deep / 2), tuple(p - away * deep / 2 + side_ * deep / 2),
+                      tuple(p - away * deep / 2 - side_ * deep / 2)])
+    green = lambda u, v: uv('guard', u, v)
+    for i, (p, q) in enumerate(zip(rings, rings[1:])):
+        mid = Vector([sum(v[k] for v in p + q) / 6 for k in range(3)])
+        for a, c in ((0, 1), (1, 2), (2, 0)):
+            face = [p[a], p[c], q[c], q[a]]
+            out = Vector([sum(v[k] for v in face) / 4 for k in range(3)]) - mid
+            b.face(face, out, coords=[green(.1, .05), green(.1, .15), green(.3, .15), green(.3, .05)])
+    for ring, end in ((rings[0], pts[0] - pts[1]), (rings[-1], pts[-1] - pts[-2])):
+        b.face(ring, end, coords=[green(.1, .05), green(.1, .15), green(.3, .1)])
+    return b
+
+
 def side_mirror(lod, s):
     """A flat head narrowing to the windscreen pillar."""
     b = Part(f"Mirror_{'L' if s > 0 else 'R'}_LOD{lod}")
@@ -425,6 +441,13 @@ def build(lod):
         parts += [*[(fork(s), 'Fork') for s in (1, -1)], (column(), 'Fork')]
         parts += [(guard(0, 'Guard_low_LOD0', y0 - .017, y0 + .017, .8, 1), 'Body'),
                   (guard(0, 'Guard_high_LOD0', y1 - .017, y1 + .017, 0, .2), 'Body')]
+        path = S['guard']['path']
+        low, high = y0 + .017 + HAIR, y1 - .017 - HAIR     # posts stand between the rails
+        for s, n in ((1, 'L'), (-1, 'R')):
+            x, z = path[-1]
+            parts.append((bar(f'Post_back_{n}_LOD0', [(s * (x - .03), low, z + .012), (s * (x - .03), high, z + .012)], (s, 0, 0), .02), 'Body'))
+            x, z = path[1]
+            parts.append((bar(f'Post_side_{n}_LOD0', [(s * (x - .012), low, z - .28), (s * (x - .012), high, z - .28)], (s, 0, 0), .02), 'Body'))
     else:
         parts.append((guard(lod, f'Guard_LOD{lod}', y0 - .017, y1 + .017, 0, 1), 'Body'))
     collection = bpy.data.collections.new(f'cng_LOD{lod}')

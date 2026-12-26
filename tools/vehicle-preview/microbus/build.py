@@ -73,6 +73,7 @@ def mirrored(p):
 
 def shell(lod):
     b = Part(f'Body_LOD{lod}')
+    b.round_above = .76      # all of the upper body, clear of the wheel arches
     T = lambda pts: [tuple(p) for p in pts]
     cols = {0: [0, 1, 2, 3], 1: [0, 2, 3], 2: [0, 2, 3]}[lod]
     F, R = [T(r) for r in S['front']], [T(r) for r in S['rear']]

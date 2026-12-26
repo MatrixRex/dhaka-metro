@@ -145,10 +145,10 @@ class View(Layer):
             part.put(m, s['colour'], gloss)
         elif do == 'glass':
             p = np.array(self.px(at)) - [cut[1].start, cut[0].start]
-            (x0, y0), (x1, y1) = p.min(0), p.max(0)
+            y0, y1 = p[:, 1].min(), p[:, 1].max()
             h, w = m.shape
-            u, v = np.meshgrid((np.arange(w) - x0) / (y1 - y0), (np.arange(h) - y0) / (y1 - y0))
-            col, light = window(u, v, s['seat'])
+            v = np.meshgrid(np.arange(w), (np.arange(h) - y0) / (y1 - y0))[1]
+            col, light = window(v)
             part.put(m, col, gloss, light)
         elif do == 'shade':
             part.shade(m, s['amount'])
@@ -171,26 +171,16 @@ class View(Layer):
                 + img[j + 1, i] * (1 - fx) * fy + img[j + 1, i + 1] * fx * fy)
 
 
-# ---- glass: dark and tinted, with the seats behind it ----
+# ---- glass: dark and tinted, over an empty cabin ----
 def ramp(x, a, b):
     t = np.clip((x - a) / (b - a), 0, 1)
     return t * t * (3 - 2 * t)
 
 
-def seat_shape(d, v, top, half):
-    """A seat back with its headrest, `d` across from its middle, `v` down."""
-    head = ramp(half * .62 - np.abs(d), -.015, .015) * ramp(v, top - .015, top + .015)
-    back = ramp(half - .3 * np.clip(top + .3 - v, 0, 1) - np.abs(d), -.015, .015) * ramp(v, top + .2, top + .23)
-    return np.maximum(head, back)
-
-
-def window(u, v, seat):
+def window(v):
     glass = rgb((21, 26, 29)) * (1.15 - .35 * np.clip(v, 0, 1))[..., None]
     far = ramp(v, .12, .3) * ramp(-v, -.72, -.6) * .5       # the windows across the cabin
-    out = glass + rgb((26, 32, 35)) * far[..., None]
-    s = seat_shape(u - seat, v, .3, .24)
-    out = out * (1 - .75 * s[..., None]) + rgb((44, 41, 38)) * (.75 * s)[..., None]
-    return out, .32 * (1 - .75 * s) * (1.1 - .6 * np.clip(v, 0, 1))
+    return glass + rgb((26, 32, 35)) * far[..., None], .32 * (1.1 - .6 * np.clip(v, 0, 1))
 
 
 def screen(tile, a, b, layer):
@@ -201,11 +191,9 @@ def screen(tile, a, b, layer):
     # Light from the windows at the other end of the cabin.
     far = ramp(b, .14, .24) * ramp(-b, -.6, -.5) * ramp(-a, -.8, -.68)
     out = glass + rgb((26, 32, 35)) * (.7 * far)[..., None]
-    seats = np.maximum(seat_shape((a - .52) * .72, b, .27, .19), seat_shape(a * .72, b, .52, .13) if front else 0)
-    out = out * (1 - .8 * seats[..., None]) + rgb((43, 40, 37)) * (.8 * seats)[..., None]
     glass_mirror = ramp(.15 - a, -.01, .01) * ramp(b, .1, .115) * ramp(-b, -.2, -.185) if front else 0 * a
     out = out * (1 - glass_mirror[..., None]) + rgb((16, 17, 18)) * glass_mirror[..., None]
-    light = .36 * (1 - .8 * seats) * (1 - glass_mirror) * (1.1 - .7 * b)
+    light = .36 * (1 - glass_mirror) * (1.1 - .7 * b)
     if front:
         dash = ramp(b, .74, .78)
         out = out * (1 - dash[..., None]) + rgb((33, 32, 31)) * dash[..., None]

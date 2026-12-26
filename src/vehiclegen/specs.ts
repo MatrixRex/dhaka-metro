@@ -57,7 +57,7 @@ export const SPECS: Record<VehicleType, VehicleSpec> = {
   cng: {
     type: 'cng',
     label: 'CNG auto-rickshaw',
-    dims: { L: 2.635, W: 1.3, H: 1.7, wb: 2.0, F: 0.32, wheelD: 0.457, wheelW: 0.1, rimD: 0.254 },
+    dims: { L: 2.635, W: 1.3, H: 1.7, wb: 1.9, F: 0.32, wheelD: 0.457, wheelW: 0.1, rimD: 0.254 },
     frontWheel: 'steel',
     rearWheel: 'steel',
     dualRear: false,

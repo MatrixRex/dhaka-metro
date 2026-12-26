@@ -15,6 +15,8 @@ from layout import S, FRONT, FRONT_U, FRONT_V, REAR, REAR_U, REAR_V, ROOF_V, SEC
 HERE = Path(__file__).parent
 ROOT = HERE.parents[2]
 SKINS = json.loads((HERE / 'skins.json').read_text(encoding='utf8'))
+# A skin with a `base` is that skin with some entries changed.
+SKINS = {n: {**SKINS.get(c.get('base'), {}), **c} for n, c in SKINS.items()}
 # Sheet views, paint matching and resampling are the bus baker's.
 spec = importlib.util.spec_from_file_location('bus_skin', HERE.parent / 'bus' / 'skin.py')
 bus = importlib.util.module_from_spec(spec)
@@ -106,16 +108,10 @@ class View(bus.View):
                 sheen = np.clip(1 - np.abs((X - 340) / 110 + .75 + (v - .5) * .5) * 4, 0, 1) * (1 - v)
                 fill = fill + rgb(17, 22, 24) * sheen[..., None]
                 light = .07 * (1 - .8 * v)
-                if 'rear' in op:
-                    # The back window and the dashboard.
-                    (ax, ay), (bx, by) = op['rear']
-                    r = 13
-                    out = np.hypot(np.maximum(ax + r - X, 0), np.maximum(np.abs(Y - (ay + by) / 2) - (by - ay) / 2 + r, 0))
-                    far = 1 - ramp(out, r - 3, r + 3)
-                    fill = fill * (1 - far[..., None]) + rgb(66, 76, 77) * far[..., None]
-                    dash = ramp(Y, 236, 240)
-                    fill = fill * (1 - dash[..., None]) + rgb(30, 46, 38) * dash[..., None]
-                    light = (light + .16 * far) * (1 - dash)
+                # The dashboard along the bottom.
+                dash = ramp(Y, 236, 240)
+                fill = fill * (1 - dash[..., None]) + rgb(30, 46, 38) * dash[..., None]
+                light = light * (1 - dash)
                 made = GLOSS['glass'], light
             elif kind == 'window':
                 v = np.clip((Y - 714) / 63, 0, 1)
@@ -205,9 +201,7 @@ def on_side(c, y, z):
     near = np.interp(y, [.62, .9, 1.25], [0, 1, 0])
     hem = np.array(c['hem'], float)
     py = py + near * (np.interp(x, hem[:, 0], hem[:, 1]) - lookup(c['y'], .9)) * (x > hem[0, 0])
-    top = S['arch']['top']
-    lift = np.interp(y, [top, .8], [1, 0]) * (1 - ramp(np.abs(z - RZ), .28, .42))
-    return x, py + lift * (c['arch'] - lookup(c['y'], top))
+    return x, py
 
 
 def on_end(c, x, y):
@@ -338,6 +332,30 @@ def pack(shape, gloss, paint=0):
     return out
 
 
+def sticker(img, faces, box_, cfg):
+    """A made-up printed advert: a product, a headline's ground and a strip of small print. No brand."""
+    x0, y0, x1, y1 = box_
+    ys, xs = np.mgrid[0:img.shape[0], 0:img.shape[1]] + .5
+    a, b = (xs - x0) / (x1 - x0), (ys - y0) / (y1 - y0)
+    edge = FINE * SCALE * .6
+    soft = lambda d: np.clip(.5 - d / edge, 0, 1)[..., None]     # d is pixels outside a shape
+    sheet = soft(np.maximum(np.abs(a - .5) - .5, 0) * (x1 - x0) + np.maximum(np.abs(b - .5) - .5, 0) * (y1 - y0))
+    art = np.broadcast_to(rgb(*cfg['colour']), img.shape) * (1.08 - .2 * np.clip(b, 0, 1))[..., None]
+    foot = soft((.72 - b) * (y1 - y0))
+    art = art * (1 - foot) + rgb(*cfg['accent']) * foot
+    dashes = soft((np.abs(b - .86) - .05) * (y1 - y0)) * (np.sin(a * 46 + np.sin(a * 17) * 3) > -.2)[..., None] * ((a > .08) & (a < .92))[..., None]
+    art = art * (1 - dashes * .8) + rgb(245, 243, 236) * dashes * .8
+    r = np.hypot(xs - (x0 + .18 * (x1 - x0)), ys - (y0 + .38 * (y1 - y0))) / (y1 - y0)
+    for size, tone in ((.3, (246, 242, 230)), (.22, cfg['product'])):
+        disc_ = soft((r - size) * (y1 - y0))
+        art = art * (1 - disc_) + rgb(*tone) * disc_
+    img = img * (1 - sheet) + art * sheet
+    faces = faces.copy()
+    faces[..., 0] = faces[..., 0] * (1 - sheet[..., 0]) + .55 * sheet[..., 0]
+    faces[..., 1:] *= 1 - sheet
+    return img, faces
+
+
 def lettering(views, cfg):
     """The canvas flap above the rear window, drawn whole with its text and cut into its two tiles.
     Gives (tile, picture, surface) for both, and what the text adds to the rear tile on average."""
@@ -351,7 +369,12 @@ def lettering(views, cfg):
     bare, faces = [sum(views[n].sample(x, y, getattr(views[n], what)) * q[..., None] for n, x, y, q in layers) for what in ('img', 'surface')]
     x0, x1 = [k + wide * (1 + s * cfg['width'] / 2) for s in (-1, 1)]
     y0, y1 = [k + tall * v for v in cfg['down']]
-    done = letter(bare, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], cfg['text'], cfg['colour'],
+    under, quad = bare, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    if 'sticker' in cfg:
+        under, faces = sticker(bare, faces, (x0, k, x1, k + tall), cfg['sticker'])
+        left, right = x0 + .34 * (x1 - x0), x0 + .97 * (x1 - x0)
+        quad = [(left, k + .1 * tall), (right, k + .1 * tall), (right, k + .66 * tall), (left, k + .66 * tall)]
+    done = letter(under, quad, cfg['text'], cfg['colour'],
                   wear=cfg['wear'], seed=cfg['seed'], texel=FINE * SCALE, primer=cfg['primer'])
     cut = lambda img: (img[:, :w], img[:, round(wide):])
     a, b = coords('rear')
@@ -417,12 +440,23 @@ def bake(skin, sheets):
             a, b = coords('side')
             (z0, z1), (y0, y1) = S['side']['z'], S['side']['y']
             z, y = z0 + a * (z1 - z0), y1 - b * (y1 - y0)
-            roof = np.interp(-z, [.75, .785, .88], [.2, .385, .482])
+            lips = S['arch']['front'] + S['arch']['rear']
+            roof = np.interp(-z, [-q for q, _ in lips], [h - .015 for _, h in lips])
             hollow = 1 - ramp(y, roof - .008, roof)
             r = np.hypot(z - RZ, y - RAD)
             inner = np.where((r < RAD)[..., None], hub(z - RZ, np.minimum(y, 2 * RAD)), rgb(17, 17, 16))
             img = img * (1 - hollow[..., None]) + inner * hollow[..., None]
             made = made * (1 - hollow[..., None]) + pack(r.shape, rubber(r / RAD)) * hollow[..., None]
+            if 'decal' in cfg:      # a small printed sticker low on the canvas
+                q = cfg['decal']
+                (za, zb), (ya, yb) = q['z'], q['y']
+                inside = lambda grow: (ramp(np.abs(z - (za + zb) / 2), abs(za - zb) / 2 + grow, abs(za - zb) / 2 + grow - .008)
+                                       * ramp(np.abs(y - (ya + yb) / 2), (yb - ya) / 2 + grow, (yb - ya) / 2 + grow - .008))
+                on = inside(0)[..., None]
+                white = (inside(-.02) * ramp(np.abs(y - (ya + yb) / 2), .028, .02) * (np.sin(z * 190) > -.5))[..., None]
+                img = img * (1 - on) + rgb(*q['colour']) * on
+                img = img * (1 - white) + rgb(240, 238, 232) * white
+                made = made * (1 - on) + pack(r.shape, .55) * on
         if tile == 'rear':
             halves, average = lettering(views, cfg['text'])
             for name, *both in halves:
@@ -443,6 +477,14 @@ def bake(skin, sheets):
                 continue
             cells = [(median(tile, n), median('side', n)) for n in (0, 1)]
             print(f'{paint:8}{tile:8}' + ''.join(f'{" ".join(str(round(v)) for v in c):>16}{bus.delta_e(c, ref):6.1f}' for c, ref in cells))
+    if 'repaint' in cfg:
+        # Another body colour: what is painted or green keeps its shading and takes the new hue.
+        rgb_ = atlas[..., :3]
+        green_ = np.clip((rgb_[..., 1] - (rgb_[..., 0] + rgb_[..., 2]) / 2 - 6) / 16, 0, 1)
+        on = np.maximum(green_, surface[..., 3])[..., None]
+        light = lambda c: c @ np.array([.3, .6, .1], np.float32)
+        shade = np.clip(light(rgb_) / light(rgb(*paints['green']) if green is None else green), 0, 1.5)
+        atlas[..., :3] = rgb_ * (1 - on) + rgb(*cfg['repaint']) * shade[..., None] * on
     # Paint takes the upper half of alpha: a canvas forgets the colour of what is nearly transparent.
     surface[..., 3] = (128 + 127 * surface[..., 3]) / 255
     return (Image.fromarray(np.clip(atlas + .5, 0, 255).astype(np.uint8), 'RGBA'),

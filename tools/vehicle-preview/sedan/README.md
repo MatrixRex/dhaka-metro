@@ -42,7 +42,7 @@ python tools/vehicle-preview/sedan/skin.py --sheets E:\path\to\sheets
 
 - The side view decides the shape. The front and rear are projected onto the points in `shell.json`.
 - From the drawn paint only thin detail is kept: shut lines, handles and creases, by comparing each pixel with the paint around it. The studio's light, shadows and reflections go.
-- Lamps, the lower grille and the fog lamps are taken from the sheet. Glass, seats, visors, the upper grille and plates are painted. The rim is the average of its eight spokes, so no baked light rolls with it.
+- Lamps, the lower grille and the fog lamps are taken from the sheet. Glass, visors, the upper grille and plates are painted. The rim is the average of its eight spokes, so no baked light rolls with it.
 - `patch` in `marks.json` clears an area: badges, boot scripts, scuffs. The car carries no brand marks and no lettering, and its plates are blank.
 
 ## Change the shell

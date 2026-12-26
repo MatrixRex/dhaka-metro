@@ -2,7 +2,7 @@
 _Last updated 2026-12-23_
 
 ## CNG in game
-The default `cng` is a low-poly Blender model with three instanced LODs and one 512 × 256 atlas (skin `green`), built like the local bus. It has no palette tint, and lamp masks are in the atlas alpha. A surface map adds gloss, a cabin light that few drivers use, turn signals (never used by the traffic) and wear per vehicle. The front wheel, fork and fender steer together. Use `?cng=classic` for the procedural version. Open `/tools/studio/index.html?adapter=vehicle&vehicle=cng` to compare variants, move the wheels, test lamps or force a detail level. The canvas above the rear window reads ভাড়ায় চালিত. To add a skin or change the shell, see `tools/vehicle-preview/cng/README.md`.
+The default `cng` is a low-poly Blender model with three instanced LODs and one 512 × 256 atlas (skin `green`), built like the local bus. It has no palette tint, and lamp masks are in the atlas alpha. A surface map adds gloss, a cabin light that few drivers use, turn signals (never used by the traffic) and wear per vehicle. The front wheel, fork and fender steer together. Use `?cng=classic` for the procedural version. Open `/tools/studio/index.html?adapter=vehicle&vehicle=cng` to compare variants, move the wheels, test lamps or force a detail level. It has five skins, picked evenly by the seed: four green ones (two with a phrase above the rear window, two with a made-up printed advert and no brand) and a pale blue-grey one. The rear axle sits 0.9 m behind the middle of the sheet, a wheelbase of 1.9 m. To add a skin or change the shell, see `tools/vehicle-preview/cng/README.md`.
 
 The reference sheet's overhangs do not match the 2 m wheelbase, so the body keeps the sheet's scale and only its tail is shortened round the rear axle. The nose of the fender ends 7 cm inside the traffic footprint.
 
@@ -56,7 +56,7 @@ The final 4.5-second sample averaged 103.5 FPS on the RTX 3060 Laptop GPU with 3
 |City bus (Blender)|578|244|122|
 |Sedan (Blender)|554|250|118|
 |Microbus (Blender)|576|272|118|
-|CNG (Blender, default)|598|288|132|
+|CNG (Blender, default)|612|292|132|
 |CNG (classic)|16292|6204|1520|
 |Cycle rickshaw (Blender)|1400|300|128|
 |Cycle van (Blender)|1170|214|90|
