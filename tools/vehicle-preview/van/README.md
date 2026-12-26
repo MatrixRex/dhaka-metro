@@ -1,6 +1,6 @@
 # Cycle van
 
-The flatbed version of the cycle rickshaw, with the same bicycle, wheels and puller. One 512 x 256 atlas, one mask, three LODs (548, 214 and 90 triangles), one draw call per LOD.
+The flatbed version of the cycle rickshaw, with the same bicycle, wheels and puller. One 512 x 256 atlas, one mask, three LODs (1170, 214 and 90 triangles), one draw call per LOD.
 
 |File|What it is|
 |---|---|

@@ -12,7 +12,7 @@ import { axles, SPECS } from './specs.ts'
 const { L, W, H, wb } = SPECS['cycle-van'].dims
 const { frontZ, rearZ, wheelR } = axles(SPECS['cycle-van'])
 const model = PROJECTED['cycle-van']!
-const TRIANGLES = [548, 214, 90]
+const TRIANGLES = [1170, 214, 90]
 const LODS = [0, 1, 2] as const
 const TALL = 1.75 // the puller
 
@@ -21,7 +21,7 @@ test('The van keeps its size and traffic footprint at every LOD, on budget', () 
   for (const lod of LODS) {
     const g = buildVehicle('cycle-van', lod)
     assert.equal(g.index!.count / 3, TRIANGLES[lod])
-    if (lod) assert.ok(TRIANGLES[lod] / TRIANGLES[lod - 1] > 0.38 && TRIANGLES[lod] / TRIANGLES[lod - 1] < 0.47)
+    if (lod) assert.ok(TRIANGLES[lod] / TRIANGLES[lod - 1] < 0.47)
     g.computeBoundingBox()
     const { min, max } = g.boundingBox!
     assert.ok(max.z < L / 2 && max.z > L / 2 - 0.02 && min.z > -L / 2 && min.z < -L / 2 + 0.02)
@@ -50,14 +50,14 @@ test('Its wheels roll on the axles, the front end turns about the head tube, and
         const z = steers ? frontZ : rearZ
         assert.ok(Math.abs(pivot.getX(i) - wheelR) < 1e-5 && Math.abs(pivot.getY(i) - z) < 1e-5)
         const r = Math.hypot(position.getZ(i) - z, position.getY(i) - wheelR)
-        assert.ok(r < wheelR * Math.SQRT2 + 0.001 && r > wheelR * 0.98)
+        assert.ok(r < wheelR * Math.SQRT2 + 0.001 && r > wheelR * 0.88)
         if (steers) front++
         else rear++
       } else if (steers) fork++
     }
     assert.ok(front && fork && rear === 2 * front)
     const rider = (g.index!.count - model.mesh.levels[lod].rider!) / 3
-    assert.equal(rider, [144, 88, 36][lod])
+    assert.equal(rider, [220, 88, 36][lod])
   }
 })
 

@@ -243,8 +243,9 @@ def pedals():
 
 # ---- wheels ----
 def wheel(name, lod, x, z, joint):
-    """A tread band with an alpha disc on each side. LOD2: a disc and a strip for the end-on view."""
-    b = Part(name, joint, closed=False, crease=60)
+    """LOD0: a tyre rounded in section from the rim over both shoulders, and a card with the rim and
+    spokes. LOD1: a tread band with an alpha disc on each side. LOD2: a disc and a strip for the end-on view."""
+    b = Part(name, joint, closed=False, crease=80)
     disc = lambda p: uv('wheel', .5 + (p[2] - z) / (2 * RAD), .5 - (p[1] - RAD) / (2 * RAD))
     if lod == 2:
         b.card([(x, RAD + s * RAD, z + c * RAD) for c, s in ((-1, -1), (1, -1), (1, 1), (-1, 1))], (1, 0, 0), disc)
@@ -252,18 +253,35 @@ def wheel(name, lod, x, z, joint):
         b.card([(x - w, RAD - r, z), (x + w, RAD - r, z), (x + w, RAD + r, z), (x - w, RAD + r, z)], (0, 0, 1),
                lambda p: uv('wheel', .57 + (p[0] - x) * .2, .5 - (p[1] - RAD) / (2 * RAD)))     # tyre at both ends, mostly holes between
         return b
-    n = 14 if lod == 0 else 8
+    n = 20 if lod == 0 else 8
     turn = math.pi / 2
-    at = lambda i, s: (x + s * WIDE / 2, RAD + RAD * math.sin(turn + 2 * math.pi * i / n), z + RAD * math.cos(turn + 2 * math.pi * i / n))
+    at = lambda i, s, r=RAD: (x + s * WIDE / 2, RAD + r * math.sin(turn + 2 * math.pi * i / n), z + r * math.cos(turn + 2 * math.pi * i / n))
+    out = lambda i: Vector((0, math.sin(turn + 2 * math.pi * (i + .5) / n), math.cos(turn + 2 * math.pi * (i + .5) / n)))
+    if lod == 0:
+        rim, wide = RAD * .89, RAD * .945
+        section = [(0, rim), (1, wide), (.6, RAD), (-.6, RAD), (-1, wide)]
+        # Just inside the edge of the picture, so that the alpha cuts no holes in the tyre.
+        wall = lambda p: disc((p[0], RAD + (p[1] - RAD) * .98, z + (p[2] - z) * .98))
+        for i in range(n):
+            a = i % 3 / 3
+            for k, ((s0, r0), (s1, r1)) in enumerate(zip(section, section[1:] + section[:1])):
+                quad = [at(i, s0, r0), at(i + 1, s0, r0), at(i + 1, s1, r1), at(i, s1, r1)]
+                away = sum((Vector(q) for q in quad), Vector()) / 4 - (Vector((x, RAD, z)) + out(i) * (rim + RAD) / 2)
+                if k == 2:
+                    b.face(quad, away, coords=[tread(c, v) for c, v in ((a, 0), (a + 1 / 3, 0), (a + 1 / 3, 1), (a, 1))])
+                else:
+                    b.face(quad, away, wall)
+        # Its corners end beyond the tyre, where the atlas is clear.
+        half = RAD * .93
+        b.card([(x, RAD + v * half, z + u * half) for u, v in ((-1, -1), (1, -1), (1, 1), (-1, 1))], (1, 0, 0), disc)
+        return b
     # The discs are squares cut round by the atlas, so the outline is a circle at any angle of roll.
     for s in (1, -1):
         b.face([(x + s * WIDE / 2, RAD + v * RAD, z + u * RAD) for u, v in ((-1, -1), (1, -1), (1, 1), (-1, 1))], (s, 0, 0), disc, side=s)
     for i in range(n):
         quad = [at(i, 1), at(i + 1, 1), at(i + 1, -1), at(i, -1)]
-        # A stretch of 32 cm repeats seven times round, or eight at LOD1, so that the blocks keep their size.
-        a0, a1 = (i % 2 / 2, i % 2 / 2 + .5) if lod == 0 else (0, 1)
-        b.face(quad, (0, quad[0][1] + quad[1][1] - 2 * RAD, quad[0][2] + quad[1][2] - 2 * z),
-               coords=[tread(c, v) for c, v in ((a0, 0), (a1, 0), (a1, 1), (a0, 1))])
+        # A stretch of 32 cm repeats eight times round at LOD1, so that the blocks keep their size.
+        b.face(quad, out(i), coords=[tread(c, v) for c, v in ((0, 0), (1, 0), (1, 1), (0, 1))])
     return b
 
 
@@ -289,7 +307,7 @@ def frame(lod, struts, saddle, fenders=True):
     """The bicycle without its front end. `struts(part, s)` adds what carries the body: with s 1 and -1 for
     the two sides and 0 for the middle. `saddle(part, lod)` adds the saddle, or returns it as a part."""
     paint, rust, steel = swatch('paint'), swatch('rust'), swatch('steel')
-    b = Part('Frame', closed=False, crease=20, group='Frame')
+    b = Part('Frame', closed=False, crease=65, group='Frame')
     hub, bb = (0, RAD, RZ), (0, AXIS[0], AXIS[1] + D)
     if lod == 0:
         b.rod([(0, .845, D), (0, .83, .595 + D)], .02, paint)
@@ -313,7 +331,7 @@ def frame(lod, struts, saddle, fenders=True):
             b.card([(-AXLE, RAD - .025, RZ), (AXLE, RAD - .025, RZ), (AXLE, RAD + .025, RZ), (-AXLE, RAD + .025, RZ)], (0, 0, 1), rust)
     if fenders and lod < 2:
         for s in (1, -1):
-            fender(b, s * TRACK, RZ, .402, 25, 153, 5 if lod == 0 else 3, .055, lod == 0)
+            fender(b, s * TRACK, RZ, .402, 25, 153, 9 if lod == 0 else 3, .055, lod == 0)
     parts = [b, *(pedals() if lod == 0 else [])]
     seat = saddle(b, lod)
     if seat:
@@ -324,7 +342,7 @@ def frame(lod, struts, saddle, fenders=True):
 def front(lod):
     """All that steers but the wheel."""
     paint, steel = swatch('paint'), swatch('steel')
-    f = Part('Fork', 'Fork', closed=False, crease=20, group='Fork')
+    f = Part('Fork', 'Fork', closed=False, crease=80, group='Fork')
     if lod == 0:
         for s in (1, -1):
             f.rod([(s * .035, .7, .652 + D), (s * .05, .47, .735 + D), (s * .05, RAD, FZ)], .014, paint)
@@ -333,7 +351,7 @@ def front(lod):
         f.rod([(0, .85, .59 + D), (0, 1.03 + BAR, .54 + D)], .018, steel)
         if S.get('lamp', True):
             f.rod([(0, .915, .575 + D), (0, .915, .7 + D)], .042, steel, 4, caps='end')
-        fender(f, 0, FZ, .398, 88, 208, 4, .04)
+        fender(f, 0, FZ, .398, 88, 208, 9 if lod == 0 else 4, .04)
     else:
         a0, a1, b0, b1 = S['projections']['fork']
         f.card([(0, b0, a0), (0, b0, a1), (0, b1, a1), (0, b1, a0)], (1, 0, 0), flat('fork'))
@@ -350,7 +368,7 @@ def front(lod):
 
 # ---- the puller: one welded skin ----
 def rider(lod):
-    b = Part('Rider', 'Rider', crease=100, shift=D)      # modelled where the rickshaw has him
+    b = Part('Rider', 'Rider', crease=181, shift=D)      # modelled where the rickshaw has him
     shirt, skin, hair = (swatch(n) for n in ('shirt', 'skin', 'hair'))
     check = lambda p: uv('lungi', .1 + (p[2] + .15) * 1.3, .05 + (1.15 - p[1]) * 1.6)
     m = lambda p, s: (s * p[0], p[1], p[2])
@@ -441,7 +459,10 @@ def rider(lod):
     brow, crown = square(1.68, .25, .076, .095, -.005), square(1.75, .24, .05, .06)
     if lod == 0:
         b.tube([shoulders, neck], shirt, False)
-        b.tube([neck, chin], skin, False)
+        # A narrow neck that ends inside the head, so that no rim shows under the jaw.
+        b.tube([neck, square(1.575, .235, .04, .043)], skin, 'end')
+        head(b, skin, hair)
+        return b
     else:
         chin = square(1.54, .235, .062, .07, -.015)
         b.tube([shoulders, chin], shirt, False)
@@ -451,12 +472,30 @@ def rider(lod):
     for i in range(4):
         j = (i + 1) % 4
         quad = [chin[i], chin[j], brow[j], brow[i]]
-        b.face(quad, sum((Vector(p) for p in quad), Vector()) / 4 - middle, hair if i == 0 else face if lod else skin)
-    if lod:
-        b.face(brow, (0, 1, 0), hair)
-    else:
-        b.tube([brow, crown], hair, 'end')
+        b.face(quad, sum((Vector(p) for p in quad), Vector()) / 4 - middle, hair if i == 0 else face)
+    b.face(brow, (0, 1, 0), hair)
     return b
+
+
+def head(b, skin, hair):
+    """Rings of eight from the chin to the crown, bare skin in front and at the sides, hair above and behind."""
+    # (height, centre forwards, half width, half depth)
+    rows = [(1.527, .252, .042, .048), (1.563, .248, .066, .075), (1.625, .246, .079, .09),
+            (1.685, .244, .081, .094), (1.728, .24, .068, .08), (1.752, .236, .038, .046)]
+    turns = [2 * math.pi * i / 8 + math.pi / 8 for i in range(8)]
+    rings = [[(rx * math.sin(a), y, z + rz * math.cos(a)) for a in turns] for y, z, rx, rz in rows]
+    middle = Vector((0, 1.63, .245))
+    out = lambda pts: sum((Vector(p) for p in pts), Vector()) / len(pts) - middle
+    for k, (low, high) in enumerate(zip(rings, rings[1:])):
+        for i in range(8):
+            j = (i + 1) % 8
+            quad = [low[i], low[j], high[j], high[i]]
+            way = ((i + 1) * 45 + 180) % 360 - 180          # 0 is straight ahead
+            mapping = skin if k == 0 or (abs(way) <= 90 and k < 3) else hair
+            b.face(quad, out(quad), mapping)
+    b.face(rings[0], (0, -1, 0), skin)
+    b.face(rings[-1], (0, 1, 0), hair)
+
 
 
 # ---- material ----

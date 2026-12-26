@@ -12,9 +12,9 @@ One low-poly Dhaka commuter motorcycle with its rider in three LODs, with one 51
 
 |Level|Bike|Rider|Triangles|Of the level above|
 |---|---|---|---|---|
-|LOD0|520|180|700||
-|LOD1|224|108|332|47%|
-|LOD2|92|64|156|47%|
+|LOD0|956|284|1240||
+|LOD1|298|164|462|37%|
+|LOD2|92|64|156|34%|
 
 Each level is one draw call. The mirrors go at LOD2.
 
@@ -23,6 +23,8 @@ Each level is one draw call. The mirrors go at LOD2.
 `src/vehiclegen/motorcycle-paint.json` lists the bike's colours and the rider's `shirts`, `trousers`, `helmets` and `skin`, with a weight each: a weight of 20 is twice as common as one of 10. Every list is picked on its own. Edit them in Studio → Vehicles → Motorcycle. **Body colour** there picks one colour to look at, or leaves it to the seed. To add a colour, add a line to the file.
 
 The atlas is black where there is paint or cloth. The alpha of the surface map says how much colour shows there, with its shade, and the shader adds `colour x mask`. So edges stay clean at every mip level, and the surface map must be as large as the atlas.
+
+The helmet uses a 64 x 96 atlas tile with mirrored left and right UVs. Its shell remains the live `helmets` colour, while the visor frame and reflection, chin vent, rubber lower seal, crown vents and side pivot are fixed texture details. The helmet has 116 / 60 triangles in LOD0 / LOD1, with the existing coarse rider proxy in LOD2.
 
 The rider's faces belong to bones named after what is worn (`Shirt`, `Trousers`, `Helmet`, `Skin`, and `_Fork` for the parts that turn with the bar). `tools/vehicle-preview/build.mjs` turns those into regions, and the shader gives each region its colour. Cloth and skin get dust, but no rust, chips or dents.
 

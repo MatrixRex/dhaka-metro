@@ -12,7 +12,7 @@ import { axles, SPECS } from './specs.ts'
 const { L, W, H } = SPECS['cycle-rickshaw'].dims
 const { frontZ, rearZ, wheelR } = axles(SPECS['cycle-rickshaw'])
 const model = PROJECTED['cycle-rickshaw']!
-const TRIANGLES = [730, 300, 128]
+const TRIANGLES = [1400, 300, 128]
 
 test('The rickshaw stays in its traffic footprint at every LOD, on budget', () => {
   for (const lod of [0, 1, 2] as const) {
@@ -44,9 +44,9 @@ test('The wheels roll on the axles, and the front end turns about the head tube'
       if (!rolls) continue
       const z = steers ? frontZ : rearZ
       assert.ok(Math.abs(pivot.getX(i) - wheelR) < 1e-5 && Math.abs(pivot.getY(i) - z) < 1e-5)
-      // Tread corners are on the circle, the square discs' corners outside it on clear texels.
+      // A tyre reaches in to its rim, and the square cards' corners lie outside it on clear texels.
       const r = Math.hypot(position.getZ(i) - z, position.getY(i) - wheelR)
-      assert.ok(r < wheelR * Math.SQRT2 + 0.001 && r > wheelR * 0.98)
+      assert.ok(r < wheelR * Math.SQRT2 + 0.001 && r > wheelR * 0.88)
     }
     assert.ok(front && fork && rear === 2 * front)
   }
@@ -57,7 +57,7 @@ test('The puller comes last, so that a parked rickshaw can do without him', () =
     const g = buildVehicle('cycle-rickshaw', lod)
     const start = model.mesh.levels[lod].rider!
     const count = (g.index!.count - start) / 3
-    assert.ok(count >= [120, 60, 20][lod] && count <= [180, 100, 40][lod], String(count))
+    assert.ok(count >= [120, 60, 20][lod] && count <= [240, 100, 40][lod], String(count))
     let low = Infinity
     for (let k = start; k < g.index!.count; k++) low = Math.min(low, g.attributes.position.getY(g.index!.getX(k)))
     assert.ok(low > 0.05, 'his feet are off the ground')

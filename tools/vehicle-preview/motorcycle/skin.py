@@ -377,12 +377,47 @@ def people(name):
         t.put(t.v > .84, (62, 58, 52), 'rubber')
     else:
         t = Tile(name)
-        t.colour(1, .97, 'helmet')
+        # The shell stays a live rider colour. Everything below is fixed trim, so the
+        # red, blue, silver, white and black helmet picks keep the same readable shape.
+        t.colour(1, .98, 'helmet')
         u, v = t.u, t.v
         across = np.abs(u - .5)
-        t.put((across < .235 - .1 * np.abs(v - .46)) & (v > .27) & (v < .66), (15, 15, 16), 'satin')
-        t.put((across < .215 - .1 * np.abs(v - .46)) & (v > .3) & (v < .63), rgb((27, 30, 33)) * (1.3 - .8 * v)[..., None], 'glass')
-        t.put(v > .95, (17, 17, 17), 'satin')
+        # A low-contrast shell stripe and highlight give even black paint a crown and brow.
+        brow = (v > .17) & (v < .22) & (across < .34 - .05 * np.abs(v - .195))
+        t.paint *= 1 - .11 * brow
+        t.sheen([(0.12, .155), (.31, .105), (.58, .105), (.88, .155)], None, .026, 13)
+
+        # Full-face visor. The outer shape is deliberately bolder than the glass so it
+        # survives the LOD1 UVs and remains legible at game distance.
+        visor_outer = (across < .285 - .11 * np.abs(v - .45)) & (v > .245) & (v < .68)
+        visor = (across < .228 - .085 * np.abs(v - .45)) & (v > .30) & (v < .61)
+        t.put(visor_outer, (13, 15, 17), 'satin')
+        glass = rgb((24, 34, 41)) * (1.22 - .54 * v)[..., None]
+        t.put(visor, glass, 'glass')
+        reflection = visor & (np.abs(v - (.37 + .10 * (u - .5))) < .026)
+        t.put(reflection, rgb((96, 131, 145)), 'glass')
+        reflection_glint = visor & (np.abs(v - (.405 + .10 * (u - .5))) < .009) & (across < .16)
+        t.put(reflection_glint, (205, 218, 218), 'glass')
+
+        # The chin bar closes the face below the visor. A single dark vent keeps it
+        # readable without introducing new geometry or a brand mark.
+        chin = (v > .64) & (v < .88) & (across < .245 + .11 * (v - .64))
+        t.put(chin, (18, 19, 20), 'satin')
+        vent = chin & (v > .745) & (v < .825) & (across < .13)
+        t.put(vent, (6, 7, 8), 'dark')
+        vent_edge = vent & (np.abs(v - .748) < .012)
+        t.put(vent_edge, (62, 65, 66), 'satin')
+
+        # Crown slots, mirrored side pivots, and the continuous rubber lower seal.
+        crown_slots = (((np.abs(u - .42) < .034) | (np.abs(u - .50) < .034) | (np.abs(u - .58) < .034))
+                       & (v > .065) & (v < .145))
+        t.put(crown_slots, (16, 17, 18), 'dark')
+        side_u = np.minimum(np.abs(u - .25), np.abs(u - .75))
+        pivot = (side_u / .046) ** 2 + ((v - .56) / .052) ** 2 < 1
+        pivot_inner = (side_u / .025) ** 2 + ((v - .56) / .028) ** 2 < 1
+        t.put(pivot, (67, 70, 72), 'steel')
+        t.put(pivot_inner, (9, 10, 11), 'dark')
+        t.put(v > .91, (16, 17, 18), 'rubber')
     return t
 
 

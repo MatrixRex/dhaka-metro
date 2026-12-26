@@ -45,11 +45,15 @@ def swatch(tile):
     return lambda p: uv(tile, .5 + .35 * math.sin(p[0] * 9 + p[2] * 5), .5 + .35 * math.sin(p[1] * 7 + p[2] * 3))
 
 
+# Edges of the bike sharper than this stay hard: tube ends, the tyre's section.
+CREASE = 80
+
+
 class Part(meshkit.Part):
     """`joint` is where a face's points go unless they are named in `moving`: the rider's hands stay
     with the bar, so that the forearm between an elbow and a hand stretches as the bar turns."""
 
-    def __init__(self, name, joint='Body', closed=True, crease=35):
+    def __init__(self, name, joint='Body', closed=True, crease=CREASE):
         super().__init__(name)
         self.joint, self.closed, self.crease, self.joints = joint, closed, math.radians(crease), {}
 
@@ -143,22 +147,32 @@ class Part(meshkit.Part):
 
 # ---- wheels ----
 def wheel(name, lod, z):
-    """LOD0: a closed tyre, a triangle in section with its point at the rim, and a card with the spokes.
+    """LOD0: a closed tyre, rounded in section from the rim over both shoulders, and a card with the spokes.
     Below that a tread band between two square discs, which the atlas cuts round at any roll."""
     disc = lambda p: uv('wheel', .5 + (p[2] - z) / (2 * RAD), .5 - (p[1] - RAD) / (2 * RAD))
-    n = (12, 8, 6)[lod]
+    n = (24, 10, 6)[lod]
     def at(i, x, r):
         a = math.pi / 2 + 2 * math.pi * i / n
         return x, RAD + r * math.sin(a), z + r * math.cos(a)
-    tyre = Part(name, name, closed=lod == 0, crease=40)
+    tyre = Part(name, name, closed=lod == 0)
+    # The section at LOD0: the rim, then the widest of one wall, both edges of the tread and the other wall.
+    wide = HOLE + .6 * (RAD - HOLE)
+    section = [(0, HOLE), (HALF, wide), (.6 * HALF, RAD), (-.6 * HALF, RAD), (-HALF, wide)]
     for i in range(n):
-        band = [at(i, HALF, RAD), at(i + 1, HALF, RAD), at(i + 1, -HALF, RAD), at(i, -HALF, RAD)]
         middle = Vector(at(i + .5, 0, 1)) - Vector((0, RAD, z))
         a = i % 2 / 2
-        tyre.face(band, middle, coords=[uv('tread', c, v) for c, v in ((a, 0), (a + .5, 0), (a + .5, 1), (a, 1))])
+        tread = [uv('tread', c, v) for c, v in ((a, 0), (a + .5, 0), (a + .5, 1), (a, 1))]
         if lod == 0:
-            for s in SIDES:
-                tyre.face([at(i, s * HALF, RAD), at(i + 1, s * HALF, RAD), at(i + 1, 0, HOLE), at(i, 0, HOLE)], (s, 0, 0), disc)
+            for k, (p0, p1) in enumerate(zip(section, section[1:] + section[:1])):
+                quad = [at(i, *p0), at(i + 1, *p0), at(i + 1, *p1), at(i, *p1)]
+                out = sum((Vector(q) for q in quad), Vector()) / 4 - Vector(at(i + .5, 0, (RAD + HOLE) / 2))
+                if k == 2:
+                    tyre.face(quad, out, coords=[tread[j] for j in (0, 1, 2, 3)])
+                else:
+                    tyre.face(quad, out, disc)
+        else:
+            band = [at(i, HALF, RAD), at(i + 1, HALF, RAD), at(i + 1, -HALF, RAD), at(i, -HALF, RAD)]
+            tyre.face(band, middle, coords=tread)
     if lod == 0:
         spokes = Part(name + '_Spokes', name, closed=False)
         # Its corners end inside the tyre.
@@ -185,7 +199,7 @@ BODY = [
 
 
 def body(lod):
-    b = Part('Body', closed=lod < 2, crease=60)
+    b = Part('Body', closed=lod < 2)
     rows = [BODY[i] for i in ((0, 1, 2, 3, 4, 5, 6, 7, 8), (0, 1, 4, 6, 8), (0, 4, 6, 8))[lod]]
     if lod == 1:    # the line from here to the front of the seat runs under the rider
         rows[1] = [(.11, .818, -.8), *rows[1][1:]]
@@ -249,13 +263,13 @@ def lower(lod):
         return parts
     if lod == 0:
         parts.append(box('Chain', (.098, [(-.735, .385), (-.215, .37), (-.215, .24), (-.7, .24)]), .058, 'chain', 'chain'))
-    n = (6, 3)[lod]
+    n = (10, 5)[lod]
     path = [((-.205, .33, -.8), .05), ((-.2, .28, -.43), .055), ((-.142, .24, -.17), .02)]
     if lod:
         path = [(path[0][0], .058), (path[1][0], .064), path[2]]     # a triangle as thick as the tube
     rows = [[(c[0] - r * math.cos(a), c[1] + r * math.sin(a), c[2]) for a in (2 * math.pi * k / n for k in range(n))]
             for c, r in path]
-    b = Part('Exhaust', crease=65)
+    b = Part('Exhaust')
     b.tube(rows, 'exhaust')
     parts.append(b)
     z0, z1, y0, y1 = S['views']['stays']
@@ -295,11 +309,17 @@ def lower(lod):
 def front(lod):
     parts = []
     # Cowl with the headlamp and fly screen: the front rows, then where the sides end.
-    rows = [((.065, .725, .61), (.085, .72, .5)), ((.1, .79, .645), (.155, .8, .425)), ((.105, .885, .61), (.18, .905, .4)),
-            ((.115, .965, .535), (.13, .965, .43)), ((.09, 1.042, .45), None)]
-    if lod:
-        rows = [((.08, .725, .61), (.13, .74, .475)), ((.105, .885, .61), (.17, .895, .4)), rows[4]]
-    b = Part('Cowl', 'Fork', crease=50)
+    base_rows = [((.065, .725, .61), (.085, .72, .5)), ((.1, .79, .645), (.155, .8, .425)),
+                 ((.105, .885, .61), (.18, .905, .4)), ((.115, .965, .535), (.13, .965, .43)),
+                 ((.09, 1.042, .45), None)]
+    if lod == 0:
+        rows = [base_rows[0], ((.0825, .7575, .6275), (.12, .76, .4625)), *base_rows[1:]]
+    elif lod == 1:
+        rows = [((.08, .725, .61), (.13, .74, .475)), ((.0925, .805, .61), (.15, .7925, .4375)),
+                ((.105, .885, .61), (.17, .895, .4)), base_rows[4]]
+    else:
+        rows = [base_rows[0], base_rows[2], base_rows[4]]
+    b = Part('Cowl', 'Fork')
     face, side = flat('cowlFront', axis=0), flat('cowlSide')
     dials = lambda p: uv('gauges', .5 + p[0] / .37, (1.045 - p[1]) / .33)
     m = lambda p, s: (s * p[0], p[1], p[2])
@@ -313,8 +333,8 @@ def front(lod):
     b.face([m(f, 1), m(f, -1), m(k, -1), m(k, 1)], (0, -1, 0), swatch('dark'))
     parts.append(b)
 
-    b = Part('Fender', 'Fork', closed=lod < 2, crease=50)
-    n = (5, 2, 2)[lod]
+    b = Part('Fender', 'Fork', closed=lod < 2)
+    n = (15, 5, 2)[lod]
     a0, a1 = math.radians(46), math.radians(188 if lod == 0 else 165)
     out = (.008, .036, .036)[lod]
     arc = []
@@ -334,7 +354,7 @@ def front(lod):
     parts.append(b)
 
     for s in SIDES:
-        b = Part(f'Leg_{s}', 'Fork', crease=70)
+        b = Part(f'Leg_{s}', 'Fork')
         lo, hi = Vector((s * .09, .285, .663)), Vector((s * .09, .885, .338))
         length = (hi - lo).length
         along = lambda p: uv('fork', .5 + (p[0] - s * .09) / .05, 1 - (Vector(p) - lo).dot(hi - lo) / length ** 2)
@@ -348,9 +368,9 @@ def front(lod):
             b.face(quad, (s, 0, 0), lambda p: uv('fork', .5, 1 - (p[1] - .285) / .6), side=s)
         parts.append(b)
         return parts
-    b = Part('Bar', 'Fork', crease=70)
+    b = Part('Bar', 'Fork')
     end = .284 if lod == 0 else .235
-    b.rod([(-end, .98, .243), *([(-.085, .912, .338), (.085, .912, .338)] if lod == 0 else [(0, .915, .325)]), (end, .98, .243)], .017, 'bar')
+    b.rod([(-end, .98, .243), *([(-.085, .912, .338), (.085, .912, .338)] if lod == 0 else [(0, .915, .325)]), (end, .98, .243)], .017, 'bar', n=4)
     parts.append(b)
     for s in SIDES:
         # Mirror: the glass towards the rider, a shell to a point in front.
@@ -362,10 +382,9 @@ def front(lod):
             c = (Vector(p) + Vector(q)) / 2 - Vector((s * .33, 1.135, .243))
             b.face([p, q, tip], (c.x, c.y, .02), lambda p: uv('mirror', .8, .5 + (p[1] - 1.135) * 4))
         parts.append(b)
-        if lod == 0:
-            b = Part(f'Stalk_{s}', 'Fork')
-            b.rod([(s * .225, .985, .275), (s * .285, 1.1, .262)], .009, swatch('dark'))
-            parts.append(b)
+        b = Part(f'Stalk_{s}', 'Fork')
+        b.rod([(s * .225, .958, .272), (s * .31, 1.135, .258)], .009, swatch('dark'))
+        parts.append(b)
     return parts
 
 
@@ -373,7 +392,7 @@ def blinkers(lod):
     parts = []
     if lod:
         return parts
-    for joint, x, y, z, f in (('Fork', .165, .79, .5, 1), ('Body', .082, .652, -.85, -1)):
+    for joint, x, y, z, f in (('Fork', .122, .79, .5, 1), ('Body', .078, .728, -.84, -1)):
         for s in SIDES:
             b = Part(f'Blinker_{joint}_{s}', joint)
             inner, outer, ring = (s * x, y, z), (s * (x + .115), y, z), []
@@ -392,7 +411,11 @@ def blinkers(lod):
 
 # ---- the rider: one welded skin in regions that each take a colour ----
 def rider(lod):
-    b = Part('Rider', 'Shirt', crease=65)
+    # Rider surfaces are one continuous character. Keep their vertex normals smooth
+    # across panel and material boundaries, including the UV seams. Bike parts retain
+    # their own crease values below.
+    smooth = 180
+    b = Part('Rider', 'Shirt', crease=smooth)
     m = lambda p, s: (s * p[0], p[1], p[2])
     cloth = lambda tile, y0, y1: lambda p: uv(tile, .5 + p[0] * 1.6 + p[2] * .5, (y1 - p[1]) / (y1 - y0))
     shirt, trousers = cloth('shirt', .84, 1.42), cloth('trousers', .33, .97)
@@ -431,12 +454,12 @@ def rider(lod):
         b.face(crown, (0, 1, 0), lambda p: uv('helmet', .08 + p[0] * .4, .04), **HELMET)
         legs = []
         for s in SIDES:
-            leg = Part(f'Leg_Rider_{s}', 'Trousers', closed=False, crease=100)
+            leg = Part(f'Leg_Rider_{s}', 'Trousers', closed=False, crease=smooth)
             tri = [[(0, .884, -.36), (0, .815, -.31), (s * .18, .85, -.22)],
                    [(s * .23, .83, .19), (s * .245, .71, .13), (s * .33, .76, .15)],
                    [(s * .16, .31, .05), (s * .16, .31, -.14), (s * .235, .31, -.05)]]
             leg.tube(tri, trousers, (False, False))
-            arm = Part(f'Arm_Rider_{s}', 'Shirt', closed=False, crease=100)
+            arm = Part(f'Arm_Rider_{s}', 'Shirt', closed=False, crease=smooth)
             grip = [(s * .3, 1.01, .22), (s * .3, .95, .22), (s * .37, .98, .22)]
             root = [(s * .182, 1.35, -.13), (s * .18, 1.13, -.12), (s * .24, 1.25, -.08)]
             arm.tube([root, grip], shirt, (False, False), moving=set(grip))
@@ -480,19 +503,23 @@ def rider(lod):
         rows = [root]
         # Not across the mean of its neighbours, or the sleeve would pinch at the elbow.
         for c, d, r in ((elbow, (s * .1, -.35, .35), .058), (wrist, (0, -.3, 1), .042), (fist, (0, -.3, 1), .046)):
-            rows.append(align(rows[-1], ring(c, d, r, 4)))
-        hand = {*rows[2], *rows[3]}
+            next_row = align(rows[-1], ring(c, d, r, 4))
+            if lod == 0 and len(rows) in (2, 3):
+                rows.append([tuple((Vector(a) + Vector(b)) / 2) for a, b in zip(rows[-1], next_row)])
+            rows.append(next_row)
+        hand = {*rows[-2], *rows[-1]}
         if lod == 0:
             b.tube(rows[:2], shirt, (False, False), **SHIRT)
-            b.tube(rows[1:3], shirt, (False, False), moving=hand, **SHIRT)
-            b.tube(rows[2:], swatch('skin'), (False, True), moving=hand, **SKIN)
+            b.tube(rows[1:4], shirt, (False, False), moving=hand, **SHIRT)
+            b.tube(rows[3:], swatch('skin'), (False, True), moving=hand, **SKIN)
         else:
-            b.tube([rows[0], rows[3]], shirt, (False, True), moving=hand, **SHIRT)
+            b.tube([rows[0], rows[-1]], shirt, (False, True), moving=hand, **SHIRT)
         # Leg: from the front of the hips, over the seat and past the tank to the peg.
         root = [R0(s)[1], front_mid[0], front_mid[1], R1(s)[1]]
         knee = align(root, ring((s * .3, .775, .14), (s * .2, -.75, .6), .072, 4))
         ankle = align(knee, ring((s * .19, .385, -.085), (0, -1, -.25), .05, 4))
-        b.tube([root, knee, ankle], trousers, (False, lod > 0), **TROUSERS)
+        mid_leg = [tuple((Vector(a) + Vector(b)) / 2) for a, b in zip(knee, ankle)]
+        b.tube([root, knee, mid_leg, ankle], trousers, (False, lod > 0), **TROUSERS)
         if lod == 0:
             x = s * .19
             sole = align(ankle, [(x + .04, .306, -.17), (x - .04, .306, -.17), (x - .04, .306, .085), (x + .04, .306, .085)])
@@ -500,12 +527,13 @@ def rider(lod):
 
     shoulders = [R3(1)[0], R3(-1)[0], R3(-1)[1], R3(1)[1]]
     n = 8 if lod == 0 else 4
-    b.tube([shoulders, [(.055, 1.441, -.16), (-.055, 1.441, -.16), (-.055, 1.441, -.04), (.055, 1.441, -.04)]], shirt, (False, True), **SHIRT)
-    # The helmet is a part of its own, just clear of the collar.
-    neck, b = b, Part('Helmet', 'Helmet', crease=100)
-    rows = [(1.445, -.09, .085, .1), (1.52, -.085, .122, .142), (1.62, -.092, .124, .14), (1.69, -.1, .07, .082)] if lod == 0 else \
-        [(1.445, -.09, .11, .13), (1.6, -.09, .145, .16), (1.688, -.1, .08, .09)]
-    n = (6, 4)[lod]
+    b.tube([shoulders, [(.055, 1.47, -.16), (-.055, 1.47, -.16), (-.055, 1.47, -.04), (.055, 1.47, -.04)]], shirt, (False, True), **SHIRT)
+    # The helmet is a part of its own, which the neck reaches into.
+    neck, b = b, Part('Helmet', 'Helmet', crease=smooth)
+    rows = [(1.445, -.065, .09, .125), (1.52, -.06, .126, .16), (1.57, -.072, .128, .153),
+            (1.62, -.085, .124, .14), (1.69, -.1, .07, .082)] if lod == 0 else \
+        [(1.445, -.065, .11, .15), (1.56, -.065, .147, .17), (1.6, -.07, .145, .16), (1.688, -.1, .08, .09)]
+    n = (12, 8)[lod]
     base = helmet(rows, n)
     b.face(base, (0, -1, 0), swatch('dark'), **HELMET)
     return [neck, b]
@@ -534,6 +562,29 @@ JOINTS = {'Body': (0, 0, 0), 'Wheel_R': (0, RAD, RZ), 'Wheel_F': (0, RAD, FZ), '
 place = lambda p: (p[0], -(p[2] - RZ), p[1])
 
 
+def weld_normals(objects):
+    """One normal at each place on the rider, across the seams between his regions, limbs and halves
+    of the helmet, whose vertices are apart."""
+    key = lambda co: tuple(round(c, 4) for c in co)
+    total = {}
+    for o in objects:
+        me = o.data
+        for face in me.polygons:
+            co = [me.vertices[i].co for i in face.vertices]
+            for i, c in enumerate(co):
+                angle = (co[i - 1] - c).angle(co[(i + 1) % len(co)] - c, 0)
+                total[key(c)] = total.get(key(c), Vector()) + face.normal * angle
+    for o in objects:
+        me = o.data
+        for e in me.edges:
+            e.use_edge_sharp = False
+        me.normals_split_custom_set([total[key(me.vertices[l.vertex_index].co)].normalized() for l in me.loops])
+
+
+# Parts that reach into each other on purpose, so that nothing hangs in the air.
+JOINED = [{'Stalk', 'Mirror'}, {'Stalk', 'Bar'}, {'Blinker_Fork', 'Cowl'}, {'Blinker_Body', 'Body'}, {'Rider', 'Helmet'}]
+
+
 def check(objects):
     """No part may cut another, with the wheels rolled and the bar at both locks."""
     hits = Counter()
@@ -558,6 +609,8 @@ def check(objects):
                 for nb, c in trees[i + 1:]:
                     if na + '_Spokes' == nb:
                         continue        # the card ends in the rim
+                    if {na.rsplit('_', 1)[0], nb.rsplit('_', 1)[0]} in JOINED or {na, nb.rsplit('_', 1)[0]} in JOINED or {na.rsplit('_', 1)[0], nb} in JOINED:
+                        continue        # one is seated in the other
                     if n := len(a.overlap(c)):
                         if '--draft' in sys.argv:
                             for q in {q for _, q in a.overlap(c)}:
@@ -613,6 +666,7 @@ for lod in (0, 1, 2):
         obj.name = f'{part.name}_LOD{lod}'
         collection.objects.link(obj)
         objects.append(obj)
+    weld_normals(objects[len(bike):])
     print(f'LOD{lod}')
     clean &= check(objects)
     tris = [len(o.data.polygons) for o in objects]

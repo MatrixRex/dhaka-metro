@@ -12,8 +12,8 @@ import { REGION } from './types.ts'
 
 const { L, W, H } = SPECS.motorcycle.dims
 const LODS = [0, 1, 2] as const
-const TRIANGLES = [700, 332, 156]
-const RIDER = [180, 108, 64]
+const TRIANGLES = [1240, 462, 156]
+const RIDER = [284, 164, 64]
 const model = PROJECTED.motorcycle!
 
 test('The motorcycle and its rider stay on budget and inside the traffic footprint at every LOD', () => {
