@@ -5,6 +5,7 @@ import { GROUND } from '../placement.ts'
 import { line6 } from '../route.ts'
 import { stations } from '../sim.ts'
 import { stationSpec } from '../stationgen/layout'
+import { INNER_COLUMNS } from '../stationgen/types.ts'
 import { frameLines, pierLines } from '../stationgen/structure'
 import { SITES, centreS, stationSpan } from '../stationsite.ts'
 import { placeDecals, type Decal } from './decals.ts'
@@ -55,7 +56,7 @@ export function collectPillarFootprints(viaductFootprints?: PillarFootprint[]): 
         pillars.push({ s: mid - p.z, u: side * outerU, width: 1.2, length: p.half * 2 })
       }
     }
-    const cols = spec.columns ?? [-4.5, 4.5]
+    const cols = spec.columns ?? INNER_COLUMNS
     for (const z of frameLines(spec)) {
       for (const x of cols) {
         pillars.push({ s: mid - z, u: x, width: 1.25, length: 1.25 })

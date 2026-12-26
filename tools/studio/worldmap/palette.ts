@@ -19,7 +19,7 @@ export const PALETTE = {
   scatteredTree: 'rgba(140,240,150,0.8)',
   footbridge: { fill: 'rgba(255,230,90,0.25)', stroke: '#ffe45c' } as FillStroke,
   wall: { fill: 'rgba(240,225,190,0.35)', stroke: '#f0dfb4' } as FillStroke,
-  /** One filled band per viaduct section, by what holds the viaduct up there. */
+  /** By support type; the metro demo draws with these. */
   section: {
     pier: { fill: 'rgba(120,200,255,0.42)', stroke: '#78c8ff' },
     portal: { fill: 'rgba(255,179,71,0.45)', stroke: '#ffb347' },
@@ -41,6 +41,12 @@ export const PALETTE = {
   track: '#3d8bfd',
   station: { fill: '#3d8bfd', stroke: '#ffffff', label: '#9ec5ff' },
   band: 'rgba(255,255,255,0.55)',
+  metro: {
+    curve: '#00e5ff',
+    control: '#ffd60a',
+    station: { fill: 'rgba(61,139,253,0.14)', stroke: '#9ec5ff' } as FillStroke,
+    pillar: { pier: '#e8eaed', portal: '#ff9f0a', heavy: '#ff453a', L: '#bf5af2' },
+  },
   chunk: { line: 'rgba(255,90,200,0.7)', label: '#ff9be0' },
   issueError: { fill: 'rgba(255,59,48,0.3)', stroke: '#ff3b30' } as FillStroke,
   issuePillar: { fill: 'rgba(255,0,220,0.45)', stroke: '#ff00dc' } as FillStroke,

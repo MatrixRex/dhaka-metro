@@ -1,4 +1,5 @@
 // Checks of the map data. Errors stop the bake; warnings are shown and left alone.
+import { checkMetro } from '../metro/check.ts'
 import { PRESETS } from '../roads/presets.ts'
 import { line6 } from '../route.ts'
 import { LOOKS } from '../treeparam.ts'
@@ -17,9 +18,8 @@ import {
   nearTrack,
 } from './layout.ts'
 import { clearance, crosses, inRange, makeSite, treeOnLine } from './site.ts'
-import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, CORNER_RADIUS_RANGE, GATE_KINDS, ISLAND_ROUND_RANGE, JUNCTION_LIMITS, ROAD_FOOT_RANGE, ROAD_MEDIAN_RANGE, BEND_RADIUS_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, TREE_SPECIES, VIADUCT_TYPES, WALL_LIMITS, WALL_TYPES } from './types.ts'
+import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, CORNER_RADIUS_RANGE, GATE_KINDS, ISLAND_ROUND_RANGE, JUNCTION_LIMITS, ROAD_FOOT_RANGE, ROAD_MEDIAN_RANGE, BEND_RADIUS_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, TREE_SPECIES, WALL_LIMITS, WALL_TYPES } from './types.ts'
 import type { Layers, LayerFile, LayerName, Ring } from './types.ts'
-import { BRIDGE_RANGE, EDGE, MIN_SECTION, runSpans, stationRanges } from './viaduct.ts'
 import { lineCrosses, lineLength, turnsDeg, vertexS } from './walls.ts'
 import { zoneLots } from './zones.ts'
 
@@ -165,6 +165,7 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
         if (!finite(f.x) || !finite(f.z)) r.error(id, 'x or z is not a finite number')
         if (f.r !== undefined && (!finite(f.r) || f.r < BEND_RADIUS_RANGE[0] || f.r > BEND_RADIUS_RANGE[1])) r.error(id, `bend radius ${f.r} is outside ${BEND_RADIUS_RANGE[0]}-${BEND_RADIUS_RANGE[1]} m`, f.x, f.z)
         if (f.gap !== undefined && (!finite(f.gap) || f.gap < 0 || f.gap > 60)) r.error(id, `median gap ${f.gap} is outside [0, 60]`)
+        if (f.cap !== undefined && f.cap !== 'round' && f.cap !== 'open') r.error(id, `end ${JSON.stringify(f.cap)} is not round or open`, f.x, f.z)
         if (f.roundabout !== undefined)
           for (const [k, [lo, hi]] of Object.entries(ROUNDABOUT_RANGE)) {
             const v = f.roundabout?.[k]
@@ -196,7 +197,7 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
       }
       case 'landmarks':
         if (!LANDMARK_KINDS.includes(f.kind)) r.error(id, `unknown landmark kind ${JSON.stringify(f.kind)}`, f.x, f.z)
-        for (const k of ['x', 'z', 'yaw', 'w', 'd', 'h', 's', 'dist'])
+        for (const k of ['x', 'z', 'yaw', 'w', 'd', 'h'])
           if (!finite(f[k])) r.error(id, `${k} is not a finite number`, f.x, f.z)
         break
       case 'zones': {
@@ -236,27 +237,6 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
         for (const k of ['stairsLeft', 'stairsRight']) if (!oneOf(STAIRS, f[k])) r.error(id, `${k} ${JSON.stringify(f[k])} is not one of ${STAIRS.join(', ')}`, f.x, f.z)
         if (typeof f.roof !== 'boolean') r.error(id, 'roof is not true or false', f.x, f.z)
         if (f.road !== undefined && typeof f.road !== 'string') r.error(id, 'road is not an id', f.x, f.z)
-        break
-      }
-      case 'viaductSections': {
-        if (!oneOf(VIADUCT_TYPES, f.type)) r.error(id, `type ${JSON.stringify(f.type)} is not one of ${VIADUCT_TYPES.join(', ')}`)
-        if (!finite(f.start) || !finite(f.end)) {
-          r.error(id, 'start or end is not a finite number')
-          break
-        }
-        const [x, z] = sectionMiddle(f)
-        if (f.start >= f.end) {
-          r.error(id, `start ${f.start} is not before end ${f.end}`, x, z)
-          break
-        }
-        const runs = runSpans()
-        if (f.start < runs[0][0] - EDGE || f.end > runs[runs.length - 1][1] + EDGE) r.error(id, `${f.start}-${f.end} m is outside the line (${runs[0][0]}-${runs[runs.length - 1][1]} m)`, x, z)
-        for (const [a, b] of stationRanges())
-          if (Math.min(f.end, b) - Math.max(f.start, a) > EDGE) r.error(id, `${f.start}-${f.end} m touches the station at ${a.toFixed(1)}-${b.toFixed(1)} m`, x, z)
-        const length = f.end - f.start
-        if (length < MIN_SECTION - 1e-9) r.error(id, `${length.toFixed(1)} m long, under ${MIN_SECTION} m`, x, z)
-        if (f.type === 'bridge' && (length < BRIDGE_RANGE[0] - 1e-9 || length > BRIDGE_RANGE[1] + 1e-9))
-          r.error(id, `a bridge is ${length.toFixed(1)} m long, not ${BRIDGE_RANGE[0]}-${BRIDGE_RANGE[1]} m`, x, z)
         break
       }
       case 'walls':
@@ -359,12 +339,6 @@ function wallChecks(f: any, r: Report) {
   spans.sort((p, q) => p[0] - q[0])
   for (let i = 0; i + 1 < spans.length; i++)
     if (spans[i + 1][0] - spans[i][1] < 0.5) r.error(id, `gates overlap or are less than 0.5 m apart at ${spans[i][1].toFixed(1)} m`, x, z)
-}
-
-/** Where the middle of a viaduct section is on the map, for the marker of an issue. */
-function sectionMiddle(f: { start: number; end: number }): [number, number] {
-  const fr = line6.frame((f.start + f.end) / 2)
-  return [fr.x, fr.z]
 }
 
 /** The checks of one junction footbridge. */
@@ -537,37 +511,11 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
   }
   issues.push(...fb.issues)
 
-  // Viaduct sections: no two overlap, and a gap leaves the planner's automatic supports.
-  const vs = new Report('viaductSections')
-  const secs = state.viaductSections.features.filter((f) => f && finite(f.start) && finite(f.end) && f.start < f.end).sort((p, q) => p.start - q.start)
-  for (let i = 0; i + 1 < secs.length; i++) {
-    const p = secs[i]
-    for (let j = i + 1; j < secs.length && secs[j].start < p.end - EDGE; j++) {
-      const q = secs[j]
-      if (!mine(p) && !mine(q)) continue
-      const [x, z] = sectionMiddle({ start: q.start, end: Math.min(p.end, q.end) })
-      vs.error(mine(p) ? p.id : q.id, `overlaps ${mine(p) ? q.id : p.id} (${q.start}-${Math.min(p.end, q.end)} m)`, x, z)
-    }
-  }
-  if (secs.length) {
-    const runs = runSpans()
-    for (const [a, b] of runs) {
-      let at = a
-      const inside = secs.filter((f) => f.end > a + EDGE && f.start < b - EDGE)
-      const gaps: [number, number][] = []
-      for (const f of inside) {
-        if (f.start - at > EDGE) gaps.push([at, f.start])
-        at = Math.max(at, f.end)
-      }
-      if (b - at > EDGE) gaps.push([at, b])
-      for (const [g0, g1] of gaps) {
-        // Not of any one feature, so always given: the editor replaces these after every edit.
-        const [x, z] = sectionMiddle({ start: g0, end: g1 })
-        vs.warn('-', `${g0.toFixed(1)}-${g1.toFixed(1)} m has no section: automatic supports`, x, z)
-      }
-    }
-  }
-  issues.push(...vs.issues)
+  const { metroPoints, metroSpans, metroStations, metroPillars } = state
+  const metro = [metroPoints, metroSpans, metroStations, metroPillars]
+  // A map without a metro line has nothing to check.
+  if (metroPoints && metroSpans && metroStations && metro.some((l) => l?.features.length) && (!changedIds || metro.some((l) => l?.features.some((f) => changedIds.has(f.id)))))
+    issues.push(...checkMetro(metroPoints.features, metroSpans.features, metroStations.features, metroPillars?.features))
 
   // Walls: far off the track, or across a road.
   const wl = new Report('walls')

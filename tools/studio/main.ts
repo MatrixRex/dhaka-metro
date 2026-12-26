@@ -79,6 +79,14 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/viaduct.ts'),
   },
   {
+    id: 'metro-edit',
+    group: 'World & Infra',
+    label: 'Metro Editor (demo)',
+    summary: 'Edit a stretch of the metro line, spans, station and entrances in 2D and 3D',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/metro-edit.ts'),
+  },
+  {
     id: 'station',
     group: 'World & Infra',
     label: 'Stations',
@@ -847,17 +855,18 @@ function clearAdapterStale(id: string) {
 }
 
 const PUBLIC_ASSET_ADAPTERS: [string, string[]][] = [
-  ['public/train/', ['train', 'station', 'viaduct']],
+  ['public/train/', ['train', 'station', 'viaduct', 'metro-edit']],
   ['public/materials/architecture/', ['architecture', 'wall']],
-  ['public/materials/viaduct/', ['viaduct']],
+  ['public/materials/viaduct/', ['viaduct', 'metro-edit']],
   ['public/materials/road/', ['road']],
   ['public/vehicles/', ['vehicle']],
   ['public/buildings/', ['building', 'fob']],
   ['public/route/roads.bin.gz', ['road', 'world3d']],
   ['public/route/corridor.bin.gz', ['road', 'world3d']],
   ['src/landmarks.data.ts', ['world3d']],
+  ['src/route/line6.data.ts', ['world3d']],
   ['src/footbridges.data.ts', ['world3d']],
-  ['src/viaduct.sections.data.ts', ['world3d']],
+  ['src/metro/pillars.data.ts', ['world3d']],
 ]
 
 window.addEventListener('studio:adapter-updated', (ev) => {

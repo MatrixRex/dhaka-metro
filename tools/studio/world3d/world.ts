@@ -19,12 +19,12 @@ import { roadsOf } from '../../../src/traffic'
 import { nearestChainage } from '../../../src/worldmap/goto.ts'
 import { footbridgeSites } from '../../../src/footbridges.data'
 import { landmarkSites } from '../../../src/landmarks.data'
-import { viaductSections } from '../../../src/viaduct.sections.data'
+import { metroPlanData } from '../../../src/metro/pillars.data'
 import { wallSites, type WallSite } from '../../../src/walls.data'
 import type { StudioStage } from '../adapters/types'
 import type { Corridor } from '../../../src/corridor'
-import { marksOf, planKey, planLine6, type Line6ViaductPlan } from '../../../src/viaductgen/plan'
-import type { ViaductSection } from '../../../src/worldmap/types.ts'
+import { planKey, planLine6, type Line6ViaductPlan } from '../../../src/viaductgen/plan'
+import type { MetroPlanInput } from '../../../src/metro/plan-input.ts'
 import { CHUNK as ROAD_CHUNK } from '../../../src/roads/chunks'
 import { leaseKit, markShared } from './kit'
 import type { LiveRoads } from './live-roads'
@@ -84,25 +84,22 @@ function freeUniformTextures(root: T.Object3D) {
 
 /** Every support of a viaduct plan with its type as built, along the line. */
 const supportsOf = (plan: Line6ViaductPlan) =>
-  plan.segments.flatMap((seg) => seg.plans.map(({ s, kind, plan }) => ({ s, type: kind === 'heavy' ? kind : plan.type }))).sort((a, b) => a.s - b.s)
-
-const sameSections = (a: readonly ViaductSection[], b: readonly ViaductSection[]) =>
-  a.length === b.length && a.every((m, i) => m.id === b[i].id && m.type === b[i].type && m.start === b[i].start && m.end === b[i].end)
+  plan.segments.flatMap((seg) => seg.plans.map(({ id, s, kind, plan }) => ({ id, s, type: kind === 'heavy' ? kind : plan.type }))).sort((a, b) => a.s - b.s)
 
 const lampBase = new WeakMap<T.MeshBasicMaterial, { base: T.Color; day: number; night: number }>()
 
 /** The baked arrays the game modules already hold, refilled in place from a fresh read of the files. */
 async function rereadBaked() {
   const stamp = Date.now()
-  const [footbridges, landmarks, sections, walls] = await Promise.all([
+  const [footbridges, landmarks, metro, walls] = await Promise.all([
     import(/* @vite-ignore */ '/src/footbridges.data.ts?t=' + stamp),
     import(/* @vite-ignore */ '/src/landmarks.data.ts?t=' + stamp),
-    import(/* @vite-ignore */ '/src/viaduct.sections.data.ts?t=' + stamp),
+    import(/* @vite-ignore */ '/src/metro/pillars.data.ts?t=' + stamp),
     import(/* @vite-ignore */ '/src/walls.data.ts?t=' + stamp),
   ])
   footbridgeSites.splice(0, footbridgeSites.length, ...footbridges.footbridgeSites)
   landmarkSites.splice(0, landmarkSites.length, ...landmarks.landmarkSites)
-  viaductSections.splice(0, viaductSections.length, ...sections.viaductSections)
+  Object.assign(metroPlanData, metro.metroPlanData)
   wallSites.splice(0, wallSites.length, ...walls.wallSites)
 }
 
@@ -119,7 +116,7 @@ async function build(
   start: number,
   onProgress: (text: string) => void,
   isCurrent: () => boolean = () => true,
-  /** Instead of the baked files. The lists of footbridges, landmarks, sections and walls are the caller's to fill. */
+  /** Instead of the baked files. The lists of footbridges, landmarks and walls, and the metro plan data, are the caller's to fill. */
   live?: LiveMap,
 ) {
   const { renderer, camera } = stage
@@ -494,8 +491,8 @@ async function build(
 
     /** The roads the viaduct was planned over. */
     let under = first?.network
-    /** The viaduct sections markViaduct got last: newer than those that come back with the roads. */
-    let marked: readonly ViaductSection[] | undefined
+    /** The pillars and spans markViaduct got last: newer than those that come back with the roads. */
+    let marked: MetroPlanInput | undefined
     let supports: { of: Line6ViaductPlan; list: ReturnType<typeof supportsOf> } | undefined
     live?.roads.listen({
       network(next) {
@@ -503,13 +500,13 @@ async function build(
         roads?.replace(next)
         if (viaduct) {
           const marks = marked ?? next.marks
-          // The same roads: only pillar islands changed. The sections the viaduct has say the same, and are quicker to ask.
+          // The same roads: only pillar islands changed.
           if (next.network === under) {
-            if (!sameSections(marksOf(viaduct.plan), marks)) viaduct.remark(marks)
+            viaduct.remark(marks)
           } else {
             under = next.network
             // The present viaduct may be what the new roads ask for too.
-            const stands = sameSections(marks, next.marks) && next.planKey === planKey(viaduct.plan)
+            const stands = JSON.stringify(marks) === JSON.stringify(next.marks) && next.planKey === planKey(viaduct.plan)
             viaduct.replan(stands ? viaduct.plan : planLine6(next.sections, marks), next.sections)
           }
         }
@@ -579,8 +576,8 @@ async function build(
       },
       /** The heights a boundary wall stands on and reaches up to. */
       boundaryY: (id: string): { base: number; top: number } => ({ base: walls.baseOf(id), top: walls.topOf(id) }),
-      /** The viaduct sections are these now, also while one is dragged: the supports follow at once. */
-      markViaduct(marks: readonly ViaductSection[]) {
+      /** The pillars and spans are these now, also while one is dragged: the supports follow at once. */
+      markViaduct(marks: MetroPlanInput) {
         if (!viaduct) return
         marked = marks
         viaduct.remark(marks)
@@ -591,10 +588,10 @@ async function build(
         const hit = (['deck', 'piers', 'track'] as const).some(isLayerShown) ? viaduct?.pick(rays) : null
         return hit ? { s: hit.s, x: hit.point.x + origin.x, y: hit.point.y, z: hit.point.z + origin.z, distance: hit.distance } : null
       },
-      /** What the planner has to say about a viaduct section. */
-      viaductNotes: (id: string): { s: number; msg: string }[] => (viaduct?.plan.sectionIssues ?? []).filter((i) => i.id === id).map(({ s, msg }) => ({ s, msg })),
+      /** What the planner has to say about a pillar. */
+      viaductNotes: (id: string): { s: number; msg: string }[] => (viaduct?.plan.issues ?? []).filter((i) => i.id === id).map(({ s, msg }) => ({ s, msg })),
       /** Every support of the viaduct as built, along the line. */
-      viaductSupports(): readonly { s: number; type: string }[] {
+      viaductSupports(): readonly { id: string; s: number; type: string }[] {
         if (!viaduct) return []
         if (supports?.of !== viaduct.plan) supports = { of: viaduct.plan, list: supportsOf(viaduct.plan) }
         return supports.list

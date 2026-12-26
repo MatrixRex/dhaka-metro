@@ -4,7 +4,7 @@ import type { PillarFootprint } from '../roads/islands.ts'
 import { type Ground, lineToWorld } from '../roads/section.ts'
 import { stations } from '../sim.ts'
 import { centreS, SITES } from '../stationsite.ts'
-import { dimsFor } from '../stationgen/types.ts'
+import { INNER_COLUMNS, dimsFor } from '../stationgen/types.ts'
 
 export type Pillar = PillarFootprint & { kind: 'pier' | 'heavy pier' | 'portal leg' | 'station pier'; /** The name of its station. */ station?: string }
 export type OnRoad = Pillar & { x: number; z: number; /** The footprint on the ground, x, z pairs. */ ring: number[] }
@@ -24,7 +24,7 @@ export function stationPillars(): Pillar[] {
     for (let n = 0, z = -length / 2; z <= length / 2 + 1e-6; n++, z += bay) {
       const rows = joints.includes(n) ? [[z - 0.6, 0.9], [z + 0.6, 0.9]] : [[z, 1.3]]
       for (const [row, long] of rows) for (const side of [-1, 1]) put(row, side * (half - 0.2), 1.2, long)
-      for (const x of [-4.5, 4.5]) put(z, x, 1.25, 1.25)
+      for (const x of INNER_COLUMNS) put(z, x, 1.25, 1.25)
     }
     return out
   })

@@ -12,7 +12,7 @@ import { createRoadSections, type RoadSections } from './roads/section'
 import type { RoadNetwork } from './roads/types'
 import { createGameViaduct, getViaductMode, type GameViaduct, type ViaductMode } from './viaductgen/game'
 import { planLine6 } from './viaductgen/plan'
-import { viaductSections } from './viaduct.sections.data'
+import { metroPlanData } from './metro/pillars.data'
 import { night, patch } from './nightlight'
 import { createTerrainMaterial } from './terrain/material'
 import { buildKitStation, updateStations } from './stations'
@@ -316,7 +316,7 @@ export async function scenery(
     sharedSections = live?.sections ?? createRoadSections(sharedNetwork)
     mark('createRoadSections')
   }
-  const viaductPlan = viaductMode === 'new' ? planLine6(sharedSections, viaductSections) : undefined
+  const viaductPlan = viaductMode === 'new' ? planLine6(sharedSections, metroPlanData) : undefined
   mark('planLine6')
   let roads: GameRoads | undefined
   if (roadsMode !== 'old') {

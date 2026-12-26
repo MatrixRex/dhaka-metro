@@ -10,7 +10,7 @@ import { cornerLine, roundRing } from '../../../src/worldmap/corner.ts'
 import { CHUNK, START, chunkLayout } from '../../../src/worldmap/layout.ts'
 import type { Retouched } from '../../../src/worldmap/trial.ts'
 import { extent, simplify } from '../../../src/worldmap/outline.ts'
-import { SECTION_HALF, boxOf, key, ringsOf } from '../../../src/worldmap/spatial.ts'
+import { boxOf, key, ringsOf } from '../../../src/worldmap/spatial.ts'
 import type { Box } from '../../../src/worldmap/spatial.ts'
 import type { LayerName, Road, RoadNode } from '../../../src/worldmap/types.ts'
 import { openRuns, pointAt } from '../../../src/worldmap/walls.ts'
@@ -18,7 +18,7 @@ import type { DrawContext, MapLayer, WorldMapView } from './view'
 import type { Change, MapStore } from './store'
 import { deckCorners, junctionShapes, stairMarks } from './footbridge-geom'
 import { PALETTE, RANK_COLOUR } from './palette'
-import { bandPath, centrePath, labelBand, drawBand, tickPath } from './viaduct-draw'
+import { createMetroLayers } from './metro-draw'
 
 export const OUTLINE_IDS = [
   'green',
@@ -31,7 +31,6 @@ export const OUTLINE_IDS = [
   'footbridges',
   'walls',
   'landmarks',
-  'viaductSections',
   'corners',
   'islands',
   'roadFill',
@@ -43,6 +42,10 @@ export const OUTLINE_IDS = [
   'chunks',
   'track',
   'stations',
+  'metroStations',
+  'metroPillars',
+  'metroCurve',
+  'metroControl',
 ] as const
 export type OutlineId = (typeof OUTLINE_IDS)[number]
 export type OutlineSettings = Record<OutlineId, boolean>
@@ -57,7 +60,6 @@ export const OUTLINE_LABELS: Record<OutlineId, string> = {
   footbridges: 'Footbridges',
   walls: 'Walls',
   landmarks: 'Landmarks',
-  viaductSections: 'Viaduct sections',
   corners: 'Corners (by hand)',
   islands: 'Traffic islands',
   roadFill: 'Finished roads (filled)',
@@ -69,6 +71,10 @@ export const OUTLINE_LABELS: Record<OutlineId, string> = {
   chunks: 'Chunk boundaries',
   track: 'Track centreline',
   stations: 'Stations',
+  metroStations: 'Metro: station outlines',
+  metroPillars: 'Metro: pillars',
+  metroCurve: 'Metro: viaduct centre',
+  metroControl: 'Metro: control line',
 }
 /** A plain-English line for each layer toggle (its tooltip). */
 export const OUTLINE_HINTS: Record<OutlineId, string> = {
@@ -82,7 +88,6 @@ export const OUTLINE_HINTS: Record<OutlineId, string> = {
   footbridges: 'Pedestrian bridges over roads: the deck with stair marks.',
   walls: 'Boundary walls of the map data, drawn at their thickness, with gaps at gates. Draw them with Line (L) when New is Wall.',
   landmarks: 'Boxes of the landmark buildings (read-only).',
-  viaductSections: 'Stretches of the viaduct coloured by the support the planner uses there (pier, portal, heavy, bridge), with a tick at each boundary. Use the section tool (M) to mark them.',
   corners: 'Crossing kerbs set by hand with the corner tool (C). Red: it reaches no crossing.',
   islands: 'Raised kerbed islands in the road, drawn with the island tool (I).',
   roadFill: 'The roads as the game will have them: carriageway, median, footpaths and junction corners. Worked out again after every edit.',
@@ -94,6 +99,10 @@ export const OUTLINE_HINTS: Record<OutlineId, string> = {
   chunks: 'Where the game streams the world in pieces, labelled with the chainage in metres.',
   track: 'The metro line centre line.',
   stations: 'The sixteen stations.',
+  metroStations: 'The station boxes on the metro line of the map data (read-only).',
+  metroPillars: 'Every pillar of the viaduct with its type. Click one to edit it, drag it along the line.',
+  metroCurve: 'The viaduct centre: the curve of the metro control points. Click the deck beside it for the span.',
+  metroControl: 'The control points of the metro line and the straight line through them (read-only).',
 }
 export const DEFAULT_OUTLINES: OutlineSettings = {
   green: true,
@@ -106,7 +115,6 @@ export const DEFAULT_OUTLINES: OutlineSettings = {
   footbridges: true,
   walls: true,
   landmarks: true,
-  viaductSections: true,
   corners: true,
   islands: true,
   roadFill: true,
@@ -118,6 +126,10 @@ export const DEFAULT_OUTLINES: OutlineSettings = {
   chunks: true,
   track: true,
   stations: true,
+  metroStations: true,
+  metroPillars: true,
+  metroCurve: true,
+  metroControl: true,
 }
 
 /** The layer of the map data an outline shows: it is drawn fainter while another group is edited. The rest always stays as it is. */
@@ -133,7 +145,8 @@ const SHOWS: Record<string, LayerName | undefined> = {
   // Read-only, but they are buildings to the eye.
   landmarks: 'buildings',
   footbridges: 'footbridges',
-  viaductSections: 'viaductSections',
+  metroPillars: 'metroPillars',
+  metroCurve: 'metroSpans',
   roads: 'roads',
   roadLines: 'roads',
   corners: 'corners',
@@ -264,10 +277,11 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     footbridges: new Grid(store, 'footbridges'),
     walls: new Grid(store, 'walls'),
     landmarks: new Grid(store, 'landmarks'),
-    viaductSections: new Grid(store, 'viaductSections'),
   }
+  const metro = createMetroLayers(store, (id) => settings[id])
   const unsubscribe = store.subscribe((change) => {
     dataRev++
+    if (change.reset) metro.reset()
     if (change.touched.length || change.reset) for (const grid of Object.values(grids)) grid.update(change)
     view.redraw()
   })
@@ -405,65 +419,6 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
           ctx.lineWidth = Math.max(1.5 * g.px, t)
           ctx.stroke(path)
         }
-      }
-    },
-  }
-  /** One filled band per viaduct section, by type, with a tick at each boundary; a thick centre line stands in for the band when it is under 5 px wide. */
-  const sectionTypes = ['pier', 'portal', 'heavy', 'bridge'] as const
-  const viaductSections: MapLayer = {
-    id: 'viaductSections',
-    draw(g) {
-      if (!settings.viaductSections) return
-      const { ctx } = g
-      const thin = 2 * SECTION_HALF * g.cam.scale < 5
-      const cells = grids.viaductSections.visible(g, 12)
-      for (const type of sectionTypes) {
-        const c = PALETTE.section[type]
-        ctx.fillStyle = c.fill
-        ctx.strokeStyle = c.stroke
-        ctx.lineWidth = g.px
-        for (const cell of cells) {
-          const p = grids.viaductSections.path(cell, `vs:${type}`, (path, f) => {
-            if (f.type === type && f.start < f.end) bandPath(path, f.start, f.end)
-          })
-          ctx.fill(p)
-          ctx.stroke(p)
-          if (thin) {
-            ctx.lineWidth = 5 * g.px
-            ctx.stroke(grids.viaductSections.path(cell, `vs:c:${type}`, (path, f) => {
-              if (f.type === type && f.start < f.end) centrePath(path, f.start, f.end)
-            }))
-            ctx.lineWidth = g.px
-          }
-        }
-      }
-      if (g.cam.scale >= 0.08) {
-        const ticks = cells.map((cell) =>
-          grids.viaductSections.path(cell, 'vs:t', (path, f) => {
-            if (f.start < f.end) {
-              tickPath(path, f.start)
-              tickPath(path, f.end)
-            }
-          }),
-        )
-        ctx.strokeStyle = PALETTE.handle.outline
-        ctx.lineWidth = 3 * g.px
-        for (const p of ticks) ctx.stroke(p)
-        ctx.strokeStyle = '#ffffff'
-        ctx.lineWidth = g.px
-        for (const p of ticks) ctx.stroke(p)
-      }
-      if (g.cam.scale >= 0.2)
-        for (const cell of cells)
-          for (const id of cell.ids) {
-            const f = store.get('viaductSections', id) as Feature | undefined
-            if (f && f.start < f.end && !store.hidden.has(key('viaductSections', id))) labelBand(g, f as any)
-          }
-      // Sections being dragged are drawn from their preview copies; the cells skip them.
-      for (const k of store.hidden) {
-        if (!k.startsWith('viaductSections:')) continue
-        const f = store.previewOf('viaductSections', k.slice('viaductSections:'.length)) as Feature | undefined
-        if (f && f.start < f.end) drawBand(g, f as any, { dash: true })
       }
     },
   }
@@ -1032,7 +987,6 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     roadEdges,
     streets,
     roadLines,
-    viaductSections,
     islandsLayer,
     cornersLayer,
     issues,
@@ -1098,6 +1052,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
         }
       },
     },
+    ...metro.layers,
   ]
 
   return {

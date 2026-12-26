@@ -10,7 +10,8 @@ import { patch } from '../nightlight'
 import { lineToWorld, type RoadSections } from '../roads/section'
 import { line6 } from '../route'
 import { spotless } from '../spotless'
-import type { ViaductSection } from '../worldmap/types'
+import type { MetroPlanInput } from '../metro/plan-input'
+import { metroPlanData } from '../metro/pillars.data'
 import { chainageAt } from '../worldmap/viaduct'
 import { crossover } from './crossover'
 import { girders } from './girder'
@@ -19,8 +20,7 @@ import { createViaductMaterials } from './materials'
 import { crossoverWires, mast, mastPoints, wires } from './ohe'
 import { routePath, type Path } from './path'
 import { support } from './piers'
-import { marksOf, planLine6, remark as remarkPlan, segmentKey, type Line6ViaductPlan, type ViaductSegmentPlan } from './plan'
-import { viaductSections } from '../viaduct.sections.data'
+import { planLine6, remark as remarkPlan, segmentKey, type Line6ViaductPlan, type ViaductSegmentPlan } from './plan'
 import { loadViaductTextures } from './textures'
 import { trackway } from './track'
 import type { Support } from './types'
@@ -56,8 +56,9 @@ const segmentPath = (seg: ViaductSegmentPlan) => routePath(line6, seg.start, () 
 /** Whether a support is drawn: those of a segment's pieces that are, in order, go with its `plans`. */
 const stands = (sup: Support) => sup.kind !== 'none' && sup.bearings.length > 0
 /** Whether two plans of a segment can differ in what holds it up only. */
-const sameDeck = (a: ViaductSegmentPlan, b: ViaductSegmentPlan) =>
-  a.start === b.start && a.end === b.end && (a.specs === b.specs || JSON.stringify(a.specs) === JSON.stringify(b.specs))
+const SUPPORT_KEYS = new Set(['support', 'legsAt', 'column', 'x', 'width', 'endSupport'])
+const deckOf = (seg: ViaductSegmentPlan) => JSON.stringify(seg.specs, (key, value) => (SUPPORT_KEYS.has(key) ? undefined : value))
+const sameDeck = (a: ViaductSegmentPlan, b: ViaductSegmentPlan) => a.start === b.start && a.end === b.end && a.pieces.length === b.pieces.length && deckOf(a) === deckOf(b)
 
 export type GameViaduct = {
   mode: ViaductMode
@@ -73,8 +74,8 @@ export type GameViaduct = {
   stats: () => { segments: number; chunks: number; warnings: number }
   /** Puts another plan in place of this one: the segments that differ are built again, and shown as before until then. */
   replan: (next: Line6ViaductPlan, sections: RoadSections) => void
-  /** Plans with other viaduct sections and puts the supports that changes in place at once, whatever is still being built. */
-  remark: (marks: readonly ViaductSection[]) => void
+  /** Plans with other pillars: supports that change are put in place at once, and where the girder changes too the segment is built again. */
+  remark: (input: MetroPlanInput) => void
   /** Where a ray in render space first meets the girders, supports or track as they are shown; `s` is the surveyed chainage there. */
   pick: (rays: T.Raycaster) => { s: number; point: T.Vector3; distance: number } | null
   setDebug: (on: boolean) => void
@@ -89,7 +90,7 @@ export async function createGameViaduct(
   /** Where it is looked at first: what an earlier page load left of the segments there is waited for. */
   start?: number,
 ): Promise<GameViaduct> {
-  let plan = preplanned ?? planLine6(sections, viaductSections)
+  let plan = preplanned ?? planLine6(sections, metroPlanData)
   const textures = await loadViaductTextures(
     (layer, map) => assetUrl(`./materials/viaduct/${layer}-${map}.webp`),
     512,
@@ -276,7 +277,7 @@ export async function createGameViaduct(
         const seg = res.value,
           old = built.get(seg.plan.id)
         if (old) disposeSegment(old)
-        // The viaduct sections may have changed while it was built.
+        // The pillars may have changed while it was built.
         const now = plan.segments.find((s) => s.id === seg.plan.id)
         if (now) refit(seg, now)
         root.add(seg.group)
@@ -316,14 +317,18 @@ export async function createGameViaduct(
         if (job?.seg.id === seg.id) job = undefined
       }
     },
-    remark(marks) {
-      plan = remarkPlan(plan, sections, marks, marksOf(plan))
+    remark(input) {
+      plan = remarkPlan(plan, sections, input)
       for (const seg of plan.segments) {
+        if (job?.seg.id === seg.id && job.seg !== seg && !sameDeck(job.seg, seg)) job = undefined
         const b = built.get(seg.id)
-        // One that waits to be built again for another deck gets its supports with that.
-        if (!b || b.plan === seg || !sameDeck(b.plan, seg)) continue
-        refit(b, seg)
-        stale.delete(seg.id)
+        if (!b || b.plan === seg) continue
+        // Another deck is built again; the one shown stands meanwhile.
+        if (!sameDeck(b.plan, seg)) stale.add(seg.id)
+        else {
+          refit(b, seg)
+          stale.delete(seg.id)
+        }
       }
     },
     pick(rays) {

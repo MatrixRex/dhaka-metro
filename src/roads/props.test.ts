@@ -21,7 +21,7 @@ test('props of the real network are the same with the junction grid as with ever
         export { createRoadSections } from './roads/section'
         export { decodeRoads } from './roads/network'
         export { planLine6 } from './viaductgen/plan'
-        export { viaductSections } from './viaduct.sections.data'
+        export { metroPlanData } from './metro/pillars.data'
         export { line6 } from './route'`,
       resolveDir: join(process.cwd(), 'src'),
       loader: 'ts',
@@ -37,7 +37,7 @@ test('props of the real network are the same with the junction grid as with ever
   const raw = gunzipSync(readFileSync('public/route/roads.bin.gz'))
   const network = m.decodeRoads(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
   const sections = m.createRoadSections(network)
-  const pillars = m.planLine6(sections, m.viaductSections).footprints
+  const pillars = m.planLine6(sections, m.metroPlanData).footprints
   const shared = {
     islands: m.pillarIslands(network, sections, pillars),
     beams: m.crossbeams(pillars),

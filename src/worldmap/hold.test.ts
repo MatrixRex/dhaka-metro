@@ -43,7 +43,7 @@ test('a held road and its crossing stay as shown, the others are the new ones', 
   assert.deepEqual(edgeAt(net, 75, 0).map((e) => e.points), [west.points])
   assert.equal(edgeAt(net, 75, 14, 5).length, 0)
   assert.deepEqual(edgeAt(net, 300, 90).map((e) => e.profile.left), [5])
-  const crossing = (n: typeof net, x: number) => n.junctions.find((j) => Math.abs(j.outline[0] - X - x) < 20)!.outline
+  const crossing = (n: typeof net, x: number) => n.junctions.find((j) => !j.cap && Math.abs(j.outline[0] - X - x) < 20)!.outline
   assert.deepEqual(crossing(net, 150), crossing(old.net, 150))
   assert.deepEqual(crossing(net, 300), crossing(next.net, 300))
   net.edges.forEach((e, i) => assert.equal(e.id, i))

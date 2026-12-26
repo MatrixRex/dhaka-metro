@@ -18,7 +18,6 @@ import { beside, createRoadPoints, wayAt, type Spot } from './road-points'
 import type { RoadEdit, Split } from '../../../src/worldmap/roadedit.ts'
 import { alongAt, dropGate, endsAt, reshapeWall, slideGate } from '../../../src/worldmap/wall-edit.ts'
 import { lineLength, pointAt } from '../../../src/worldmap/walls.ts'
-import { moveBoundary } from '../../../src/worldmap/viaduct.ts'
 import type { Hit, Target } from '../../../src/worldmap/spatial.ts'
 import type { Corner, JunctionFootbridge, LayerName, Ring, Road, StraightFootbridge, TreeSpecies, Wall } from '../../../src/worldmap/types.ts'
 import { WALL_LIMITS } from '../../../src/worldmap/types.ts'
@@ -32,11 +31,23 @@ import type { RoadIndex } from './footbridge-geom'
 import { PALETTE } from './palette'
 import type { Edit, MapStore } from './store'
 import type { EditorTool, SnapState } from './toolbox'
-import { bandPath, centreAt, chainageOf, drawHandle, snapChainage } from './viaduct-draw'
-import type { ChainageSnap } from './viaduct-draw'
+import { geometryOf, placeOf, type PillarPart } from '../../../src/metro/edit.ts'
+import { dragged as draggedPillar, metroData, metroOutlines, partsOnMap, pillarAt, pillarText, spanAt, beside as besideLine } from './metro-edit'
+import type { MetroPillar } from '../../../src/worldmap/types.ts'
 import type { DrawContext, MapLayer, Point, WorldMapView } from './view'
 
 export { EDITABLE }
+
+/** A small marker at a handle. */
+function drawHandle(g: DrawContext, at: Point, active: boolean, colour: string) {
+  const { ctx } = g
+  const h = 4 * g.px
+  ctx.lineWidth = g.px
+  ctx.strokeStyle = PALETTE.handle.outline
+  ctx.fillStyle = active ? colour : PALETTE.handle.vertex
+  ctx.fillRect(at.x - h, at.z - h, h * 2, h * 2)
+  ctx.strokeRect(at.x - h, at.z - h, h * 2, h * 2)
+}
 
 const PICK_PX = 7
 const HANDLE_PX = 6
@@ -58,7 +69,8 @@ const LAYER: Partial<Record<LayerName, string>> = {
   trees: 'trees',
   zones: 'building zones',
   footbridges: 'footbridges',
-  viaductSections: 'viaduct sections',
+  metroPillars: 'viaduct pillars',
+  metroSpans: 'viaduct spans',
   roads: 'roads',
   roadNodes: 'roads',
   corners: 'corners',
@@ -79,7 +91,8 @@ type Drag =
   | { kind: 'height'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; preview: Feature | null }
   /** A landing of a footbridge over a crossing, one of its stairs, or without an arm its middle. */
   | { kind: 'landing'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; arm?: number; stair?: number; preview: Feature | null }
-  | { kind: 'boundary'; at: Point; client: Client; active: boolean; target: Target; edge: 'start' | 'end'; /** Pixels to a metre where it was taken hold of in the 3D view. */ scale?: number; list: { target: Target; feature: Feature }[] | null; snap: ChainageSnap | null }
+  /** A pillar along the line, or without `part` a leg or the column of it across. `off`: from the pointer to what is held. */
+  | { kind: 'pillar'; at: Point; client: Client; active: boolean; target: Target; orig: MetroPillar; part?: PillarPart; off: Point; preview: MetroPillar | null }
   /** An end of the span of a straight footbridge: left -1, right 1. */
   | { kind: 'span'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; side: -1 | 1; preview: Feature | null }
   /** An end (a, b) or the radius handle (r) of the selected corner. */
@@ -113,10 +126,13 @@ const KIND: Record<LayerName, string> = {
   landmarks: 'landmark',
   zones: 'zone',
   footbridges: 'footbridge',
-  viaductSections: 'viaduct section',
   corners: 'corner',
   islands: 'island',
   walls: 'wall',
+  metroPoints: 'metro point',
+  metroSpans: 'metro span',
+  metroStations: 'metro station',
+  metroPillars: 'metro pillar',
 }
 
 /** The feature with these point lists; the gates of a wall stay where they are. */
@@ -139,8 +155,10 @@ export function describe(store: MapStore, t: Target | null): string {
       return `${t.id} · zone · floors ${f.floors?.[0]}-${f.floors?.[1]} · density ${f.density}`
     case 'footbridges':
       return f.kind === 'junction' ? `${t.id} · junction footbridge · ${f.arms?.length} arms · ${f.width} m wide` : `${t.id} · footbridge · ${f.width} m wide`
-    case 'viaductSections':
-      return `${t.id} · ${f.type} section · ${f.start}-${f.end} m · ${(f.end - f.start).toFixed(1)} m long`
+    case 'metroPillars':
+      return `${t.id} · viaduct pillar · ${pillarText(metroData(store), f as unknown as MetroPillar)}`
+    case 'metroSpans':
+      return `${t.id} · viaduct span · ${f.a} to ${f.b}`
     case 'roads':
       return `${t.id} · road · ${f.type}${f.name ? ' · ' + f.name : ''}`
     case 'corners':
@@ -312,8 +330,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     for (const k of store.hash.query(r.x0, r.z0, r.x1, r.z1)) {
       const colon = k.indexOf(':')
       const layer = k.slice(0, colon) as LayerName
-      // Sections are not boxed: deleting a boxed group must not delete them.
-      if (!EDITABLE.has(layer) || layer === 'viaductSections' || layer === 'corners' || !env.pickable(layer)) continue
+      if (!EDITABLE.has(layer) || layer === 'corners' || !env.pickable(layer)) continue
       const id = k.slice(colon + 1)
       const f = store.get(layer, id)
       const b = f ? store.boxFor(layer, f) : null
@@ -324,6 +341,19 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     return found.length
   }
 
+  /** A pillar under the pointer goes before what is on the ground; a span only where nothing but land is. */
+  function metroPick(at: Point, hit: Hit | null): Target | null {
+    const d = metroData(store)
+    const tol = PICK_PX / view.cam.scale
+    if (view.cam.scale >= 0.15 && env.pickable('metroPillars')) {
+      const id = pillarAt(d, at, tol / 2)
+      if (id) return { layer: 'metroPillars', id }
+    }
+    if (hit && !['areas', 'zones', 'trees'].includes(hit.layer)) return null
+    const id = env.pickable('metroSpans') ? spanAt(d, at, tol) : null
+    return id ? { layer: 'metroSpans', id } : null
+  }
+
   /** A tree with its species and look written down, as it stands in 3D: both follow from the place otherwise, and it would become another tree at every step. */
   function withLook(t: Target, f: Feature): Feature {
     if (t.layer !== 'trees' || (f.species && f.look !== undefined)) return f
@@ -332,7 +362,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
   }
   function startMove(clicked: Target, at: Point, client: Client): Drag {
     const items = selection
-      .filter((t) => !t.arm && editable(t) && t.layer !== 'viaductSections' && t.layer !== 'corners')
+      .filter((t) => !t.arm && editable(t) && t.layer !== 'metroPillars' && t.layer !== 'corners')
       .map((target) => ({ target, orig: store.get(target.layer, target.id) as Feature }))
       .filter((i) => i.orig)
       .map((i) => ({ ...i, from: withLook(i.target, i.orig) }))
@@ -433,7 +463,14 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       return { target, x: p.x, z: p.z, auto: store.shownNet.road(m.road)?.ends?.[m.end]?.at === undefined }
     })
   }
-  /** A kerb handle or the bend handle under the pointer takes the press; false when there is none. */
+  /** How far the nearest road point or mouth point is from a place; a handle lying over one gives way to it. */
+  function pointNear(p: Point): number {
+    let least = mouthNear(p)?.d ?? Infinity
+    for (const n of store.net.nodesIn({ x0: p.x - 90, z0: p.z - 90, x1: p.x + 90, z1: p.z + 90 }))
+      if (!store.hidden.has(`roadNodes:${n.id}`)) least = Math.min(least, Math.hypot(n.x - p.x, n.z - p.z))
+    return least
+  }
+  /** A kerb handle or the bend handle under the pointer takes the press; false when there is none, or a point is nearer. */
   function pressPoint(at: Point, ev: PointerEvent): boolean {
     if (view.cam.scale < POINTS_FROM || !env.pickable('roadNodes') || !env.usable('roads')) return false
     const reach = (HANDLE_PX * 1.6) / view.cam.scale
@@ -441,12 +478,14 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       .map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) }))
       .filter((h) => h.d <= reach)
       .sort((a, b) => a.d - b.d)[0]
-    if (near) {
+    const point = pointNear(at)
+    if (near && near.d < point) {
       pressKerb(near.spot.target, near.side, at, ev)
       return true
     }
     const grip = gripShown()
-    if (grip && !ev.ctrlKey && !ev.shiftKey && Math.hypot(grip.x - at.x, grip.z - at.z) <= reach) {
+    const off = grip ? Math.hypot(grip.x - at.x, grip.z - at.z) : Infinity
+    if (grip && !ev.ctrlKey && !ev.shiftKey && off <= reach && off < point) {
       pressBend(at, ev)
       return true
     }
@@ -585,10 +624,25 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     drag = { kind: 'vertex', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, orig, handle, scale, preview: null, snap: null, mates, along: [] }
     view.redraw()
   }
-  /** The left button goes down on an end of the selected viaduct section, on the map or in the 3D view (`scale`: pixels to a metre there). */
-  function pressBoundary(target: Target, edge: 'start' | 'end', at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>, scale?: number) {
-    drag = { kind: 'boundary', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, edge, scale, list: null, snap: null }
+  /** The left button goes down on a pillar, or on a leg or the column of it, on the map or in the 3D view. */
+  function pressPillar(target: Target, part: PillarPart | undefined, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
+    const orig = store.get('metroPillars', target.id) as unknown as MetroPillar | undefined
+    const g = geometryOf(metroData(store))
+    const f = orig && placeOf(g, orig)
+    if (!orig || !f) return
+    const held = part === undefined ? f : (partsOnMap(g, orig).find((p) => p.part === part) ?? f)
+    activeVertex = null
+    drag = { kind: 'pillar', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, orig, part, off: { x: held.x - at.x, z: held.z - at.z }, preview: null }
     view.redraw()
+  }
+  /** The round handles of a selected pillar: itself on the line, and the legs or the column beside it. */
+  function pillarHandles(id: string, shown = false): { x: number; z: number; part?: PillarPart }[] {
+    const d = metroData(store, shown)
+    const p = d.pillars.find((v) => v.id === id)
+    if (!p) return []
+    const g = geometryOf(d)
+    const f = placeOf(g, p)
+    return f ? [...partsOnMap(g, p).filter((q) => q.part !== 'x').map(({ x, z, part }) => ({ x, z, part })), { ...besideLine(f, 0), part: undefined }] : []
   }
   /** The left button goes down on the point over the roof of a building or the top of a wall in the 3D view: `raise` follows. */
   function pressHeight(target: Target, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
@@ -634,11 +688,12 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       if (d.target.layer === 'walls') return `${h.toFixed(1)} m high`
       return `${floorsOf(h)} ${floorsOf(h) === 1 ? 'floor' : 'floors'}, ${h} m`
     }
-    if (d.kind === 'boundary') {
-      const f = (d.list?.find((p) => p.target.id === d.target.id)?.feature ?? store.get(d.target.layer, d.target.id)) as Feature | undefined
-      if (!f) return ''
-      const met = !d.snap || Math.abs(d.snap.s - f[d.edge]) > 0.06 ? '' : d.snap.kind === 'station' ? ' (station edge)' : d.snap.kind === 'boundary' ? ' (boundary)' : ''
-      return `${(f.end - f.start).toFixed(1)} m, ${d.edge} at ${f[d.edge].toFixed(1)}${met}`
+    if (d.kind === 'pillar') {
+      const p = d.preview ?? d.orig
+      if (d.part === undefined) return pillarText(metroData(store), p)
+      if (d.part === 'column') return `column ${p.dist} m ${p.side === -1 ? 'left' : 'right'}`
+      const u = d.part === 'left' ? -p.left! : d.part === 'right' ? p.right! : (p.mid?.[d.part as number] ?? 0)
+      return `leg ${Math.abs(u).toFixed(1)} m ${u < 0 ? 'left' : 'right'}`
     }
     if (d.kind === 'gate') return d.preview ? `gate at ${d.preview.gates[d.gate].at.toFixed(1)} m of ${lineLength(d.orig.line).toFixed(1)}` : ''
     if (d.kind === 'vertex' && d.target.layer === 'walls') {
@@ -711,15 +766,20 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           }
         }
       }
-      // The ends of a selected viaduct section are handles: drag one to move the boundary.
-      if (sel?.layer === 'viaductSections') {
-        const sf = store.get('viaductSections', sel.id) as Feature | undefined
-        if (sf) {
-          const reach = (HANDLE_PX * 1.6) / view.cam.scale
-          const ends = (['start', 'end'] as const).map((edge) => ({ edge, p: centreAt(sf[edge]) }))
-          const near = ends.map((e) => ({ ...e, d: Math.hypot(e.p.x - at.x, e.p.z - at.z) })).filter((e) => e.d <= reach).sort((a, b) => a.d - b.d)[0]
-          if (near) return pressBoundary(sel, near.edge, at, ev)
-        }
+      // A selected pillar has a handle on each leg or column, and one on the line.
+      if (sel?.layer === 'metroPillars') {
+        const near = pillarHandles(sel.id)
+          .map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) }))
+          .filter((h) => h.d <= (HANDLE_PX * 1.6) / view.cam.scale)
+          .sort((a, b) => a.d - b.d)[0]
+        if (near && !ev.shiftKey) return pressPillar(sel, near.part, at, ev)
+      }
+      const metro = metroPick(at, hit)
+      if (metro) {
+        if (ev.shiftKey) return select(selection.some((t) => same(t, metro)) ? selection.filter((t) => !same(t, metro)) : [...selection, metro])
+        select([metro])
+        if (metro.layer === 'metroPillars' && editable(metro)) pressPillar(metro, undefined, at, ev)
+        return
       }
       // So is the middle of each gate of a selected wall.
       if (sel?.layer === 'walls') {
@@ -801,21 +861,10 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         view.redraw()
         return
       }
-      if (drag.kind === 'boundary') {
+      if (drag.kind === 'pillar') {
         const d = drag
-        const all = store.state.viaductSections.features
-        const f = all.find((x) => x.id === d.target.id)
-        if (!f) return
-        const here = f[d.edge]
-        // Neither the section nor the neighbour that moves with it is a snap target.
-        const skip = new Set<number>()
-        all.forEach((x, i) => {
-          if (x === f || Math.abs((d.edge === 'start' ? x.end : x.start) - here) <= 0.06) skip.add(i)
-        })
-        d.snap = snapChainage(chainageOf(at), d.scale ?? view.cam.scale, ev.altKey, env.snap.on && !ev.altKey, all, skip)
-        const edits = moveBoundary(all, f.id, d.edge, d.snap.s)
-        d.list = edits.length ? edits.map((e) => ({ target: { layer: e.layer, id: e.id }, feature: e.after as unknown as Feature })) : null
-        store.setPreviews(d.list)
+        d.preview = draggedPillar(store, d.orig, d.part, { x: at.x + d.off.x, z: at.z + d.off.z })
+        store.setPreviews([{ target: d.target, feature: d.preview as unknown as Feature }])
         view.redraw()
         return
       }
@@ -971,11 +1020,9 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         view.redraw()
         return
       }
-      if (d.kind === 'boundary') {
-        if (d.active && d.list?.length) {
-          const edits = d.list.map((p) => ({ layer: p.target.layer, id: p.target.id, after: p.feature }))
-          store.commit(`Move ${d.edge} of ${d.target.id}${edits.length > 1 ? ' and its neighbour' : ''}`, edits)
-        }
+      if (d.kind === 'pillar') {
+        if (d.preview && JSON.stringify(d.preview) !== JSON.stringify(d.orig))
+          store.commit(d.part === undefined ? `Move ${d.target.id}` : `Set a distance of ${d.target.id}`, [{ layer: 'metroPillars', id: d.target.id, after: d.preview }])
         view.redraw()
         return
       }
@@ -1036,11 +1083,11 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       'A point between two roads has a diamond handle: drag it along the road for the bend radius, onto the point for a sharp corner, double-click for automatic.',
       'Ctrl+Shift+C / Ctrl+Shift+V copy and paste the properties of a point or a road; paste applies to all that is selected.',
       'Drag empty ground to box-select (features fully inside).',
-      'Drag a selection to move all of it (a viaduct section does not move: drag its end squares instead).',
+      'Drag a selection to move all of it.',
       'Footbridge: drag it along its road, or on to another: it stays square on the road and takes its widths. Alt moves it freely. Drag a white square at an end to move that landing out or in, or to turn the footbridge.',
       'Footbridge over a crossing: drag a square to put that landing anywhere; near a footpath it stands on it, its stairs along the road. The round point beyond it turns the stairs, the one in the middle moves the middle alone, and a deck moves all of it. Alt: freely.',
       'Walls beside a road and footbridges over it go along when the road is bent, moved or made wider.',
-      'Viaduct section: drag a white square at its start or end to move that boundary; a neighbour touching it moves too, in one step. Alt gives tenths of a metre.',
+      'Viaduct pillar: click it and drag it along the line; drag the round handle on a portal leg or an L column across. Delete removes it. Click the deck for its span: type, spacing and catenary are in Properties.',
       'Drag a white square (corner) to reshape; drag a pale diamond (edge middle) to add a corner.',
       'Ctrl-click a corner, or Delete on a clicked corner, removes it (never below 3 points, 2 for a wall).',
       'Wall: an end that meets other walls takes their ends along (Alt leaves them). Drag the round point in a gate to slide it along the wall; Ctrl-click it to take the gate out. Properties adds one.',
@@ -1237,8 +1284,15 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
             }
           } else if (t.layer === 'corners') {
             tracePath(lines, cornerLine(f as unknown as Corner))
-          } else if (t.layer === 'viaductSections') {
-            if (f.start < f.end) bandPath(shapes, f.start, f.end)
+          } else if (t.layer === 'metroPillars' || t.layer === 'metroSpans') {
+            for (const { line, closed } of metroOutlines(metroData(store, true), t)) {
+              const path = closed ? shapes : lines
+              for (let i = 0; i < line.length; i += 2) {
+                if (i) path.lineTo(line[i], line[i + 1])
+                else path.moveTo(line[i], line[i + 1])
+              }
+              if (closed) path.closePath()
+            }
           } else if (t.layer === 'footbridges' && f.kind === 'junction') {
             for (const ring of junctionShapes(f as any).rings) {
               for (let i = 0; i < ring.length; i += 2) {
@@ -1346,13 +1400,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
             ctx.strokeStyle = PALETTE.handle.outline
             ctx.stroke()
           }
-        if (s && pf && s.layer === 'viaductSections') {
-          for (const edge of ['start', 'end'] as const) drawHandle(g, centreAt(pf[edge]), drag?.kind === 'boundary' && drag.edge === edge, accent)
-          if (drag?.kind === 'boundary' && drag.active && drag.snap) {
-            const e = centreAt(drag.snap.s)
-            g.label(`s ${drag.snap.s.toFixed(1)}${drag.snap.kind === 'station' ? ' (station edge)' : drag.snap.kind === 'boundary' ? ' (boundary)' : ''}`, e.x, e.z, { dy: 18, size: 11, fill: '#ffe08a' })
-          }
-        }
+        if (s && s.layer === 'metroPillars')
+          for (const h of pillarHandles(s.id, true)) dot(ctx, h.x, h.z, 5 * g.px, drag?.kind === 'pillar' && drag.part === h.part ? accent : PALETTE.handle.vertex, PALETTE.handle.outline, 2 * g.px)
         if (s && pf && selection.length === 1) {
           const h = (HANDLE_PX * g.px) / 2
           ctx.lineWidth = g.px
@@ -1446,7 +1495,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     pressBridge,
     pressMove,
     pressVertex,
-    pressBoundary,
+    pressPillar,
+    pillarHandles,
     pressHeight,
     pressGate,
     gateHandles,
@@ -1488,6 +1538,11 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       }
       const targets = selection.filter((t) => editable(t) || (t.layer === 'roads' && env.usable('roads')))
       if (!targets.length) {
+        if (selection.every((t) => t.layer === 'metroSpans')) {
+          said = true
+          env.say?.('A span is part of the line and is not deleted: select its pillars.', true)
+          return false
+        }
         const nodes = selection.filter((t) => t.layer === 'roadNodes' && !t.arm).map((t) => t.id)
         if (!nodes.length || !env.usable('roads')) {
           const why = refusal(selection.map((t) => t.layer))

@@ -34,9 +34,6 @@ export const CORNER_TYPE: FeatureType = { id: 'corner', label: 'Corner', shape: 
 /** The footbridge tool's type, for the layer checks; it is not in the list of drawing types. */
 export const FOOTBRIDGE_TYPE: FeatureType = { id: 'footbridge', label: 'Footbridge', shape: 'point', layer: 'footbridges' }
 
-/** The viaduct section tool's type, for the layer checks (lock, hidden); it is not in the list of drawing types. */
-export const VIADUCT_SECTION_TYPE: FeatureType = { id: 'viaduct-section', label: 'Viaduct section', shape: 'point', layer: 'viaductSections' }
-
 export type Defaults = {
   type: string
   building: { h: number; style: number; tint: number; family: string }

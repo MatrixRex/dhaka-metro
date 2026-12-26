@@ -6,13 +6,13 @@ import type { MedianSpot } from '../../../src/roads/props.ts'
 import type { RoadLayout } from '../../../src/roads/chunks'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import type { Lamp } from '../../../src/placement.ts'
-import type { ViaductSection } from '../../../src/worldmap/types.ts'
+import type { MetroPlanInput } from '../../../src/metro/plan-input.ts'
 import type { LiveReply, LiveRequest } from './live-roads.worker'
 
 /** Chunks asked for and not answered yet, at most: a new network should not wait behind many. */
 const AT_ONCE = 2
 
-export type LiveNetwork = { network: RoadNetwork; sections: RoadSections; layout: RoadLayout; changed: Set<number>; marks: ViaductSection[]; planKey: string }
+export type LiveNetwork = { network: RoadNetwork; sections: RoadSections; layout: RoadLayout; changed: Set<number>; marks: MetroPlanInput; planKey: string }
 /** Bushes and lamps follow when the roads are up; `changed` are the road chunks touched since the last ones. */
 export type LiveExtras = { sections: RoadSections; bushes: MedianSpot[]; lamps: Lamp[]; changed: Set<number> }
 
@@ -22,12 +22,12 @@ export type LiveListener = {
   extras(next: LiveExtras): void
 }
 
-export function createLiveRoads(first: { network: RoadNetwork; marks: ViaductSection[]; houses: Float32Array[] }, onError: (message: string) => void) {
+export function createLiveRoads(first: { network: RoadNetwork; marks: MetroPlanInput; houses: Float32Array[] }, onError: (message: string) => void) {
   const worker = new Worker(new URL('./live-roads.worker.ts', import.meta.url), { type: 'module' })
   const post = (request: LiveRequest) => worker.postMessage(request)
   let listener: LiveListener | undefined
   let version = 0
-  type Next = { network: RoadNetwork; marks: ViaductSection[]; trial?: boolean }
+  type Next = { network: RoadNetwork; marks: MetroPlanInput; trial?: boolean }
   let sent: Next | undefined
   let waiting: Next | undefined
   let current: LiveNetwork | undefined
@@ -122,8 +122,8 @@ export function createLiveRoads(first: { network: RoadNetwork; marks: ViaductSec
       extrasDue = true
       for (const data of backlog.splice(0)) take(data)
     },
-    /** Shows another network (or other viaduct sections) as soon as it is worked out; for one on `trial` the bushes and lamps stay. */
-    set(network: RoadNetwork, marks: ViaductSection[], trial = false) {
+    /** Shows another network (or other pillars and spans) as soon as it is worked out; for one on `trial` the bushes and lamps stay. */
+    set(network: RoadNetwork, marks: MetroPlanInput, trial = false) {
       if (sent) waiting = { network, marks, trial }
       else send({ network, marks, trial })
     },

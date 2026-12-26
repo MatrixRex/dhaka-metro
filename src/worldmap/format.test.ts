@@ -35,24 +35,30 @@ test('every layer writes one feature per line and reads back to the same text', 
       { id: 'r1', a: 'n1', b: 'n2', type: 'primary', link: true, oneway: true, name: 'Road', fence: true, ends: { a: { left: 3.25, right: 4, foot: 2 }, b: { at: 6 } }, hand: true },
       { id: 'r2', a: 'n2', b: 'n1', type: 'residential', metro: true },
     ]),
-    landmarks: file('landmarks', [{ id: 'lm-museum', kind: 'museum', x: 1126.4, z: 4924.8, yaw: 1.571, w: 95.4, d: 97.3, h: 17, s: 15688, dist: 138 }], 1),
+    landmarks: file('landmarks', [{ id: 'lm-museum', kind: 'museum', x: 1126.4, z: 4924.8, yaw: 1.571, w: 95.4, d: 97.3, h: 17 }], 1),
     zones: file('zones', [], 1),
     footbridges: file('footbridges', [], 1),
-    'viaduct-sections': file(
-      'viaduct-sections',
-      [
-        { id: 'v1', type: 'pier', start: -420, end: 211.3 },
-        { id: 'v2', type: 'portal', start: 211.3, end: 300 },
-      ],
-      3,
-    ),
     walls: file('walls', [
       { id: 'w1', type: 'plastered-concrete', h: 2.4, t: 0.25, seed: 1, overlays: 0.4, line: [0, 0, 24.5, 0, 30, 8.2] },
       { id: 'w2', type: 'plastered-concrete', h: 3, t: 0.3, seed: 2, overlays: 0, gates: [{ at: 12, width: 3.5, kind: 'opening' }], line: [0, 10, 24, 10] },
     ]),
+    'metro-points': file('metro-points', [{ id: 'mp1', x: 1.25, z: -3.5 }]),
+    'metro-spans': file('metro-spans', [
+      { id: 'ms1', a: 'mp1', b: 'mp2' },
+      { id: 'ms2', a: 'mp2', b: 'mp3', pier: 'L', pierStyle: 'plain', spacing: 27.5, ohe: 'none', oheSpacing: 40, limit: 45 },
+    ]),
+    'metro-stations': file('metro-stations', [
+      { id: 'st1', en: 'A', bn: 'B', x: 1, z: 2, length: 183, kind: 'side', roof: 'vault', edge: 'red', lifts: 1, north: [{ type: 'split', length: 40 }], south: [{ type: 'crossover', kind: 'scissors', gap: 470, spans: 3 }], entrances: [{ id: 'A', side: -1, along: -10.5, out: 19.6, dir: 1, type: 'stair', lifts: 0 }] },
+    ]),
+    'metro-pillars': file('metro-pillars', [
+      { id: 'pl1', span: 'ms1', along: -20, type: 'pier', x: 0.5 },
+      { id: 'pl2', span: 'ms1', along: 10, type: 'heavy', x: 0, width: 4.6 },
+      { id: 'pl3', span: 'ms2', along: 5.25, type: 'portal', left: 6.15, right: 10.35, mid: [0.5] },
+      { id: 'pl4', span: 'ms2', along: 35, type: 'L', side: -1, dist: 6 },
+    ]),
   }
   for (const [layer, data] of Object.entries(samples)) {
-    const name = (layer === 'road-nodes' ? 'roadNodes' : layer === 'viaduct-sections' ? 'viaductSections' : layer) as keyof typeof import('./types.ts').LAYERS
+    const name = (layer.replace(/-(\w)/g, (_, c) => c.toUpperCase())) as keyof typeof import('./types.ts').LAYERS
     const text = formatLayer(data)
     const lines = text.split('\n')
     assert.equal(lines.length, data.features.length + 3, layer + ': header, one line per feature, closing line, newline')
@@ -161,11 +167,6 @@ test('a junction footbridge round trips, and a straight one is written without k
     file('footbridges', [{ id: 'f1', x: 1, z: 2, dir: 0, left: 8, right: 8, median: 2, footLeft: 3, footRight: 3, width: 3, stairsLeft: 'both', stairsRight: 'both', roof: false }]),
   )
   assert.ok(!straight.includes('kind'), straight)
-})
-
-test('a viaduct section is written as id, type, start, end at 0.1 m', () => {
-  const text = formatLayer(file('viaduct-sections', [{ id: 'v1', type: 'heavy', start: 12.04, end: 99.96 }], 2))
-  assert.ok(text.includes('{"id":"v1","type":"heavy","start":12,"end":100}'), text)
 })
 
 test('walls keep their decimals and write gates only when there are some', () => {

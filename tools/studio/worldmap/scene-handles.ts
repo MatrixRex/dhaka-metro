@@ -1,7 +1,7 @@
 // Editing in the live 3D view: the pointer, the round handles and the clicks, for whatever can be edited
 // there. A click selects; a drag on what is selected edits it, any other drag turns the camera. What the
 // handles are and what a click finds is each editor's (road-handles.ts, bridge-handles.ts, tree-handles.ts,
-// building-handles.ts, viaduct-handles.ts, area-handles.ts); the edit itself is the select tool's (select-tool.ts), so that the map and 3D do the same.
+// building-handles.ts, metro-handles.ts, area-handles.ts); the edit itself is the select tool's (select-tool.ts), so that the map and 3D do the same.
 import * as T from 'three'
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'

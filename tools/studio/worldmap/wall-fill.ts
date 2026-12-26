@@ -1,10 +1,11 @@
 // The World Map's bulk wall commands: Fill walls (along every plot line near the line), Clear generated
 // walls, and Wall around selection (W). Each is one undoable step; the geometry is src/worldmap/wallfill.ts.
 // The viaduct's pillar footprints, which the walls keep clear of, come from the planner on the baked roads
-// and are kept until the roads or the viaduct sections change.
+// and are kept until the roads or the viaduct's pillars change.
 import { createRoadSections, lineToWorld } from '../../../src/roads/section.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { planLine6 } from '../../../src/viaductgen/plan.ts'
+import { planInput } from './metro-edit'
 import type { Target } from '../../../src/worldmap/spatial.ts'
 import type { Ring, WallType } from '../../../src/worldmap/types.ts'
 import { WALL_TYPES } from '../../../src/worldmap/types.ts'
@@ -32,7 +33,7 @@ export function createWallFill(store: MapStore, getNetwork: () => RoadNetwork) {
   /** The pillar footprints of the planned viaduct as round keep-outs. */
   function pillarObstacles(): Obstacle[] {
     const network = getNetwork()
-    const marks = store.state.viaductSections.features.filter((f) => Number.isFinite(f.start) && Number.isFinite(f.end) && f.start < f.end)
+    const marks = planInput(store)
     const key = JSON.stringify(marks)
     if (pillars && pillars.network === network && pillars.marks === key) return pillars.list
     const plan = planLine6(createRoadSections(network), marks)

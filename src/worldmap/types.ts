@@ -82,6 +82,11 @@ export type RoadNode = {
   gap?: number
   /** The crossing here is a roundabout with its middle on this point. */
   roundabout?: Roundabout
+  /**
+   * How a road that ends here, with no other, is closed: without it square (the kerb across, the footpath
+   * round behind), 'round' a half circle, 'open' not at all (it goes on off the map). Ignored elsewhere.
+   */
+  cap?: 'round' | 'open'
 }
 /** The radius of a bend, metres. */
 export const BEND_RADIUS_RANGE = [0, 500] as const
@@ -133,8 +138,6 @@ export type Landmark = {
   w: number
   d: number
   h: number
-  s: number
-  dist: number
 }
 
 /** A patch that is filled with generated buildings: rows of lots of lot[0] by lot[1] metres. */
@@ -209,12 +212,6 @@ export type JunctionFootbridge = {
 
 export type Footbridge = StraightFootbridge | JunctionFootbridge
 
-/** What holds the viaduct up in a section: single piers, portal frames, heavy piers or a continuous bridge. */
-export const VIADUCT_TYPES = ['pier', 'portal', 'heavy', 'bridge'] as const
-export type ViaductType = (typeof VIADUCT_TYPES)[number]
-/** A stretch of the viaduct, in metres of chainage, with the kind of support the planner should use in it. */
-export type ViaductSection = { id: Id; type: ViaductType; start: number; end: number }
-
 /** Ids of WALL_TYPE_DEFS in src/wallgen/types.ts. */
 export const WALL_TYPES = ['plastered-concrete', 'brick-railing', 'chainlink-fence'] as const
 export type WallType = (typeof WALL_TYPES)[number]
@@ -244,6 +241,70 @@ export type Wall = {
 
 export const JUNCTION_LIMITS = { arms: [2, 8], length: [8, 80], footpath: [1, 8], island: [0, 20], width: [2.4, 3.8] } as const
 
+/** A control point of the metro line: the viaduct centre (cubic B-spline, src/metro/spline.ts). */
+export type MetroPoint = { id: Id; x: number; z: number }
+export const PILLAR_TYPES = ['pier', 'portal', 'heavy', 'L'] as const
+export const METRO_PIERS = [...PILLAR_TYPES, 'bridge'] as const
+export const METRO_LIMITS = { spacing: [18, 56], oheSpacing: [15, 60], limit: [20, 80], offset: [0, 80], length: [150, 220], out: [13.5, 40] } as const
+/**
+ * The piece of the line from point a to point b, in the direction of travel. Every optional field
+ * is automatic when absent. `spacing` is used exactly, to lay out pillars; `pier` is the type new ones get.
+ */
+export type MetroSpan = {
+  id: Id
+  a: Id
+  b: Id
+  pier?: (typeof METRO_PIERS)[number]
+  pierStyle?: 'plain'
+  spacing?: number
+  ohe?: 'portal' | 'none'
+  oheSpacing?: number
+  /** Speed limit, km/h; absent: from the curvature. */
+  limit?: number
+}
+/**
+ * One pillar of the viaduct, `along` metres of the centre line from the start of its span. Nothing
+ * changes its type by itself. Distances are metres from the centre line: `x` of a pier or heavy block
+ * (positive right of travel, absent 0) and `width` of the block; `left` and `right` of a frame's outer
+ * legs (each positive to its own side) with `mid` for legs between (positive right); `side` (-1 left)
+ * and `dist` of an L pillar's column. A `heavy` pillar with legs is a heavy frame, else a block.
+ */
+export type MetroPillar = {
+  id: Id
+  span: Id
+  along: number
+  type: (typeof PILLAR_TYPES)[number]
+  x?: number
+  width?: number
+  left?: number
+  right?: number
+  mid?: number[]
+  side?: -1 | 1
+  dist?: number
+}
+/** An approach piece, from a station end outward. */
+export type MetroApproach = { type: 'split'; length: number } | { type: 'crossover'; kind: 'scissors'; gap: number; spans: number }
+export const ENTRANCE_TYPES = ['stair', 'double-stair', 'lift', 'escalator'] as const
+/** `along`: metres from the station centre in the direction of travel; `out`: metres from its centre line. */
+export type MetroEntrance = { id: string; side: -1 | 1; along: number; out: number; dir: 1 | -1; type: (typeof ENTRANCE_TYPES)[number]; lifts: number }
+/** A station. x, z is its centre on the line; the line gives its direction. */
+export type MetroStation = {
+  id: Id
+  en: string
+  bn: string
+  x: number
+  z: number
+  length: number
+  kind: 'side' | 'island'
+  roof: 'vault' | 'shells'
+  edge: 'red' | 'green'
+  lifts: number
+  north: MetroApproach[]
+  south: MetroApproach[]
+  /** Empty: the kit's own entrances. */
+  entrances: MetroEntrance[]
+}
+
 export type LayerFile<T> = { layer: string; version: 1; nextId: number; features: T[] }
 
 export type Layers = {
@@ -258,8 +319,11 @@ export type Layers = {
   landmarks: LayerFile<Landmark>
   zones: LayerFile<Zone>
   footbridges: LayerFile<Footbridge>
-  viaductSections: LayerFile<ViaductSection>
   walls: LayerFile<Wall>
+  metroPoints: LayerFile<MetroPoint>
+  metroSpans: LayerFile<MetroSpan>
+  metroStations: LayerFile<MetroStation>
+  metroPillars: LayerFile<MetroPillar>
 }
 export type LayerName = keyof Layers
 
@@ -276,7 +340,10 @@ export const LAYERS: { [K in LayerName]: { file: string; layer: string; prefix: 
   landmarks: { file: 'landmarks.json', layer: 'landmarks', prefix: 'lm' },
   zones: { file: 'zones.json', layer: 'zones', prefix: 'z' },
   footbridges: { file: 'footbridges.json', layer: 'footbridges', prefix: 'f' },
-  viaductSections: { file: 'viaduct-sections.json', layer: 'viaduct-sections', prefix: 'v' },
   walls: { file: 'walls.json', layer: 'walls', prefix: 'w' },
+  metroPoints: { file: 'metro-points.json', layer: 'metro-points', prefix: 'mp' },
+  metroSpans: { file: 'metro-spans.json', layer: 'metro-spans', prefix: 'ms' },
+  metroStations: { file: 'metro-stations.json', layer: 'metro-stations', prefix: 'st' },
+  metroPillars: { file: 'metro-pillars.json', layer: 'metro-pillars', prefix: 'pl' },
 }
 export const LAYER_NAMES = Object.keys(LAYERS) as LayerName[]

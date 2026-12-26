@@ -5,7 +5,6 @@ import { cornerLine, roundRing } from './corner.ts'
 import { reshaped } from './houses.ts'
 import { area, inside } from './layout.ts'
 import type { Layers, LayerName, Ring } from './types.ts'
-import { sectionRing } from './viaduct.ts'
 
 export type Box = { x0: number; z0: number; x1: number; z1: number }
 /** A feature of a layer. */
@@ -123,10 +122,7 @@ export function withShapes<T>(layer: LayerName, f: T, rings: Ring[]): T {
 export const SHAPE_LAYERS: LayerName[] = ['buildings', 'areas', 'zones', 'islands', 'walls']
 
 /** Layers that can be picked, drawn from the state. */
-const PICKABLE: LayerName[] = ['buildings', 'areas', 'trees', 'roadNodes', 'roads', 'streets', 'zones', 'footbridges', 'viaductSections', 'corners', 'islands', 'walls']
-
-/** Half the width of the band a viaduct section is drawn and picked with, metres. */
-export const SECTION_HALF = 4
+const PICKABLE: LayerName[] = ['buildings', 'areas', 'trees', 'roadNodes', 'roads', 'streets', 'zones', 'footbridges', 'corners', 'islands', 'walls']
 
 /** The two ends of a footbridge's span: from the far side of its left footpath to the far side of its right. */
 export function footbridgeSpan(f: { x: number; z: number; dir: number; left: number; right: number; median: number; footLeft: number; footRight: number }): [[number, number], [number, number]] {
@@ -194,8 +190,6 @@ export function boxOf(layer: LayerName, f: any, nodes?: Map<string, { x: number;
       const pad = (f.t ?? 0) / 2
       return { x0: b.x0 - pad, z0: b.z0 - pad, x1: b.x1 + pad, z1: b.z1 + pad }
     }
-    case 'viaductSections':
-      return Number.isFinite(f.start) && Number.isFinite(f.end) && f.start < f.end ? ringBox([sectionRing(f.start, f.end, SECTION_HALF)]) : null
     case 'roads': {
       const a = nodes?.get(f.a),
         b = nodes?.get(f.b)
@@ -263,7 +257,7 @@ export type PickOptions = {
 
 /**
  * What a click at (x, z) means. In priority: a vertex handle, then an edge middle, of the selected feature; the
- * smallest building containing the point; a tree; a footbridge; a wall, unless a corner or road is nearer; a corner's line; a traffic island; a viaduct section band; the smallest area containing the point; a road
+ * smallest building containing the point; a tree; a footbridge; a wall, unless a corner or road is nearer; a corner's line; a traffic island; the smallest area containing the point; a road
  * node; then roads and streets by their centre line. tol is in metres.
  */
 export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol: number, opts: PickOptions = {}): Hit | null {
@@ -392,20 +386,6 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
     }
     return found(best, bestD)
   }
-  /** The section whose band is under the point (the shortest when bands overlap). */
-  const nearestSection = (): Hit | null => {
-    let best: Hit | null = null
-    let bestLen = Infinity
-    for (const id of byLayer.get('viaductSections') ?? []) {
-      const f = feature('viaductSections', id)
-      if (!f || !(f.start < f.end)) continue
-      const ring = sectionRing(f.start, f.end, SECTION_HALF)
-      if (!containing([ring], x, z, tol) || f.end - f.start >= bestLen) continue
-      bestLen = f.end - f.start
-      best = { layer: 'viaductSections', id }
-    }
-    return best
-  }
   let bends = opts.net
   const nearestLine = (layer: 'roads' | 'streets'): Hit | null => {
     let best: Hit | null = null
@@ -431,5 +411,5 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
   // Walls run along the roads, a few pixels off when the map is small: the nearer of the two is meant.
   const wall = nearestWall()
   if (wall && [corner, node, road].every((h) => !h || away.get(wall)! < away.get(h)!)) return wall
-  return corner ?? smallest('islands') ?? nearestSection() ?? node ?? road ?? smallest('areas') ?? smallest('zones') ?? nearestLine('streets')
+  return corner ?? smallest('islands') ?? node ?? road ?? smallest('areas') ?? smallest('zones') ?? nearestLine('streets')
 }

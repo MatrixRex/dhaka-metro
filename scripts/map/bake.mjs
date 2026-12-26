@@ -1,4 +1,4 @@
-// Pack mapdata/ into public/route/corridor.bin.gz, public/route/roads.bin.gz, src/landmarks.data.ts, src/footbridges.data.ts, src/viaduct.sections.data.ts and src/walls.data.ts.
+// Pack mapdata/ into public/route/corridor.bin.gz, public/route/roads.bin.gz, src/landmarks.data.ts, src/footbridges.data.ts, src/metro/pillars.data.ts and src/walls.data.ts.
 //
 //   node scripts/map/bake.mjs [--check] [--json]
 //
@@ -13,7 +13,8 @@ import { decodeCorridor } from '../../src/corridor.ts'
 import { decodeRoads } from '../../src/roads/network.ts'
 import { buildTrafficGraph, nearestJunction, onRoad } from '../../src/traffic/graph.ts'
 import { formatLayer, parseLayer } from '../../src/worldmap/format.ts'
-import { footbridgesModule, landmarksModule, packCorridor, viaductSectionsModule, wallsModule } from '../../src/worldmap/pack.ts'
+import { footbridgesModule, landmarksModule, packCorridor, metroPlanModule, wallsModule } from '../../src/worldmap/pack.ts'
+import { metroPlanInput } from '../../src/metro/plan-input.ts'
 import { LAYERS, LAYER_NAMES } from '../../src/worldmap/types.ts'
 import { validateAll } from '../../src/worldmap/validate.ts'
 import { SettleError, solveRoads } from './roads-solve.mjs'
@@ -24,7 +25,7 @@ const CORRIDOR = 'public/route/corridor.bin.gz',
   ROADS = 'public/route/roads.bin.gz',
   LANDMARKS = 'src/landmarks.data.ts',
   FOOTBRIDGES = 'src/footbridges.data.ts',
-  VIADUCT_SECTIONS = 'src/viaduct.sections.data.ts',
+  METRO_PILLARS = 'src/metro/pillars.data.ts',
   WALLS = 'src/walls.data.ts'
 /** The gzipped corridor must stay under this; above WARN_BYTES a warning is shown. */
 const MAX_BYTES = 1.5e6,
@@ -36,7 +37,7 @@ const report = {
   roads: { changed: false, edges: 0, junctions: 0, stats: {} },
   landmarks: { changed: false },
   footbridges: { changed: false },
-  viaductSections: { changed: false },
+  viaduct: { changed: false },
   walls: { changed: false },
   marks: { checked: 0, warnings: [] },
   issues: [],
@@ -138,10 +139,11 @@ const footbridgesText = footbridgesModule(state.footbridges.features)
 report.footbridges.changed = !existsSync(FOOTBRIDGES) || readFileSync(FOOTBRIDGES, 'utf8') !== footbridgesText
 say('footbridges:', state.footbridges.features.length, 'sites,', report.footbridges.changed ? 'CHANGED' : 'unchanged')
 
-// ---- viaduct sections -----------------------------------------------------------------------------
-const viaductSectionsText = viaductSectionsModule(state.viaductSections.features)
-report.viaductSections.changed = !existsSync(VIADUCT_SECTIONS) || readFileSync(VIADUCT_SECTIONS, 'utf8') !== viaductSectionsText
-say('viaduct sections:', state.viaductSections.features.length, 'sections,', report.viaductSections.changed ? 'CHANGED' : 'unchanged')
+// ---- viaduct --------------------------------------------------------------------------------------
+const plan = metroPlanInput(state.metroPoints.features, state.metroSpans.features, state.metroStations.features, state.metroPillars.features)
+const viaductText = metroPlanModule(plan)
+report.viaduct.changed = !existsSync(METRO_PILLARS) || readFileSync(METRO_PILLARS, 'utf8') !== viaductText
+say('viaduct:', plan.pillars.length, 'pillars,', plan.spans.length, 'spans,', report.viaduct.changed ? 'CHANGED' : 'unchanged')
 
 // ---- walls ----------------------------------------------------------------------------------------
 const wallsText = wallsModule(state.walls.features)
@@ -177,7 +179,7 @@ for (const w of report.marks.warnings) say('WARNING mark:', w)
 say('traffic marks:', report.marks.checked, 'checked,', report.marks.warnings.length, 'warnings')
 
 // ---- write ----------------------------------------------------------------------------------------
-const pending = report.corridor.changed || report.roads.changed || report.landmarks.changed || report.footbridges.changed || report.viaductSections.changed || report.walls.changed
+const pending = report.corridor.changed || report.roads.changed || report.landmarks.changed || report.footbridges.changed || report.viaduct.changed || report.walls.changed
 if (check) {
   say(pending ? 'map:check: the baked files are out of date; run npm run map:bake' : 'map:check: the baked files are up to date')
   report.ok = !pending
@@ -187,7 +189,7 @@ if (report.corridor.changed) await write(CORRIDOR, corridorGz)
 if (report.roads.changed) await write(ROADS, gzipSync(solved.raw, { level: 9 }))
 if (report.landmarks.changed) await write(LANDMARKS, landmarksText)
 if (report.footbridges.changed) await write(FOOTBRIDGES, footbridgesText)
-if (report.viaductSections.changed) await write(VIADUCT_SECTIONS, viaductSectionsText)
+if (report.viaduct.changed) await write(METRO_PILLARS, viaductText)
 if (report.walls.changed) await write(WALLS, wallsText)
 say(pending ? 'written.' : 'nothing to write.')
 report.ok = true

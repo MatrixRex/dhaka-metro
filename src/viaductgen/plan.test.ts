@@ -1,4 +1,4 @@
-// The viaduct planner with viaduct sections (mapdata/viaduct-sections.json).
+// The viaduct planner over the metro pillars (mapdata/metro-*.json).
 //   node --experimental-strip-types --test src/viaductgen/plan.test.ts
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -7,17 +7,13 @@ import { pathToFileURL } from 'node:url'
 import test, { after, before } from 'node:test'
 import { gunzipSync } from 'node:zlib'
 import { build } from 'esbuild'
-import type { ViaductSection } from '../worldmap/types.ts'
+import type { MetroPlanInput, PlanPillar } from '../metro/plan-input.ts'
 
 type Plan = ReturnType<typeof import('./plan.ts').planLine6>
 type Sections = ReturnType<typeof import('../roads/section.ts').createRoadSections>
 let planLine6: typeof import('./plan.ts').planLine6
 let remark: typeof import('./plan.ts').remark
-let marksOf: typeof import('./plan.ts').marksOf
-let moveBoundary: typeof import('../worldmap/viaduct.ts').moveBoundary
-let real: ViaductSection[]
-let seedSections: typeof import('../worldmap/viaduct.ts').seedSections
-let runSpans: typeof import('../worldmap/viaduct.ts').runSpans
+let real: MetroPlanInput
 let sections: Sections
 let base: Plan
 let dir = ''
@@ -28,11 +24,10 @@ before(async () => {
   const out = join(dir, 'plan.mjs')
   await build({
     stdin: {
-      contents: `export { planLine6, remark, marksOf } from './viaductgen/plan'
-        export { viaductSections } from './viaduct.sections.data'
+      contents: `export { planLine6, remark } from './viaductgen/plan'
+        export { metroPlanData } from './metro/pillars.data'
         export { createRoadSections } from './roads/section'
-        export { decodeRoads } from './roads/network'
-        export { seedSections, runSpans, moveBoundary } from './worldmap/viaduct'`,
+        export { decodeRoads } from './roads/network'`,
       resolveDir: join(process.cwd(), 'src'),
       loader: 'ts',
     },
@@ -46,126 +41,98 @@ before(async () => {
   const m = await import(pathToFileURL(out).href)
   planLine6 = m.planLine6
   remark = m.remark
-  marksOf = m.marksOf
-  moveBoundary = m.moveBoundary
-  real = m.viaductSections
-  seedSections = m.seedSections
-  runSpans = m.runSpans
+  real = m.metroPlanData
   const raw = gunzipSync(readFileSync('public/route/roads.bin.gz'))
   sections = m.createRoadSections(m.decodeRoads(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)))
-  base = planLine6(sections, [])
+  base = planLine6(sections, real)
 })
 after(() => rmSync(dir, { recursive: true, force: true }))
 
-/** Functions drop out of JSON, which leaves the data. */
-const data = (p: Plan) => JSON.stringify({ segments: p.segments, footprints: p.footprints, summary: p.summary, warnings: p.warnings })
-const supports = (p: Plan) => p.segments.flatMap((g) => g.plans.map((x) => ({ s: x.s, type: x.plan.type, kind: x.kind, footprints: x.plan.footprints })))
-const sec = (id: string, type: ViaductSection['type'], start: number, end: number): ViaductSection => ({ id, type, start, end })
+const supports = (p: Plan) => p.segments.flatMap((g) => g.plans)
+const supportOf = (p: Plan, id: string) => supports(p).find((x) => x.id === id)!
+const pieces = (p: Plan) => p.segments.flatMap((g) => g.pieces).filter((x) => x.spec.type !== 'station')
+/** The input with these pillars changed; null takes one out. */
+const edit = (changes: Record<string, Partial<PlanPillar> | null>): MetroPlanInput => ({
+  ...real,
+  pillars: real.pillars.flatMap((p) => (p.id in changes ? (changes[p.id] ? [{ ...p, ...changes[p.id] } as PlanPillar] : []) : [p])),
+})
+/** A pier with a pier either side, well inside a gap between stations. */
+const middlePier = () => {
+  const s = base.segments[4].plans
+  const i = s.findIndex((x, k) => k > 2 && x.plan.type === 'pier' && s[k - 1].plan.type === 'pier' && s[k + 1]?.plan.type === 'pier')
+  return real.pillars.find((p) => p.id === s[i].id)!
+}
 
-test('the planner without sections plans as before and has no section issues', () => {
+test('every pillar stands where it is and as it is', () => {
   assert.equal(base.segments.length, 17)
-  assert.deepEqual(base.sectionIssues, [])
-  assert.deepEqual(planLine6(sections).sectionIssues, [])
-  assert.equal(data(planLine6(sections)), data(base))
-})
-
-test('sections seeded from the plan give the identical plan', () => {
-  const seed = seedSections(base.segments)
-  assert.ok(seed.length > 17)
-  const again = planLine6(sections, seed)
-  assert.equal(data(again), data(base))
-  assert.deepEqual(again.sectionIssues.filter((i) => /wanted|no support|not built/.test(i.msg)), [])
-  // without any road under the line too
-  const bare = planLine6(undefined, [])
-  assert.equal(data(planLine6(undefined, seedSections(bare.segments))), data(bare))
-})
-
-test('a section changes the supports inside it and no others, and never puts one on a carriageway', () => {
-  const [a, b] = runSpans()[5]
-  const lo = a + 40,
-    hi = b - 40
-  const was = supports(base)
-  for (const type of ['portal', 'heavy'] as const) {
-    const plan = planLine6(sections, [sec('v1', type, lo, hi)])
-    const now = supports(plan)
-    assert.equal(now.length, was.length)
-    let changed = 0
-    now.forEach((x, i) => {
-      assert.equal(x.s, was[i].s, 'pillar positions do not move')
-      const inside = x.s >= lo && x.s < hi
-      if (!inside) {
-        assert.deepEqual(x, was[i], `outside the section: s ${x.s}`)
-        return
-      }
-      if (x.type === was[i].type && x.kind === was[i].kind) return
-      changed++
-      if (type === 'portal') assert.equal(x.type, 'portal')
-      else assert.equal(x.kind, 'heavy')
-      // newly typed: its footprints keep off every carriageway at s and a metre either side
-      for (const q of [x.s, x.s - 1.1, x.s + 1.1])
-        for (const [f0, f1] of x.footprints)
-          for (const [c0, c1] of sections.zonesAt(q).carriageway) assert.ok(!(f1 > c0 + 0.1 && f0 < c1 - 0.1), `${type} at s ${x.s} stands on a carriageway`)
-    })
-    assert.ok(changed > 0, `${type} changed nothing in run 5`)
+  const built = supports(base)
+  assert.equal(built.length, real.pillars.length)
+  for (const p of real.pillars) {
+    const sup = supportOf(base, p.id)
+    assert.ok(sup && Math.abs(sup.s - p.s) < 0.01, p.id)
+    assert.equal(sup.plan.type, p.type, p.id)
+    if (sup.plan.type === 'pier') assert.ok(Math.abs(sup.plan.x - (p.x ?? 0)) < 1e-9, p.id)
+    if (sup.plan.type === 'portal') assert.equal(sup.plan.legs.length, 2 + (p.mid?.length ?? 0), p.id)
   }
+  assert.equal(pieces(base).filter((x) => x.spec.type === 'crossover').length, real.crossovers.length)
+  // without any road under the line the same stands
+  assert.deepEqual(supports(planLine6(undefined, real)).map((x) => [x.id, x.plan.type]), built.map((x) => [x.id, x.plan.type]))
 })
 
-test('a bridge section is not built yet: it keeps the automatic supports and says so', () => {
-  const [a] = runSpans()[5]
-  const plan = planLine6(sections, [sec('v7', 'bridge', a + 20, a + 80)])
-  assert.equal(data(plan), data(base))
-  const issue = plan.sectionIssues.filter((i) => i.id === 'v7')
-  assert.ok(issue.some((i) => /bridge not built yet/.test(i.msg)), JSON.stringify(issue))
+test('a type and its distances are built as asked, also on a carriageway', () => {
+  const p = middlePier()
+  const at = (changes: Partial<PlanPillar>) => supportOf(planLine6(sections, edit({ [p.id]: changes })), p.id).plan
+  const pier = at({ x: 9 })
+  assert.ok(pier.type === 'pier' && pier.x === 9)
+  const portal = at({ type: 'portal', left: 8, right: 12, mid: [1] })
+  assert.ok(portal.type === 'portal' && !portal.heavy)
+  assert.deepEqual(portal.legs, [-8, 1, 12])
+  const l = at({ type: 'L', side: -1, dist: 6 })
+  assert.ok(l.type === 'pier' && l.l && l.x === -6)
+  const block = at({ type: 'heavy', x: 1, width: 5 })
+  assert.ok(block.type === 'heavy' && block.x0 === -1.5 && block.x1 === 3.5)
+  const frame = at({ type: 'heavy', left: 9, right: 9 })
+  assert.ok(frame.type === 'portal' && frame.heavy)
+  assert.deepEqual(frame.legs, [-9, 9])
 })
 
-test('a section with no support in it is reported; a pier that cannot stand clear keeps the portal', () => {
-  const [a] = runSpans()[5]
-  const empty = planLine6(sections, [sec('v3', 'pier', a + 0.5, a + 0.6)])
-  assert.ok(empty.sectionIssues.some((i) => i.id === 'v3' && /no support/.test(i.msg)))
-  // pier over every portal of the line: none can change, and each says why
-  const portals = base.segments.flatMap((g) => g.plans.filter((x) => x.plan.type === 'portal').map((x) => x.s))
-  assert.ok(portals.length > 0)
-  const marks = portals.map((s, i) => sec('p' + i, 'pier', s - 5, s + 5))
-  const plan = planLine6(sections, marks)
-  assert.equal(data(plan), data(base))
-  assert.equal(plan.sectionIssues.filter((i) => /pier wanted/.test(i.msg)).length, portals.length)
+test('a heavy pillar brings the haunched girder on both sides', () => {
+  const p = middlePier()
+  const plan = planLine6(sections, edit({ [p.id]: { type: 'heavy', x: 0 } }))
+  const deep = pieces(plan).filter((x) => x.spec.type === 'transition' && x.spec.flush)
+  assert.deepEqual(deep.map((x) => x.spec.type === 'transition' && x.spec.dir), ['deepen', 'shallow'])
+  const next = supports(plan)[supports(plan).findIndex((x) => x.id === p.id) + 1]
+  const two = planLine6(sections, edit({ [p.id]: { type: 'heavy' }, [next.id]: { type: 'heavy', left: undefined, right: undefined } }))
+  assert.equal(pieces(two).filter((x) => x.spec.type === 'bridge').length, 1)
 })
 
-test('remark gives the plan planLine6 gives, and plans only the segments the change is in', () => {
+test('span attributes set the catenary', () => {
+  const span = real.spans.find((v) => base.segments[4].plans.some((x) => x.s > v.s0 && x.s < v.s1))!
+  const input = { ...real, spans: real.spans.map((v) => (v === span ? { ...v, ohe: 'none' as const, oheSpacing: 40 } : v)) }
+  const changed = pieces(planLine6(sections, input)).filter((x) => x.ohe === 'none')
+  assert.ok(changed.length > 0)
+  assert.ok(changed.every((x) => !x.masts.length))
+})
+
+test('a pillar taken out leaves one girder; too long a one and one in a station are reported', () => {
+  const p = middlePier()
+  const s = base.segments[4].plans
+  const i = s.findIndex((x) => x.id === p.id)
+  const plan = planLine6(sections, edit({ [p.id]: null, [s[i + 1].id]: null }))
+  assert.equal(supports(plan).length, real.pillars.length - 2)
+  assert.ok(plan.issues.some((x) => x.id === s[i - 1].id && /without a pillar/.test(x.msg)), JSON.stringify(plan.issues.slice(0, 3)))
+  const station = planLine6(sections, { ...real, pillars: [...real.pillars, { id: 'x1', type: 'pier', s: base.segments[4].end + 40 }] })
+  assert.ok(station.issues.some((x) => x.id === 'x1' && /station/.test(x.msg)))
+})
+
+test('remark gives the plan planLine6 gives, and keeps the segments nothing changed in', () => {
   const whole = (p: Plan) => JSON.stringify(p)
-  const portal = real.find((f) => f.type === 'portal' && real.some((g) => g.start === f.end))!
-  const moved = (list: ViaductSection[], by: number) => {
-    const edits = moveBoundary(list, portal.id, 'end', portal.end + by)
-    assert.equal(edits.length, 2, 'the neighbour moves too')
-    return list.map((f) => edits.find((e) => e.id === f.id)?.after ?? f)
+  const p = middlePier()
+  let last = base
+  for (const input of [edit({ [p.id]: { type: 'portal', left: 8, right: 8 } }), edit({ [p.id]: { s: p.s + 3 } }), edit({ [p.id]: null }), real]) {
+    const got = remark(last, sections, input)
+    assert.equal(whole(got), whole(planLine6(sections, input)))
+    got.segments.forEach((seg, i) => assert.equal(seg === last.segments[i], i !== 4, `segment ${i}`))
+    last = got
   }
-  const [a, b] = runSpans()[5]
-  const edits: [string, ViaductSection[]][] = [
-    ['a boundary moved with its neighbour', moved(real, 70)],
-    ['moved on', moved(real, 95)],
-    ['a type changed', real.map((f) => (f.id === portal.id ? { ...f, type: 'heavy' as const } : f))],
-    ['one deleted', real.filter((f) => f.id !== portal.id)],
-    ['a bridge added', [...real, sec('new', 'bridge', a + 30, a + 90)]],
-    ['another id', real.map((f) => (f.id === portal.id ? { ...f, id: 'other' } : f))],
-    ['nothing marked in a whole run', real.filter((f) => f.end <= a || f.start >= b)],
-    ['none', []],
-    ['as it was', real],
-  ]
-  // each from the real sections, and from the edit before it
-  const first = planLine6(sections, real)
-  let last = first
-  for (const [name, marks] of edits) {
-    const want = whole(planLine6(sections, marks))
-    for (const from of [first, last]) {
-      const was = marksOf(from)
-      const got = remark(from, sections, marks, was)
-      assert.equal(whole(got), want, name)
-      got.segments.forEach((seg, i) => {
-        const near = (list: readonly ViaductSection[]) => JSON.stringify(list.filter((f) => f.end > seg.start && f.start < seg.end))
-        assert.equal(seg === from.segments[i], near(marks) === near(was), `${name}: segment ${i}`)
-      })
-      if (from === last) last = got
-    }
-  }
-  assert.equal(whole(first), whole(planLine6(sections, real)), 'the plan it starts from stays as it was')
 })

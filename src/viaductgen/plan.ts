@@ -1,20 +1,20 @@
 // Whole-line planning for the new viaduct kit on MRT Line 6.
-// Splits the line into inter-station segments (plus run-in/run-out), places scissors crossovers
-// on clean straight stretches, nudges interior piers out of short junctions when a median fits
-// nearby, and exports the exact real SupportPlan footprints for the road system (pillarIslands).
+// The viaduct stands as the metro layers have it (src/metro/plan-input.ts): every pillar where it is,
+// of its type, with its distances. Nothing is chosen, moved or swapped here; what is odd is only
+// reported. Splits the line into inter-station segments (plus run-in/run-out) and exports the exact
+// SupportPlan footprints for the road system (pillarIslands).
+import type { MetroPlanInput, PlanPillar, PlanSpan } from '../metro/plan-input'
+import { CROSSOVER_SPAN } from '../metro/plan-input'
 import type { PillarFootprint } from '../roads/islands'
 import type { RoadSections } from '../roads/section'
-import { line6 } from '../route'
 import { stations } from '../sim'
-import type { ViaductSection } from '../worldmap/types'
-import { EDGE, sectionAt } from '../worldmap/viaduct'
 import { dimsFor } from '../stationgen/types'
 import { centreS } from '../stationsite'
 import { DIM } from './kit'
 import { layoutLine, type Placed } from './layout'
 import { supportTop } from './piers'
 import { ROAD_RULES, planSupport, type SupportPlan } from './road'
-import type { PieceSpec, RoadSection } from './types'
+import type { PieceSpec, RoadSection, SupportAt } from './types'
 
 export type ViaductSegmentPlan = {
   id: number
@@ -25,8 +25,8 @@ export type ViaductSegmentPlan = {
   /** Pieces laid out in segment-local chainage (0 .. end - start). */
   specs: PieceSpec[]
   pieces: Placed[]
-  /** Exact support plans along this segment (local chainage). */
-  plans: { s: number; localS: number; kind: string; road: RoadSection | null; plan: SupportPlan }[]
+  /** Exact support plans along this segment (local chainage); id is the pillar's. */
+  plans: { id: string; s: number; localS: number; kind: string; road: RoadSection | null; plan: SupportPlan }[]
 }
 
 /** The same for two plans of a segment when the same thing is built from them. */
@@ -35,13 +35,15 @@ export const segmentKey = (seg: ViaductSegmentPlan) =>
 /** The same for two plans of the line when the same viaduct is built from them. */
 export const planKey = (plan: Pick<Line6ViaductPlan, 'segments'>) => plan.segments.map(segmentKey).join()
 
+/** What the planner has to say about a pillar. */
+export type PillarIssue = { id: string; s: number; msg: string }
+
 export type Line6ViaductPlan = {
   segments: ViaductSegmentPlan[]
   /** Every viaduct pier, heavy pier, and portal leg footprint in surveyed (s, u) coordinates. */
   footprints: PillarFootprint[]
   warnings: string[]
-  /** Where a viaduct section could not be honoured (type kept automatic, clear span, bridge not built, ...). */
-  sectionIssues: { id: string; s: number; msg: string }[]
+  issues: PillarIssue[]
   summary: {
     piers: number
     portals: number
@@ -52,127 +54,14 @@ export type Line6ViaductPlan = {
   }
 }
 
-/** Scissors crossovers on straight (R >= 1200 m), junction-free stretches. */
-const CROSSOVERS: { gapIndex: number; start: number; spans: number; span: number }[] = [
-  { gapIndex: 0, start: 700, spans: 3, span: 30 }, // Uttara North -> Uttara Center
-  { gapIndex: 10, start: 13430, spans: 3, span: 30 }, // Farmgate -> Karwan Bazar (Tejgaon)
-]
-
-const MIN_SPAN = 18
-const TARGET_SPAN = 30
+/** A girder longer than this between two supports is reported. */
 const MAX_SPAN = 56
+/** A crossover starts and ends at the pillars within this of where it is meant to. */
+const XOVER_REACH = 10
+const RUN_IN = 420
+const RUN_OUT = 270
 
-/** True if chainage `s` sits on a median >= 3.7 m (or open ground) and outside any junction. */
-function goodPierSpot(sections: RoadSections, s: number) {
-  if (sections.zonesAt(s).junction) return false
-  const r = sections.roadSectionAt(s)
-  return !r || r.median >= 3.7
-}
-
-/** True if chainage `s` is safe for a compact pier/portal (not a huge 40m+ junction). */
-function okayPierSpot(sections: RoadSections, s: number) {
-  const r = sections.roadSectionAt(s)
-  if (!r) return true
-  if (r.median >= 3.7) return true
-  return r.width <= 32
-}
-
-/**
- * Generates common spans covering [from, to], stepping greedily along the line so piers
- * stand on the widened median (or open ground) and leap cleanly over junctions and wide
- * roundabouts (up to MAX_SPAN = 56 m) instead of dropping 60–80 m portal walls across them.
- */
-function buildCommonRun(from: number, to: number, sections?: RoadSections): PieceSpec[] {
-  const L = to - from
-  if (L <= 0.1) return []
-  const stops: number[] = [from]
-
-  if (!sections || L <= MAX_SPAN) {
-    const n = Math.max(1, Math.round(L / TARGET_SPAN))
-    for (let k = 1; k <= n; k++) stops.push(from + (L * k) / n)
-  } else {
-    let cur = from
-    while (to - cur > MAX_SPAN) {
-      const remaining = to - cur
-      const minNext = cur + MIN_SPAN
-      const maxNext = Math.min(cur + MAX_SPAN, to - MIN_SPAN)
-      const target = Math.min(maxNext, Math.max(minNext, cur + Math.min(TARGET_SPAN, remaining / Math.max(2, Math.round(remaining / TARGET_SPAN)))))
-
-      let picked: number | null = null
-      if (goodPierSpot(sections, target)) {
-        picked = target
-      } else {
-        // Prefer stepping just past a junction/side-road up to MAX_SPAN, or pulling back to MIN_SPAN.
-        for (let d = 1; d <= MAX_SPAN - MIN_SPAN; d++) {
-          const back = target - d
-          const fwd = target + d
-          // Check closer to target, preferring a median spot over an okay spot.
-          if (back >= minNext && back <= maxNext && goodPierSpot(sections, back)) {
-            picked = back
-            break
-          }
-          if (fwd >= minNext && fwd <= maxNext && goodPierSpot(sections, fwd)) {
-            picked = fwd
-            break
-          }
-        }
-        // If no median spot fits within [MIN_SPAN, MAX_SPAN], avoid mega-junctions (> 32 m wide).
-        if (picked === null) {
-          for (let d = 0; d <= MAX_SPAN - MIN_SPAN; d++) {
-            const back = target - d
-            const fwd = target + d
-            if (back >= minNext && back <= maxNext && okayPierSpot(sections, back)) {
-              picked = back
-              break
-            }
-            if (fwd >= minNext && fwd <= maxNext && okayPierSpot(sections, fwd)) {
-              picked = fwd
-              break
-            }
-          }
-        }
-        if (picked === null) picked = target
-      }
-      stops.push(picked)
-      cur = picked
-    }
-    // If the final span exceeds 44 m and a good spot exists inside it, split it cleanly.
-    const tail = to - stops[stops.length - 1]
-    if (tail > 42) {
-      const base = stops[stops.length - 1]
-      const mid = base + tail / 2
-      if (goodPierSpot(sections, mid)) stops.push(mid)
-      else {
-        for (let d = 1; d <= Math.floor(tail / 2 - MIN_SPAN); d++) {
-          if (goodPierSpot(sections, mid - d)) {
-            stops.push(mid - d)
-            break
-          }
-          if (goodPierSpot(sections, mid + d)) {
-            stops.push(mid + d)
-            break
-          }
-        }
-      }
-    }
-    stops.push(to)
-  }
-
-  // Coalesce consecutive nearly-equal spans into single CommonPiece entries.
-  const out: PieceSpec[] = []
-  for (let k = 0; k < stops.length - 1; k++) {
-    const span = stops[k + 1] - stops[k]
-    const last = out[out.length - 1]
-    if (last && last.type === 'common' && Math.abs((last.span ?? TARGET_SPAN) - span) < 0.05) {
-      const total = last.spans * (last.span ?? TARGET_SPAN) + span
-      last.spans++
-      last.span = total / last.spans
-    } else {
-      out.push({ type: 'common', spans: 1, span, pier: 'street' })
-    }
-  }
-  return out
-}
+const EMPTY: MetroPlanInput = { pillars: [], spans: [], crossovers: [] }
 
 /** Converts a SupportPlan at surveyed chainage `s` into road-system PillarFootprints. */
 function footprintsOf(s: number, plan: SupportPlan): PillarFootprint[] {
@@ -190,37 +79,130 @@ function footprintsOf(s: number, plan: SupportPlan): PillarFootprint[] {
   }))
 }
 
-/** Slack when a new support is checked against the carriageway. */
-const CLEAR_TOLERANCE = 0.1
+/** What a pillar asks of the support it stands as. */
+const supportAt = (p: PlanPillar): SupportAt => ({
+  support: p.type,
+  ...(p.x !== undefined && { x: p.x }),
+  ...(p.width !== undefined && { width: p.width }),
+  ...((p.left !== undefined || p.right !== undefined) && { legsAt: { left: p.left, right: p.right, ...(p.mid && { mid: p.mid }) } }),
+  ...(p.type === 'L' && { column: { side: p.side ?? 1, out: p.dist } }),
+})
 
-/** True if none of the footprints (across the line) stands on a carriageway of `s`, at s and half its length either way. */
-function clearOfRoad(sections: RoadSections | undefined, s: number, plan: SupportPlan, halfLength: number) {
-  if (!sections) return true
-  for (const q of [s, s - halfLength, s + halfLength]) {
-    const cw = sections.zonesAt(q).carriageway
-    for (const [f0, f1] of plan.footprints) for (const [c0, c1] of cw) if (f1 > c0 + CLEAR_TOLERANCE && f0 < c1 - CLEAR_TOLERANCE) return false
-  }
-  return true
+/** A segment before its supports are planned: its pieces and the pillar at each of its places. */
+type Layout = Pick<ViaductSegmentPlan, 'id' | 'label' | 'start' | 'end' | 'specs'> & {
+  /** Where the pieces start, in the segment's own chainage. */
+  from: number
+  marks: PlanPillar[]
+  issues: PillarIssue[]
 }
 
-/** What planning a segment found besides the plan itself: its section issues, and how many supports stand in a junction. */
-type SegmentNotes = { issues: Line6ViaductPlan['sectionIssues']; inJunction: number }
+const spanAt = (spans: readonly PlanSpan[], s: number) => spans.find((v) => s >= v.s0 && s < v.s1) ?? (s < (spans[0]?.s0 ?? 0) ? spans[0] : spans.at(-1))
+
+/** The pieces between the pillars of one segment, from `start` to `end`. */
+function layPieces(input: MetroPlanInput, marks: PlanPillar[], start: number, end: number, stStart: boolean, stEnd: boolean, issues: PillarIssue[]): PieceSpec[] {
+  const near = (s: number) => marks.reduce<PlanPillar | undefined>((best, p) => (Math.abs(p.s - s) <= XOVER_REACH && (!best || Math.abs(p.s - s) < Math.abs(best.s - s)) ? p : best), undefined)
+  const crossovers = input.crossovers.flatMap((c) => {
+    if (c.s <= start || c.s >= end) return []
+    const a = near(c.s),
+      b = near(c.s + c.spans * CROSSOVER_SPAN)
+    if (a && b && b.s > a.s) return [[a.s, b.s] as const]
+    issues.push({ id: a?.id ?? '-', s: c.s, msg: 'crossover not built: it needs a pillar at its start and at its end' })
+    return []
+  })
+  const at = (s: number) => marks.find((p) => Math.abs(p.s - s) < 1e-6)
+  const edges = [start, ...marks.map((p) => p.s).filter((s) => s > start + 1e-6 && s < end - 1e-6 && !crossovers.some(([a, b]) => s > a + 1e-6 && s < b - 1e-6)), end]
+  return edges.slice(1).map((b, i): PieceSpec => {
+    const a = edges[i],
+      length = b - a
+    const A = at(a),
+      B = at(b)
+    const span = spanAt(input.spans, (a + b) / 2)
+    const crossover = crossovers.some(([x]) => Math.abs(x - a) < 1e-6)
+    const inner = crossover ? marks.filter((p) => p.s > a + 1e-6 && p.s < b - 1e-6) : []
+    const longest = Math.max(...[a, ...inner.map((p) => p.s), b].slice(1).map((s, k) => s - [a, ...inner.map((p) => p.s)][k]))
+    if (longest > MAX_SPAN) issues.push({ id: A?.id ?? B?.id ?? '-', s: a + length / 2, msg: `${longest.toFixed(1)} m of girder without a pillar (over ${MAX_SPAN} m)` })
+    const base = {
+      ...(span?.oheSpacing !== undefined && { mastGap: span.oheSpacing }),
+      exact: true,
+      ...(A && supportAt(A)),
+      ...(!A && i === 0 && !stStart && { noStart: true }),
+      // the line's last support is drawn by the last piece
+      ...(!stEnd && i === edges.length - 2 && { endSupport: B ? supportAt(B) : { none: true } }),
+    }
+    if (crossover) {
+      for (const p of [A, ...inner]) if (p?.type === 'heavy') issues.push({ id: p.id, s: p.s, msg: 'no haunched girder inside a crossover' })
+      return {
+        type: 'crossover',
+        kind: 'scissors',
+        spans: inner.length + 1,
+        span: length / (inner.length + 1),
+        inner: inner.map((p) => ({ at: p.s - a, ...supportAt(p) })),
+        ...(span?.ohe && { ohe: span.ohe }),
+        ...base,
+      }
+    }
+    // the girder follows the heavy pillars: haunched down into each, rising between two
+    const pier = span?.pierStyle ?? 'street',
+      deepA = A?.type === 'heavy',
+      deepB = B?.type === 'heavy'
+    const ohe = span?.ohe ?? 'cantilever'
+    if (deepA && deepB) return { type: 'bridge', spans: [length], flush: true, ohe, ...base }
+    if (deepA || deepB) return { type: 'transition', dir: deepB ? 'deepen' : 'shallow', length, pier, flush: true, ohe, ...base }
+    return { type: 'common', spans: 1, span: length, pier, ohe, ...base }
+  })
+}
+
+/** The segments of the line: run-in, the gaps between the stations and run-out, each with its pillars. */
+function layLine(input: MetroPlanInput): Layout[] {
+  const stLen = dimsFor('side').length
+  const stHalf = stLen / 2
+  const gaps = [
+    { label: 'Run-in -> ' + stations[0].en, a: -Infinity, b: centreS(stations[0].at) - stHalf },
+    ...stations.slice(1).map((st, i) => ({ label: `${stations[i].en} -> ${st.en}`, a: centreS(stations[i].at) + stHalf, b: centreS(st.at) - stHalf })),
+    { label: stations.at(-1)!.en + ' -> Run-out', a: centreS(stations.at(-1)!.at) + stHalf, b: Infinity },
+  ]
+  const loose = new Set(input.pillars)
+  return gaps.map(({ label, a, b }, id) => {
+    const stStart = a > -Infinity,
+      stEnd = b < Infinity
+    const issues: PillarIssue[] = []
+    // a pillar at a station end is the station's to hold; two in one place are one
+    const marks = input.pillars.filter((p) => p.s > a + 0.5 && p.s < b - 0.5)
+    for (const p of marks) loose.delete(p)
+    const single = marks.filter((p, i) => {
+      const twin = i > 0 && p.s - marks[i - 1].s < 1
+      if (twin) issues.push({ id: p.id, s: p.s, msg: `stands within 1 m of ${marks[i - 1].id}: not built` })
+      return !twin
+    })
+    const start = stStart ? a : (single[0]?.s ?? -RUN_IN)
+    const end = stEnd ? b : (single.at(-1)?.s ?? a + RUN_OUT)
+    const specs = layPieces(input, single, start, end, stStart, stEnd, issues)
+    // Zero-drawn station markers at the ends next to a station, so that layoutLine insets the
+    // trackway 0.2 m and draws no support of its own at the station end.
+    const marker: PieceSpec = { type: 'station', kind: 'side', length: stLen }
+    if (stStart) specs.unshift(marker)
+    if (stEnd) specs.push(marker)
+    // pillars nothing builds are reported with the last segment
+    if (id === gaps.length - 1)
+      for (const p of loose) {
+        const st = stations.find((v) => Math.abs(centreS(v.at) - p.s) <= stHalf + 0.5)
+        issues.push({ id: p.id, s: p.s, msg: `stands inside ${st?.en ?? 'a'} station: not built` })
+      }
+    return { id, label, start, end, specs, from: stStart ? -stLen : 0, marks: single, issues }
+  })
+}
+
+/** What planning a segment found besides the plan itself, and what it was made from. */
+type SegmentNotes = { key: string; issues: PillarIssue[]; inJunction: number }
 const notesOf = new WeakMap<ViaductSegmentPlan, SegmentNotes>()
-const marksUsed = new WeakMap<Line6ViaductPlan, readonly ViaductSection[]>()
+const layoutKey = (l: Layout) => JSON.stringify([l.start, l.end, l.specs, l.marks.map((p) => p.id), l.issues])
 
-/** The viaduct sections a plan was made with. */
-export const marksOf = (plan: Line6ViaductPlan) => marksUsed.get(plan) ?? []
-
-/** Lays out the pieces of one segment and plans its supports; `from` is where its pieces start, in its own chainage. */
-function planSegment(
-  { id, label, start, end, specs }: Pick<ViaductSegmentPlan, 'id' | 'label' | 'start' | 'end' | 'specs'>,
-  from: number,
-  sections: RoadSections | undefined,
-  marks: readonly ViaductSection[],
-): ViaductSegmentPlan {
-  const pieces = layoutLine(specs, from)
+/** Lays out the pieces of one segment and plans its supports. */
+function planSegment(layout: Layout, sections: RoadSections | undefined): ViaductSegmentPlan {
+  const { id, label, start, end, specs, marks } = layout
+  const pieces = layoutLine(specs, layout.from)
   const plans: ViaductSegmentPlan['plans'] = []
-  const issues: SegmentNotes['issues'] = []
+  const issues = [...layout.issues]
   let inJunction = 0
 
   for (const p of pieces) {
@@ -229,52 +211,30 @@ function planSegment(
       if (sup.kind === 'none' || !sup.bearings.length) continue
       const s = start + sup.s
       const road = sections?.roadSectionAt(s) ?? null
-      const top = supportTop(sup)
-      const mark = marks.length ? sectionAt(marks, s) : undefined
-      if (mark && sup.kind === 'common' && mark.type !== 'bridge') {
-        const auto = planSupport(sup, road, DIM.ground, top, sup.choice)
-        if (auto.type !== mark.type) {
-          const trial = mark.type === 'portal' ? { ...sup, choice: 'portal' as const } : mark.type === 'heavy' ? { ...sup, kind: 'heavy' as const } : sup
-          const next = trial === sup ? auto : planSupport(trial, road, DIM.ground, top, trial.choice)
-          const half = Math.max(...footprintsOf(s, next).map((f) => f.length)) / 2
-          if (trial === sup) issues.push({ id: mark.id, s, msg: `pier wanted, no room for a single pier outside the carriageway: ${auto.type} kept` })
-          else if (!clearOfRoad(sections, s, next, half))
-            issues.push({ id: mark.id, s, msg: `${mark.type} wanted, but it would stand on the carriageway: automatic ${auto.type} kept` })
-          else {
-            sup.choice = trial.choice
-            sup.kind = trial.kind
-            if (mark.type === 'heavy' && next.type === 'portal') issues.push({ id: mark.id, s, msg: 'heavy block replaced by a heavy portal frame (no room for the block)' })
-          }
-        }
-      }
-      const plan = planSupport(sup, road, DIM.ground, top, sup.choice)
-      // A bridge section is reported once, by planOf.
-      if (mark && mark.type !== 'bridge') {
-        const wanted = mark.type === 'heavy' ? sup.kind === 'heavy' : plan.type === mark.type
-        if (!wanted && !issues.some((i) => i.id === mark.id && i.s === s)) issues.push({ id: mark.id, s, msg: `${mark.type} wanted, ${plan.type} stands` })
-        if (!clearOfRoad(sections, s, plan, 0)) issues.push({ id: mark.id, s, msg: `the ${plan.type} stands on a carriageway at s ${s.toFixed(1)}` })
-        if (plan.warnings.some((w) => w.includes('clear span'))) issues.push({ id: mark.id, s, msg: `clear span over ${ROAD_RULES.maxSpan} m` })
-      }
-      plans.push({ s, localS: sup.s, kind: sup.kind, road, plan })
+      const plan = planSupport(sup, road, DIM.ground, supportTop(sup), sup.choice)
+      const pillar = marks.find((m) => Math.abs(m.s - s) < 0.05)?.id ?? '-'
+      // (what stands on a carriageway is checked over the footprints: src/worldmap/pillars.ts)
+      for (const w of plan.warnings) if (!w.includes('on the carriageway')) issues.push({ id: pillar, s, msg: w.replace(/^support at s [-\d.]+: /, '') })
+      plans.push({ id: pillar, s, localS: sup.s, kind: sup.kind, road, plan })
       if (sections?.zonesAt(s).junction) inJunction++
     }
   }
 
   const seg = { id, label, start, end, specs, pieces, plans }
-  notesOf.set(seg, { issues, inJunction })
+  notesOf.set(seg, { key: layoutKey(layout), issues, inJunction })
   return seg
 }
 
 /** The plan of the line from its planned segments. */
-function planOf(segments: ViaductSegmentPlan[], marks: readonly ViaductSection[]): Line6ViaductPlan {
+function planOf(segments: ViaductSegmentPlan[]): Line6ViaductPlan {
   const footprints: PillarFootprint[] = []
   const warnings: string[] = []
-  const sectionIssues: Line6ViaductPlan['sectionIssues'] = []
+  const issues: PillarIssue[] = []
   const summary = { piers: 0, portals: 0, heavy: 0, inJunction: 0, warnSpan: 0, warnHeadroom: 0 }
   for (const seg of segments) {
-    const { issues, inJunction } = notesOf.get(seg)!
-    sectionIssues.push(...issues)
-    summary.inJunction += inJunction
+    const notes = notesOf.get(seg)!
+    issues.push(...notes.issues)
+    summary.inJunction += notes.inJunction
     for (const { s, plan } of seg.plans) {
       footprints.push(...footprintsOf(s, plan))
       if (plan.type === 'pier') summary.piers++
@@ -287,84 +247,23 @@ function planOf(segments: ViaductSegmentPlan[], marks: readonly ViaductSection[]
       }
     }
   }
-  for (const m of marks) {
-    const mid = (m.start + m.end) / 2
-    if (m.type === 'bridge') sectionIssues.push({ id: m.id, s: mid, msg: 'bridge not built yet: automatic supports' })
-    else if (!segments.some((seg) => seg.plans.some(({ s }) => sectionAt([m], s)))) sectionIssues.push({ id: m.id, s: mid, msg: 'no support stands in this section' })
-  }
-  const plan = { segments, footprints, warnings, sectionIssues, summary }
-  marksUsed.set(
-    plan,
-    marks.map((m) => ({ ...m })),
-  )
-  return plan
+  return { segments, footprints, warnings, issues, summary }
+}
+
+/** Plans the entire MRT Line 6 viaduct around the 16 stationgen stations, over these roads. */
+export function planLine6(sections?: RoadSections, input: MetroPlanInput = EMPTY): Line6ViaductPlan {
+  return planOf(layLine(input).map((l) => planSegment(l, sections)))
 }
 
 /**
- * Plans the entire MRT Line 6 viaduct around the 16 stationgen stations.
- * `marks` are the viaduct sections (mapdata/viaduct-sections.json): inside one, a common support
- * becomes that type where its footprints stay off the carriageway; otherwise the automatic support
- * stays and a section issue says so. The pillar positions do not depend on the sections.
- * Each inter-station segment carries virtual `station` guard pieces at its ends so
- * girders/tracks/supports/wires stop cleanly at the station boundary (with the 0.2 m trackway inset).
+ * The plan for other pillars over the same roads: the same as planLine6(sections, input), but the
+ * segments of `plan` that nothing changed in are the same objects.
  */
-export function planLine6(sections?: RoadSections, marks: readonly ViaductSection[] = []): Line6ViaductPlan {
-  const stLen = dimsFor('side').length
-  const stHalf = stLen / 2
-  const segments: ViaductSegmentPlan[] = []
-
-  function addSegment(label: string, start: number, end: number, inner: PieceSpec[], stStart: boolean, stEnd: boolean) {
-    // Wrap inner pieces with zero-drawn station markers where adjacent to a station so layoutLine
-    // sets prevStation / nextStation (trackway inset 0.2 m, no duplicate support at station end).
-    const specs: PieceSpec[] = []
-    if (stStart) specs.push({ type: 'station', kind: 'side', length: stLen })
-    specs.push(...inner)
-    if (stEnd) specs.push({ type: 'station', kind: 'side', length: stLen })
-
-    const baseStart = stStart ? start - stLen : start
-    segments.push(planSegment({ id: segments.length, label, start, end, specs }, baseStart - start, sections, marks))
-  }
-
-  // Run-in before Uttara North (ends cleanly at station 0).
-  const firstStart = centreS(stations[0].at) - stHalf
-  addSegment('Run-in -> Uttara North', -420, firstStart, buildCommonRun(-420, firstStart, sections), false, true)
-
-  // All 15 inter-station gaps.
-  for (let i = 0; i < stations.length - 1; i++) {
-    const a = centreS(stations[i].at) + stHalf
-    const b = centreS(stations[i + 1].at) - stHalf
-    const xover = CROSSOVERS.find((x) => x.gapIndex === i && x.start > a + 30 && x.start + x.spans * x.span < b - 30)
-    const inner: PieceSpec[] = xover
-      ? [
-          ...buildCommonRun(a, xover.start, sections),
-          { type: 'crossover', kind: 'scissors', spans: xover.spans, span: xover.span },
-          ...buildCommonRun(xover.start + xover.spans * xover.span, b, sections),
-        ]
-      : buildCommonRun(a, b, sections)
-    addSegment(`${stations[i].en} -> ${stations[i + 1].en}`, a, b, inner, true, true)
-  }
-
-  // Run-out after Motijheel.
-  const lastEnd = centreS(stations[stations.length - 1].at) + stHalf
-  addSegment('Motijheel -> Run-out', lastEnd, lastEnd + 270, buildCommonRun(lastEnd, lastEnd + 270, sections), true, false)
-
-  // Also sanity-check range consistency (unused import guard for line6).
-  void line6.length
-
-  return planOf(segments, marks)
-}
-
-/**
- * The plan for other viaduct sections over the same roads: the same as planLine6(sections, marks), but
- * only the segments where `marks` differ from `before` (what `plan` was made with) are planned again,
- * the others are the same objects. It needs no search for pillar positions, which takes planLine6 its time.
- */
-export function remark(plan: Line6ViaductPlan, sections: RoadSections | undefined, marks: readonly ViaductSection[], before: readonly ViaductSection[]): Line6ViaductPlan {
-  /** All that planning a segment reads of a list of sections. */
-  const readBy = (seg: ViaductSegmentPlan, list: readonly ViaductSection[]) =>
-    JSON.stringify(list.filter((m) => m.end >= seg.start - 2 * EDGE && m.start <= seg.end + 2 * EDGE).map((m) => [m.id, m.type, m.start, m.end]))
+export function remark(plan: Line6ViaductPlan, sections: RoadSections | undefined, input: MetroPlanInput): Line6ViaductPlan {
   return planOf(
-    plan.segments.map((seg) => (notesOf.has(seg) && readBy(seg, marks) === readBy(seg, before) ? seg : planSegment(seg, seg.pieces[0].s0, sections, marks))),
-    marks,
+    layLine(input).map((l) => {
+      const was = plan.segments[l.id]
+      return was && notesOf.get(was)?.key === layoutKey(l) ? was : planSegment(l, sections)
+    }),
   )
 }

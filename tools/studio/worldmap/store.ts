@@ -215,7 +215,7 @@ export async function createMapStore() {
   // --- Issues ---
 
   let issues: Issue[] = validateAll(state)
-  /** Issues made outside the checks (the planner's notes on the viaduct sections), shown with the others. */
+  /** Issues made outside the checks (the planner's notes on the viaduct), shown with the others. */
   let extra: Issue[] = []
   const allIssues = () => (extra.length ? [...issues, ...extra] : issues)
   const issueKey = (i: Issue) => `${i.layer}\0${i.id}\0${i.msg}`
@@ -280,8 +280,6 @@ export async function createMapStore() {
       ids.add(id)
       touched.push({ layer: 'roads', id, before, after })
     }
-    // Overlaps and gaps name other sections too, so a change to one section checks them all.
-    if (ops.some((op) => op.layer === 'viaductSections')) for (const s of state.viaductSections.features) ids.add(s.id)
     revalidate(ids)
     scheduleDraft()
     if (ops.some((op) => SITE_LAYERS.has(op.layer))) staleSite()

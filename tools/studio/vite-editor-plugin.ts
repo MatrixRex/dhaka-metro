@@ -31,7 +31,10 @@ const MAX_CONFIG_BYTES = 256 * 1024
 const MAX_TEXTURE_BYTES = 60e6
 
 /** Baked map data in src/: the Studio's World 3D viewer re-reads them without a page reload. */
-const BAKED_MODULES = ['src/landmarks.data.ts', 'src/footbridges.data.ts', 'src/viaduct.sections.data.ts', 'src/walls.data.ts']
+const BAKED_MODULES = ['src/landmarks.data.ts', 'src/footbridges.data.ts', 'src/metro/pillars.data.ts', 'src/walls.data.ts']
+
+/** The baked metro line: no reload either, but code that was built from it is another code (codeId). */
+const LINE_MODULE = 'src/route/line6.data.ts'
 
 /** What is kept between page loads (keep-db.ts), by part: the modules that make it, and the files they read besides. */
 const KEPT: Record<string, { from: string[]; files: string[] }> = {
@@ -413,6 +416,9 @@ function saveMapLayers(root: string, body: unknown): MapReply {
 
 /** Runs scripts/map/bake.mjs and returns its report (the last line of its output). */
 async function bakeMapData(root: string): Promise<MapReply> {
+  // The line first: the bake reads the track it writes.
+  const line = await runProcess(root, process.execPath, ['scripts/map/bake-line.mjs'], BAKE_TIMEOUT_MS)
+  if (!line.ok) return { code: 200, payload: { ok: false, stage: 'line', error: line.out.slice(-2000), issues: [] } }
   const run = await runProcess(root, process.execPath, ['scripts/map/bake.mjs', '--json'], BAKE_TIMEOUT_MS)
   const last = run.out.trim().split(/\r?\n/).pop() ?? ''
   try {
@@ -527,7 +533,7 @@ export function editorPlugin(): Plugin {
         return []
       }
       // A bake rewrites these; the game modules that import them are updated by World 3D itself.
-      if (BAKED_MODULES.includes(rel)) {
+      if (BAKED_MODULES.includes(rel) || rel === LINE_MODULE) {
         server.ws.send('editor:asset-changed', { rel, ts: Date.now() })
         return []
       }
@@ -634,7 +640,7 @@ export function editorPlugin(): Plugin {
                 let reply: MapReply
                 if (sub === '/bake') {
                   reply = await bakeMapData(root)
-                  for (const rel of BAKED_MODULES)
+                  for (const rel of [...BAKED_MODULES, LINE_MODULE])
                     for (const mod of server.moduleGraph.getModulesByFile(resolve(root, rel)) ?? [])
                       server.moduleGraph.invalidateModule(mod)
                 } else {

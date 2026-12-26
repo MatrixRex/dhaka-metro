@@ -212,10 +212,9 @@ try {
   const stood3 = await portals()
   before = await shown()
   await M(() => {
-    const { store } = window.__worldmap
-    const v = store.state.viaductSections.features.find((f) => f.start <= 7230 && f.end > 7230)
-    const rest = v ? [{ layer: 'viaductSections', id: v.id, after: { ...v, end: 7180 } }] : []
-    store.commit('Portals', [...rest, { layer: 'viaductSections', id: 'v900', after: { id: 'v900', type: 'portal', start: 7180, end: 7254.3 } }])
+    const { store, split } = window.__worldmap
+    const ids = split.world.viaductSupports().filter((p) => p.s >= 7180 && p.s < 7254.3 && p.type !== 'portal').map((p) => p.id)
+    store.commit('Portals', ids.map((id) => ({ layer: 'metroPillars', id, after: { ...store.get('metroPillars', id), type: 'portal', left: 9, right: 9 } })))
   })
   await page.waitForTimeout(500)
   const stand3 = await portals()

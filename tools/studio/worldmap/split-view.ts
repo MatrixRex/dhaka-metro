@@ -1,6 +1,6 @@
 // The World Map beside (or under) a live 3D view of the same map data: 2D, Split or 3D, a divider to
 // drag, the camera shown on the map, and the pointer, the selection and what is being dragged shown in
-// 3D, where roads, footbridges, buildings, trees, areas, walls and viaduct sections are edited too (scene-handles.ts). The world is built
+// 3D, where roads, footbridges, buildings, trees, areas, walls and the viaduct are edited too (scene-handles.ts). The world is built
 // when it is first asked for and kept while the World Map is open. Everything on the map follows every edit but
 // the landmarks and the old streets, which are not edited here: should they change, the world is offered again.
 import * as T from 'three'
@@ -10,19 +10,19 @@ import { landmarkSites, type LandmarkSite } from '../../../src/landmarks.data'
 import { GROUND } from '../../../src/placement.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { housesOf } from '../../../src/streetlights'
-import { viaductSections } from '../../../src/viaduct.sections.data'
+import { metroPlanData } from '../../../src/metro/pillars.data'
+import type { MetroPlanInput } from '../../../src/metro/plan-input.ts'
 import { wallSites, type WallSite } from '../../../src/walls.data'
 import { nearestChainage } from '../../../src/worldmap/goto.ts'
 import { createHouses, type Houses } from '../../../src/worldmap/houses.ts'
 import { createLand, noChange, type Land } from '../../../src/worldmap/land.ts'
-import { footbridgeSite, landmarkSite, packCorridor, viaductSites } from '../../../src/worldmap/pack.ts'
+import { footbridgeSite, landmarkSite, packCorridor } from '../../../src/worldmap/pack.ts'
 import { lineOf } from '../../../src/worldmap/roadedit.ts'
 import { siteOver, type Site } from '../../../src/worldmap/site.ts'
 import { zoneLots } from '../../../src/worldmap/zones.ts'
-import { SECTION_HALF, boxOf, footbridgeSpan, key, shapesOf, type Target } from '../../../src/worldmap/spatial.ts'
-import { sectionRing } from '../../../src/worldmap/viaduct.ts'
+import { boxOf, footbridgeSpan, key, shapesOf, type Target } from '../../../src/worldmap/spatial.ts'
 import { createWallSites, type WallSites } from '../../../src/worldmap/wallsites.ts'
-import type { Area, Building, Footbridge, LayerName, Tree, ViaductSection, Wall } from '../../../src/worldmap/types.ts'
+import type { Area, Building, Footbridge, LayerName, Tree, Wall } from '../../../src/worldmap/types.ts'
 import type { StudioStage } from '../adapters/types'
 import { leaseKit } from '../world3d/kit'
 import { createLiveRoads, type LiveRoads } from '../world3d/live-roads'
@@ -34,7 +34,8 @@ import { createRoadHandles } from './road-handles'
 import { createSceneHandles, fatLine, fatLines } from './scene-handles'
 import type { SelectTool } from './select-tool'
 import { createTreeHandles } from './tree-handles'
-import { createViaductHandles } from './viaduct-handles'
+import { createMetroHandles } from './metro-handles'
+import { metroOutlines, metroData, planInput } from './metro-edit'
 import { createWallHandles } from './wall-handles'
 import type { MapStore } from './store'
 import type { Camera, MapLayer, WorldMapView } from './view'
@@ -269,7 +270,8 @@ export function createSplitView(env: {
     note.hidden = !text
   }
 
-  const marks = (): ViaductSection[] => store.state.viaductSections.features.filter((f) => Number.isFinite(f.start) && Number.isFinite(f.end) && f.start < f.end)
+  /** The pillars and spans as the planner takes them. */
+  const marks = (): MetroPlanInput => planInput(store)
   const fill = <V>(list: V[], next: unknown[]) => list.splice(0, list.length, ...(next as V[]))
   /** As shown: one that is being dragged where it is now. */
   const fillFootbridges = () => fill<FootbridgeSite>(footbridgeSites, store.state.footbridges.features.map((f) => footbridgeSite((store.previewOf('footbridges', f.id) as Footbridge | undefined) ?? f)))
@@ -292,19 +294,19 @@ export function createSplitView(env: {
     viaductNext = 0,
     viaductDue = false,
     viaductHeld = false
-  /** The supports follow every edit and every drag of a section; the pillar islands come with the roads, after it. */
+  /** The supports follow every edit and every drag of a pillar; the pillar islands come with the roads, after it. */
   function moveViaduct() {
     if (!world) return
     if (viaductRev !== store.previewRev) {
       viaductRev = store.previewRev
-      const now = [...store.previews.values()].some((p) => p.target.layer === 'viaductSections')
+      const now = [...store.previews.values()].some((p) => p.target.layer === 'metroPillars')
       viaductDue ||= now || viaductHeld
       viaductHeld = now
     }
     const time = performance.now()
     if (!viaductDue || (viaductHeld && time < viaductNext)) return
     viaductDue = false
-    world.markViaduct(marks().map((f) => (store.previewOf('viaductSections', f.id) as ViaductSection | undefined) ?? f))
+    world.markViaduct(planInput(store, true))
     viaductNext = time + 2 * (performance.now() - time)
   }
 
@@ -500,7 +502,7 @@ export function createSplitView(env: {
       corridor = liveCorridor(decodeCorridor(packed.raw.buffer as ArrayBuffer), houses, land)
       fillFootbridges()
       fill<LandmarkSite>(landmarkSites, store.state.landmarks.features.map(landmarkSite))
-      fill(viaductSections, viaductSites(marks()))
+      Object.assign(metroPlanData, marks())
       walls = newWalls()
       fill<WallSite>(wallSites, walls.sites())
       const live = (roads = createLiveRoads({ network: env.network(), marks: marks(), houses: housesOf(corridor) }, (message) => env.say(`3D roads: ${message}`, true)))
@@ -562,10 +564,11 @@ export function createSplitView(env: {
     for (const t of c.touched) if (t.layer === 'walls') wallsDue.add(t.id)
     if (c.reset || c.touched.some((t) => t.layer === 'zones')) zonesDue = true
     const touched = (layer: LayerName) => c.reset || c.touched.some((t) => t.layer === layer)
-    if (touched('viaductSections')) viaductDue = true
+    const viaductTouched = touched('metroPillars') || touched('metroSpans')
+    if (viaductTouched) viaductDue = true
     if (store.previewCount) return
     if (touched('footbridges')) sendFootbridges()
-    if (touched('viaductSections')) sendRoads()
+    if (viaductTouched) sendRoads()
     if (c.reset || c.touched.some((t) => CITY.has(t.layer))) {
       cityStale = true
       refreshNote()
@@ -602,7 +605,7 @@ export function createSplitView(env: {
       createTreeHandles({ store, select: env.select, world: () => world }),
       createWallHandles({ store, select: env.select, world: () => world }),
       createBuildingHandles({ store, select: env.select, world: () => world }),
-      createViaductHandles({ store, select: env.select, world: () => world }),
+      createMetroHandles({ store, select: env.select, world: () => world }),
       createAreaHandles({ store, select: env.select, layer: 'zones' }),
       createAreaHandles({ store, select: env.select, layer: 'areas' }),
     ],
@@ -633,7 +636,10 @@ export function createSplitView(env: {
     }
     if (layer === 'roadNodes') return [{ line: [f.x - 2, f.z - 2, f.x + 2, f.z - 2, f.x + 2, f.z + 2, f.x - 2, f.z + 2], closed: true }]
     if (layer === 'footbridges' && f.kind !== 'junction') return [{ line: footbridgeSpan(f).flat(), closed: false }]
-    if (layer === 'viaductSections') return [{ line: sectionRing(f.start, f.end, SECTION_HALF), closed: true }]
+    if (layer === 'metroPillars' || layer === 'metroSpans') {
+      const d = metroData(store, true)
+      return metroOutlines({ ...d, pillars: d.pillars.map((p) => (p.id === f.id ? f : p)) }, { layer, id: f.id })
+    }
     const { rings, closed } = shapesOf(layer, f)
     if (rings.length) return rings.map((line) => ({ line, closed }))
     const box = boxOf(layer, f, store.nodes, store.net)
@@ -647,7 +653,7 @@ export function createSplitView(env: {
     const list = selection()
     // Dragged roads, and a single road, round point, footbridge, section or shape, are drawn with their handles; so are trees.
     const others = (layer: LayerName, dragging: boolean) =>
-      layer === 'roads' || layer === 'roadNodes' ? !dragging && list.length > 1 : ['footbridges', 'areas', 'buildings', 'zones', 'viaductSections', 'walls'].includes(layer) ? list.length > 1 : layer !== 'trees' || !list.every((t) => t.layer === 'trees')
+      layer === 'roads' || layer === 'roadNodes' ? !dragging && list.length > 1 : ['footbridges', 'areas', 'buildings', 'zones', 'metroPillars', 'metroSpans', 'walls'].includes(layer) ? list.length > 1 : layer !== 'trees' || !list.every((t) => t.layer === 'trees')
     const add = (layer: LayerName, f: unknown, look: typeof selected) => {
       const outlines = outlinesOf(layer, f).map(({ line, closed }) => (closed ? [...Array.from(line), line[0], line[1]] : line))
       const o = fatLines(outlines, look, lines.position.x, lines.position.z)

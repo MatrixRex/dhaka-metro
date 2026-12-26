@@ -94,7 +94,7 @@ try {
         for (let i = 0; i < line.length; i += 2) {
           const q = { x: line[i], z: line[i + 1] }
           // On open ground, with the building in the same view.
-          if (Math.hypot(q.x - x, q.z - z) > 30 || store.hash.query(q.x - 4, q.z - 4, q.x + 4, q.z + 4).some((k) => /^(buildings|footbridges|walls|viaductSections):/.test(k))) continue
+          if (Math.hypot(q.x - x, q.z - z) > 30 || store.hash.query(q.x - 4, q.z - 4, q.x + 4, q.z + 4).some((k) => /^(buildings|footbridges|walls):/.test(k))) continue
           best = { d, building: b.id, h: b.h, at: { x, z }, road: road.id, on: q }
         }
       }
@@ -109,7 +109,7 @@ try {
   const clickMap = async (q) => { const p = await onMap(q); await page.mouse.click(p.x, p.y) }
 
   // --- All, as before ---
-  check((await group()) === 'all' && (await shown('.worldmap-toolbox [data-tool]')).length === 13, `everything is edited at first, with every tool (${(await shown('.worldmap-toolbox [data-tool]')).length})`)
+  check((await group()) === 'all' && (await shown('.worldmap-toolbox [data-tool]')).length === 12, `everything is edited at first, with every tool (${(await shown('.worldmap-toolbox [data-tool]')).length})`)
   await clickMap(spot.at)
   check((await sel()) === 'buildings:' + spot.building, `a click selects the building (${await sel()})`)
   await page.waitForTimeout(300)
@@ -149,10 +149,10 @@ try {
   await page.keyboard.press('Shift+Tab')
   check((await group()) === 'buildings' && (await type()) === 'building', 'Shift+Tab goes back, to a building again')
   await page.keyboard.press('Shift+Tab')
-  check((await group()) === 'structures' && (await tool()) === 'select', 'a tool the group does not have gives way to Select')
+  check((await group()) === 'metro' && (await tool()) === 'select', 'a tool the group does not have gives way to Select')
   await page.focus('.wm-edit-bar button[data-group="roads"]')
   await page.keyboard.press('Tab')
-  check((await group()) === 'structures' && (await M(() => document.activeElement.dataset.group)) === 'structures', 'on a button Tab goes to the next button')
+  check((await group()) === 'metro' && (await M(() => document.activeElement.dataset.group)) === 'structures', 'on a button Tab goes to the next button')
   await page.keyboard.press('Enter')
   await M(() => document.activeElement.blur())
 
@@ -221,7 +221,7 @@ try {
       await page.waitForTimeout(350)
       await M(() => { const n = document.querySelector('.wm-split-note'); n.dataset.was = n.hidden; n.hidden = false; n.firstChild.textContent = 'The roads here are not up to date: a long line that says what is wrong with them, and where' })
       const bad = await overlaps()
-      check((await shown('.wm-edit-bar button')).length === 5 && !bad, `${width} ${m}: the bar is there, clear of everything (${bad || 'free'})`)
+      check((await shown('.wm-edit-bar button')).length === 6 && !bad, `${width} ${m}: the bar is there, clear of everything (${bad || 'free'})`)
       await shot(`${width}-${m}-crowded`)
       await M(() => { const n = document.querySelector('.wm-split-note'); n.hidden = n.dataset.was === 'true' })
       if (m !== '3d') await page.click('.wm-help-btn')
@@ -235,7 +235,7 @@ try {
   await mode('2d')
   await page.reload()
   await ready()
-  check((await group()) === 'structures' && (await shown('.worldmap-toolbox [data-tool]')).join() === 'select,footbridge,viaduct', 'the group is remembered')
+  check((await group()) === 'structures' && (await shown('.worldmap-toolbox [data-tool]')).join() === 'select,footbridge', 'the group is remembered')
   await browser.close()
 } catch (e) {
   failed++

@@ -15,10 +15,10 @@ import { lampRoadsFromNetwork, placeLamps } from '../../../src/streetlights'
 import { planKey, planLine6 } from '../../../src/viaductgen/plan'
 import { signOf } from '../../../src/keep.ts'
 import { openKeeper } from '../keep-db'
-import type { ViaductSection } from '../../../src/worldmap/types.ts'
+import type { MetroPlanInput } from '../../../src/metro/plan-input.ts'
 
 export type LiveRequest =
-  | { kind: 'network'; version: number; network: RoadNetwork; marks: ViaductSection[]; /** Building outlines, once. */ houses?: Float32Array[]; /** Not to be kept: a slider is moving. */ trial?: boolean }
+  | { kind: 'network'; version: number; network: RoadNetwork; marks: MetroPlanInput; /** Building outlines, once. */ houses?: Float32Array[]; /** Not to be kept: a slider is moving. */ trial?: boolean }
   | { kind: 'chunk'; id: number; lod: Lod }
   | { kind: 'extras'; version: number }
   /** The building outlines changed: the next extras have other lamps. */
@@ -33,12 +33,12 @@ const chainageAt = makeChainageLookup()
 let houses: Float32Array[] = []
 /** What of a network is kept. `stamps`: for each chunk, the sign of the network it last looked different in. */
 type Worked = { network: RoadNetwork; table: RoadSectionTable; layout: RoadLayout; planKey: string; stamps: Map<number, string> }
-type Now = Worked & { version: number; sign: string; marks: ViaductSection[]; made?: { sections: RoadSections; builder: RoadBuilder } }
+type Now = Worked & { version: number; sign: string; marks: MetroPlanInput; made?: { sections: RoadSections; builder: RoadBuilder } }
 let now: Now | undefined
 const opened = openKeeper('live')
 
 /** Works a network out, or only what builds its chunks when the rest was kept. */
-function workOut(network: RoadNetwork, marks: ViaductSection[]) {
+function workOut(network: RoadNetwork, marks: MetroPlanInput) {
   const sections = createRoadSections(network)
   const plan = planLine6(sections, marks)
   return { sections, plan, builder: createRoadBuilder(network, sections, plan.footprints, chainageAt) }

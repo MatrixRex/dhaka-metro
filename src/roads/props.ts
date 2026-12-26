@@ -762,7 +762,7 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
 
   // ------------------------------------------------ bollards at the corners of main junctions
   network.junctions.forEach((junction, j) => {
-    if (junction.rank > 1) return
+    if (junction.rank > 1 || junction.cap) return
     junction.corners.forEach((corner) => {
       const ring = corner.ring
       if (corner.kerb < 2) return

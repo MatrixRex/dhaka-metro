@@ -53,7 +53,7 @@ try {
     const { store } = window.__worldmap
     const home = line6.frame(6900)
     const near = (x, z, r, mine) =>
-      store.hash.query(x - r, z - r, x + r, z + r).filter((k) => /^(buildings|footbridges|viaductSections|roads|roadNodes):/.test(k) && !mine.includes(k))
+      store.hash.query(x - r, z - r, x + r, z + r).filter((k) => /^(buildings|footbridges|roads|roadNodes):/.test(k) && !mine.includes(k))
     const roads = [...store.state.roads.features]
       .map((road) => ({ road, line: lineOf(store.net, road) }))
       .filter((r) => !r.road.metro && !r.road.internal && !store.net.node(r.road.a).roundabout && !store.net.node(r.road.b).roundabout)

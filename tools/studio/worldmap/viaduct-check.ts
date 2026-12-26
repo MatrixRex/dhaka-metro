@@ -1,11 +1,12 @@
-// The planner's notes on the viaduct sections, shown on the map as warnings. The planner (planLine6)
-// needs the road sections of the finished roads and takes about half a second, so it runs in a worker:
-// a moment after the map has mounted, when the finished roads change, and 250 ms after a section
-// changes. Its sectionIssues are published to the store.
+// The planner's notes on the pillars, shown on the map as warnings. The planner (planLine6) needs the
+// road sections of the finished roads and takes about half a second, so it runs in a worker: a moment
+// after the map has mounted, when the finished roads change, and 250 ms after a span or pillar
+// changes. Its issues are published to the store.
 import { lineToWorld } from '../../../src/roads/section.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import type { OnRoad } from '../../../src/worldmap/pillars.ts'
 import type { Issue } from '../../../src/worldmap/validate.ts'
+import { planInput } from './metro-edit'
 import type { MapStore } from './store'
 import type { PlanReply, PlanRequest } from './viaduct-plan.worker'
 
@@ -24,7 +25,7 @@ function pillarIssues(onRoad: readonly OnRoad[]): Issue[] {
     const what = p.station ? `${p.station} station: ${list.length} piers stand` : `${p.kind} stands`
     return {
       level: 'warning',
-      layer: 'viaductSections',
+      layer: 'metroPillars',
       id: `pillar@${Math.round(p.s)}`,
       msg: `${what} on the carriageway (s ${Math.round(p.s)}, x ${p.x.toFixed(1)}, z ${p.z.toFixed(1)})`,
       x: p.x,
@@ -41,8 +42,6 @@ export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwor
   let disposed = false
   /** What the last run said: how many issues, or the error. */
   let status = 'not run yet'
-  /** Per section of the last run: the supports that stand in it and how many are the type it asks for. */
-  let counts = new Map<string, { supports: number; asMarked: number }>()
   const listeners = new Set<() => void>()
 
   const worker = new Worker(new URL('./viaduct-plan.worker.ts', import.meta.url), { type: 'module' })
@@ -50,8 +49,7 @@ export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwor
   function run() {
     timer = 0
     if (disposed) return
-    const marks = store.state.viaductSections.features.filter((f) => Number.isFinite(f.start) && Number.isFinite(f.end) && f.start < f.end)
-    const request: PlanRequest = { id: ++sent, marks }
+    const request: PlanRequest = { id: ++sent, input: planInput(store) }
     if (stale) request.network = getNetwork()
     stale = false
     worker.postMessage(request)
@@ -64,13 +62,12 @@ export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwor
       console.error('viaduct check', data.error)
       return
     }
-    counts = new Map(data.counts)
     status = `${data.issues.length} notes from the planner`
     status += `, ${data.onRoad.length} pillars on the road`
     store.setExtraIssues([
       ...data.issues.map((i): Issue => {
         const at = lineToWorld(i.s)
-        return { level: 'warning', layer: 'viaductSections', id: i.id, msg: `${i.msg} (s ${Math.round(i.s)})`, x: at.x, z: at.z }
+        return { level: 'warning', layer: 'metroPillars', id: i.id, msg: `${i.msg} (s ${Math.round(i.s)})`, x: at.x, z: at.z }
       }),
       ...pillarIssues(data.onRoad),
     ])
@@ -82,17 +79,13 @@ export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwor
   }
 
   const unsubscribe = store.subscribe((change) => {
-    if (change.reset || change.touched.some((t) => t.layer === 'viaductSections')) schedule(EDIT_DELAY)
+    if (change.reset || change.touched.some((t) => t.layer.startsWith('metro'))) schedule(EDIT_DELAY)
   })
   schedule(FIRST_DELAY)
 
   return {
     get status() {
       return status
-    },
-    /** The supports in a section and how many are as marked, from the last run; null before the first run or for a section added since. */
-    supportsOf(id: string) {
-      return status === 'not run yet' ? null : (counts.get(id) ?? null)
     },
     /** Calls back after each run. */
     onResult(fn: () => void) {

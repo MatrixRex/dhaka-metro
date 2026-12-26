@@ -1,0 +1,216 @@
+// The World Map's side of editing pillars and spans (src/metro/edit.ts): the metro layers as they are
+// stored or as a drag shows them, what a point of the map picks, the outlines of a selection, and the
+// steps that are committed.
+import { arcOf, geometryOf, movePart, movePillar, newPillar, pillarParts, placeOf, relaySpan, retype, type Frame, type MetroData, type NewPillar, type PillarPart, type PillarType } from '../../../src/metro/edit.ts'
+import { metroPlanInput, type MetroGeometry, type MetroPlanInput } from '../../../src/metro/plan-input.ts'
+import { frameAt, nearest } from '../../../src/metro/spline.ts'
+import { createRoadSections, type RoadSections } from '../../../src/roads/section.ts'
+import type { RoadNetwork } from '../../../src/roads/types.ts'
+import { planLine6 } from '../../../src/viaductgen/plan.ts'
+import type { MetroPillar, MetroSpan, Ring } from '../../../src/worldmap/types.ts'
+import type { Target } from '../../../src/worldmap/spatial.ts'
+import type { Edit, MapStore } from './store'
+import type { Point } from './view'
+
+/** Half the width of the deck: a span is picked and outlined there. */
+export const DECK_HALF = 5.1
+export const TYPE_NAME: Record<PillarType, string> = { pier: 'Pier', portal: 'Portal', heavy: 'Heavy', L: 'L pillar' }
+
+/** The layers the pillars are worked out from; `shown`: a pillar that is being dragged where it is now. */
+export function metroData(store: MapStore, shown = false): MetroData {
+  const { metroPoints, metroSpans, metroStations, metroPillars } = store.state
+  return {
+    points: metroPoints.features,
+    spans: metroSpans.features,
+    stations: metroStations.features,
+    pillars: shown && store.previewCount ? metroPillars.features.map((p) => (store.previewOf('metroPillars', p.id) as MetroPillar | undefined) ?? p) : metroPillars.features,
+  }
+}
+
+export function planInput(store: MapStore, shown = false): MetroPlanInput {
+  const d = metroData(store, shown)
+  return metroPlanInput(d.points, d.spans, d.stations, d.pillars)
+}
+
+/** A place u metres right of the centre line at a frame of it. */
+export const beside = (f: { x: number; z: number; dx: number; dz: number }, u: number, along = 0): Point => ({ x: f.x - f.dz * u + f.dx * along, z: f.z + f.dx * u + f.dz * along })
+
+/** The parts of a pillar on the map: where each is and its outline. */
+export function partsOnMap(g: MetroGeometry, p: MetroPillar) {
+  const f = placeOf(g, p)
+  if (!f) return []
+  return pillarParts(p).map((part) => {
+    const hw = part.width / 2,
+      hl = part.length / 2
+    const ring: Ring = [beside(f, part.u - hw, -hl), beside(f, part.u + hw, -hl), beside(f, part.u + hw, hl), beside(f, part.u - hw, hl)].flatMap((q) => [q.x, q.z])
+    return { ...part, ...beside(f, part.u), ring }
+  })
+}
+
+/** The pillar under a place, within `tol` metres of one of its parts or of the pillar on the line. */
+export function pillarAt(d: MetroData, at: Point, tol: number): string | null {
+  const g = geometryOf(d)
+  let best: string | null = null,
+    bestD = Infinity
+  for (const p of d.pillars) {
+    const f = placeOf(g, p)
+    if (!f || Math.abs(f.x - at.x) > 90 || Math.abs(f.z - at.z) > 90) continue
+    const u = (at.x - f.x) * -f.dz + (at.z - f.z) * f.dx,
+      along = (at.x - f.x) * f.dx + (at.z - f.z) * f.dz
+    for (const part of [...pillarParts(p), { u: 0, width: 2.6, length: 2.3 }]) {
+      const du = Math.max(0, Math.abs(u - part.u) - part.width / 2),
+        da = Math.max(0, Math.abs(along) - part.length / 2)
+      const off = Math.hypot(du, da),
+        score = off + Math.hypot(u - part.u, along) / 1000
+      if (off <= tol && score < bestD) {
+        bestD = score
+        best = p.id
+      }
+    }
+  }
+  return best
+}
+
+/** The span whose deck is under a place. */
+export function spanAt(d: MetroData, at: Point, tol: number): string | null {
+  if (!d.spans.length) return null
+  const g = geometryOf(d)
+  const hit = nearest(g.centre, at.x, at.z)
+  if (hit.d > Math.max(DECK_HALF, tol)) return null
+  return d.spans.find((v) => hit.s >= g.spans.get(v.id)![0] && hit.s <= g.spans.get(v.id)![1])?.id ?? null
+}
+
+/** Lines along both sides of the deck of a span. */
+export function spanLines(g: MetroGeometry, id: string, half = DECK_HALF): Ring[] {
+  const range = g.spans.get(id)
+  if (!range) return []
+  const [a, b] = range
+  const n = Math.max(1, Math.ceil((b - a) / 4))
+  return [-half, half].map((u) =>
+    Array.from({ length: n + 1 }, (_, i) => {
+      const p = beside(frameAt(g.centre, a + ((b - a) * i) / n), u)
+      return [p.x, p.z]
+    }).flat(),
+  )
+}
+
+export function metroOutlines(d: MetroData, t: Target): { line: Ring; closed: boolean }[] {
+  const g = geometryOf(d)
+  if (t.layer === 'metroSpans') return spanLines(g, t.id).map((line) => ({ line, closed: false }))
+  const p = d.pillars.find((v) => v.id === t.id)
+  return p ? partsOnMap(g, p).map((part) => ({ line: part.ring, closed: true })) : []
+}
+
+/** Where the pointer takes a pillar, or one of its parts, when dragged to a place. */
+export function dragged(store: MapStore, orig: MetroPillar, part: PillarPart | undefined, to: Point): MetroPillar {
+  const d = metroData(store)
+  const g = geometryOf(d)
+  if (part === undefined) return movePillar(d, orig.id, nearest(g.centre, to.x, to.z).s) ?? orig
+  const f = placeOf(g, orig)
+  return f ? movePart(orig, part, (to.x - f.x) * -f.dz + (to.z - f.z) * f.dx) : orig
+}
+
+/** "Portal, s 1234.5": the chainage of a pillar as the planner has it. */
+export function pillarText(d: MetroData, p: MetroPillar): string {
+  const g = geometryOf(d)
+  const arc = arcOf(g, p)
+  return `${TYPE_NAME[p.type]}${arc === null ? '' : `, s ${g.chainage(arc).toFixed(1)}`}`
+}
+
+export function createMetroActions(store: MapStore, network: () => RoadNetwork) {
+  let sections: { of: RoadNetwork; made: RoadSections } | undefined
+
+  /** The legs the planner would give a portal there over the present roads. */
+  function frameAtArc(arc: number): Frame {
+    const d = metroData(store)
+    const s = geometryOf(d).chainage(arc)
+    const of = network()
+    if (sections?.of !== of) sections = { of, made: createRoadSections(of) }
+    const plan = planLine6(sections.made, { pillars: [{ id: 'new', s, type: 'portal' }], spans: [], crossovers: [] })
+    const found = plan.segments.flatMap((seg) => seg.plans).find((p) => p.id === 'new')?.plan
+    if (found?.type !== 'portal') return { left: 8, right: 8 }
+    const legs = found.legs.map((x) => Math.round(x * 10) / 10)
+    const mid = legs.slice(1, -1)
+    return { left: -legs[0], right: legs.at(-1)!, ...(mid.length && { mid }) }
+  }
+
+  const put = (p: MetroPillar): Edit => ({ layer: 'metroPillars', id: p.id, after: p })
+  const add = (p: NewPillar): MetroPillar => ({ id: store.newId('metroPillars'), ...p })
+  const save = (label: string, p: MetroPillar) => store.commit(label, [put(p)])
+  const get = (id: string) => store.get('metroPillars', id) as MetroPillar | undefined
+
+  return {
+    /** A new pillar of the span, at an arc or in its longest bay. Null when there is no room. */
+    add(spanId: string, arc?: number): string | null {
+      const made = newPillar(metroData(store), spanId, arc, frameAtArc)
+      if (!made) return null
+      const p = add(made)
+      return store.commit(`Add pillar ${p.id}`, [put(p)]) ? p.id : null
+    },
+    /** A new one half way to the next pillar. */
+    addAfter(id: string): string | null {
+      const d = metroData(store)
+      const g = geometryOf(d)
+      const here = get(id)
+      const from = here && arcOf(g, here)
+      if (from === null || from === undefined) return null
+      const next = Math.min(...d.pillars.map((p) => arcOf(g, p) ?? Infinity).filter((a) => a > from + 1e-6))
+      if (!Number.isFinite(next)) return null
+      const middle = (from + next) / 2
+      const span = d.spans.find((v) => middle >= g.spans.get(v.id)![0] && middle < g.spans.get(v.id)![1])
+      return span ? this.add(span.id, middle) : null
+    },
+    type(id: string, type: PillarType) {
+      const p = get(id)
+      if (!p || p.type === type) return
+      const d = metroData(store)
+      const frame = type === 'portal' && (p.left === undefined || p.right === undefined) ? frameAtArc(arcOf(geometryOf(d), p)!) : undefined
+      save(`Make ${id} a ${TYPE_NAME[type]}`, retype(p, type, frame))
+    },
+    /** A heavy pillar on two legs, or as one block again. */
+    frame(id: string, on: boolean) {
+      const p = get(id)
+      if (!p) return
+      const { x, width, left, right, mid, ...rest } = p
+      const d = metroData(store)
+      save(on ? `Stand ${id} on legs` : `Make ${id} one block`, on ? { ...rest, ...frameAtArc(arcOf(geometryOf(d), p)!) } : rest)
+    },
+    move(id: string, along: number) {
+      const d = metroData(store)
+      const p = get(id)
+      const range = p && geometryOf(d).spans.get(p.span)
+      if (!range) return
+      const next = movePillar(d, id, range[0] + along)
+      if (next && JSON.stringify(next) !== JSON.stringify(p)) save(`Move ${id}`, next)
+    },
+    part(id: string, part: PillarPart, u: number) {
+      const p = get(id)
+      if (p) save(`Set a distance of ${id}`, movePart(p, part, u))
+    },
+    set(id: string, patch: Partial<MetroPillar>) {
+      const p = get(id)
+      if (p) save(`Set ${Object.keys(patch).join(', ')} of ${id}`, { ...p, ...patch })
+    },
+    /** An attribute of a span; undefined takes it away. */
+    span(id: string, key: 'pier' | 'ohe' | 'oheSpacing', value: MetroSpan[typeof key]) {
+      const v = store.get('metroSpans', id) as MetroSpan | undefined
+      if (!v) return
+      const next = { ...v, [key]: value } as MetroSpan
+      if (value === undefined) delete next[key]
+      store.commit(`Set ${key} of ${id}`, [{ layer: 'metroSpans', id, after: next }])
+    },
+    /** The span's spacing, with its pillars laid out again at it, as one step. */
+    spacing(id: string, spacing: number): boolean {
+      const v = store.get('metroSpans', id) as MetroSpan | undefined
+      if (!v) return false
+      const r = relaySpan(metroData(store), id, spacing, frameAtArc)
+      return store.commit(`Lay the pillars of ${id} every ${spacing} m`, [
+        { layer: 'metroSpans', id, after: { ...v, spacing } },
+        ...r.changed.map(put),
+        ...r.added.map((p) => put(add(p))),
+        ...r.removed.map((gone): Edit => ({ layer: 'metroPillars', id: gone, after: null })),
+      ])
+    },
+  }
+}
+export type MetroActions = ReturnType<typeof createMetroActions>

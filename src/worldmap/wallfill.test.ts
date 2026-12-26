@@ -25,10 +25,13 @@ function emptyState(): Layers {
     landmarks: file('landmarks'),
     zones: file('zones'),
     footbridges: file('footbridges'),
-    viaductSections: file('viaduct-sections'),
     walls: file('walls'),
     corners: file('corners'),
     islands: file('islands'),
+    metroPoints: file('metro-points'),
+    metroSpans: file('metro-spans'),
+    metroStations: file('metro-stations'),
+    metroPillars: file('metro-pillars'),
   }
 }
 
