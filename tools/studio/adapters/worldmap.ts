@@ -13,7 +13,7 @@ import { MAX_ZOOM } from '../../../src/worldmap/tiles.ts'
 import { SaveError, createMapStore } from '../worldmap/store'
 import { createClipboard } from '../worldmap/clipboard'
 import { createCornerTool } from '../worldmap/corner-tools'
-import { EDIT_GROUPS, asGroup, elsewhere, groupOf, inGroup, nextGroup } from '../worldmap/edit-groups'
+import { EDIT_GROUPS, asGroup, elsewhere, groupOf, inGroup, nextGroup, soloShows } from '../worldmap/edit-groups'
 import type { GroupId } from '../worldmap/edit-groups'
 import { createFactory } from '../worldmap/factory'
 import type { FeatureType } from '../worldmap/factory'
@@ -37,6 +37,8 @@ import type { ViaductCheck } from '../worldmap/viaduct-check'
 import { createWallFill } from '../worldmap/wall-fill'
 import { createImagery, type ImagerySettings } from '../worldmap/tiles'
 import { DEFAULT_OUTLINES, OUTLINE_HINTS, OUTLINE_IDS, OUTLINE_LABELS, createOutlines, fading, type OutlineId, type OutlineSettings } from '../worldmap/layers'
+import type { MapLayer } from '../worldmap/view'
+import { setSoloLayers } from '../world3d/layers'
 import { createWorldMapView, type Camera } from '../worldmap/view'
 import { addLayerFolder } from '../world3d/layers-panel'
 import { takeMapView } from '../world3d/target'
@@ -115,7 +117,7 @@ export const adapter: StudioAdapter = {
     // World 3D's "View on map": centre there, close enough to see what was looked at.
     const asked = takeMapView()
     if (asked) Object.assign(start, asked, { scale: Math.max(start.scale, 1) })
-    const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean; split: Partial<SplitSettings>; group: GroupId; dataOpacity: number }>(SETTINGS_KEY)
+    const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean; split: Partial<SplitSettings>; group: GroupId; solo: boolean; dataOpacity: number }>(SETTINGS_KEY)
     const outlines: OutlineSettings = { ...DEFAULT_OUTLINES, ...saved?.layers }
     const imagerySettings: ImagerySettings = { on: true, opacity: 0.85, maxZoom: 18, ...saved?.imagery }
     const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, metroStations: false, metroPillars: false, metroSpans: false, metroPoints: false, roads: false, corners: false, islands: false, walls: false, ...saved?.locks }
@@ -123,7 +125,13 @@ export const adapter: StudioAdapter = {
     const splitSettings: SplitSettings = { mode: '2d', share: 0.5, follow: true, ...saved?.split }
     /** What is being edited: only its features can be picked and only its tools are shown. */
     let group = asGroup(saved?.group)
-    const persist = () => write(SETTINGS_KEY, { layers: outlines, imagery: imagerySettings, locks, snap: snap.on, split: splitSettings, group, dataOpacity: view.dataOpacity })
+    /** Only the edited group's layers are drawn; the layer checkboxes stay as they are. */
+    let solo = saved?.solo === true
+    const soloed = (layer: MapLayer): MapLayer => ({ ...layer, draw: (g) => soloShows(group, solo, layer.id) && layer.draw(g) })
+    /** The same in the 3D view, with the ground kept as the picture is on the map. */
+    const soloScene = () => setSoloLayers(solo && group !== 'all' ? ['ground', ...groupOf(group).scene] : null)
+    soloScene()
+    const persist = () => write(SETTINGS_KEY, { layers: outlines, imagery: imagerySettings, locks, snap: snap.on, split: splitSettings, group, solo, dataOpacity: view.dataOpacity })
 
     const viewport = stage.renderer.domElement.parentElement!
     const host = document.createElement('div')
@@ -134,7 +142,7 @@ export const adapter: StudioAdapter = {
     stage.setRenderPaused(true)
     const imagery = createImagery(view, imagerySettings)
     const faded = (layer: LayerName) => !inGroup(group, layer)
-    const outline = createOutlines(view, store, network, outlines, faded)
+    const outline = createOutlines(view, store, network, outlines, faded, () => solo)
     let layersFolder: { refresh(): void } | null = null
     const visible = (layer: LayerName) =>
       layer === 'buildings'
@@ -155,6 +163,8 @@ export const adapter: StudioAdapter = {
                     ? outlines.metroCurve
                     : layer === 'metroPoints'
                     ? outlines.metroControl
+                    : layer === 'metroStations'
+                    ? outlines.metroStations || outlines.metroEntrances
                     : layer === 'corners' || layer === 'islands' || layer === 'walls'
                       ? outlines[layer]
                       : layer === 'streets'
@@ -188,7 +198,7 @@ export const adapter: StudioAdapter = {
     const junctions = createJunctionIndex(() => cachedRoads!)
     store.measureWith(measureRoads(roads))
     view.dataOpacity = saved?.dataOpacity ?? 1
-    view.layers.push(imagery.layer, ...[...outline.layers, ...previews.layers.map((layer) => fading(layer, faded))].map((layer) => ({ ...layer, data: true })))
+    view.layers.push(imagery.layer, ...[...outline.layers, ...previews.layers.map((layer) => fading(layer, faded))].map((layer) => ({ ...(layer.id === 'issues' ? layer : soloed(layer)), data: true })))
 
     const state = {
       station: (line6.stations.find((s) => s.en === 'Mirpur 10') ?? line6.stations[0]).at,
@@ -666,8 +676,26 @@ export const adapter: StudioAdapter = {
       editBar.append(b)
       return b
     })
+    const soloButton = document.createElement('button')
+    soloButton.type = 'button'
+    soloButton.textContent = 'Solo'
+    soloButton.className = 'wm-solo'
+    soloButton.title = 'Draw only the layers of the group that is edited, over the imagery. The layer checkboxes stay as they are.'
+    soloButton.addEventListener('click', (e) => {
+      solo = !solo
+      showGroup()
+      persist()
+      view.redraw()
+      say(solo ? `Only ${groupOf(group).label} is drawn.` : 'Every layer that is on is drawn.')
+      if (e.detail) soloButton.blur()
+    })
+    editBar.append(soloButton)
     viewport.append(editBar)
     function showGroup() {
+      soloButton.disabled = group === 'all'
+      soloButton.classList.toggle('is-active', solo && group !== 'all')
+      soloButton.setAttribute('aria-pressed', String(solo))
+      soloScene()
       for (const b of editButtons) {
         const on = b.dataset.group === group
         b.classList.toggle('is-active', on)
@@ -818,6 +846,7 @@ export const adapter: StudioAdapter = {
         select.cancel()
         view.setTool(null)
         closeLayers3d?.()
+        setSoloLayers(null)
         split.dispose()
         editBar.remove()
         imagery.dispose()

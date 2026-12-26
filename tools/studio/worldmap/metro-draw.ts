@@ -4,12 +4,18 @@ import { centreCurve, chainPoints } from '../../../src/metro/line.ts'
 import { curveChange } from '../../../src/metro/line-edit.ts'
 import { frameAt, nearest } from '../../../src/metro/spline.ts'
 import { geometryOf, pillarParts, placeOf } from '../../../src/metro/edit.ts'
-import { entranceRings, entranceSpot, metroData, shownStation, stationOutline } from './metro-edit'
+import { stationArc } from '../../../src/metro/station-edit.ts'
+import { stationSpec } from '../../../src/stationgen/layout.ts'
+import { dimsFor } from '../../../src/stationgen/types.ts'
+import { DIM } from '../../../src/viaductgen/kit.ts'
+import { lineMasts } from '../../../src/viaductgen/plan.ts'
+import type { MetroGeometry } from '../../../src/metro/plan-input.ts'
+import { beside, entranceRings, entranceSpot, metroData, planInput, shownStation, stationOutline } from './metro-edit'
 import type { DrawContext, MapLayer } from './view'
 import type { MapStore } from './store'
 import { PALETTE } from './palette'
 
-export type MetroId = 'metroCurve' | 'metroControl' | 'metroStations' | 'metroPillars' | 'metroEntrances'
+export type MetroId = 'metroDeck' | 'metroMasts' | 'metroCurve' | 'metroControl' | 'metroStations' | 'metroPillars' | 'metroEntrances'
 
 /** A line through x, z pairs, without those from `skip[0]` to `skip[1]`. */
 function pathOf(xz: readonly number[], skip?: [number, number]) {
@@ -26,6 +32,31 @@ function pathOf(xz: readonly number[], skip?: [number, number]) {
   return path
 }
 
+/** The deck is drawn and culled in pieces of about this length. */
+const DECK_PIECE = 200
+
+/** Arc of the centre line beside a surveyed chainage: chainage(arc) turned round, from samples of it. */
+const arcTables = new WeakMap<MetroGeometry, (s: number) => number>()
+function arcAt(g: MetroGeometry) {
+  let made = arcTables.get(g)
+  if (made) return made
+  const n = Math.ceil(g.centre.length / 25)
+  const arcs = Array.from({ length: n + 1 }, (_, i) => (g.centre.length * i) / n)
+  const at = arcs.map((a) => g.chainage(a))
+  made = (s) => {
+    let lo = 0,
+      hi = n
+    while (hi - lo > 1) {
+      const m = (lo + hi) >> 1
+      if (at[m] <= s) lo = m
+      else hi = m
+    }
+    return arcs[lo] + ((arcs[hi] - arcs[lo]) * (s - at[lo])) / (at[hi] - at[lo] || 1)
+  }
+  arcTables.set(g, made)
+  return made
+}
+
 export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boolean) {
   function build() {
     const { metroPoints, metroSpans } = store.state
@@ -33,7 +64,66 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     const centre = centreCurve(chain)
     const curve = pathOf(centre.xz)
     const control = pathOf(chain.flatMap((p) => [p.x, p.z]))
-    return { chain, centre, curve, control }
+    // The deck and its two tracks, in pieces with their boxes so that only those in view are drawn.
+    const pieces: { box: [number, number, number, number]; deck: Path2D; tracks: Path2D }[] = []
+    const count = centre.xz.length / 2
+    const per = Math.max(2, Math.round(DECK_PIECE / centre.step))
+    for (let a = 0; a < count - 1; a += per) {
+      const xz = centre.xz.slice(2 * a, 2 * Math.min(count, a + per + 1))
+      const deck = pathOf(xz),
+        tracks = new Path2D()
+      const xs = xz.filter((_, i) => i % 2 === 0),
+        zs = xz.filter((_, i) => i % 2 === 1)
+      for (const u of [-DIM.track, DIM.track])
+        for (let i = 0; i < xz.length; i += 2) {
+          const j = Math.max(0, i - 2),
+            k = Math.min(xz.length - 2, i + 2)
+          const dx = xz[k] - xz[j],
+            dz = xz[k + 1] - xz[j + 1],
+            len = Math.hypot(dx, dz) || 1
+          tracks[i ? 'lineTo' : 'moveTo'](xz[i] - (dz / len) * u, xz[i + 1] + (dx / len) * u)
+        }
+      pieces.push({ box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)], deck, tracks })
+    }
+    // Where each span starts and ends, across the deck.
+    const ticks = centre.sAt.map((s) => {
+      const f = frameAt(centre, s)
+      return [beside(f, -DIM.parapetOuter - 3), beside(f, DIM.parapetOuter + 3)] as const
+    })
+    return { chain, centre, curve, control, pieces, ticks }
+  }
+  /** The platforms of the stations as shown, as the station kit lays them out. */
+  function buildPlatforms() {
+    const g = geometryOf(metroData(store))
+    return store.state.metroStations.features.map((f) => {
+      const st = shownStation(store, f.id)!
+      const dims = dimsFor('side', st.length)
+      const names = { en: st.en, bn: st.bn }
+      const spec = stationSpec('side', { ...names, north: names, south: names }, dims)
+      const mid = stationArc(g, st)
+      /** The part of the platforms `half` metres either side of the middle. */
+      const slabs = (half: number) => {
+        const path = new Path2D()
+        const n = Math.ceil(half / 4)
+        for (const p of spec.platforms) {
+          const side = (u: number) => Array.from({ length: n + 1 }, (_, i) => beside(frameAt(g.centre, mid + half * ((2 * i) / n - 1)), u))
+          ;[...side(p.x0), ...side(p.x1).reverse()].forEach((q, i) => path[i ? 'lineTo' : 'moveTo'](q.x, q.z))
+          path.closePath()
+        }
+        return path
+      }
+      // The floor runs the length of the box; the public part is where the doors are.
+      return { st, floor: slabs(st.length / 2 - 0.3), platform: slabs(dims.platformHalf), length: 2 * dims.platformHalf }
+    })
+  }
+  /** Every catenary mast as shown: its place, its booms and its poles. */
+  function buildMasts() {
+    const g = geometryOf(metroData(store))
+    const arc = arcAt(g)
+    return lineMasts(planInput(store, true)).map(({ s, poles, arms }) => {
+      const f = frameAt(g.centre, arc(s))
+      return { x: f.x, z: f.z, arms: arms.map(([a, b]) => [beside(f, a), beside(f, b)] as const), poles: poles.map((u) => beside(f, u)) }
+    })
   }
   function buildPillars() {
     const d = metroData(store, true)
@@ -119,6 +209,10 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       })
     })
   }
+  let platforms: ReturnType<typeof buildPlatforms> | undefined
+  let platformsRev = -1
+  let masts: ReturnType<typeof buildMasts> | undefined
+  let mastsRev = -1
   let entrances: ReturnType<typeof buildEntrances> | undefined
   let entrancesRev = -1
   let stations: ReturnType<typeof buildStations> | undefined
@@ -127,11 +221,12 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
   let rev = -1
   store.subscribe(({ reset, touched }) => {
     if (reset || touched.some((t) => t.layer === 'metroPillars')) pillars = undefined
-    if (reset || touched.some((t) => t.layer.startsWith('metro'))) stations = entrances = undefined
+    if (reset || touched.some((t) => t.layer.startsWith('metro'))) stations = entrances = platforms = masts = undefined
     // An edit of the line, not a drag of one of its points, which only previews it.
     if (!store.previewCount && touched.some((t) => t.layer === 'metroPoints' || t.layer === 'metroSpans' || t.layer === 'metroStations')) {
       built = undefined
       pillars = undefined
+      masts = undefined
     }
   })
   /** While points are dragged or the line is cut: the new chain, and the stretch of the curve that changes. */
@@ -174,6 +269,55 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     },
   })
   const layers: MapLayer[] = [
+    layer('metroDeck', (g, b) => {
+      if (g.cam.scale < 0.1) return
+      const { ctx } = g
+      const colour = PALETTE.metro.deck
+      const pad = DIM.parapetOuter
+      const seen = b.pieces.filter(({ box }) => box[2] + pad >= g.lo.x && box[0] - pad <= g.hi.x && box[3] + pad >= g.lo.z && box[1] - pad <= g.hi.z)
+      // While the line is dragged the deck goes with the curve; its tracks and ticks return on letting go.
+      const d = lineDrag(b)
+      const decks = d ? [d.rest, d.now] : seen.map((p) => p.deck)
+      ctx.lineCap = 'butt'
+      // The edges first and the deck over their middle, so that they stay lines.
+      ctx.strokeStyle = colour.edge
+      ctx.lineWidth = 2 * DIM.parapetOuter
+      for (const p of decks) ctx.stroke(p)
+      ctx.strokeStyle = colour.fill
+      ctx.lineWidth = 2 * DIM.parapetOuter - 2 * Math.min(DIM.parapetOuter - DIM.parapetInner, 1.5 * g.px)
+      for (const p of decks) ctx.stroke(p)
+      if (platformsRev !== store.previewRev) platforms = undefined
+      platformsRev = store.previewRev
+      if (g.cam.scale >= 0.15)
+        for (const { st, floor, platform, length } of (platforms ??= buildPlatforms())) {
+          if (!inView(g, st.x, st.z, st.length / 2 + 10)) continue
+          ctx.fillStyle = PALETTE.metro.platform.floor
+          ctx.fill(floor)
+          ctx.fillStyle = PALETTE.metro.platform.fill
+          ctx.fill(platform)
+          ctx.strokeStyle = PALETTE.metro.platform.stroke
+          ctx.lineWidth = g.px
+          ctx.stroke(platform)
+          if (g.cam.scale >= 1.5) g.label(`platforms ${length} m`, st.x, st.z, { fill: PALETTE.metro.platform.stroke, size: 10, dy: 32 })
+        }
+      if (d) return
+      if (g.cam.scale >= 0.5) {
+        ctx.strokeStyle = PALETTE.metro.track
+        ctx.lineWidth = Math.max(0.35, 1.2 * g.px)
+        for (const p of seen) ctx.stroke(p.tracks)
+      }
+      if (g.cam.scale >= 0.3) {
+        ctx.beginPath()
+        for (const [a, c] of b.ticks) {
+          if (!inView(g, a.x, a.z, 20)) continue
+          ctx.moveTo(a.x, a.z)
+          ctx.lineTo(c.x, c.z)
+        }
+        ctx.strokeStyle = PALETTE.metro.tick
+        ctx.lineWidth = 1.5 * g.px
+        ctx.stroke()
+      }
+    }),
     layer('metroStations', (g, b) => {
       const { ctx } = g
       ctx.lineWidth = 1.5 * g.px
@@ -233,6 +377,34 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
         if (g.cam.scale >= 3) g.label(`${pillar.id} ${pillar.type}`, x, z, { fill: '#ffffff', size: 10, dy: -10 })
       }
     }),
+    layer('metroMasts', (g) => {
+      if (g.cam.scale < 0.6) return
+      const { ctx } = g
+      if (mastsRev !== store.previewRev) masts = undefined
+      mastsRev = store.previewRev
+      const booms = new Path2D(),
+        poles = new Path2D()
+      const r = 3 * g.px
+      for (const m of (masts ??= buildMasts())) {
+        if (!inView(g, m.x, m.z, 12)) continue
+        for (const [a, c] of m.arms) {
+          booms.moveTo(a.x, a.z)
+          booms.lineTo(c.x, c.z)
+        }
+        for (const p of m.poles) {
+          poles.moveTo(p.x + r, p.z)
+          poles.arc(p.x, p.z, r, 0, Math.PI * 2)
+        }
+      }
+      ctx.strokeStyle = PALETTE.metro.mast
+      ctx.lineWidth = 1.6 * g.px
+      ctx.stroke(booms)
+      ctx.fillStyle = PALETTE.metro.mast
+      ctx.fill(poles)
+      ctx.strokeStyle = PALETTE.handle.outline
+      ctx.lineWidth = g.px
+      ctx.stroke(poles)
+    }),
     layer('metroCurve', (g, b) => {
       const d = lineDrag(b)
       g.ctx.strokeStyle = PALETTE.metro.curve
@@ -278,6 +450,8 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       stations = undefined
       entrances = undefined
       pillars = undefined
+      platforms = undefined
+      masts = undefined
     },
   }
 }

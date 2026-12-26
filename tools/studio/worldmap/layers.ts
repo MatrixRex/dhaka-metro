@@ -42,9 +42,11 @@ export const OUTLINE_IDS = [
   'chunks',
   'track',
   'stations',
+  'metroDeck',
   'metroStations',
   'metroEntrances',
   'metroPillars',
+  'metroMasts',
   'metroCurve',
   'metroControl',
 ] as const
@@ -72,6 +74,8 @@ export const OUTLINE_LABELS: Record<OutlineId, string> = {
   chunks: 'Chunk boundaries',
   track: 'Track centreline',
   stations: 'Stations',
+  metroDeck: 'Metro: deck, tracks and platforms',
+  metroMasts: 'Metro: catenary masts',
   metroStations: 'Metro: station outlines',
   metroEntrances: 'Metro: entrances',
   metroPillars: 'Metro: pillars',
@@ -101,6 +105,8 @@ export const OUTLINE_HINTS: Record<OutlineId, string> = {
   chunks: 'Where the game streams the world in pieces, labelled with the chainage in metres.',
   track: 'The metro line centre line.',
   stations: 'The sixteen stations.',
+  metroDeck: 'The viaduct deck at its true width with its two tracks and span ends, and the station platforms (the 126 m public part brighter).',
+  metroMasts: 'The catenary masts where the 3D viaduct has them: a dot for each pole, a line for its cantilever arm or portal beam. Shown from 0.6 px/m.',
   metroStations: 'The station boxes on the metro line. Click one to edit it, drag it along the line, drag an end for its length.',
   metroEntrances: 'The street entrances: stairs, lifts and escalators with their footbridges. Click one to edit it, drag it along the station, out from it or across to the other side.',
   metroPillars: 'Every pillar of the viaduct with its type. Click one to edit it, drag it along the line.',
@@ -129,6 +135,8 @@ export const DEFAULT_OUTLINES: OutlineSettings = {
   chunks: true,
   track: true,
   stations: true,
+  metroDeck: true,
+  metroMasts: true,
   metroStations: true,
   metroEntrances: true,
   metroPillars: true,
@@ -149,6 +157,8 @@ const SHOWS: Record<string, LayerName | undefined> = {
   // Read-only, but they are buildings to the eye.
   landmarks: 'buildings',
   footbridges: 'footbridges',
+  metroDeck: 'metroSpans',
+  metroMasts: 'metroSpans',
   metroEntrances: 'metroStations',
   metroPillars: 'metroPillars',
   metroCurve: 'metroSpans',
@@ -267,7 +277,7 @@ class Grid {
   }
 }
 
-export function createOutlines(view: WorldMapView, store: MapStore, initial: RoadNetwork, settings: OutlineSettings, faded: (layer: LayerName) => boolean) {
+export function createOutlines(view: WorldMapView, store: MapStore, initial: RoadNetwork, settings: OutlineSettings, faded: (layer: LayerName) => boolean, solo: () => boolean) {
   let network = initial
   /** Corners the solver found no crossing for. */
   let ignored: ReadonlySet<string> = new Set()
@@ -859,7 +869,8 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       ctx.strokeStyle = PALETTE.island.stroke
       ctx.stroke(path)
       // As they will be, in the colours of the finished roads; those leave the place free (see cutUnbuilt).
-      for (const { x, z, r, ring, foot } of unbuilt(g)) {
+      // Not with those hidden.
+      for (const { x, z, r, ring, foot } of settings.roadFill ? unbuilt(g) : []) {
         const band = (outer: number, inner: number, fill: string) => {
           ctx.beginPath()
           ctx.arc(x, z, outer, 0, Math.PI * 2)
@@ -902,10 +913,12 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       if (!settings.issues) return
       const { ctx } = g
       const near = g.cam.scale >= 0.15
+      // With solo on, only the notes on what is edited.
+      const listed = solo() ? store.issues.filter((i) => !faded(i.layer as LayerName)) : store.issues
       for (const warning of [true, false]) {
         if (warning && !near) continue
         ctx.beginPath()
-        for (const i of store.issues) {
+        for (const i of listed) {
           if (i.rings || (i.level === 'warning') !== warning || !Number.isFinite(i.x) || !Number.isFinite(i.z)) continue
           if (i.x < g.lo.x || i.x > g.hi.x || i.z < g.lo.z || i.z > g.hi.z) continue
           const r = (warning ? 5 : 8) * g.px
@@ -921,7 +934,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       }
       // A pillar on the road: its footprint, with a ring round it that is seen from further off.
       ctx.beginPath()
-      for (const i of store.issues) {
+      for (const i of listed) {
         for (const ring of i.rings ?? []) {
           const x = (ring[0] + ring[4]) / 2,
             z = (ring[1] + ring[5]) / 2

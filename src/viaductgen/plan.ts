@@ -10,7 +10,7 @@ import type { RoadSections } from '../roads/section'
 import { stations } from '../sim'
 import { centreS } from '../stationsite'
 import { DIM } from './kit'
-import { layoutLine, type Placed } from './layout'
+import { layoutLine, mastReach, type Placed } from './layout'
 import { supportTop } from './piers'
 import { ROAD_RULES, planSupport, type SupportPlan } from './road'
 import type { PieceSpec, RoadSection, SupportAt } from './types'
@@ -249,6 +249,11 @@ function planOf(segments: ViaductSegmentPlan[]): Line6ViaductPlan {
     }
   }
   return { segments, footprints, warnings, issues, summary }
+}
+
+/** Every catenary mast of the line at its surveyed chainage, as the kit places them; no supports are planned. */
+export function lineMasts(input: MetroPlanInput): ({ s: number } & ReturnType<typeof mastReach>)[] {
+  return layLine(input).flatMap((l) => layoutLine(l.specs, l.from).flatMap((p) => p.masts.map((m) => ({ s: l.start + m, ...mastReach(p, m) }))))
 }
 
 /** Plans the entire MRT Line 6 viaduct around the 16 stationgen stations, over these roads. */

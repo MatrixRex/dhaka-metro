@@ -326,6 +326,30 @@ export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
   return out
 }
 
+/**
+ * Where the mast at s stands across the line (metres right of the centre) and what each of its booms
+ * reaches from and to. The 3D masts (ohe.ts) and the World Map's plan of them both use this.
+ */
+export function mastReach(p: Placed, s: number): { poles: number[]; arms: [number, number][] } {
+  const t1 = p.T(s),
+    t0 = -t1,
+    off = DIM.mastOffset
+  if (p.spec.type === 'crossover' && p.ohe === 'portal') return { poles: [t0 - off, t1 + off], arms: [[t0 - off, t1 + off]] }
+  // one pole on each track's outer side, boom over its own track
+  if (p.deck === 'single' || p.spec.type === 'split') {
+    const arms: [number, number][] = [
+      [t0 - off, t0 + 0.75],
+      [t1 + off, t1 - 0.75],
+    ]
+    return { poles: arms.map((a) => a[0]), arms }
+  }
+  if (p.ohe === 'portal') return { poles: [t0 - off, t1 + off], arms: [[t0 - off, t1 + off]] }
+  const side = p.oheSide
+  const near = side > 0 ? t1 : t0,
+    far = side > 0 ? t0 : t1
+  return { poles: [near + side * off], arms: [[near + side * off, far - side * 0.9]] }
+}
+
 /** Support lines a piece draws: its start and interior pier lines. */
 export function supportLines(p: Placed): number[] {
   const sp = p.spec

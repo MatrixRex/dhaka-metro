@@ -1412,6 +1412,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         ctx.lineJoin = 'round'
         const shapes = new Path2D()
         const lines = new Path2D()
+        /** Station boxes, which lie over the blue deck and want a heavier line. */
+        const boxes = new Path2D()
         const dots = new Path2D()
         const r = 8 * g.px
         let primary: Feature | null = null
@@ -1458,7 +1460,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
             // While the line is cut, the old span would hide the old and the new curve.
             if (drag?.kind === 'cut' && drag.next) return
             for (const { line, closed } of metroOutlines(metroData(store, true), t, t.layer === 'metroStations' ? shownStation(store, t.id) : undefined)) {
-              const path = closed ? shapes : lines
+              const path = t.layer === 'metroStations' ? boxes : closed ? shapes : lines
               for (let i = 0; i < line.length; i += 2) {
                 if (i) path.lineTo(line[i], line[i + 1])
                 else path.moveTo(line[i], line[i + 1])
@@ -1500,10 +1502,12 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         })
         ctx.fillStyle = PALETTE.selection.fill
         ctx.fill(shapes)
+        ctx.fill(boxes)
         for (const [path, outer, inner] of [
           [shapes, 4.5, 2],
           [lines, 6, 3],
           [dots, 4.5, 2],
+          [boxes, 9, 5],
         ] as [Path2D, number, number][]) {
           ctx.strokeStyle = PALETTE.selection.outline
           ctx.lineWidth = outer * g.px

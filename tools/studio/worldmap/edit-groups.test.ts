@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { EDIT_GROUPS, asGroup, elsewhere, groupForTool, hasTool, hasType, inGroup, nextGroup } from './edit-groups.ts'
+import { EDIT_GROUPS, asGroup, elsewhere, groupForTool, hasTool, hasType, inGroup, nextGroup, soloShows } from './edit-groups.ts'
 
 test('all has everything, a group only its own', () => {
   assert.ok(inGroup('all', 'landmarks') && hasTool('all', 'anything'))
@@ -45,4 +45,9 @@ test('says where something else is edited', () => {
   assert.equal(elsewhere('roads', ['roads', 'islands']), '')
   assert.equal(elsewhere('all', ['buildings']), '')
   assert.match(elsewhere('roads', ['trees', 'areas', 'walls']), /under Buildings & walls and Land & trees:/)
+})
+
+test('solo draws only the group that is edited', () => {
+  assert.ok(soloShows('metro', true, 'metroDeck') && !soloShows('metro', true, 'roadFill') && !soloShows('metro', true, 'track'))
+  assert.ok(soloShows('metro', false, 'roadFill') && soloShows('all', true, 'roadFill'))
 })

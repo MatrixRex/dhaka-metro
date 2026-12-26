@@ -9,6 +9,7 @@ import * as T from 'three'
 import type { Ctx } from '../stationgen/geom'
 import { v3 } from '../stationgen/geom'
 import { DIM, V } from './kit'
+import { mastReach } from './layout'
 import type { Placed } from './layout'
 import { pointAt, type Path } from './path'
 import { arc, atFrame } from './sweep'
@@ -528,13 +529,14 @@ export function mast(ctx: Ctx, path: Path, m: MastPoint) {
   // far: plain poles, booms and gantry beams, no registrations
   const reg = lodOf(ctx) < 2
   ctx.group = 'ohe'
+  const { poles, arms } = mastReach(p, s)
   atFrame(ctx, path, s, 0, 0, () => {
     const deck = DIM.deckTop
     const perTrack = p.deck === 'single' || p.spec.type === 'split'
     if (p.spec.type === 'crossover' && p.ohe === 'portal') {
       // gantry over both tracks, registrations on drop tubes, and one more for each crossover
       // wire where it runs clear of the running lines' wires
-      gantryMast(ctx, t0 - DIM.mastOffset, t1 + DIM.mastOffset, deck, red)
+      gantryMast(ctx, poles[0], poles[1], deck, red)
       if (!reg) return
       dropRegistration(ctx, t0, m.stagger[0], -1, CONTACT_Y, MESSENGER_Y, t0 - DIM.mastOffset)
       dropRegistration(ctx, t1, m.stagger[1], 1, CONTACT_Y, MESSENGER_Y, t1 + DIM.mastOffset)
@@ -561,11 +563,11 @@ export function mast(ctx: Ctx, path: Path, m: MastPoint) {
         [1, t1],
       ] as const) {
         const o = k ? 1 : -1
-        poleAndBoom(ctx, t + o * DIM.mastOffset, t - o * 0.75, deck, k === 0, red && k === 1)
+        poleAndBoom(ctx, arms[k][0], arms[k][1], deck, k === 0, red && k === 1)
         if (reg) boomRegistration(ctx, t, m.stagger[k], o, t + o * DIM.mastOffset)
       }
     } else if (p.ohe === 'portal') {
-      portalMast(ctx, t0 - DIM.mastOffset, t1 + DIM.mastOffset, deck, red)
+      portalMast(ctx, poles[0], poles[1], deck, red)
       if (!reg) return
       boomRegistration(ctx, t0, m.stagger[0], -1, t0 - DIM.mastOffset)
       boomRegistration(ctx, t1, m.stagger[1], 1, t1 + DIM.mastOffset)
@@ -573,7 +575,7 @@ export function mast(ctx: Ctx, path: Path, m: MastPoint) {
       const side = p.oheSide
       const near = side > 0 ? t1 : t0,
         far = side > 0 ? t0 : t1
-      poleAndBoom(ctx, near + side * DIM.mastOffset, far - side * 0.9, deck, true, red)
+      poleAndBoom(ctx, arms[0][0], arms[0][1], deck, true, red)
       if (!reg) return
       // cantilevers standing off the pole side of each track: the near one from the pole, the far
       // one from a hanger bar off the boom

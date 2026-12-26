@@ -221,7 +221,7 @@ try {
       await page.waitForTimeout(350)
       await M(() => { const n = document.querySelector('.wm-split-note'); n.dataset.was = n.hidden; n.hidden = false; n.firstChild.textContent = 'The roads here are not up to date: a long line that says what is wrong with them, and where' })
       const bad = await overlaps()
-      check((await shown('.wm-edit-bar button')).length === 6 && !bad, `${width} ${m}: the bar is there, clear of everything (${bad || 'free'})`)
+      check((await shown('.wm-edit-bar button[data-group]')).length === 6 && !bad, `${width} ${m}: the bar is there, clear of everything (${bad || 'free'})`)
       await shot(`${width}-${m}-crowded`)
       await M(() => { const n = document.querySelector('.wm-split-note'); n.hidden = n.dataset.was === 'true' })
       if (m !== '3d') await page.click('.wm-help-btn')

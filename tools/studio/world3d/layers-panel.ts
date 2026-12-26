@@ -1,14 +1,14 @@
 // The Layers folder of the World 3D panel: a checkbox and a solo button per layer. Alt+click on a
 // row is the same as its solo button.
 import type { FolderApi } from 'tweakpane'
-import { LAYERS, LAYER_IDS, TERRAIN, isLayerShown, onLayersChanged, setShownLayers, type LayerId } from './layers'
+import { LAYERS, LAYER_IDS, TERRAIN, isLayerChosen, onLayersChanged, setShownLayers, type LayerId } from './layers'
 
 export function addLayerFolder(panel: FolderApi, changed: () => void, options = { title: 'Layers', expanded: true }) {
   const folder = panel.addFolder(options)
   const model: Record<string, boolean> = { train: false }
   const read = () => {
-    for (const id of LAYER_IDS) model[id] = isLayerShown(id)
-    model.terrain = TERRAIN.every(isLayerShown)
+    for (const id of LAYER_IDS) model[id] = isLayerChosen(id)
+    model.terrain = TERRAIN.every(isLayerChosen)
   }
   read()
   // refresh() reports the values it changes, which must not count as clicks.
@@ -28,7 +28,7 @@ export function addLayerFolder(panel: FolderApi, changed: () => void, options = 
   const row = (key: string, label: string, ids: LayerId[]) => {
     const binding = folder.addBinding(model, key, { label })
     binding.on('change', (ev: { value: unknown }) => {
-      if (!syncing) show((id) => (ids.includes(id) ? Boolean(ev.value) : isLayerShown(id)))
+      if (!syncing) show((id) => (ids.includes(id) ? Boolean(ev.value) : isLayerChosen(id)))
     })
     const solo = () => show((id) => ids.includes(id))
     const button = document.createElement('button')
