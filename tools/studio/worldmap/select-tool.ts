@@ -386,11 +386,14 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     }
     const entrance = view.cam.scale >= 0.3 && env.pickable('metroStations') ? entranceAt(d, at, tol / 3) : null
     if (entrance) return { layer: 'metroStations', ...entrance }
-    if (hit && !['areas', 'zones', 'trees'].includes(hit.layer)) return null
+    // A station stands over a road, so its box goes before the road (choose Roads in the Edit bar to reach it); a span does not.
+    const land = !hit || ['areas', 'zones', 'trees'].includes(hit.layer)
+    if (!land && !['roads', 'roadNodes', 'corners', 'islands'].includes(hit!.layer)) return null
     // The control line selects the span it belongs to, also inside a station's box.
-    const piece = line ? controlAt(d, at, tol) : null
+    const piece = land && line ? controlAt(d, at, tol) : null
     const station = !piece && env.pickable('metroStations') ? stationAt(d, at) : null
     if (station) return { layer: 'metroStations', id: station }
+    if (!land) return null
     if (piece) return { layer: 'metroSpans', id: piece }
     const id = env.pickable('metroSpans') ? spanAt(d, at, tol) : null
     return id ? { layer: 'metroSpans', id } : null
