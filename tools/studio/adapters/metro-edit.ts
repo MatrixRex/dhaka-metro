@@ -8,9 +8,18 @@ import { frameAt } from '../../../src/metro/spline.ts'
 import { DIM } from '../../../src/viaductgen/index'
 import { createImagery } from '../worldmap/tiles'
 import { createWorldMapView } from '../worldmap/view'
-import { areaHit, at, derive, handles, legDistance, pillarOf, spanCounts, startDrag, type Drag, type Hit, type Selection } from '../metro-demo/edit.ts'
+import { minRadius } from '../../../src/metro/spread.ts'
+import { areaHit, approachEnd, at, derive, handles, legDistance, pillarOf, spanCounts, startDrag, trackAt, type Drag, type Hit, type Selection } from '../metro-demo/edit.ts'
 import {
   addEntrance,
+  APART,
+  APPROACH,
+  frameApproaches,
+  PRESETS,
+  setApproach,
+  setKind,
+  setPlatform,
+  type PresetId,
   layerTexts,
   LEG,
   LENGTH,
@@ -36,14 +45,14 @@ import { dragText, fitView, handleAt, LAYERS, planLayers, type LayerId } from '.
 import { createMetroScene } from '../metro-demo/scene3d.ts'
 import type { CameraPreset, MountedAdapter, StudioAdapter, StudioStage } from './types'
 
-const DRAFT = 'dhaka-studio.metro-demo.v3'
+const DRAFT = 'dhaka-studio.metro-demo.v4'
 const TYPES = { 'Single pier': 'pier', 'Portal frame': 'portal', 'Heavy pier': 'heavy', 'L pillar': 'L' } as const
 type Mode = '2d' | 'split' | '3d'
 
 function readDraft(): { model: DemoModel; mode: Mode } | null {
   try {
     const d = JSON.parse(localStorage.getItem(DRAFT) ?? 'null')
-    return d?.model?.points?.length >= 4 && d.model.points.every((p: { span?: unknown; x: number }) => p.span && Number.isFinite(p.x)) && d.model.station?.entrances ? d : null
+    return d?.model?.points?.length >= 4 && d.model.points.every((p: { span?: unknown; x: number }) => p.span && Number.isFinite(p.x)) && d.model.station?.entrances && d.model.station.kind ? d : null
   } catch {
     return null
   }
@@ -86,6 +95,9 @@ export const adapter: StudioAdapter = {
     const shown = () => preview ?? model
     const show = Object.fromEntries(Object.keys(LAYERS).map((k) => [k, true])) as Record<LayerId, boolean>
     const view3d = { road: true, handles: true }
+    const train = { show: true, at: 0.6, run: false }
+    /** Metres of track the running train has its front at. */
+    let front = 0
     const imagery = { on: true, opacity: 0.7, maxZoom: 18 }
 
     const initial = derive(model)
@@ -178,6 +190,7 @@ export const adapter: StudioAdapter = {
         })
         .finally(() => {
           building = null
+          setTrain(train.at)
           refresh()
         })
       return building
@@ -231,7 +244,7 @@ export const adapter: StudioAdapter = {
     }
 
     function release(drag: Drag) {
-      if (preview) return commit(preview, drag.selection)
+      if (preview) return commit(drag.done?.(preview) ?? preview, drag.selection)
       select(drag.selection)
     }
 
@@ -315,23 +328,42 @@ export const adapter: StudioAdapter = {
     general.addButton({ title: 'Undo (Ctrl+Z)' }).on('click', () => step(past, future))
     general.addButton({ title: 'Redo (Ctrl+Y)' }).on('click', () => step(future, past))
 
+    general.addBinding({ v: '' }, 'v', { label: 'Station preset', options: { 'Choose…': '', 'Side platforms': 'side', 'Island, Agargaon style': 'agargaon', 'Island, Uttara North style': 'uttara' } }).on('change', ({ value }: { value: unknown }) => {
+      if (value) applyPreset(value as PresetId)
+    })
+    function applyPreset(id: PresetId) {
+      commit(setPlatform(model, PRESETS[id]), { type: 'station' })
+    }
+
+    const trainFolder = panel.addFolder({ title: 'Train (track 0)', expanded: true })
+    trainFolder.addBinding(train, 'show', { label: 'Show' }).on('change', () => scene.setTrainVisible(train.show))
+    const position = trainFolder.addBinding(train, 'at', { label: 'Position', min: 0, max: 1, step: 0.002 })
+    position.on('change', () => setTrain(train.at))
+    trainFolder.addBinding(train, 'run', { label: 'Run' })
+    /** 0: the whole train just on the line; 1: its front at the far end. */
+    function setTrain(v: number) {
+      front = 120 + v * Math.max(0, scene.trackLength() - 120)
+      scene.placeTrain(front)
+    }
+
     let props: FolderApi | null = null
     const propsAt = panel.children.length
     /** Set while the panel is filled, when bindings report changes that are none. */
     let filling = false
     let counts: { refresh(): void } | null = null
-    const info = { counts: '', shape: '', pillar: '' }
+    const info = { counts: '', shape: '', pillar: '', approach: '' }
+    let approachRead: { refresh(): void } | null = null
 
     /** The distance sliders follow a drag made in a view. */
     let distBoxes: { read: (p: NonNullable<ReturnType<typeof pillarOf>>) => number; box: { v: number }; binding: { refresh(): void } }[] = []
     /** A slider: shown in 2D and as a ghost while it moves, committed when let go. */
-    function slider(folder: FolderApi, label: string, value: number, o: { min: number; max: number; step: number }, edit: (v: number) => DemoModel) {
+    function slider(folder: FolderApi, label: string, value: number, o: { min: number; max: number; step: number }, edit: (v: number) => DemoModel, done = (m: DemoModel) => m) {
       const box = { v: value }
       const binding = folder.addBinding(box, 'v', { label, ...o })
       binding.on('change', (ev: { value: number; last?: boolean }) => {
         if (filling) return
         const next = edit(ev.value)
-        if (ev.last) commit(next)
+        if (ev.last) commit(done(next))
         else {
           dragSelection = selection
           show2d(next)
@@ -370,6 +402,18 @@ export const adapter: StudioAdapter = {
           if (angle > 1e-4) least = Math.min(least, 10 / angle)
         }
         info.shape = `turns ${((turn * 180) / Math.PI).toFixed(1)}°\nleast radius ${least > 20000 ? 'straight' : least.toFixed(0) + ' m'}`
+        info.approach = (['north', 'south'] as const)
+          .map((side) => {
+            const split = m.station[side]
+            if (m.station.kind !== 'island') return ''
+            if (!split) return `${side}: stays apart to the end`
+            const r = minRadius(split.length)
+            // the line's own rule: 1 m/s² sideways, in steps of 5 km/h
+            return `${side}: R ${r.toFixed(0)} m, ${Math.min(80, Math.floor((Math.sqrt(r) * 3.6) / 5) * 5)} km/h`
+          })
+          .filter(Boolean)
+          .join('\n')
+        approachRead?.refresh()
       }
       const p = s?.type === 'pillar' ? pillarOf(d, s.i, s.k) : undefined
       if (p) {
@@ -390,6 +434,7 @@ export const adapter: StudioAdapter = {
       filling = true
       props?.dispose()
       counts = null
+      approachRead = null
       distBoxes = []
       const s = selection
       const title = !s ? 'Properties' : s.type === 'span' ? `Span ms${s.i + 1}` : s.type === 'pillar' ? `Pillar ms${s.i + 1}.${s.k + 1}` : s.type === 'point' ? `Point ${s.id}` : s.type === 'entrance' ? `Entrance ${s.id}` : 'Station: Shahbagh'
@@ -437,7 +482,17 @@ export const adapter: StudioAdapter = {
         slider(f, 'Length m', model.station.length, { min: LENGTH.min, max: LENGTH.max, step: 1 }, (v) => setLength(model, v))
         slider(f, 'Along line m', Math.round(d.centre), { min: 0, max: Math.round(d.curve.length), step: 1 }, (v) => slideStation(model, v))
         counts = f.addBinding(info, 'shape', { label: 'Bend', readonly: true, multiline: true, rows: 2 })
-        f.addBlade({ view: 'text', label: 'Kind / roof', value: 'side platforms, vault', parse: (v: string) => v, format: (v: string) => v })
+        const st = model.station
+        choice(f, 'Platform', st.kind, { Side: 'side', Island: 'island' }, (kind) => setKind(model, kind))
+        if (st.kind === 'island') {
+          for (const [side, name] of [
+            ['north', 'North approach m'],
+            ['south', 'South approach m'],
+          ] as const)
+            if (st[side]) slider(f, name, st[side]!.length, { ...APPROACH, step: 1 }, (length) => setApproach(model, side, { length }), frameApproaches)
+          slider(f, 'Single girders m', st.north?.apart ?? st.south?.apart ?? 0, { ...APART, step: 1 }, (apart) => setApproach(setApproach(model, 'north', { apart }), 'south', { apart }), frameApproaches)
+          approachRead = f.addBinding(info, 'approach', { label: 'Approaches', readonly: true, multiline: true, rows: 2 })
+        }
         f.addButton({ title: 'Add entrance, left of travel' }).on('click', () => added(-1))
         f.addButton({ title: 'Add entrance, right of travel' }).on('click', () => added(1))
       } else {
@@ -503,6 +558,9 @@ export const adapter: StudioAdapter = {
         preset('Deck join', p(a - 28, -22, 9), p(a + 4, 0, -2)),
         preset('Along the deck', p(a - 70, -9, 14), p(a + 60, 0, 0)),
         preset('Far', p(c - 380, -200, 90), p(c, 0, -8)),
+        preset('Island: from above', p(a - 150, -70, 100), p(a - 30, 0, -5)),
+        preset('Island: under the approach', p(a - 110, -20, y + 2), p(a - 30, 0, y + 9), 68),
+        preset('Island: approach join', p(a - 26, -24, 13), p(a, -5, -1)),
       ]
     }
     const presets = presetList(model)
@@ -510,6 +568,7 @@ export const adapter: StudioAdapter = {
     setMode(mode)
     fitView(view, model)
     await rebuild()
+    setTrain(train.at)
     properties()
     aimSun()
 
@@ -524,6 +583,19 @@ export const adapter: StudioAdapter = {
       setLength: (v: number) => commit(setLength(model, v)),
       setEntrance: (id: string, patch: Partial<Entrance>) => commit(moveEntrance(model, id, patch), { type: 'entrance', id }),
       reset: () => commit(sample(), null),
+      preset: (id: PresetId) => applyPreset(id),
+      setApproach: (side: 'north' | 'south', patch: { length?: number; apart?: number }) => commit(frameApproaches(setApproach(model, side, patch))),
+      approachEnd: (side: 'north' | 'south') => approachEnd(shown(), side),
+      halfAt: (s: number) => trackAt(shown(), s),
+      setTrain: (v: number) => {
+        train.at = v
+        position.refresh()
+        setTrain(v)
+      },
+      run: (on: boolean) => {
+        train.run = on
+      },
+      cars: () => scene.cars(),
       setMode,
       setHandles: (on: boolean) => scene.setHandlesVisible(on),
       addEntrance: (side: -1 | 1) => added(side),
@@ -554,8 +626,13 @@ export const adapter: StudioAdapter = {
 
     return {
       presets,
-      update(_dt, elapsed) {
+      update(dt, elapsed) {
         aimSun()
+        if (train.run) {
+          front += 14 * dt
+          if (front > scene.trackLength()) front = 120
+          scene.placeTrain(front)
+        }
         view.frame()
         scene.update(stage.getHour() * 3600 + elapsed)
         const s = preview ? '' : mode === '2d' ? '' : 'Drag a dot to edit. Click the viaduct to select a span. Drag elsewhere to look around.'

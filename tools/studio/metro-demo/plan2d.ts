@@ -1,11 +1,12 @@
 // The demo's 2D layers over the World Map view, and its one Select tool.
 import { frameAt } from '../../../src/metro/spline.ts'
 import { stationSpec } from '../../../src/stationgen/layout.ts'
-import { DIMS_SIDE } from '../../../src/stationgen/types.ts'
+import { dimsFor } from '../../../src/stationgen/types.ts'
 import { frameLines } from '../../../src/stationgen/structure.ts'
+import { mastReach } from '../../../src/viaductgen/layout.ts'
 import { PALETTE } from '../worldmap/palette'
 import type { DrawContext, MapLayer, Point, WorldMapView } from '../worldmap/view'
-import { at, derive, entrancePlace, handles, HALF, shiftOf, type Hit, type Selection } from './edit.ts'
+import { at, derive, entrancePlace, deckAt, halfOf, handles, shiftOf, trackAt, type Hit, type Selection } from './edit.ts'
 import { NAMES, type DemoModel } from './model.ts'
 
 export const LAYERS = {
@@ -13,7 +14,7 @@ export const LAYERS = {
   spans: 'Spans (pillar type)',
   pillars: 'Pillars',
   catenary: 'Catenary masts',
-  track: 'Tracks',
+  track: 'Tracks and deck',
   stations: 'Station',
   entrances: 'Entrances',
   control: 'Control line and points',
@@ -39,6 +40,42 @@ function trace(g: DrawContext, m: DemoModel, s0: number, s1: number, u = 0, star
     const p = at(c, s0 + ((s1 - s0) * i) / n, u)
     if (i === 0 && start) g.ctx.moveTo(p.x, p.z)
     else g.ctx.lineTo(p.x, p.z)
+  }
+}
+
+/** A line following `u(s)` across the curve, broken where it is null. */
+function follow(g: DrawContext, m: DemoModel, u: (s: number) => number | null) {
+  const c = derive(m).curve
+  const n = Math.ceil(c.length / 3)
+  let on = false
+  g.ctx.beginPath()
+  for (let i = 0; i <= n; i++) {
+    const s = (c.length * i) / n,
+      v = u(s)
+    if (v !== null) {
+      const p = at(c, s, v)
+      if (on) g.ctx.lineTo(p.x, p.z)
+      else g.ctx.moveTo(p.x, p.z)
+    }
+    on = v !== null
+  }
+}
+
+/** The two tracks, and the deck edges outside the station. */
+function traceTracks(g: DrawContext, m: DemoModel, colour: string, width: number, dash: number[] = []) {
+  const d = derive(m),
+    half = m.station.length / 2
+  const outside = (s: number) => Math.abs(s - d.centre) > half
+  for (const side of [-1, 1]) {
+    follow(g, m, (s) => side * trackAt(m, s))
+    stroke(g, colour, width, dash)
+    follow(g, m, (s) => (outside(s) ? side * deckAt(m, s).outer : null))
+    stroke(g, 'rgba(222,228,236,0.75)', g.px, dash)
+    follow(g, m, (s) => {
+      const inner = outside(s) ? deckAt(m, s).inner : null
+      return inner === null ? null : side * inner
+    })
+    stroke(g, 'rgba(222,228,236,0.75)', g.px, dash)
   }
 }
 
@@ -141,31 +178,30 @@ export function planLayers(env: PlanEnv): MapLayer[] {
           stroke(g, '#ff8fd6', 1.6 * g.px)
           return [a, b]
         }
-        if (piece.ohe === 'portal') for (const p of arm(-5.4, 5.4)) dot(g, p.x, p.z, 3, '#ff8fd6')
+        if (piece.spec.type === 'split' || piece.spec.type === 'portal')
+          for (const [u0, u1] of mastReach(piece, s).arms) {
+            const [a] = arm(u0, u1)
+            dot(g, a.x, a.z, 3, '#ff8fd6')
+          }
+        else if (piece.ohe === 'portal') for (const p of arm(-5.4, 5.4)) dot(g, p.x, p.z, 3, '#ff8fd6')
         else {
           const [a] = arm(piece.oheSide * 5.4, -piece.oheSide * 2.15)
           dot(g, a.x, a.z, 3, '#ff8fd6')
         }
       }
     }),
-    layer('track', (g, m) => {
-      const c = derive(m).curve
-      for (const u of [-2.15, 2.15]) {
-        g.ctx.beginPath()
-        trace(g, m, 0, c.length, u)
-        stroke(g, PALETTE.track, Math.max(0.35, 1.4 * g.px))
-      }
-    }),
+    layer('track', (g, m) => traceTracks(g, m, PALETTE.track, Math.max(0.35, 1.4 * g.px))),
     layer('stations', (g, m) => {
       const d = derive(m),
         half = m.station.length / 2,
         s0 = d.centre - half,
-        s1 = d.centre + half
-      patch(g, m, s0, s1, -HALF, HALF)
+        s1 = d.centre + half,
+        wide = halfOf(m)
+      patch(g, m, s0, s1, -wide, wide)
       g.ctx.fillStyle = 'rgba(61,139,253,0.14)'
       g.ctx.fill()
       stroke(g, env.selection()?.type === 'station' ? PALETTE.selection.accent : PALETTE.station.stroke, 2 * g.px)
-      const spec = stationSpec('side', { ...NAMES, north: NAMES, south: NAMES }, { ...DIMS_SIDE, length: m.station.length, bay: m.station.length / 24 })
+      const spec = stationSpec(m.station.kind, { ...NAMES, north: NAMES, south: NAMES }, { ...dimsFor(m.station.kind), length: m.station.length, bay: m.station.length / 24 })
       for (const p of spec.platforms) {
         patch(g, m, s0 + 2, s1 - 2, p.x0 + 0.3, p.x1 - 0.3)
         g.ctx.fillStyle = 'rgba(158,197,255,0.22)'
@@ -174,7 +210,7 @@ export function planLayers(env: PlanEnv): MapLayer[] {
       }
       // the three rows of columns: both facades and the middle
       for (const z of frameLines(spec))
-        for (const u of [-(HALF - 0.2), 0, HALF - 0.2]) {
+        for (const u of [-(wide - 0.2), 0, wide - 0.2]) {
           const s = d.centre - z
           patch(g, m, s - 0.65, s + 0.65, u - 0.62, u + 0.62)
           g.ctx.fillStyle = PALETTE.station.label
@@ -189,7 +225,7 @@ export function planLayers(env: PlanEnv): MapLayer[] {
         sel = env.selection()
       for (const e of m.station.entrances) {
         const s = d.centre + e.along
-        const from = at(d.curve, s, e.side * HALF),
+        const from = at(d.curve, s, e.side * halfOf(m)),
           p = entrancePlace(d, e)
         const picked = sel?.type === 'entrance' && sel.id === e.id
         g.ctx.beginPath()
@@ -252,6 +288,8 @@ export function planLayers(env: PlanEnv): MapLayer[] {
         g.ctx.beginPath()
         trace(g, before, 0, derive(before).curve.length)
         stroke(g, '#ffffff', 2 * g.px, [7 * g.px, 5 * g.px])
+        // where the tracks will be
+        if (m.station.kind === 'island') traceTracks(g, m, '#00e5ff', 2 * g.px)
         const shift = shiftOf(derive(before).curve, derive(m).curve)
         const sel = env.selection()
         const p = sel?.type === 'point' ? m.points.find((q) => q.id === sel.id) : m.station
@@ -272,7 +310,8 @@ export function planLayers(env: PlanEnv): MapLayer[] {
           } else if (hit.kind === 'leg' || hit.kind === 'column') {
             if (env.show.pillars) dot(g, h.x, h.z, 4, PALETTE.section.portal.stroke)
           } else if (env.show.stations) {
-            dot(g, h.x, h.z, 6, hit.kind === 'move' ? PALETTE.selection.accent : '#9ec5ff')
+            dot(g, h.x, h.z, 6, hit.kind === 'move' ? PALETTE.selection.accent : hit.kind === 'approach' ? '#ffd23f' : '#9ec5ff')
+            if (hit.kind === 'approach') g.label(`${hit.side} ${m.station[hit.side]!.length} m`, h.x, h.z, { dy: -13, size: 10 })
             if (hit.kind === 'move') g.label('move', h.x, h.z, { dy: -13, size: 10 })
           }
         }

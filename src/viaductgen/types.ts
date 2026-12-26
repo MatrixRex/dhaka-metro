@@ -112,6 +112,11 @@ export interface SplitPiece extends Base {
   /** track offset at the wide end (default: Agargaon's 7.09) */
   to?: number
   span?: number
+  /**
+   * This piece is a part of a longer quintic transition: its progress (0..1, clamped) where the piece
+   * starts and ends. Absent: the piece is a whole transition of its own.
+   */
+  ease?: [number, number]
 }
 
 /** Two single-track girders on portal frames over a road (2 or 3 legs; 'stacked': lowered beam, one girder on plinth blocks). */

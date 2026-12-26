@@ -1,8 +1,9 @@
 // The model as viaduct kit pieces: every span range less the station, and the station between.
 import { PIER } from '../../../src/viaductgen/road.ts'
+import { spreadPiece } from '../../../src/viaductgen/spread-pieces.ts'
 import type { PieceSpec } from '../../../src/viaductgen/types.ts'
 import type { Sampled } from '../../../src/metro/spline.ts'
-import { centreOf, sampled, type DemoModel, type PillarSet, type PillarType, type Span } from './model.ts'
+import { centreOf, sampled, spreadsOf, type DemoModel, type PillarSet, type PillarType, type Span } from './model.ts'
 
 /** Span i, from point i to point i + 1, in arc length; `bays` are its pillar spacings, a list per stretch. */
 export type SpanRange = { i: number; s0: number; s1: number; span: Span; bays: number[][] }
@@ -46,6 +47,7 @@ export function piecesOf(model: DemoModel, curve: Sampled): { specs: PieceSpec[]
   spans[0].s0 = 0
   spans[spans.length - 1].s1 = curve.length
   const pillars: Pillar[] = []
+  const spreads = spreadsOf(model.station, centre)
   const count = spans.map(() => 0)
   const side = (from: number, to: number): PieceSpec[] => {
     const parts = spans.map((r) => ({ s0: Math.max(r.s0, from), s1: Math.min(r.s1, to), r })).filter((p) => p.s1 - p.s0 > 1e-6)
@@ -110,6 +112,8 @@ export function piecesOf(model: DemoModel, curve: Sampled): { specs: PieceSpec[]
         // the line's last support is drawn by the last piece
         ...(B && b > curve.length - 1e-6 && { endSupport: support(B) }),
       }
+      const spread = spreadPiece(a, b, spreads, base)
+      if (spread) return spread
       // the girder follows the heavy pillars: haunched down into each, rising between two
       const pier = r.span.pierStyle,
         deepA = A?.type === 'heavy',
@@ -121,7 +125,7 @@ export function piecesOf(model: DemoModel, curve: Sampled): { specs: PieceSpec[]
     for (const [r, bays] of stretches) r.bays.push(bays)
     return out
   }
-  const station: PieceSpec = { type: 'station', kind: 'side', length: model.station.length }
+  const station: PieceSpec = { type: 'station', kind: model.station.kind, length: model.station.length }
   return { specs: [...side(0, centre - half), station, ...side(centre + half, curve.length)], centre, spans, pillars }
 }
 

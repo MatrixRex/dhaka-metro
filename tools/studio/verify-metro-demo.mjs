@@ -80,7 +80,7 @@ try {
     check(bad.length === 0, `${what}: three columns across at all ${columns.length} frame lines (${columns[0].join(', ')})${bad.length ? ' but ' + JSON.stringify(bad) : ''}`)
   }
 
-  await page.evaluate(() => localStorage.removeItem('dhaka-studio.metro-demo.v3'))
+  await page.evaluate(() => localStorage.removeItem('dhaka-studio.metro-demo.v4'))
   await page.reload()
   await settle(2500)
 
@@ -530,6 +530,93 @@ try {
   await settle()
   check(Math.hypot((await model()).points[2].x - q.x, (await model()).points[2].z - q.z) > 1, 'a point drags in 3D')
   await undo()
+
+  // --- island platforms: Agargaon and Uttara North
+  const sideStation = (await stats()).station.triangles
+  const H = (s) => M((s) => window.__metroDemo.halfAt(s), s)
+  const spacing = async (what) => {
+    for (const at of [0, 0.35, 0.7, 1]) {
+      await M((v) => window.__metroDemo.setTrain(v), at)
+      const cars = await M(() => window.__metroDemo.cars())
+      const gaps = cars.slice(1).map((c, i) => Math.hypot(c.x - cars[i].x, c.z - cars[i].z))
+      check(cars.length === 6 && gaps.every((g) => Math.abs(g - 20) < 0.06), `${what}, train at ${at}: car spacing ${gaps.map((g) => g.toFixed(2)).join(' ')}`)
+    }
+  }
+  for (const id of ['agargaon', 'uttara']) {
+    await M((id) => window.__metroDemo.preset(id), id)
+    await settle(500)
+    const m = await model(),
+      dd = await D()
+    const a = dd.centre - m.station.length / 2,
+      b = dd.centre + m.station.length / 2
+    check(m.station.kind === 'island' && (await H(dd.centre)) === 7.09 && (await H(a)) === 7.09 && (await H(b)) === 7.09, `${id}: tracks 7.09 m out through the station`)
+    check((await H(0)) === (id === 'uttara' ? 7.09 : 2.15) && Math.abs((await H(dd.length)) - 2.15) < 1e-9, `${id}: at the line's ends ${(await H(0)).toFixed(2)} and ${(await H(dd.length)).toFixed(2)} m`)
+    await sound(id)
+    await spacing(id)
+    console.log('     ', id, 'viaduct', (await stats()).viaduct, 'station', (await stats()).station, 'warnings', (await stats()).warnings, 'side station', sideStation)
+    await M(() => window.__metroDemo.select(null))
+    await M((q) => window.__metroDemo.view.centreOn(q.x, q.z, 5), await M((s) => window.__metroDemo.place(s), a - 40))
+    await M(() => window.__metroDemo.setMode('2d'))
+    await page.waitForTimeout(2500)
+    await shot(`p8-${id}-2d`)
+    await M(() => window.__metroDemo.setMode('3d'))
+    await M(() => window.__metroDemo.setHandles(false))
+    for (const [label, name, at] of [
+      ['Island: from above', 'aerial', 0.1],
+      ['Island: under the approach', 'street', 0.1],
+      ['Island: approach join', 'join', 0],
+    ]) {
+      await M((v) => window.__metroDemo.setTrain(v), at)
+      await pose(label)
+      await settle(2000)
+      await shot(`p8-${id}-${name}`)
+    }
+    // the train running through the station, seen from above the north approach
+    await M((v) => window.__metroDemo.setTrain(v), 0.12)
+    await M(() => window.__metroDemo.run(true))
+    await pose('Island: from above')
+    await page.waitForTimeout(1500)
+    await shot(`p8-${id}-train`)
+    await M(() => window.__metroDemo.run(false))
+    await M(() => window.__metroDemo.setMode('split'))
+    await M(() => window.__metroDemo.setHandles(true))
+  }
+  // an approach handle: the tracks follow the pointer, the rest is built on release
+  await M(() => window.__metroDemo.preset('agargaon'))
+  await settle(500)
+  d = await D()
+  const far = await M(() => window.__metroDemo.approachEnd('north'))
+  await M((q) => window.__metroDemo.view.centreOn(q.x, q.z, 2.6), await M((s) => window.__metroDemo.place(s), far))
+  await page.waitForTimeout(800)
+  const hh = await M(() => window.__metroDemo.handles().find((h) => h.hit.kind === 'approach' && h.hit.side === 'north'))
+  const here = await on2d(hh.x, hh.z)
+  const probe = far + 20
+  const half0 = await H(probe)
+  const supports0 = JSON.stringify(await M(() => window.__metroDemo.supports()))
+  const seen = []
+  await page.mouse.move(here.x, here.y)
+  await page.mouse.down()
+  const past = await M((s) => window.__metroDemo.place(s), far - 30)
+  const stop2 = await on2d(past.x, past.z)
+  for (let i = 1; i <= 6; i++) {
+    await page.mouse.move(here.x + ((stop2.x - here.x) * i) / 6, here.y + ((stop2.y - here.y) * i) / 6)
+    await page.waitForTimeout(40)
+    seen.push(await H(probe))
+  }
+  const built = JSON.stringify(await M(() => window.__metroDemo.supports()))
+  await shot('p8-approach-drag')
+  await page.mouse.up()
+  await settle(500)
+  const length = (await model()).station.north.length
+  check(length > 105 && seen.every((v, i) => v >= (i ? seen[i - 1] : half0)) && seen.at(-1) > half0, `the approach handle moves the tracks as it is dragged: ${seen.map((v) => v.toFixed(2)).join(' ')}, length ${length} m`)
+  check(built === supports0, 'and nothing is rebuilt before release')
+  await sound('after the approach drag')
+  await undo()
+  await M(() => window.__metroDemo.preset('side'))
+  await settle(500)
+  check((await stats()).station.triangles === sideStation, 'side platforms give the same station as before')
+  await M(() => window.__metroDemo.reset())
+  await settle()
 
   // --- other views, the other curve, and leaving
   await M(() => window.__metroDemo.setMode('2d'))

@@ -1,5 +1,6 @@
 // The demo metro editor's model: a B-spline of the viaduct centre with span attributes on its
 // points, and one station carried by the line. Pure: every operation returns a new model.
+import { halfAt, type Split, type Spread } from '../../../src/metro/spread.ts'
 import { lineToWorld } from '../../../src/roads/section.ts'
 import { fitSpline, frameAt, lengthAt, nearest, sampleSpline, support, type Degree, type Pt, type Sampled } from '../../../src/metro/spline.ts'
 import { piecesOf } from './pieces.ts'
@@ -9,7 +10,7 @@ export type PillarType = 'pier' | 'portal' | 'heavy' | 'L'
  * What one pillar has of its own; absent: the span's type, the laid place, the usual distances.
  * `at`: metres along the span from its first point; `side`/`out`: an L pillar's column.
  */
-export type PillarSet = { type?: PillarType; at?: number; legLeft?: number; legRight?: number; side?: -1 | 1; out?: number }
+export type PillarSet = { type?: PillarType; at?: number; legLeft?: number; legRight?: number; side?: -1 | 1; out?: number; framed?: boolean }
 /** `pier`: the type of the span's pillars that have none of their own; `pillars`: in order along the span. */
 export type Span = { pier: PillarType; pierStyle: 'street' | 'plain'; spacing: number; ohe: 'cantilever' | 'portal' | 'none'; oheSpacing: number; pillars: PillarSet[] }
 /** An L pillar's column, metres from the line centre. */
@@ -21,12 +22,22 @@ export type Point = { id: string; x: number; z: number; span: Span }
 export type EntranceType = 'stair' | 'stair-lift' | 'double-stair' | 'escalator' | 'lift'
 /** `along`: metres from the station centre in the direction of travel; `out`: metres from its centre line. */
 export type Entrance = { id: string; side: -1 | 1; along: number; out: number; dir: 1 | -1; type: EntranceType; lifts: number }
-export type Station = { x: number; z: number; length: number; entrances: Entrance[] }
+/** `north` is towards the line's start; a side left out keeps the tracks apart to the line's end. */
+export type Station = { x: number; z: number; length: number; entrances: Entrance[]; kind: 'side' | 'island'; north?: Split; south?: Split }
 export type DemoModel = { degree: Degree; next: number; points: Point[]; station: Station }
 
 export const NAMES = { en: 'Shahbagh', bn: 'শাহবাগ' }
 export const DEFAULT_SPAN: Span = { pier: 'pier', pierStyle: 'street', spacing: 30, ohe: 'cantilever', oheSpacing: 32, pillars: [] }
 export const LENGTH = { min: 150, max: 220 }
+export const APPROACH = { min: 65, max: 200 }
+export const APART = { min: 0, max: 120 }
+/** The island stations of the demo: Agargaon rejoins on both sides, Uttara North is where the line starts. */
+export const PRESETS = {
+  side: { kind: 'side' },
+  agargaon: { kind: 'island', north: { length: 90, apart: 60 }, south: { length: 90, apart: 60 } },
+  uttara: { kind: 'island', south: { length: 90, apart: 60 } },
+} as const satisfies Record<string, Pick<Station, 'kind' | 'north' | 'south'>>
+export type PresetId = keyof typeof PRESETS
 export const OUT = { min: 13.5, max: 40 }
 /** The surveyed stretch the sample is made from (chainage), and its station. */
 export const SURVEY = { from: 15018.8, to: 15618.8, step: 5, station: 15318.8, length: 183 }
@@ -52,6 +63,48 @@ const clampCentre = (s: number, length: number, line: number) => {
   const lo = length / 2 + LEAD,
     hi = line - length / 2 - LEAD
   return lo > hi ? line / 2 : Math.min(hi, Math.max(lo, s))
+}
+
+/** The station as `halfAt` reads it, its centre at arc length `centre`. */
+export function spreadsOf(st: Station, centre: number): Spread[] {
+  if (st.kind !== 'island') return []
+  return [{ a: centre - st.length / 2, b: centre + st.length / 2, north: st.north, south: st.south }]
+}
+
+/**
+ * Gives the pillars under a widened deck a portal frame, as data marked `framed`, so that changing
+ * the platform or the approaches can take those back. A pillar with a type of its own is left alone.
+ */
+export function frameApproaches(m: DemoModel): DemoModel {
+  const clean = (p: PillarSet) => (p.framed ? { ...p, type: undefined, framed: undefined } : p)
+  const points = m.points.map((p) => ({ ...p, span: { ...p.span, pillars: p.span.pillars.map(clean) } }))
+  let out: DemoModel = { ...m, points }
+  const c = sampled(out),
+    spreads = spreadsOf(out.station, centreOf(out, c))
+  if (!spreads.length) return out
+  for (const p of piecesOf(out, c).pillars)
+    if (p.set.type === undefined && out.points[p.i].span.pier === 'pier' && halfAt(spreads, p.s) > 3.4) out = setPillar(out, p.i, p.k, { type: 'portal', framed: true })
+  return out
+}
+
+export function setPlatform(m: DemoModel, patch: Pick<Station, 'kind' | 'north' | 'south'>): DemoModel {
+  const { north: _n, south: _s, ...station } = m.station
+  return frameApproaches({ ...m, station: { ...station, ...patch } })
+}
+
+export function setKind(m: DemoModel, kind: Station['kind']): DemoModel {
+  if (kind === m.station.kind) return m
+  return setPlatform(m, kind === 'side' ? PRESETS.side : PRESETS.agargaon)
+}
+
+const clampTo = (v: number, r: { min: number; max: number }) => Math.min(r.max, Math.max(r.min, v))
+
+/** Changes one approach; the frames under it follow at `frameApproaches`. */
+export function setApproach(m: DemoModel, side: 'north' | 'south', patch: Partial<Split>): DemoModel {
+  const old = m.station[side]
+  if (!old) return m
+  const next = { ...old, ...patch }
+  return { ...m, station: { ...m.station, [side]: { length: clampTo(next.length, APPROACH), apart: clampTo(next.apart, APART) } } }
 }
 
 /** Puts the station back on the line, at the place nearest to it. */
@@ -90,7 +143,7 @@ export function sample(degree: Degree = 3): DemoModel {
       }
     }),
   )
-  return seat({ degree, next: points.length + 1, points, station: { x: at.x, z: at.z, length, entrances } })
+  return seat({ degree, next: points.length + 1, points, station: { x: at.x, z: at.z, length, entrances, kind: 'side' } })
 }
 
 export function movePoint(m: DemoModel, id: string, x: number, z: number): DemoModel {
@@ -126,7 +179,7 @@ export function removePoint(m: DemoModel, id: string): DemoModel {
 export function setSpan(m: DemoModel, i: number, patch: Partial<Span>): DemoModel {
   const change = (span: Span): Span => {
     let pillars = span.pillars
-    if (patch.pier) pillars = pillars.map((p) => ({ ...p, type: undefined }))
+    if (patch.pier) pillars = pillars.map((p) => ({ ...p, type: undefined, framed: undefined }))
     if (patch.spacing) pillars = pillars.map((p) => ({ ...p, at: undefined }))
     return { ...span, pillars, ...patch }
   }
@@ -142,7 +195,8 @@ export function setPillar(m: DemoModel, i: number, k: number, patch: PillarSet):
 
 /** Moves the station along the line to arc length s. */
 export function slideStation(m: DemoModel, s: number): DemoModel {
-  return seat(m, s)
+  const out = seat(m, s)
+  return out.station.kind === 'island' ? frameApproaches(out) : out
 }
 
 /** The points that shape the line under the station. */
@@ -181,7 +235,8 @@ export function setLength(m: DemoModel, length: number): DemoModel {
   const l = Math.min(LENGTH.max, Math.max(LENGTH.min, length)),
     k = l / m.station.length
   const entrances = m.station.entrances.map((e) => ({ ...e, along: snapAlong(e.along * k, l) }))
-  return seat({ ...m, station: { ...m.station, length: l, entrances } })
+  const out = seat({ ...m, station: { ...m.station, length: l, entrances } })
+  return out.station.kind === 'island' ? frameApproaches(out) : out
 }
 
 export function moveEntrance(m: DemoModel, id: string, patch: Partial<Omit<Entrance, 'id'>>): DemoModel {
@@ -246,12 +301,13 @@ export function layerTexts(m: DemoModel) {
         x: r(st.x),
         z: r(st.z),
         length: st.length,
-        kind: 'side',
+        kind: st.kind,
         roof: 'vault',
-        edge: 'red',
+        edge: st.kind === 'island' ? 'green' : 'red',
         lifts: 1,
         north: [],
         south: [],
+        ...((st.north || st.south) && { split: { north: st.north, south: st.south } }),
         entrances: st.entrances.map((e) => ({ ...e, along: r(e.along), out: r(e.out) })),
       },
     ]),

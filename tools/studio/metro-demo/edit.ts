@@ -7,13 +7,35 @@ import { planSupport, type SupportPlan } from '../../../src/viaductgen/road.ts'
 import { supportTop } from '../../../src/viaductgen/piers.ts'
 import { DIM } from '../../../src/viaductgen/kit.ts'
 import type { PieceSpec, Support } from '../../../src/viaductgen/types.ts'
-import { COLUMN, cutSpan, LEG, moveEntrance, movePoint, setLength, setPillar, shiftStation, slideStation, type DemoModel, type Entrance } from './model.ts'
-import { sampled } from './model.ts'
+import { halfAt, TRACK } from '../../../src/metro/spread.ts'
+import { COLUMN, cutSpan, frameApproaches, LEG, moveEntrance, movePoint, sampled, setApproach, setLength, setPillar, shiftStation, slideStation, spreadsOf, type DemoModel, type Entrance } from './model.ts'
 import { piecesOf, type Pillar, type SpanRange } from './pieces.ts'
 
 // a median wide enough for the heavy block (4.6 m and its clearance)
 export const ROAD = { width: 24, median: 6 }
-export const HALF = dimsFor('side').half
+/** Outer face of the station, from the line centre. */
+export const halfOf = (m: DemoModel) => dimsFor(m.station.kind).half
+
+/** The track centres either side of the line at arc length s. */
+export const trackAt = (m: DemoModel, s: number) => halfAt(spreadsOf(m.station, derive(m).centre), s)
+
+/** Deck edges at s, right of the line: the outer pair, and the gap's pair where the girders are apart. */
+export function deckAt(m: DemoModel, s: number) {
+  const half = trackAt(m, s),
+    outer = half + DIM.parapetOuter - TRACK,
+    d = derive(m)
+  const p = d.pieces.find((q) => s <= q.s1) ?? d.pieces[d.pieces.length - 1]
+  return { outer, inner: p.spec.type === 'portal' ? half - DIM.single.edge : null }
+}
+
+/** Where an approach's far end stands: the handle that sets its length. */
+export function approachEnd(m: DemoModel, side: 'north' | 'south'): number | null {
+  const split = m.station[side]
+  if (m.station.kind !== 'island' || !split) return null
+  const d = derive(m)
+  const s = d.centre + (side === 'north' ? -1 : 1) * (m.station.length / 2 + split.apart + split.length)
+  return Math.min(d.curve.length, Math.max(0, s))
+}
 
 export type Derived = {
   curve: Sampled
@@ -79,6 +101,7 @@ export type Hit =
   | { kind: 'entrance'; id: string }
   | { kind: 'move' | 'station' }
   | { kind: 'end'; sign: 1 | -1 }
+  | { kind: 'approach'; side: 'north' | 'south' }
   | { kind: 'point'; id: string }
   | { kind: 'control'; i: number }
   | { kind: 'pillar'; i: number; k: number }
@@ -93,8 +116,13 @@ export function handles(m: DemoModel): Handle[] {
   const c = d.centre,
     half = m.station.length / 2
   const out: Handle[] = m.station.entrances.map((e) => ({ hit: { kind: 'entrance', id: e.id }, ...entrancePlace(d, e), y: -3 }))
-  out.push({ hit: { kind: 'move' }, ...at(d.curve, c, -(HALF + 7)), y: 1 })
-  for (const sign of [-1, 1] as const) out.push({ hit: { kind: 'end', sign }, ...at(d.curve, c + sign * half, HALF + 3), y: 1 })
+  const wide = halfOf(m)
+  out.push({ hit: { kind: 'move' }, ...at(d.curve, c, -(wide + 7)), y: 1 })
+  for (const sign of [-1, 1] as const) out.push({ hit: { kind: 'end', sign }, ...at(d.curve, c + sign * half, wide + 3), y: 1 })
+  for (const side of ['north', 'south'] as const) {
+    const s = approachEnd(m, side)
+    if (s !== null) out.push({ hit: { kind: 'approach', side }, ...at(d.curve, s, -(wide - 1)), y: 1 })
+  }
   for (const p of m.points) out.push({ hit: { kind: 'point', id: p.id }, x: p.x, z: p.z, y: 0.4 })
   for (const { i, k, s, plan } of d.pillars) {
     const y = DIM.ground + 2.5
@@ -129,7 +157,7 @@ export function areaHit(m: DemoModel, x: number, z: number, tol: number): Hit | 
   if (i >= 0) return { kind: 'control', i }
   const d = derive(m)
   const n = nearest(d.curve, x, z)
-  return n.d < HALF && Math.abs(n.s - d.centre) < m.station.length / 2 ? { kind: 'station' } : null
+  return n.d < halfOf(m) && Math.abs(n.s - d.centre) < m.station.length / 2 ? { kind: 'station' } : null
 }
 
 /** The pillar standing at a map point: across its footprint, or anywhere along a portal's beam. */
@@ -152,6 +180,8 @@ export type Drag = {
   /** The model with the pointer at this map point. */
   to(x: number, z: number): DemoModel
   selection: Selection
+  /** What releasing adds, too slow or too jumpy to follow the pointer. */
+  done?(m: DemoModel): DemoModel
 }
 
 /** A drag of what was hit at (x0, z0), from the model as it was then. */
@@ -216,6 +246,16 @@ export function startDrag(start: DemoModel, hit: Hit, x0: number, z0: number): D
           const m = u ? shiftStation(start, -f.dz * u, f.dx * u) : start
           return slideStation(m, derive(m).centre + along)
         },
+      }
+    }
+    case 'approach': {
+      const s0 = nearest(d.curve, x0, z0).s,
+        length = start.station[hit.side]!.length,
+        away = hit.side === 'north' ? -1 : 1
+      return {
+        selection: { type: 'station' },
+        to: (x, z) => setApproach(start, hit.side, { length: Math.round(length + away * (nearest(d.curve, x, z).s - s0)) }),
+        done: frameApproaches,
       }
     }
     case 'end': {

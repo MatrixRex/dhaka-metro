@@ -1,5 +1,6 @@
 // Lays pieces end to end: chainage ranges, track positions, supports (piers and frames, with the
 // bearings the girders put on them), girder runs and OHE mast positions. Pure data, no geometry.
+import { ease } from '../metro/spread'
 import { DIM } from './kit'
 import { boxProfile, commonBox, singleBox, wideBox, type BoxParams } from './sections'
 import { smooth, type Profile } from './sweep'
@@ -78,6 +79,9 @@ const STACK_DROP = 1.4
 /** Half the flat length of soffit over a flush heavy pier (the pier's half thickness). */
 export const PIER_TABLE = 1.7
 
+/** An exact piece stands a frame only where one is asked for. */
+const asked = (p: PieceSpec) => p.type !== 'station' && (!p.exact || p.support === 'portal')
+
 /** Start kind of a piece's first support (before neighbour rules). */
 function startKind(p: PieceSpec, T: number): SupportKind {
   switch (p.type) {
@@ -89,9 +93,9 @@ function startKind(p: PieceSpec, T: number): SupportKind {
     case 'bridge':
       return 'heavy'
     case 'split':
-      return T > 3.4 ? 'portal' : 'common'
+      return asked(p) && T > 3.4 ? 'portal' : 'common'
     case 'portal':
-      return 'portal'
+      return asked(p) ? 'portal' : 'common'
     case 'station':
       return 'none'
   }
@@ -117,7 +121,8 @@ export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
       case 'split': {
         const to = spec.to ?? DIM.islandTrack
         const [a, b] = spec.dir === 'split' ? [DIM.track, to] : [to, DIM.track]
-        T = (q) => a + (b - a) * smooth((q - s0) / L)
+        const e = spec.ease
+        T = e ? (q) => a + (b - a) * ease(e[0] + ((e[1] - e[0]) * (q - s0)) / L) : (q) => a + (b - a) * smooth((q - s0) / L)
         break
       }
       case 'portal': {
@@ -192,7 +197,7 @@ export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
       add(q, kind, sp.type === 'crossover' && k > 0, k > 0 && sp.type === 'crossover' ? sp.inner?.[k - 1] : undefined)
     })
     const end = sp.type === 'station' ? undefined : sp.endSupport
-    if (p.i === n - 1) add(p.s1, end?.none ? 'none' : sp.type === 'split' ? (p.T(p.s1) > 3.4 ? 'portal' : 'common') : endKind(sp, p.T(p.s1)), false, end)
+    if (p.i === n - 1) add(p.s1, end?.none ? 'none' : endKind(end ? ({ ...sp, support: end.support } as PieceSpec) : sp, p.T(p.s1)), false, end)
   }
   // a stacked portal piece's lowered beam also lowers the beam where it starts
   // (handled at build time from the bearings: the beam sits under the lowest girder)

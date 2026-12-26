@@ -6,8 +6,10 @@ import { bendAlong, bendMovingAlong, knotted, type BendLine } from '../../../src
 import { buildStation, createSignAtlas, createStationMaterials, dimsFor, stationSpec, type StationSpec } from '../../../src/stationgen/index'
 import { buildLine, createViaductMaterials, DIM, loadViaductTextures, type BuiltLine, type Path } from '../../../src/viaductgen/index'
 import { night } from '../../../src/nightlight'
+import { createSaloon } from '../../../src/saloon'
+import { createTrain } from '../../../src/train'
 import type { StudioStage } from '../adapters/types'
-import { at, derive, handles, HALF, pillarAt, pillarOf, ROAD, spanAt, type Handle, type Hit, type Selection } from './edit.ts'
+import { at, derive, deckAt, halfOf, handles, pillarAt, pillarOf, ROAD, spanAt, trackAt, type Handle, type Hit, type Selection } from './edit.ts'
 import { NAMES, type DemoModel, type Entrance } from './model.ts'
 
 const Y = DIM.ground
@@ -103,7 +105,7 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
     into.add(mesh)
   }
 
-  function buildRoad(d: ReturnType<typeof derive>) {
+  function buildRoad(d: ReturnType<typeof derive>, wide: number) {
     empty(road)
     const c = d.curve,
       w = ROAD.width / 2,
@@ -114,7 +116,7 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
     for (const s of [-1, 1]) strip(c, 0, c.length, s < 0 ? -30 : w, s < 0 ? -w : 30, 0.06, FLAT.footpath, road)
     // islands the outer station columns stand on
     const half = seated.half + 2
-    for (const s of [-1, 1]) strip(c, d.centre - half, d.centre + half, s * (HALF - 0.2) - 1.1, s * (HALF - 0.2) + 1.1, 0.18, FLAT.kerb, road)
+    for (const s of [-1, 1]) strip(c, d.centre - half, d.centre + half, s * (wide - 0.2) - 1.1, s * (wide - 0.2) + 1.1, 0.18, FLAT.kerb, road)
   }
 
   function label(text: string) {
@@ -205,8 +207,9 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
     lineHolder.add(line.group)
 
     const length = model.station.length
-    const dims = { ...dimsFor('side'), length, bay: length / 24 }
-    const spec: StationSpec = stationSpec('side', names, dims)
+    const kind = model.station.kind
+    const dims = { ...dimsFor(kind), length, bay: length / 24 }
+    const spec: StationSpec = stationSpec(kind, names, dims)
     spec.columns = [0]
     spec.entrances = model.station.entrances
       .filter((e) => e.type === 'stair' || e.type === 'stair-lift')
@@ -235,10 +238,49 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
     stationStats = { triangles, meshes }
 
     for (const e of model.station.entrances) if (e.type !== 'stair' && e.type !== 'stair-lift') standIn(e, d, dims.yConcourse, dims.half)
-    buildRoad(d)
+    buildRoad(d, halfOf(model))
+    measureTrack(model)
     stage.invalidateShadows()
     ms = performance.now() - began
   }
+
+  // ---- a train on the left-hand track (track 0), its cars spaced along that track
+
+  const steel = new T.MeshStandardMaterial()
+  const glazing = new T.MeshStandardMaterial({ color: 0x223036, roughness: 0.08, metalness: 0.6, transparent: true, opacity: 0.55 })
+  const train = createTrain(steel, glazing, createSaloon())
+  root.add(train.group)
+  /** The track as world points, and the metres along it to each. */
+  let track: { x: number; z: number; at: number }[] = []
+  let builds = 0
+  function measureTrack(model: DemoModel) {
+    const c = derive(model).curve
+    const n = Math.ceil(c.length / 0.5)
+    track = []
+    for (let i = 0; i <= n; i++) {
+      const s = (c.length * i) / n,
+        p = at(c, s, -trackAt(model, s)),
+        last = track.at(-1)
+      track.push({ x: p.x, z: p.z, at: last ? last.at + Math.hypot(p.x - last.x, p.z - last.z) : 0 })
+    }
+    builds++
+  }
+  /** The point `d` metres along the track, carried straight on past its ends. */
+  function onTrack(d: number) {
+    let lo = 0,
+      hi = track.length - 1
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1
+      if (track[mid].at <= d) lo = mid
+      else hi = mid
+    }
+    const a = track[lo],
+      b = track[hi],
+      f = (d - a.at) / (b.at - a.at || 1)
+    return { x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f }
+  }
+  /** `front` is metres along the track; the key changes with a rebuild, so that the cars are set again. */
+  const placeTrain = (front: number) => train.place(onTrack, front + (builds % 2) * 1e-6, o)
 
   // ---- ghost of the drag
 
@@ -254,8 +296,8 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
       index: number[] = []
     const n = Math.ceil(c.length / 4)
     for (let i = 0; i <= n; i++)
-      for (const u of [-5, 5]) {
-        const p = at(c, (c.length * i) / n, u)
+      for (const side of [-1, 1]) {
+        const p = at(c, (c.length * i) / n, side * deckAt(model, (c.length * i) / n).outer)
         pos.push(p.x - o.x, -0.3, p.z - o.z)
       }
     for (let i = 0; i < n; i++) index.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2)
@@ -282,6 +324,13 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
       beam.rotation.y = Math.atan2(-p.dx, -p.dz)
       ghost.add(beam)
     }
+    for (const side of [-1, 1]) {
+      const pts = Array.from({ length: n + 1 }, (_, i) => {
+        const p = at(c, (c.length * i) / n, side * trackAt(model, (c.length * i) / n))
+        return new T.Vector3(p.x - o.x, 0.3, p.z - o.z)
+      })
+      ghost.add(new T.Line(new T.BufferGeometry().setFromPoints(pts), ghostLine))
+    }
     const half = model.station.length / 2
     for (const y of [1, Y + 0.3]) {
       const pts: T.Vector3[] = []
@@ -291,8 +340,8 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
           pts.push(new T.Vector3(p.x - o.x, y, p.z - o.z))
         }
       }
-      ring(d.centre - half, d.centre + half, -HALF)
-      ring(d.centre + half, d.centre - half, HALF)
+      ring(d.centre - half, d.centre + half, -halfOf(model))
+      ring(d.centre + half, d.centre - half, halfOf(model))
       ghost.add(new T.LineLoop(new T.BufferGeometry().setFromPoints(pts), ghostLine))
     }
   }
@@ -310,7 +359,7 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
   const colourOf = (h: Handle, sel: Selection) => {
     const k = h.hit
     if ((k.kind === 'point' && sel?.type === 'point' && sel.id === k.id) || (k.kind === 'entrance' && sel?.type === 'entrance' && sel.id === k.id)) return 0x00e5ff
-    return k.kind === 'point' ? 0xffffff : k.kind === 'leg' || k.kind === 'column' ? 0xff9a2e : k.kind === 'entrance' ? 0xffe45c : k.kind === 'move' ? 0x00e5ff : 0x9ec5ff
+    return k.kind === 'point' ? 0xffffff : k.kind === 'approach' ? 0xffd23f : k.kind === 'leg' || k.kind === 'column' ? 0xff9a2e : k.kind === 'entrance' ? 0xffe45c : k.kind === 'move' ? 0x00e5ff : 0x9ec5ff
   }
   let shown: Handle[] = []
   let knobsFor: DemoModel | null = null
@@ -448,6 +497,17 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
   return {
     rebuild,
     setGhost,
+    placeTrain,
+    trackLength: () => track.at(-1)!.at,
+    setTrainVisible(on: boolean) {
+      train.group.visible = on
+    },
+    /** Where each car's middle stands, on the map. */
+    cars: () =>
+      train.cars.map((car, i) => {
+        const p = new T.Vector3(0, 0, i * 20 + 10).applyMatrix4(car.matrix)
+        return { x: p.x + o.x, z: p.z + o.z }
+      }),
     screenOf,
     setRoadVisible(on: boolean) {
       road.visible = on
@@ -457,6 +517,7 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
     },
     update(seconds: number) {
       drawKnobs()
+      train.updateLod(stage.camera)
       station.setTime(seconds)
       station.setNight(stage.getDayState().lamps)
     },
@@ -519,6 +580,9 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
       empty(road)
       empty(ghost)
       knobs.clear()
+      train.dispose()
+      steel.dispose()
+      glazing.dispose()
       root.removeFromParent()
       ball.dispose()
       stem.dispose()

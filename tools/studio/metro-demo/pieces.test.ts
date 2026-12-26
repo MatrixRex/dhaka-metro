@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test, { after, before } from 'node:test'
 import { build } from 'esbuild'
-import { cutSpan, removePoint, sample, sampled, setLength, setPillar, setSpan, shiftStation, slideStation } from './model.ts'
+import { cutSpan, frameApproaches, PRESETS, removePoint, sample, sampled, setApproach, setKind, setLength, setPillar, setPlatform, setSpan, shiftStation, slideStation, spreadsOf } from './model.ts'
+import { halfAt } from '../../../src/metro/spread.ts'
 import { planSupport } from '../../../src/viaductgen/road.ts'
 import type { Support } from '../../../src/viaductgen/types.ts'
 import { baysOf, bayText, piecesOf, pillarText } from './pieces.ts'
@@ -162,4 +163,35 @@ test('what is set is what is built: no other type, only a warning', () => {
   assert.ok(l.type === 'pier' && l.l)
   assert.equal(l.warnings.length, 0)
   if (l.type === 'pier') assert.ok(l.x === -14 && l.head[0] < -15 && l.head[1] > 1.7)
+})
+
+for (const preset of ['agargaon', 'uttara'] as const)
+  test(`island, ${preset}: the tracks of the pieces are continuous and where halfAt says`, () => {
+    for (const degree of [2, 3] as const) {
+      const m = setPlatform(sample(degree), PRESETS[preset]),
+        c = sampled(m),
+        { specs, centre } = piecesOf(m, c),
+        zones = spreadsOf(m.station, centre),
+        placed = layoutLine(specs)
+      assert.ok(Math.abs(placed.at(-1)!.s1 - c.length) < 1e-6)
+      placed.forEach((p, i) => {
+        if (i) assert.ok(Math.abs(p.T(p.s0) - placed[i - 1].T(p.s0)) < 0.05, `gap at ${p.s0}`)
+        for (let s = p.s0; s <= p.s1; s += 1) assert.ok(Math.abs(p.T(s) - halfAt(zones, s)) < 1e-6, `${p.spec.type} at ${s}`)
+      })
+      assert.ok(specs.some((p) => p.type === 'split') && specs.some((p) => p.type === 'portal'))
+      // the widened deck stands on frames, set as pillar data, and side platforms take them back
+      assert.ok(m.points.some((p) => p.span.pillars.some((q) => q.framed && q.type === 'portal')))
+      const back = setKind(m, 'side')
+      assert.ok(back.points.every((p) => p.span.pillars.every((q) => !q.framed && !q.type)))
+      assert.deepEqual(piecesOf(back, c).specs, piecesOf(sample(degree), c).specs)
+    }
+  })
+
+test('a pillar with a type of its own keeps it under a widened deck', () => {
+  let m = setPlatform(sample(), PRESETS.agargaon)
+  const framed = piecesOf(m, sampled(m)).pillars.find((p) => p.set.framed)!
+  m = setSpan(m, framed.i, { pier: 'heavy' })
+  m = setApproach(m, 'north', { length: 120 })
+  const after = piecesOf(frameApproaches(m), sampled(m)).pillars.filter((p) => p.i === framed.i)
+  assert.ok(after.every((p) => p.type === 'heavy'))
 })
