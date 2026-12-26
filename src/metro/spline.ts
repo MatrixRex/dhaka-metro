@@ -149,12 +149,53 @@ export function frameAt(c: Sampled, s: number) {
   return { x, y: 0, z, dx, dz }
 }
 
+/** Segments of a curve under one box, for `nearest`. */
+const BLOCK = 64
+/** x0, z0, x1, z1 of each block. A sampled curve is never changed, so they are kept with it. */
+const boxCache = new WeakMap<readonly number[], Float64Array>()
+function boxesOf(xz: readonly number[]): Float64Array {
+  let boxes = boxCache.get(xz)
+  if (boxes) return boxes
+  boxes = new Float64Array(4 * Math.ceil(xz.length / 2 / BLOCK))
+  for (let b = 0; b * 2 * BLOCK < xz.length; b++) {
+    let x0 = Infinity,
+      z0 = Infinity,
+      x1 = -Infinity,
+      z1 = -Infinity
+    // With the first point of the next block, where the last segment ends.
+    for (let i = b * 2 * BLOCK; i <= (b + 1) * 2 * BLOCK && i < xz.length; i += 2) {
+      x0 = Math.min(x0, xz[i])
+      z0 = Math.min(z0, xz[i + 1])
+      x1 = Math.max(x1, xz[i])
+      z1 = Math.max(z1, xz[i + 1])
+    }
+    boxes.set([x0, z0, x1, z1], b * 4)
+  }
+  boxCache.set(xz, boxes)
+  return boxes
+}
+
 /** The nearest place on the curve: arc length, distance, and side (+1 right of travel). */
 export function nearest(c: Sampled, x: number, z: number): { s: number; d: number; side: 1 | -1 } {
   let best = Infinity,
     s = 0,
     side: 1 | -1 = 1
+  const boxes = c.xz.length > 4 * BLOCK ? boxesOf(c.xz) : null
+  // No further than this: the nearest of the blocks' first points (squared, with room for rounding).
+  let bound = Infinity
+  if (boxes) for (let i = 0; i < c.xz.length; i += 2 * BLOCK) bound = Math.min(bound, (c.xz[i] - x) ** 2 + (c.xz[i + 1] - z) ** 2 + 1e-6)
   for (let i = 0; i + 3 < c.xz.length; i += 2) {
+    // A block of segments whose box is no nearer than what was found is passed over whole.
+    if (boxes && i % (2 * BLOCK) === 0) {
+      const b = (i / (2 * BLOCK)) * 4
+      const du = Math.max(boxes[b] - x, 0, x - boxes[b + 2]),
+        dv = Math.max(boxes[b + 1] - z, 0, z - boxes[b + 3])
+      const off = du * du + dv * dv
+      if (off > bound || off >= best * best) {
+        i += 2 * BLOCK - 2
+        continue
+      }
+    }
     const ax = c.xz[i],
       az = c.xz[i + 1],
       dx = c.xz[i + 2] - ax,

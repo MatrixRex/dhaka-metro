@@ -40,7 +40,7 @@ const arcTables = new WeakMap<MetroGeometry, (s: number) => number>()
 function arcAt(g: MetroGeometry) {
   let made = arcTables.get(g)
   if (made) return made
-  const n = Math.ceil(g.centre.length / 25)
+  const n = Math.ceil(g.centre.length / 50)
   const arcs = Array.from({ length: n + 1 }, (_, i) => (g.centre.length * i) / n)
   const at = arcs.map((a) => g.chainage(a))
   made = (s) => {
@@ -220,10 +220,12 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
   let pillars: ReturnType<typeof buildPillars> | undefined
   let rev = -1
   store.subscribe(({ reset, touched }) => {
+    // A drag that begins says what it touches too: nothing is worked out again for that.
+    if (!reset && store.previewCount) return
     if (reset || touched.some((t) => t.layer === 'metroPillars')) pillars = undefined
     if (reset || touched.some((t) => t.layer.startsWith('metro'))) stations = entrances = platforms = masts = undefined
     // An edit of the line, not a drag of one of its points, which only previews it.
-    if (!store.previewCount && touched.some((t) => t.layer === 'metroPoints' || t.layer === 'metroSpans' || t.layer === 'metroStations')) {
+    if (touched.some((t) => t.layer === 'metroPoints' || t.layer === 'metroSpans' || t.layer === 'metroStations')) {
       built = undefined
       pillars = undefined
       masts = undefined
@@ -268,6 +270,11 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       if (b) draw(g, b)
     },
   })
+  /**
+   * Whether a derived layer is to be worked out again. Never in the middle of a drag: only the line
+   * and the outline of what is dragged (the selection) follow the pointer, the rest on letting go.
+   */
+  const stale = (at: number) => !store.previewCount && at !== store.previewRev
   const layers: MapLayer[] = [
     layer('metroDeck', (g, b) => {
       if (g.cam.scale < 0.1) return
@@ -286,8 +293,8 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       ctx.strokeStyle = colour.fill
       ctx.lineWidth = 2 * DIM.parapetOuter - 2 * Math.min(DIM.parapetOuter - DIM.parapetInner, 1.5 * g.px)
       for (const p of decks) ctx.stroke(p)
-      if (platformsRev !== store.previewRev) platforms = undefined
-      platformsRev = store.previewRev
+      if (stale(platformsRev)) platforms = undefined
+      if (!store.previewCount) platformsRev = store.previewRev
       if (g.cam.scale >= 0.15)
         for (const { st, floor, platform, length } of (platforms ??= buildPlatforms())) {
           if (!inView(g, st.x, st.z, st.length / 2 + 10)) continue
@@ -323,8 +330,8 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       ctx.lineWidth = 1.5 * g.px
       ctx.fillStyle = PALETTE.metro.station.fill
       ctx.strokeStyle = PALETTE.metro.station.stroke
-      if (stationsRev !== store.previewRev) stations = undefined
-      stationsRev = store.previewRev
+      if (stale(stationsRev)) stations = undefined
+      if (!store.previewCount) stationsRev = store.previewRev
       for (const { st, outline } of (stations ??= buildStations())) {
         if (!inView(g, st.x, st.z, 150)) continue
         ctx.fill(outline)
@@ -335,8 +342,8 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     layer('metroEntrances', (g) => {
       if (g.cam.scale < 0.3) return
       const { ctx } = g
-      if (entrancesRev !== store.previewRev) entrances = undefined
-      entrancesRev = store.previewRev
+      if (stale(entrancesRev)) entrances = undefined
+      if (!store.previewCount) entrancesRev = store.previewRev
       const colour = PALETTE.metro.entrance
       for (const { e, spot, bridge, way, marks } of (entrances ??= buildEntrances())) {
         if (!inView(g, spot.x, spot.z, 60)) continue
@@ -363,8 +370,8 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     layer('metroPillars', (g, b) => {
       if (g.cam.scale < 0.15) return
       const { ctx } = g
-      if (rev !== store.previewRev) pillars = undefined
-      rev = store.previewRev
+      if (stale(rev)) pillars = undefined
+      if (!store.previewCount) rev = store.previewRev
       for (const { pillar, x, z, body, beam } of (pillars ??= buildPillars())) {
         if (!inView(g, x, z, 80)) continue
         const colour = PALETTE.metro.pillar[pillar.type]
@@ -380,8 +387,8 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     layer('metroMasts', (g) => {
       if (g.cam.scale < 0.6) return
       const { ctx } = g
-      if (mastsRev !== store.previewRev) masts = undefined
-      mastsRev = store.previewRev
+      if (stale(mastsRev)) masts = undefined
+      if (!store.previewCount) mastsRev = store.previewRev
       const booms = new Path2D(),
         poles = new Path2D()
       const r = 3 * g.px

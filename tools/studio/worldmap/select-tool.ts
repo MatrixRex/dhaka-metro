@@ -824,6 +824,28 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       const sel = single()
       const hit: Hit | null = pick(store.state, store.hash, at.x, at.z, PICK_PX / view.cam.scale, { selected: sel, visible: env.pickable, get: (l, id) => store.get(l, id) })
       const client = { x: ev.clientX, y: ev.clientY }
+      // The handles of a selected pillar or station go before any road point under them.
+      // A selected pillar has a handle on each leg or column, and one on the line.
+      if (sel?.layer === 'metroPillars') {
+        const near = pillarHandles(sel.id)
+          .map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) }))
+          .filter((h) => h.d <= (HANDLE_PX * 1.6) / view.cam.scale)
+          .sort((a, b) => a.d - b.d)[0]
+        if (near && !ev.shiftKey) return pressPillar(sel, near.part, at, ev)
+      }
+      // A selected station has a handle in the middle and one at each end.
+      if (sel?.layer === 'metroStations' && editable(sel) && !ev.shiftKey) {
+        const dot = entranceHandles(sel.id)
+          .map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) }))
+          .filter((h) => h.d <= (HANDLE_PX * 1.6) / view.cam.scale)
+          .sort((a, b) => a.d - b.d)[0]
+        if (dot) return pressEntrance({ layer: 'metroStations', id: sel.id, arm: dot.arm }, at, ev)
+        const near = (sel.arm ? [] : stationHandles(store, sel.id))
+          .map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) }))
+          .filter((h) => h.d <= (HANDLE_PX * 1.6) / view.cam.scale)
+          .sort((a, b) => a.d - b.d)[0]
+        if (near) return pressStation(sel, near.part, at, ev)
+      }
       if (pressPoint(at, ev)) return
       if (view.cam.scale >= POINTS_FROM && env.pickable('roadNodes')) {
         const mouth = mouthNear(at)
@@ -852,27 +874,6 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
             return
           }
         }
-      }
-      // A selected pillar has a handle on each leg or column, and one on the line.
-      if (sel?.layer === 'metroPillars') {
-        const near = pillarHandles(sel.id)
-          .map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) }))
-          .filter((h) => h.d <= (HANDLE_PX * 1.6) / view.cam.scale)
-          .sort((a, b) => a.d - b.d)[0]
-        if (near && !ev.shiftKey) return pressPillar(sel, near.part, at, ev)
-      }
-      // A selected station has a handle in the middle and one at each end.
-      if (sel?.layer === 'metroStations' && editable(sel) && !ev.shiftKey) {
-        const dot = entranceHandles(sel.id)
-          .map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) }))
-          .filter((h) => h.d <= (HANDLE_PX * 1.6) / view.cam.scale)
-          .sort((a, b) => a.d - b.d)[0]
-        if (dot) return pressEntrance({ layer: 'metroStations', id: sel.id, arm: dot.arm }, at, ev)
-        const near = (sel.arm ? [] : stationHandles(store, sel.id))
-          .map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) }))
-          .filter((h) => h.d <= (HANDLE_PX * 1.6) / view.cam.scale)
-          .sort((a, b) => a.d - b.d)[0]
-        if (near) return pressStation(sel, near.part, at, ev)
       }
       const metro = metroPick(at, hit)
       if (metro) {

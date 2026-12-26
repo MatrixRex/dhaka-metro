@@ -321,11 +321,13 @@ export function createSplitView(env: {
 
   // --- The viaduct ---
 
+  /** How long the pointer rests before 3D follows a dragged pillar, ms. */
+  const REST = 150
   let viaductRev = -1,
     viaductNext = 0,
     viaductDue = false,
     viaductHeld = false
-  /** The supports follow every edit and every drag of a pillar; the pillar islands come with the roads, after it. */
+  /** The supports follow every edit, and a dragged pillar when the pointer rests; the pillar islands come with the roads, after it. */
   function moveViaduct() {
     if (!world) return
     if (viaductRev !== store.previewRev) {
@@ -335,12 +337,11 @@ export function createSplitView(env: {
       const now = held.some((p) => p.target.layer === 'metroPillars') && !held.some((p) => p.target.layer === 'metroStations')
       viaductDue ||= now || viaductHeld
       viaductHeld = now
+      viaductNext = performance.now() + REST
     }
-    const time = performance.now()
-    if (!viaductDue || (viaductHeld && time < viaductNext)) return
+    if (!viaductDue || (viaductHeld && performance.now() < viaductNext)) return
     viaductDue = false
     world.markViaduct(planInput(store, true))
-    viaductNext = time + 2 * (performance.now() - time)
   }
 
   // --- Boundary walls ---

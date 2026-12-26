@@ -648,14 +648,17 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       })
     return out
   }
+  let roundabouts: { rev: string; list: RoadNode[] } | undefined
   /** Roundabouts that were changed and are not in the finished roads yet, with the one that stands there. */
   function unbuilt(g: DrawContext) {
     const out: (Circle & { old?: Circle })[] = []
     let built: Circle[] | null = null
     const same = (a: number, b: number) => Math.abs(a - b) < 0.06
-    for (const { id } of store.state.roadNodes.features) {
-      const n = store.shownNode(id)
-      if (!n?.roundabout) continue
+    // Asked three times a frame: the roundabouts are looked for once after each change.
+    const rev = `${store.previewRev}:${dataRev}`
+    if (roundabouts?.rev !== rev) roundabouts = { rev, list: store.state.roadNodes.features.flatMap(({ id }) => (store.shownNode(id)?.roundabout ? [store.shownNode(id)!] : [])) }
+    for (const n of roundabouts.list) {
+      if (!n.roundabout) continue
       const now: Circle = { x: n.x, z: n.z, ...n.roundabout }
       // Room for the one that is there, which may be larger.
       const reach = now.r + now.ring + 80

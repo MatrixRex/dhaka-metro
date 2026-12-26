@@ -95,14 +95,12 @@ function stretch(pts: readonly Pt[], from: number, to: number): Pt[] {
   return Array.from({ length: n + 1 }, (_, i) => evalSpline(pts, 3, u0 + ((u1 - u0) * i) / n))
 }
 
-const distance = (line: readonly Pt[], p: Pt) => {
-  const c: Sampled = { xz: line.flat(), step: 1, length: 0, sAt: [] }
-  return nearest(c, p[0], p[1]).d
-}
 
 /** The part of `own` from the first to the last sample that is off `other`, and how far the furthest is. */
 function differing(own: Pt[], other: Pt[]): { xz: number[]; max: number } {
-  const off = own.map((p) => distance(other, p))
+  // One curve for all of them, so that what `nearest` keeps of it is made once.
+  const c: Sampled = { xz: other.flat(), step: 1, length: 0, sAt: [] }
+  const off = own.map((p) => nearest(c, p[0], p[1]).d)
   const first = off.findIndex((d) => d > 0.03)
   if (first < 0) return { xz: [], max: 0 }
   let last = off.length - 1

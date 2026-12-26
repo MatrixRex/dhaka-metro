@@ -160,6 +160,8 @@ try {
   const before = await pillar(id)
   const supports0 = await supports()
   await drag(c, await at(id, 0, 7), async () => {
+    // 3D follows when the pointer rests.
+    await page.waitForTimeout(600)
     const s = await state()
     const now = await supports()
     check(s.previews > 0 && now.join() !== supports0.join(), '2. the pier follows during the drag')
