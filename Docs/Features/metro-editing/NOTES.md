@@ -58,3 +58,8 @@ Make incremental commits (no push). After P3: split into the user's road work, t
 - Editing: `src/metro/edit.ts` and `tools/studio/worldmap/metro-edit.ts`, `metro-handles.ts`; check `tools/studio/verify-viaduct3d.mjs`.
 - Changing a span's default pillar type affects new pillars only. A re-laid pillar keeps its span even if it lands past the span's end.
 - Chainages of pillars follow from the control points (`along` is from the span's start), so P4 moves pillars with the line.
+
+## 2026-12-27
+- Solo mode for Edit groups; 2D must show deck width, platforms, catenary masts like the demo.
+- Drags must be realtime: only the track (and dragged item) updates live, the rest follows async.
+- P8 approved to plan: Uttara North and Agargaon are island-platform stations (tracks split around). Plan first, then show in the demo.
