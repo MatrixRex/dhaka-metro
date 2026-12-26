@@ -4,6 +4,7 @@
 // the others are replaced (src/worldmap/hold.ts).
 // Nothing is written; the game keeps the baked roads until Bake.
 import { decodeRoads } from '../../../src/roads/network.ts'
+import { line6 } from '../../../src/route.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { holdRoads } from '../../../src/worldmap/hold.ts'
 import { affectedRoads } from '../../../src/worldmap/bend.ts'
@@ -41,6 +42,7 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
     running = false,
     again = false,
     groundStale = true,
+    sentLine = line6.sign(),
     timer = 0,
     due = Infinity
   const tell = () => on.state(state)
@@ -127,7 +129,10 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
     state.left = errors.filter((i) => ROADS.has(i.layer as LayerName))
     const { roadNodes, streets, areas, trees } = store.state
     const [roads, corners, islands, buildings, zones] = [sound(store.state.roads), sound(store.state.corners), sound(store.state.islands), sound(store.state.buildings), sound(store.state.zones)]
-    const request: SolveRequest = { id: ++sent, roads, roadNodes, corners, islands }
+    const request: SolveRequest = { id: ++sent, roads, roadNodes, corners, islands, line: line6.data() }
+    // The corridor is cut into chunks along the line.
+    if (sentLine !== line6.sign()) groundStale = true
+    sentLine = line6.sign()
     if (groundStale) {
       // The solver only wants the walls: no trees and no land cover.
       request.ground = { buildings, streets, zones, roads, roadNodes, areas: { ...areas, features: [] }, trees: { ...trees, features: [] } }
@@ -211,6 +216,8 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
     }
     if (c.reset || c.touched.some((t) => ROADS.has(t.layer) && !store.previewCount)) schedule(ROAD_DELAY)
     else if (ground && !store.previewCount) schedule(GROUND_DELAY)
+    // The line was moved.
+    else if (!store.previewCount && line6.sign() !== sentLine) schedule(ROAD_DELAY)
   })
   // Once at the start: the map data may be ahead of the last bake.
   schedule(0)

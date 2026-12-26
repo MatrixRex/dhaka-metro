@@ -3,6 +3,7 @@
 // after the map has mounted, when the finished roads change, and 250 ms after a span or pillar
 // changes. Its issues are published to the store.
 import { lineToWorld } from '../../../src/roads/section.ts'
+import { line6 } from '../../../src/route.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import type { OnRoad } from '../../../src/worldmap/pillars.ts'
 import type { Issue } from '../../../src/worldmap/validate.ts'
@@ -45,11 +46,15 @@ export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwor
   const listeners = new Set<() => void>()
 
   const worker = new Worker(new URL('./viaduct-plan.worker.ts', import.meta.url), { type: 'module' })
-  let sent = 0
+  let sent = 0,
+    sentLine = ''
   function run() {
     timer = 0
     if (disposed) return
-    const request: PlanRequest = { id: ++sent, input: planInput(store) }
+    const request: PlanRequest = { id: ++sent, input: planInput(store), line: line6.data() }
+    // The road sections are along the line.
+    if (sentLine !== line6.sign()) stale = true
+    sentLine = line6.sign()
     if (stale) request.network = getNetwork()
     stale = false
     worker.postMessage(request)

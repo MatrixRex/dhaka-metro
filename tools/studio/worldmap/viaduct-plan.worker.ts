@@ -1,11 +1,12 @@
 // The viaduct planner for the World Map's checks, off the main thread: it takes about half a second.
 import { createRoadSections } from '../../../src/roads/section.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
+import { line6, type RouteData } from '../../../src/route.ts'
 import { planLine6 } from '../../../src/viaductgen/plan.ts'
 import { type OnRoad, type Pillar, pillarsOnRoad, stationPillars } from '../../../src/worldmap/pillars.ts'
 import type { MetroPlanInput } from '../../../src/metro/plan-input.ts'
 
-export type PlanRequest = { id: number; input: MetroPlanInput; /** Only sent when the roads changed. */ network?: RoadNetwork }
+export type PlanRequest = { id: number; input: MetroPlanInput; line: RouteData; /** Only sent when the roads or the line changed. */ network?: RoadNetwork }
 export type PlanReply = { id: number } & (
   | { issues: { id: string; msg: string; s: number }[]; onRoad: OnRoad[] }
   | { error: string }
@@ -15,6 +16,7 @@ let sections: ReturnType<typeof createRoadSections> | undefined
 
 onmessage = ({ data }: MessageEvent<PlanRequest>) => {
   try {
+    line6.set(data.line)
     if (data.network) sections = createRoadSections(data.network)
     const plan = planLine6(sections, data.input)
     const pillars: Pillar[] = plan.segments

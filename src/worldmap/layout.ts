@@ -20,10 +20,14 @@ export const STEP = 5
 export const START = line6.start
 /** The track every 5 m: x, z. */
 export const samples: [number, number][] = []
-for (let s = line6.start; s <= line6.length; s += STEP) {
-  const f = line6.frame(s)
-  samples.push([f.x, f.z])
+function sample() {
+  samples.length = 0
+  for (let s = line6.start; s <= line6.length; s += STEP) {
+    const f = line6.frame(s)
+    samples.push([f.x, f.z])
+  }
 }
+sample()
 
 /** Shoelace area of a flat ring; negative is clockwise in x, z. */
 export function area(ring: Ring): number {
@@ -72,11 +76,15 @@ export function inside(x: number, z: number, ring: Ring): boolean {
 /** Any whole numbers there are here give different keys. */
 const cellKey = (i: number, j: number) => i * 1000003 + j
 const cells = new Map<number, number[]>()
-samples.forEach((p, i) => {
-  const key = cellKey(Math.floor(p[0] / CELL), Math.floor(p[1] / CELL))
-  if (!cells.has(key)) cells.set(key, [])
-  cells.get(key)!.push(i)
-})
+function fillCells() {
+  cells.clear()
+  samples.forEach((p, i) => {
+    const key = cellKey(Math.floor(p[0] / CELL), Math.floor(p[1] / CELL))
+    if (!cells.has(key)) cells.set(key, [])
+    cells.get(key)!.push(i)
+  })
+}
+fillCells()
 /** How far the nearest sample is at most, from the first ring of cells round the place that has one. */
 function bound(x: number, z: number, cx: number, cz: number, span: number): number {
   let least = Infinity
@@ -132,6 +140,11 @@ export function nearTrack(x: number, z: number, reach = REACH + 20): Near {
 
 export type ChunkLayout = { count: number; origins: [number, number][] }
 let layout: ChunkLayout | undefined
+line6.onChange(() => {
+  sample()
+  fillCells()
+  layout = undefined
+})
 /** How many 200 m chunks there are and where each has its origin (whole metres on the track). */
 export function chunkLayout(): ChunkLayout {
   if (layout) return layout

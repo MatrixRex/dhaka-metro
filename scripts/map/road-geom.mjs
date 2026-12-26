@@ -62,13 +62,18 @@ export function closest(p, a, b) {
 }
 
 // ---- The track -------------------------------------------------------------
-const track = []
-for (let s = line6.start; s <= line6.length; s += 5) {
-  const f = line6.frame(s)
-  track.push({ s, p: [f.x, f.z], dir: [f.dirX, f.dirZ] })
+let trackGrid
+function sampleTrack() {
+  trackGrid = new Grid(64)
+  for (let s = line6.start; s <= line6.length; s += 5) {
+    const f = line6.frame(s)
+    const t = { s, p: [f.x, f.z], dir: [f.dirX, f.dirZ] }
+    trackGrid.insert(...t.p, ...t.p, t)
+  }
 }
-const trackGrid = new Grid(64)
-track.forEach((t) => trackGrid.insert(...t.p, ...t.p, t))
+sampleTrack()
+// The Studio's solver, when the map's line is edited.
+line6.onChange(sampleTrack)
 /** Chainage, metres right of the mapped track and its direction, or undefined far away. */
 export function onTrack(p, reach = REACH) {
   let best,

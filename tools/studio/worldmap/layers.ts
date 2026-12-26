@@ -102,7 +102,7 @@ export const OUTLINE_HINTS: Record<OutlineId, string> = {
   metroStations: 'The station boxes on the metro line of the map data (read-only).',
   metroPillars: 'Every pillar of the viaduct with its type. Click one to edit it, drag it along the line.',
   metroCurve: 'The viaduct centre: the curve of the metro control points. Click the deck beside it for the span.',
-  metroControl: 'The control points of the metro line and the straight line through them (read-only).',
+  metroControl: 'The control points of the metro line and the straight line through them. Drag a point, drag the line to cut it, Ctrl-click a point to remove it.',
 }
 export const DEFAULT_OUTLINES: OutlineSettings = {
   green: true,
@@ -147,6 +147,7 @@ const SHOWS: Record<string, LayerName | undefined> = {
   footbridges: 'footbridges',
   metroPillars: 'metroPillars',
   metroCurve: 'metroSpans',
+  metroControl: 'metroPoints',
   roads: 'roads',
   roadLines: 'roads',
   corners: 'corners',
@@ -938,31 +939,36 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
 
   // --- The line ---
 
-  const track = new Path2D()
-  for (let s = line6.start; s <= line6.length; s += line6.step) {
-    const f = line6.frame(s)
-    if (s === line6.start) track.moveTo(f.x, f.z)
-    else track.lineTo(f.x, f.z)
-  }
-  const bandLeft = new Path2D(),
-    bandRight = new Path2D()
-  for (let s = line6.start; s <= line6.length; s += 20) {
-    const f = line6.frame(s)
-    // Right of travel is (-dirZ, dirX).
-    const rx = -f.dirZ * REACH,
-      rz = f.dirX * REACH
-    const first = s === line6.start
-    if (first) {
-      bandRight.moveTo(f.x + rx, f.z + rz)
-      bandLeft.moveTo(f.x - rx, f.z - rz)
-    } else {
-      bandRight.lineTo(f.x + rx, f.z + rz)
-      bandLeft.lineTo(f.x - rx, f.z - rz)
+  /** The track and the band along it, made again when the line is another. */
+  let made: { sign: string; track: Path2D; bandLeft: Path2D; bandRight: Path2D } | undefined
+  function alongLine() {
+    if (made?.sign === line6.sign()) return made
+    const track = new Path2D()
+    for (let s = line6.start; s <= line6.length; s += line6.step) {
+      const f = line6.frame(s)
+      if (s === line6.start) track.moveTo(f.x, f.z)
+      else track.lineTo(f.x, f.z)
     }
+    const bandLeft = new Path2D(),
+      bandRight = new Path2D()
+    for (let s = line6.start; s <= line6.length; s += 20) {
+      const f = line6.frame(s)
+      // Right of travel is (-dirZ, dirX).
+      const rx = -f.dirZ * REACH,
+        rz = f.dirX * REACH
+      const first = s === line6.start
+      if (first) {
+        bandRight.moveTo(f.x + rx, f.z + rz)
+        bandLeft.moveTo(f.x - rx, f.z - rz)
+      } else {
+        bandRight.lineTo(f.x + rx, f.z + rz)
+        bandLeft.lineTo(f.x - rx, f.z - rz)
+      }
+    }
+    return (made = { sign: line6.sign(), track, bandLeft, bandRight })
   }
 
   // Chunk boundaries as the bake lays them out (src/worldmap/layout.ts).
-  const chunkCount = chunkLayout().count
   const chunkLine = (j: number) => {
     const f = line6.frame(START + j * CHUNK)
     return { f, rx: -f.dirZ * REACH, rz: f.dirX * REACH }
@@ -997,8 +1003,8 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
         g.ctx.strokeStyle = PALETTE.band
         g.ctx.lineWidth = g.px
         g.ctx.setLineDash([8 * g.px, 6 * g.px])
-        g.ctx.stroke(bandLeft)
-        g.ctx.stroke(bandRight)
+        g.ctx.stroke(alongLine().bandLeft)
+        g.ctx.stroke(alongLine().bandRight)
       },
     },
     {
@@ -1010,7 +1016,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
         ctx.lineWidth = g.px
         const every = CHUNK * g.cam.scale > 40 ? 1 : Math.max(1, Math.round(1000 / CHUNK))
         const labelEvery = CHUNK * g.cam.scale > 60 ? 1 : every
-        for (let j = 0; j < chunkCount; j += every) {
+        for (let j = 0, n = chunkLayout().count; j < n; j += every) {
           const { f, rx, rz } = chunkLine(j)
           const x0 = Math.min(f.x - rx, f.x + rx),
             x1 = Math.max(f.x - rx, f.x + rx),
@@ -1031,7 +1037,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
         if (!settings.track) return
         g.ctx.strokeStyle = PALETTE.track
         g.ctx.lineWidth = 2.5 * g.px
-        g.ctx.stroke(track)
+        g.ctx.stroke(alongLine().track)
       },
     },
     {
@@ -1057,7 +1063,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
 
   return {
     layers: layers.map((layer) => fading(layer, faded)),
-    stats: () => `${chunkCount} chunks`,
+    stats: () => `${chunkLayout().count} chunks`,
     /** Shows a freshly solved or baked road network. */
     setNetwork(next: RoadNetwork) {
       network = next

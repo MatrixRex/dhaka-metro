@@ -32,7 +32,8 @@ import { PALETTE } from './palette'
 import type { Edit, MapStore } from './store'
 import type { EditorTool, SnapState } from './toolbox'
 import { geometryOf, placeOf, type PillarPart } from '../../../src/metro/edit.ts'
-import { dragged as draggedPillar, metroData, metroOutlines, partsOnMap, pillarAt, pillarText, spanAt, beside as besideLine } from './metro-edit'
+import { moved as movedPoint, type Line as MetroLine } from '../../../src/metro/line-edit.ts'
+import { dragged as draggedPillar, metroData, metroOutlines, partsOnMap, pillarAt, pillarText, spanAt, beside as besideLine, controlAt, controlPointAt, cutEdits, lineEdits, removePoints } from './metro-edit'
 import type { MetroPillar } from '../../../src/worldmap/types.ts'
 import type { DrawContext, MapLayer, Point, WorldMapView } from './view'
 
@@ -50,6 +51,8 @@ function drawHandle(g: DrawContext, at: Point, active: boolean, colour: string) 
 }
 
 const PICK_PX = 7
+/** The control points and line of the metro are taken hold of from this many pixels to a metre. */
+const LINE_FROM = 0.08
 const HANDLE_PX = 6
 /** Pointer travel before a press becomes a drag. */
 const DRAG_PX = 3
@@ -71,6 +74,7 @@ const LAYER: Partial<Record<LayerName, string>> = {
   footbridges: 'footbridges',
   metroPillars: 'viaduct pillars',
   metroSpans: 'viaduct spans',
+  metroPoints: 'metro line',
   roads: 'roads',
   roadNodes: 'roads',
   corners: 'corners',
@@ -93,6 +97,10 @@ type Drag =
   | { kind: 'landing'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; arm?: number; stair?: number; preview: Feature | null }
   /** A pillar along the line, or without `part` a leg or the column of it across. `off`: from the pointer to what is held. */
   | { kind: 'pillar'; at: Point; client: Client; active: boolean; target: Target; orig: MetroPillar; part?: PillarPart; off: Point; preview: MetroPillar | null }
+  /** A control point of the metro line. `off`: from the pointer to it. */
+  | { kind: 'point'; at: Point; client: Client; active: boolean; target: Target; off: Point; next: MetroLine | null }
+  /** A piece of the control line: dragged, it is cut and gets a point. The ids are taken at the first move. */
+  | { kind: 'cut'; at: Point; client: Client; active: boolean; target: Target; ids?: { point: string; span: string }; next: MetroLine | null }
   /** An end of the span of a straight footbridge: left -1, right 1. */
   | { kind: 'span'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; side: -1 | 1; preview: Feature | null }
   /** An end (a, b) or the radius handle (r) of the selected corner. */
@@ -159,6 +167,8 @@ export function describe(store: MapStore, t: Target | null): string {
       return `${t.id} · viaduct pillar · ${pillarText(metroData(store), f as unknown as MetroPillar)}`
     case 'metroSpans':
       return `${t.id} · viaduct span · ${f.a} to ${f.b}`
+    case 'metroPoints':
+      return `${t.id} · metro control point · x ${f.x.toFixed(1)}, z ${f.z.toFixed(1)}`
     case 'roads':
       return `${t.id} · road · ${f.type}${f.name ? ' · ' + f.name : ''}`
     case 'corners':
@@ -330,7 +340,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     for (const k of store.hash.query(r.x0, r.z0, r.x1, r.z1)) {
       const colon = k.indexOf(':')
       const layer = k.slice(0, colon) as LayerName
-      if (!EDITABLE.has(layer) || layer === 'corners' || !env.pickable(layer)) continue
+      if (!EDITABLE.has(layer) || layer === 'corners' || layer === 'metroPoints' || !env.pickable(layer)) continue
       const id = k.slice(colon + 1)
       const f = store.get(layer, id)
       const b = f ? store.boxFor(layer, f) : null
@@ -341,15 +351,33 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     return found.length
   }
 
+  /** Takes control points of the metro line out, as one step; says why not. */
+  function removePoint(ids: readonly string[]): boolean {
+    said = true
+    const next = removePoints(store, ids)
+    if (typeof next === 'string') return (env.say?.(next, true), false)
+    const label = ids.length === 1 ? `Remove point ${ids[0]}` : `Remove ${ids.length} points`
+    select([])
+    if (!store.commit(label, lineEdits(store, next))) return false
+    env.say?.(`${label}.`)
+    return true
+  }
+
   /** A pillar under the pointer goes before what is on the ground; a span only where nothing but land is. */
   function metroPick(at: Point, hit: Hit | null): Target | null {
     const d = metroData(store)
     const tol = PICK_PX / view.cam.scale
+    const line = view.cam.scale >= LINE_FROM && env.pickable('metroPoints')
+    const point = line ? controlPointAt(d, at, tol) : null
+    if (point) return { layer: 'metroPoints', id: point }
     if (view.cam.scale >= 0.15 && env.pickable('metroPillars')) {
       const id = pillarAt(d, at, tol / 2)
       if (id) return { layer: 'metroPillars', id }
     }
     if (hit && !['areas', 'zones', 'trees'].includes(hit.layer)) return null
+    // The control line selects the span it belongs to.
+    const piece = line ? controlAt(d, at, tol) : null
+    if (piece) return { layer: 'metroSpans', id: piece }
     const id = env.pickable('metroSpans') ? spanAt(d, at, tol) : null
     return id ? { layer: 'metroSpans', id } : null
   }
@@ -362,7 +390,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
   }
   function startMove(clicked: Target, at: Point, client: Client): Drag {
     const items = selection
-      .filter((t) => !t.arm && editable(t) && t.layer !== 'metroPillars' && t.layer !== 'corners')
+      .filter((t) => !t.arm && editable(t) && t.layer !== 'metroPillars' && t.layer !== 'metroPoints' && t.layer !== 'corners')
       .map((target) => ({ target, orig: store.get(target.layer, target.id) as Feature }))
       .filter((i) => i.orig)
       .map((i) => ({ ...i, from: withLook(i.target, i.orig) }))
@@ -688,6 +716,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       if (d.target.layer === 'walls') return `${h.toFixed(1)} m high`
       return `${floorsOf(h)} ${floorsOf(h) === 1 ? 'floor' : 'floors'}, ${h} m`
     }
+    if (d.kind === 'point' || d.kind === 'cut') return ''
     if (d.kind === 'pillar') {
       const p = d.preview ?? d.orig
       if (d.part === undefined) return pillarText(metroData(store), p)
@@ -776,9 +805,16 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       }
       const metro = metroPick(at, hit)
       if (metro) {
+        if (metro.layer === 'metroPoints' && ev.ctrlKey) return void (editable(metro) && removePoint([metro.id]))
         if (ev.shiftKey) return select(selection.some((t) => same(t, metro)) ? selection.filter((t) => !same(t, metro)) : [...selection, metro])
         select([metro])
         if (metro.layer === 'metroPillars' && editable(metro)) pressPillar(metro, undefined, at, ev)
+        if (metro.layer === 'metroPoints' && editable(metro)) {
+          const p = store.get('metroPoints', metro.id) as unknown as { x: number; z: number }
+          drag = { kind: 'point', at, client, active: false, target: metro, off: { x: p.x - at.x, z: p.z - at.z }, next: null }
+        }
+        const onLine = metro.layer === 'metroSpans' && view.cam.scale >= LINE_FROM && env.pickable('metroPoints') && env.usable('metroPoints')
+        if (onLine && controlAt(metroData(store), at, PICK_PX / view.cam.scale) === metro.id) drag = { kind: 'cut', at, client, active: false, target: metro, next: null }
         return
       }
       // So is the middle of each gate of a selected wall.
@@ -858,6 +894,17 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           d.preview = { ...o, ...ends }
         }
         store.setPreviews([{ target: d.target, feature: d.preview as unknown as Feature }])
+        view.redraw()
+        return
+      }
+      if (drag.kind === 'point' || drag.kind === 'cut') {
+        const d = drag
+        // Only the points and spans are shown moved: the stations and pillars follow when it is let go.
+        if (d.kind === 'point') d.next = movedPoint(metroData(store), d.target.id, at.x + d.off.x, at.z + d.off.z)
+        else d.next = cutEdits(store, d.target.id, at, (d.ids ??= { point: store.newId('metroPoints'), span: store.newId('metroSpans') }))
+        const old = metroData(store)
+        const changed = <T extends { id: string }>(layer: LayerName, was: readonly T[], now: readonly T[]) => now.filter((f) => !was.includes(f)).map((f) => ({ target: { layer, id: f.id }, feature: f as unknown as Feature }))
+        store.setPreviews([...changed('metroPoints', old.points, d.next.points), ...changed('metroSpans', old.spans, d.next.spans)])
         view.redraw()
         return
       }
@@ -1020,6 +1067,14 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         view.redraw()
         return
       }
+      if (d.kind === 'point' || d.kind === 'cut') {
+        if (d.next) {
+          const label = d.kind === 'point' ? `Move point ${d.target.id}` : `Cut span ${d.target.id}`
+          if (store.commit(label, lineEdits(store, d.next)) && d.kind === 'cut') select([{ layer: 'metroPoints', id: d.ids!.point }])
+        }
+        view.redraw()
+        return
+      }
       if (d.kind === 'pillar') {
         if (d.preview && JSON.stringify(d.preview) !== JSON.stringify(d.orig))
           store.commit(d.part === undefined ? `Move ${d.target.id}` : `Set a distance of ${d.target.id}`, [{ layer: 'metroPillars', id: d.target.id, after: d.preview }])
@@ -1087,6 +1142,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       'Footbridge: drag it along its road, or on to another: it stays square on the road and takes its widths. Alt moves it freely. Drag a white square at an end to move that landing out or in, or to turn the footbridge.',
       'Footbridge over a crossing: drag a square to put that landing anywhere; near a footpath it stands on it, its stairs along the road. The round point beyond it turns the stairs, the one in the middle moves the middle alone, and a deck moves all of it. Alt: freely.',
       'Walls beside a road and footbridges over it go along when the road is bent, moved or made wider.',
+      'Metro line: drag a round control point to bend it; drag the dashed control line to cut a span and add a point there; Ctrl-click or Delete on a point removes it. Stations and pillars stay on the line. In 3D press Update 3D afterwards.',
       'Viaduct pillar: click it and drag it along the line; drag the round handle on a portal leg or an L column across. Delete removes it. Click the deck for its span: type, spacing and catenary are in Properties.',
       'Drag a white square (corner) to reshape; drag a pale diamond (edge middle) to add a corner.',
       'Ctrl-click a corner, or Delete on a clicked corner, removes it (never below 3 points, 2 for a wall).',
@@ -1285,6 +1341,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           } else if (t.layer === 'corners') {
             tracePath(lines, cornerLine(f as unknown as Corner))
           } else if (t.layer === 'metroPillars' || t.layer === 'metroSpans') {
+            // While the line is cut, the old span would hide the old and the new curve.
+            if (drag?.kind === 'cut' && drag.next) return
             for (const { line, closed } of metroOutlines(metroData(store, true), t)) {
               const path = closed ? shapes : lines
               for (let i = 0; i < line.length; i += 2) {
@@ -1535,6 +1593,11 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         if (!env.usable('roads')) return (env.say?.(refusal(['roads']), true), false)
         cancel()
         return reset(selection)
+      }
+      const points = selection.filter((t) => t.layer === 'metroPoints' && editable(t))
+      if (points.length) {
+        cancel()
+        return removePoint(points.map((t) => t.id))
       }
       const targets = selection.filter((t) => editable(t) || (t.layer === 'roads' && env.usable('roads')))
       if (!targets.length) {

@@ -6,7 +6,7 @@ import type { FolderApi } from 'tweakpane'
 import { builtAt } from '../../../src/worldmap/kerb.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { AREA_KINDS, CORNER_RADIUS_RANGE, ISLAND_ROUND_RANGE, BEND_RADIUS_RANGE, ROAD_FOOT_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, METRO_LIMITS, METRO_PIERS, PILLAR_TYPES, WALL_LIMITS, WALL_TYPES } from '../../../src/worldmap/types.ts'
-import type { Corner, JunctionArm, LayerName, MetroPillar, MetroSpan, Road, Wall, RoadNode } from '../../../src/worldmap/types.ts'
+import type { Corner, JunctionArm, LayerName, MetroPillar, MetroPoint, MetroSpan, Road, Wall, RoadNode } from '../../../src/worldmap/types.ts'
 import { addGate } from '../../../src/worldmap/wall-edit.ts'
 import { largestRadius } from '../../../src/worldmap/corner.ts'
 import { clockwise, convexHull, rowFromPolygon } from '../../../src/worldmap/convert.ts'
@@ -223,7 +223,7 @@ function convertOptions(sel: readonly Target[]): Record<string, string> | null {
   return null
 }
 
-const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', metroPillars: 'pillar', metroSpans: 'span', roads: 'road', roadNodes: 'road node', corners: 'corner', islands: 'island', walls: 'wall' }
+const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', metroPillars: 'pillar', metroSpans: 'span', metroPoints: 'metro point', roads: 'road', roadNodes: 'road node', corners: 'corner', islands: 'island', walls: 'wall' }
 
 /** The opening a median gets when it is given one, metres. */
 const GAP = 12
@@ -865,7 +865,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       return
     }
     const only = sel[0].layer
-    if (only === 'metroPillars' || only === 'metroSpans') return addMetro(sel)
+    if (only === 'metroPillars' || only === 'metroSpans' || only === 'metroPoints') return addMetro(sel)
     let list = EDITABLE.has(only) || only === 'roads' ? (FIELDS[only] ?? []) : []
     if (only === 'footbridges') {
       const kinds = new Set(sel.map((t) => (store.get('footbridges', t.id) as Feature | undefined)?.kind === 'junction'))
@@ -958,11 +958,20 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     if (sel.length > 1) {
       folder.title = `Properties: ${sel.length} ${KIND[t.layer]}s`
       if (t.layer === 'metroPillars') addAction('Delete', () => select.deleteSelected())
+      if (t.layer === 'metroPoints') folder.addButton({ title: 'Remove points' }).on('click', () => select.deleteSelected())
       return
     }
     folder.title = `Properties: ${t.id}`
     if (t.layer === 'metroPillars') addPillar(t)
-    else addSpan(t)
+    else if (t.layer === 'metroSpans') addSpan(t)
+    else addControlPoint(t)
+  }
+  function addControlPoint(t: Target) {
+    const p = store.get('metroPoints', t.id) as MetroPoint | undefined
+    if (!p) return
+    folder.addBinding({ at: `x ${p.x.toFixed(2)}, z ${p.z.toFixed(2)}` }, 'at', { label: 'at', readonly: true })
+    folder.addButton({ title: 'Remove point' }).on('click', () => select.deleteSelected())
+    addChecks(t)
   }
   function addChecks(t: Target) {
     infoFor = t
@@ -1055,7 +1064,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     // The measures of a point are kept on its roads.
     const roadHere = only?.layer === 'roadNodes' && touched.some((t) => t.layer === 'roads' && store.net.at(only.id).some((r) => r.id === t.id))
     const spanPillars = only?.layer === 'metroSpans' && touched.some((t) => t.layer === 'metroPillars')
-    if (only && (only.layer === 'metroPillars' || only.layer === 'metroSpans') && (reset || spanPillars || touched.some((t) => t.layer === only.layer && t.id === only.id))) return later()
+    if (only && (only.layer === 'metroPillars' || only.layer === 'metroSpans' || only.layer === 'metroPoints') && (reset || spanPillars || touched.some((t) => t.layer === only.layer && t.id === only.id))) return later()
     if (reset || roadHere || touched.some((t) => select.selection.some((s) => s.layer === t.layer && s.id === t.id))) {
       // The gap of the median comes and goes with its setting, and the arms of a junction are fields of their own.
       if (only?.layer === 'roadNodes' || (only && junctionOf(only))) return later()

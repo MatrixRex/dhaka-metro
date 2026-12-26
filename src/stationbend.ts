@@ -20,6 +20,7 @@ export function mitred(s: number): Frame {
 }
 
 const knots = new Map<number, Frame>()
+line6.onChange(() => knots.clear())
 function knot(k: number) {
   let f = knots.get(k)
   if (!f) knots.set(k, (f = mitred(k * line6.step)))

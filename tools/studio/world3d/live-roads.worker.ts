@@ -14,11 +14,12 @@ import type { Lamp } from '../../../src/placement.ts'
 import { lampRoadsFromNetwork, placeLamps } from '../../../src/streetlights'
 import { planKey, planLine6 } from '../../../src/viaductgen/plan'
 import { signOf } from '../../../src/keep.ts'
+import { line6, type RouteData } from '../../../src/route.ts'
 import { openKeeper } from '../keep-db'
 import type { MetroPlanInput } from '../../../src/metro/plan-input.ts'
 
 export type LiveRequest =
-  | { kind: 'network'; version: number; network: RoadNetwork; marks: MetroPlanInput; /** Building outlines, once. */ houses?: Float32Array[]; /** Not to be kept: a slider is moving. */ trial?: boolean }
+  | { kind: 'network'; version: number; network: RoadNetwork; marks: MetroPlanInput; line: RouteData; /** Building outlines, once. */ houses?: Float32Array[]; /** Not to be kept: a slider is moving. */ trial?: boolean }
   | { kind: 'chunk'; id: number; lod: Lod }
   | { kind: 'extras'; version: number }
   /** The building outlines changed: the next extras have other lamps. */
@@ -29,7 +30,8 @@ export type LiveReply =
   | { kind: 'extras'; version: number; bushes: MedianSpot[]; lamps: Lamp[] }
   | { kind: 'error'; of: LiveRequest['kind']; version: number; error: string }
 
-const chainageAt = makeChainageLookup()
+let chainageAt = makeChainageLookup()
+line6.onChange(() => (chainageAt = makeChainageLookup()))
 let houses: Float32Array[] = []
 /** What of a network is kept. `stamps`: for each chunk, the sign of the network it last looked different in. */
 type Worked = { network: RoadNetwork; table: RoadSectionTable; layout: RoadLayout; planKey: string; stamps: Map<number, string> }
@@ -50,8 +52,9 @@ async function answer(data: Exclude<LiveRequest, { kind: 'houses' }>): Promise<[
   if (data.kind === 'network') {
     const began = performance.now()
     if (data.houses) houses = data.houses
+    line6.set(data.line)
     const { network, marks } = data
-    const sign = signOf(network, marks)
+    const sign = signOf(line6.sign(), network, marks)
     const left = now ? undefined : await keeper?.get('network')
     const reply = (n: Now, changed: number[]): [LiveReply, Transferable[]] => [
       { kind: 'network', version: data.version, ms: performance.now() - began, table: n.table, layout: n.layout, changed, planKey: n.planKey },

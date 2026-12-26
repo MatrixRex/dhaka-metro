@@ -1,21 +1,61 @@
 // The surveyed line: s is chainage in metres from Uttara North, x east, z south.
+import { signOf } from './keep.ts'
 import { data } from './route/line6.data.ts'
 
 export type Station = { en: string; bn: string; at: number; side: number }
 export type Frame = { x: number; z: number; dirX: number; dirZ: number; heading: number }
+/** The line as line6.data.ts has it. */
+export type RouteData = { step: number; start: number; xz: string; stations: Station[]; limits: [number, number, number][] }
 
 export class Route {
-  readonly stations: Station[] = data.stations
-  readonly limits = data.limits
-  readonly step = data.step
-  readonly start = data.start
+  // Copies: set() changes them in place, for those who hold on to them.
+  readonly stations: Station[] = data.stations.map((s) => ({ ...s }))
+  readonly limits: [number, number, number][] = [...data.limits]
+  step: number = data.step
+  start: number = data.start
   /** Chainage of the last sample, past the end of the passenger line. */
-  readonly length: number
-  private xz: Float32Array
+  length = 0
+  private xz!: Float32Array
+  private raw = ''
+  private signed = ''
+  private listeners: (() => void)[] = []
 
   constructor() {
-    this.xz = new Float32Array(Uint8Array.from(atob(data.xz), (c) => c.charCodeAt(0)).buffer)
-    this.length = data.start + (this.xz.length / 2 - 1) * data.step
+    this.read(data)
+  }
+
+  private read(from: RouteData) {
+    this.raw = from.xz
+    this.signed = ''
+    this.xz = new Float32Array(Uint8Array.from(atob(from.xz), (c) => c.charCodeAt(0)).buffer)
+    this.step = from.step
+    this.start = from.start
+    this.length = from.start + (this.xz.length / 2 - 1) * from.step
+  }
+
+  /** Replaces the line while the program runs (the Studio, when the map's line is edited). */
+  set(next: RouteData): boolean {
+    if (next.xz === this.raw && JSON.stringify([next.stations, next.limits]) === JSON.stringify([this.stations, this.limits])) return false
+    this.read(next)
+    this.stations.splice(0, this.stations.length, ...next.stations.map((s) => ({ ...s })))
+    this.limits.splice(0, this.limits.length, ...next.limits)
+    for (const fn of this.listeners) fn()
+    return true
+  }
+
+  /** The present line, to set it elsewhere (a worker). */
+  data(): RouteData {
+    return { step: this.step, start: this.start, xz: this.raw, stations: this.stations.map((s) => ({ ...s })), limits: [...this.limits] }
+  }
+
+  /** A short text that is another for another line. */
+  sign() {
+    return (this.signed ||= signOf(this.raw, this.stations, this.limits))
+  }
+
+  /** For what is worked out from the line once and kept. */
+  onChange(fn: () => void) {
+    this.listeners.push(fn)
   }
 
   /** Position and heading at s. Right of travel is (-dirZ, dirX). */

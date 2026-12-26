@@ -9,14 +9,20 @@ function offset(s: number) {
   return { x: f.x - 4.3 * f.dz, z: f.z + 4.3 * f.dx }
 }
 
-const { start, step, length } = line6
-const distance = new Float64Array(1 + Math.round((length - start) / step))
-for (let i = 1; i < distance.length; i++) {
-  const a = offset(start + (i - 1) * step)
-  const b = offset(start + i * step)
-  distance[i] = distance[i - 1] + Math.hypot(b.x - a.x, b.z - a.z)
+let start: number, step: number, distance: Float64Array, last: number
+function measure() {
+  ;({ start, step } = line6)
+  distance = new Float64Array(1 + Math.round((line6.length - start) / step))
+  for (let i = 1; i < distance.length; i++) {
+    const a = offset(start + (i - 1) * step)
+    const b = offset(start + i * step)
+    distance[i] = distance[i - 1] + Math.hypot(b.x - a.x, b.z - a.z)
+  }
+  last = distance.length - 1
 }
-const last = distance.length - 1
+measure()
+// After stationbend's own listener, which was registered when it was imported.
+line6.onChange(measure)
 
 /** Increasing metres northbound, anchored at the southern end of the survey. */
 export function returnDistance(s: number) {

@@ -52,7 +52,7 @@ let cachedRoads: RoadNetwork | null = null
 let unbaked = false
 
 /** Layers that can be locked so that clicks and boxes pass over them. */
-const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges', 'metroPillars', 'metroSpans', 'roads', 'corners', 'islands', 'walls'] as const
+const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges', 'metroPillars', 'metroSpans', 'metroPoints', 'roads', 'corners', 'islands', 'walls'] as const
 const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   buildings: 'Lock buildings',
   areas: 'Lock land cover and water',
@@ -61,6 +61,7 @@ const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   footbridges: 'Lock footbridges',
   metroPillars: 'Lock viaduct pillars',
   metroSpans: 'Lock viaduct spans',
+  metroPoints: 'Lock metro line',
   roads: 'Lock roads',
   corners: 'Lock corners',
   islands: 'Lock traffic islands',
@@ -95,6 +96,8 @@ export const adapter: StudioAdapter = {
   cameraMode: 'orbit',
   hideGround: true,
   async mount(stage, panel) {
+    // The line as baked: the map's line replaces it while the World Map is open.
+    const bakedLine = { data: line6.data() }
     const store = await stage.runBusy('Loading the map data…', async () => {
       cachedRoads ??= await loadRoads('/route/roads.bin.gz')
       return await createMapStore()
@@ -114,7 +117,7 @@ export const adapter: StudioAdapter = {
     const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean; split: Partial<SplitSettings>; group: GroupId; dataOpacity: number }>(SETTINGS_KEY)
     const outlines: OutlineSettings = { ...DEFAULT_OUTLINES, ...saved?.layers }
     const imagerySettings: ImagerySettings = { on: true, opacity: 0.85, maxZoom: 18, ...saved?.imagery }
-    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, metroPillars: false, metroSpans: false, roads: false, corners: false, islands: false, walls: false, ...saved?.locks }
+    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, metroPillars: false, metroSpans: false, metroPoints: false, roads: false, corners: false, islands: false, walls: false, ...saved?.locks }
     const snap = { on: saved?.snap !== false }
     const splitSettings: SplitSettings = { mode: '2d', share: 0.5, follow: true, ...saved?.split }
     /** What is being edited: only its features can be picked and only its tools are shown. */
@@ -149,6 +152,8 @@ export const adapter: StudioAdapter = {
                     ? outlines.metroPillars
                     : layer === 'metroSpans'
                     ? outlines.metroCurve
+                    : layer === 'metroPoints'
+                    ? outlines.metroControl
                     : layer === 'corners' || layer === 'islands' || layer === 'walls'
                       ? outlines[layer]
                       : layer === 'streets'
@@ -456,6 +461,7 @@ export const adapter: StudioAdapter = {
             check?.networkChanged()
           }
           unbaked = false
+          bakedLine.data = line6.data()
           ok = true
         }
       } catch (err) {
@@ -816,6 +822,8 @@ export const adapter: StudioAdapter = {
         imagery.dispose()
         view.dispose()
         host.remove()
+        // What else runs in the Studio has the baked line.
+        line6.set(bakedLine.data)
       },
     }
   },

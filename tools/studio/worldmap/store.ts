@@ -2,6 +2,8 @@
 // it with undo and redo, the issues the checks find, a draft kept in localStorage, and saving.
 // Data is only ever fetched, never imported, so saving a layer does not hot-reload anything.
 import { affectedRoads, roadPath } from '../../../src/worldmap/bend.ts'
+import { routeData } from '../../../src/metro/line.ts'
+import { line6 } from '../../../src/route.ts'
 import { History, applyDraft, applyEdits, applyOps, diffSinceSave, invertOps, mendRoads } from '../../../src/worldmap/edits.ts'
 import type { Draft, Op } from '../../../src/worldmap/edits.ts'
 import { followRoads, type Measure } from '../../../src/worldmap/follow.ts'
@@ -23,6 +25,7 @@ const OLD_DRAFT_KEY = 'dhaka-studio.worldmap-draft.v1'
 const URL_MAP = '/__editor/mapdata'
 const SAVE_DELAY = 500
 const SITE_DELAY = 300
+const LINE_LAYERS: ReadonlySet<LayerName> = new Set<LayerName>(['metroPoints', 'metroSpans', 'metroStations'])
 const SITE_LAYERS: ReadonlySet<LayerName> = new Set<LayerName>(['buildings', 'roads', 'roadNodes', 'streets'])
 
 type AnyFeature = { id: string } & Record<string, unknown>
@@ -212,6 +215,25 @@ export async function createMapStore() {
     return [...of('walls', by.walls(free('walls', inBox<Wall>('walls', by.box)))), ...of('footbridges', by.bridges(free('footbridges', inBox<Footbridge>('footbridges', by.box))))]
   }
 
+  // --- The metro line ---
+
+  let lineMade = ''
+  let checkTimer = 0
+  /** The program's line follows the map's (src/route.ts). True when it changed. */
+  function applyLine(): boolean {
+    const { metroPoints, metroSpans, metroStations } = state
+    const from = JSON.stringify([metroPoints.features, metroSpans.features.map((s) => [s.a, s.b, s.limit]), metroStations.features.map((s) => [s.en, s.bn, s.x, s.z])])
+    if (from === lineMade || !metroPoints.features.length || !metroStations.features.length) return false
+    lineMade = from
+    try {
+      return line6.set(routeData(metroPoints.features, metroSpans.features, metroStations.features))
+    } catch (e) {
+      console.warn('The metro line cannot be built: ' + (e as Error).message)
+      return false
+    }
+  }
+  applyLine()
+
   // --- Issues ---
 
   let issues: Issue[] = validateAll(state)
@@ -280,7 +302,17 @@ export async function createMapStore() {
       ids.add(id)
       touched.push({ layer: 'roads', id, before, after })
     }
+    const lineMoved = ops.some((op) => LINE_LAYERS.has(op.layer)) && applyLine()
     revalidate(ids)
+    if (lineMoved) {
+      staleSite(true)
+      // What now stands on the line, anywhere on it: a moment later, as every feature is looked at.
+      window.clearTimeout(checkTimer)
+      checkTimer = window.setTimeout(() => {
+        issues = validateAll(state)
+        emit({ touched: [], reset: false })
+      }, 50)
+    }
     scheduleDraft()
     if (ops.some((op) => SITE_LAYERS.has(op.layer))) staleSite()
     emit({ touched, reset: false })
@@ -522,6 +554,7 @@ export async function createMapStore() {
       linkAll()
       hash.clear()
       fillHash(hash, state)
+      applyLine()
       issues = validateAll(state)
       window.clearTimeout(draftTimer)
       writeDraft()

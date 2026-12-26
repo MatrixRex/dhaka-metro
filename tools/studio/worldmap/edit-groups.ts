@@ -11,7 +11,7 @@ export const EDIT_GROUPS: readonly EditGroup[] = [
   { id: 'all', label: 'All', title: 'Everything on the map', layers: [], tools: [] },
   { id: 'roads', label: 'Roads', title: 'Only roads, crossings, corners and traffic islands', layers: ['roads', 'roadNodes', 'corners', 'islands'], tools: ['road', 'split', 'median', 'corner', 'round', 'island'] },
   { id: 'structures', label: 'Structures', title: 'Only footbridges', layers: ['footbridges'], tools: ['footbridge'] },
-  { id: 'metro', label: 'Metro', title: 'Only the viaduct: spans and pillars', layers: ['metroSpans', 'metroPillars'], tools: [] },
+  { id: 'metro', label: 'Metro', title: 'Only the metro: the line, spans and pillars', layers: ['metroPoints', 'metroSpans', 'metroPillars'], tools: [] },
   { id: 'buildings', label: 'Buildings & walls', title: 'Only buildings, building zones and walls', layers: ['buildings', 'zones', 'walls'], tools: ['polygon', 'rectangle', 'line'] },
   { id: 'land', label: 'Land & trees', title: 'Only land cover, water and trees', layers: ['areas', 'trees'], tools: ['polygon', 'rectangle', 'point', 'line'] },
 ]

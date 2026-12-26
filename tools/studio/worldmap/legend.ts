@@ -62,8 +62,8 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
     entries: [
       { mark: line(PALETTE.track, 3), name: 'Track centreline', text: 'the metro line' },
       { mark: circle({ fill: PALETTE.station.fill, stroke: PALETTE.station.stroke }), name: 'Stations', text: 'a blue dot per station' },
-      { mark: line(PALETTE.metro.curve, 1.5), name: 'Viaduct centre', text: 'the curve of the metro line in the map data (read-only)' },
-      { mark: line(PALETTE.metro.control, 1.5, true), name: 'Metro control line', text: 'the control points that shape the curve' },
+      { mark: line(PALETTE.metro.curve, 1.5), name: 'Viaduct centre', text: 'the curve of the metro line in the map data; while a point is dragged the old stretch is dashed white' },
+      { mark: line(PALETTE.metro.control, 1.5, true), name: 'Metro control line', text: 'the control points that shape the curve: drag one, or drag the line to add one' },
       { mark: poly(PALETTE.metro.station), name: 'Station outlines', text: 'the station boxes, bent along the line' },
       { mark: circle({ fill: PALETTE.metro.pillar.pier, stroke: PALETTE.metro.pillar.pier }, 4), name: 'Pillar: pier', text: 'a single pier' },
       { mark: circle({ fill: PALETTE.metro.pillar.portal, stroke: PALETTE.metro.pillar.portal }, 4), name: 'Pillar: portal', text: 'a frame, its legs and crossbeam' },

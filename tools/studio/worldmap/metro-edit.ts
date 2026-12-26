@@ -3,9 +3,12 @@
 // steps that are committed.
 import { arcOf, geometryOf, movePart, movePillar, newPillar, pillarParts, placeOf, relaySpan, retype, type Frame, type MetroData, type NewPillar, type PillarPart, type PillarType } from '../../../src/metro/edit.ts'
 import { metroPlanInput, type MetroGeometry, type MetroPlanInput } from '../../../src/metro/plan-input.ts'
+import { cut, followLine, removed, type Line } from '../../../src/metro/line-edit.ts'
+import { chainPoints } from '../../../src/metro/line.ts'
 import { frameAt, nearest } from '../../../src/metro/spline.ts'
 import { createRoadSections, type RoadSections } from '../../../src/roads/section.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
+import { line6 } from '../../../src/route.ts'
 import { planLine6 } from '../../../src/viaductgen/plan.ts'
 import type { MetroPillar, MetroSpan, Ring } from '../../../src/worldmap/types.ts'
 import type { Target } from '../../../src/worldmap/spatial.ts'
@@ -101,6 +104,70 @@ export function metroOutlines(d: MetroData, t: Target): { line: Ring; closed: bo
   return p ? partsOnMap(g, p).map((part) => ({ line: part.ring, closed: true })) : []
 }
 
+/** The control point under a place. */
+export function controlPointAt(d: MetroData, at: Point, tol: number): string | null {
+  let best: string | null = null,
+    least = tol
+  for (const p of d.points) {
+    const off = Math.hypot(p.x - at.x, p.z - at.z)
+    if (off <= least) [least, best] = [off, p.id]
+  }
+  return best
+}
+
+/** The span whose piece of the control line is under a place. */
+export function controlAt(d: MetroData, at: Point, tol: number): string | null {
+  const byId = new Map(d.points.map((p) => [p.id, p]))
+  let best: string | null = null,
+    least = tol
+  for (const s of d.spans) {
+    const a = byId.get(s.a),
+      b = byId.get(s.b)
+    if (!a || !b) continue
+    const dx = b.x - a.x,
+      dz = b.z - a.z
+    const f = Math.max(0, Math.min(1, ((at.x - a.x) * dx + (at.z - a.z) * dz) / (dx * dx + dz * dz || 1)))
+    const off = Math.hypot(at.x - a.x - dx * f, at.z - a.z - dz * f)
+    if (off <= least) [least, best] = [off, s.id]
+  }
+  return best
+}
+
+export const cutEdits = (store: MapStore, span: string, at: Point, ids: { point: string; span: string }): Line => cut(metroData(store), span, at, ids)
+
+/** The line without these points, or why it cannot be. */
+export function removePoints(store: MapStore, ids: readonly string[]): Line | string {
+  let line: Line = metroData(store)
+  for (const id of ids) {
+    const next = removed(line, id)
+    if (typeof next === 'string') return next
+    line = next
+  }
+  return line
+}
+
+/** A changed line as one step: its points and spans, and the stations and pillars that stay on it. */
+export function lineEdits(store: MapStore, next: Line): Edit[] {
+  const d = metroData(store)
+  const follow = followLine(d, next)
+  const diff = <T extends { id: string }>(layer: Edit['layer'], was: readonly T[], now: readonly T[]): Edit[] => {
+    const old = new Map(was.map((f) => [f.id, f]))
+    const kept = new Set(now.map((f) => f.id))
+    return [
+      ...now.filter((f) => JSON.stringify(old.get(f.id)) !== JSON.stringify(f)).map((f): Edit => ({ layer, id: f.id, after: f as unknown as Edit['after'] })),
+      ...was.filter((f) => !kept.has(f.id)).map((f): Edit => ({ layer, id: f.id, after: null })),
+    ]
+  }
+  // The chain must hold, or nothing could be worked out from it any more.
+  chainPoints(next.points, next.spans)
+  return [
+    ...diff('metroPoints', d.points, next.points),
+    ...diff('metroSpans', d.spans, next.spans),
+    ...follow.stations.map((s): Edit => ({ layer: 'metroStations', id: s.id, after: s as unknown as Edit['after'] })),
+    ...follow.pillars.map((p): Edit => ({ layer: 'metroPillars', id: p.id, after: p as unknown as Edit['after'] })),
+  ]
+}
+
 /** Where the pointer takes a pillar, or one of its parts, when dragged to a place. */
 export function dragged(store: MapStore, orig: MetroPillar, part: PillarPart | undefined, to: Point): MetroPillar {
   const d = metroData(store)
@@ -118,14 +185,14 @@ export function pillarText(d: MetroData, p: MetroPillar): string {
 }
 
 export function createMetroActions(store: MapStore, network: () => RoadNetwork) {
-  let sections: { of: RoadNetwork; made: RoadSections } | undefined
+  let sections: { of: RoadNetwork; line: string; made: RoadSections } | undefined
 
   /** The legs the planner would give a portal there over the present roads. */
   function frameAtArc(arc: number): Frame {
     const d = metroData(store)
     const s = geometryOf(d).chainage(arc)
     const of = network()
-    if (sections?.of !== of) sections = { of, made: createRoadSections(of) }
+    if (sections?.of !== of || sections.line !== line6.sign()) sections = { of, line: line6.sign(), made: createRoadSections(of) }
     const plan = planLine6(sections.made, { pillars: [{ id: 'new', s, type: 'portal' }], spans: [], crossovers: [] })
     const found = plan.segments.flatMap((seg) => seg.plans).find((p) => p.id === 'new')?.plan
     if (found?.type !== 'portal') return { left: 8, right: 8 }

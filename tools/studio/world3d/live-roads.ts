@@ -1,5 +1,6 @@
 // The live 3D view's side of live-roads.worker.ts: hands it every new network, and what comes back to
 // the world. A network that arrives while one is being worked out waits; only the latest is kept.
+import { line6 } from '../../../src/route'
 import type { RoadSource } from '../../../src/roads/game'
 import { createRoadSections, type RoadSections } from '../../../src/roads/section.ts'
 import type { MedianSpot } from '../../../src/roads/props.ts'
@@ -45,7 +46,7 @@ export function createLiveRoads(first: { network: RoadNetwork; marks: MetroPlanI
 
   function send(next: Next, houses?: Float32Array[]) {
     sent = next
-    post({ kind: 'network', version: ++version, network: next.network, marks: next.marks, houses, trial: next.trial })
+    post({ kind: 'network', version: ++version, network: next.network, marks: next.marks, line: line6.data(), houses, trial: next.trial })
   }
   function askExtras() {
     if (!extrasDue || extrasAsked || chunks || sent || !listener) return

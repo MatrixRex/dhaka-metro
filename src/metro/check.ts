@@ -2,7 +2,20 @@
 import { ENTRANCE_TYPES, METRO_LIMITS, METRO_PIERS, PILLAR_TYPES } from '../worldmap/types.ts'
 import type { MetroPillar, MetroPoint, MetroSpan, MetroStation } from '../worldmap/types.ts'
 import { centreCurve, chainPoints } from './line.ts'
-import { nearest } from './spline.ts'
+import { frameAt, nearest, type Sampled } from './spline.ts'
+
+/** A curve tighter than this is warned about, metres. The line as surveyed has none under 145 m. */
+export const MIN_RADIUS = 140
+/** The radius is that of the circle through the places this far either side. */
+const CHORD = 10
+
+function radiusAt(c: Sampled, s: number): number {
+  const a = frameAt(c, s - CHORD),
+    b = frameAt(c, s),
+    d = frameAt(c, s + CHORD)
+  const cross = Math.abs((b.x - a.x) * (d.z - a.z) - (b.z - a.z) * (d.x - a.x))
+  return cross > 1e-6 ? (Math.hypot(b.x - a.x, b.z - a.z) * Math.hypot(d.x - b.x, d.z - b.z) * Math.hypot(d.x - a.x, d.z - a.z)) / (2 * cross) : Infinity
+}
 
 export type MetroIssue = { level: 'error' | 'warning'; layer: 'metroPoints' | 'metroSpans' | 'metroStations' | 'metroPillars'; id: string; msg: string; x: number; z: number }
 
@@ -72,7 +85,20 @@ export function checkMetro(points: readonly MetroPoint[], spans: readonly MetroS
     if ((b.x - a.x) * (c.x - b.x) + (b.z - a.z) * (c.z - b.z) <= 0) add('error', 'metroPoints', b.id, 'the control line doubles back here', b.x, b.z)
   }
   const curve = centreCurve(chain)
-  const at = stations.map((st) => ({ st, ...nearest(curve, st.x, st.z) })).sort((p, q) => p.s - q.s)
+  // Too tight a curve: the worst place of each stretch, at the control point beside it.
+  let worst: { r: number; s: number } | null = null
+  for (let s = CHORD; s <= curve.length - CHORD + 5; s += 5) {
+    const r = s <= curve.length - CHORD ? radiusAt(curve, s) : Infinity
+    if (r < MIN_RADIUS) {
+      if (!worst || r < worst.r) worst = { r, s }
+    } else if (worst) {
+      const near = chain.reduce((best, p, i) => (Math.abs(curve.sAt[i] - worst!.s) < Math.abs(curve.sAt[best] - worst!.s) ? i : best), 0)
+      const f = frameAt(curve, worst.s)
+      add('warning', 'metroPoints', chain[near].id, `the curve has a radius of ${Math.round(worst.r)} m here, under ${MIN_RADIUS} m`, f.x, f.z)
+      worst = null
+    }
+  }
+  const at =stations.map((st) => ({ st, ...nearest(curve, st.x, st.z) })).sort((p, q) => p.s - q.s)
   at.forEach(({ st, s, d }, i) => {
     if (d > 5) add('error', 'metroStations', st.id, `${d.toFixed(1)} m off the line`, st.x, st.z)
     else if (d > 0.5) add('warning', 'metroStations', st.id, `${d.toFixed(1)} m off the line`, st.x, st.z)

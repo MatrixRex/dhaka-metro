@@ -3,6 +3,7 @@
 // says which code a part has (vite-editor-plugin.ts). Works on the page and in workers. Without a database, or when
 // anything goes wrong, everything is simply made again.
 import type { Keeper, Kept } from '../../src/keep.ts'
+import { line6 } from '../../src/route.ts'
 
 export type KeepPart = 'roads' | 'live' | 'world'
 const STORE = 'kept'
@@ -35,7 +36,8 @@ export async function openKeeper(part: KeepPart): Promise<Keeper | undefined> {
       async get(slot) {
         try {
           const had = (await request(db.transaction(STORE).objectStore(STORE).get(place(slot)))) as (Kept & { code: string }) | undefined
-          return had?.code === code.id ? had : undefined
+          // The line may be another than the code has, while it is edited.
+          return had?.code === `${code.id} ${line6.sign()}` ? had : undefined
         } catch {
           return undefined
         }
@@ -45,7 +47,7 @@ export async function openKeeper(part: KeepPart): Promise<Keeper | undefined> {
         try {
           const t = db.transaction(STORE, 'readwrite')
           t.onabort = () => console.warn(`[kept] ${place(slot)} was not kept:`, t.error)
-          t.objectStore(STORE).put({ code: code.id, sign, data }, place(slot))
+          t.objectStore(STORE).put({ code: `${code.id} ${line6.sign()}`, sign, data }, place(slot))
         } catch (e) {
           console.warn(`[kept] ${place(slot)} was not kept:`, e)
         }

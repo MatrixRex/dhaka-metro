@@ -9,6 +9,7 @@ import { footbridgeSites, type FootbridgeSite } from '../../../src/footbridges.d
 import { landmarkSites, type LandmarkSite } from '../../../src/landmarks.data'
 import { GROUND } from '../../../src/placement.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
+import { line6 } from '../../../src/route.ts'
 import { housesOf } from '../../../src/streetlights'
 import { metroPlanData } from '../../../src/metro/pillars.data'
 import type { MetroPlanInput } from '../../../src/metro/plan-input.ts'
@@ -206,13 +207,14 @@ export function createSplitView(env: {
   /** How often other roads were handed to the 3D view (for the checks). */
   let roadsSent = 0
   function sendRoads() {
-    if (!roads) return
+    if (!roads || lineMoved()) return
     roadsDue = settings.mode === '2d'
     if (roadsDue) return
     roadsSent++
     roads.set(env.network(), marks())
   }
   function sendFootbridges() {
+    if (lineMoved()) return
     bridgesDue = settings.mode === '2d'
     if (bridgesDue) return
     fillFootbridges()
@@ -244,6 +246,9 @@ export function createSplitView(env: {
   /** Landmarks or streets changed since the world was built. */
   let cityStale = false
   let shownNote = ''
+  /** The metro line the world was built along. While it is another, nothing is put into that world: Update 3D builds anew. */
+  let builtLine = ''
+  const lineMoved = () => !!world && builtLine !== line6.sign()
 
   function refreshNote() {
     const solving = env.roadState()
@@ -254,14 +259,16 @@ export function createSplitView(env: {
           ? progress
           : error
             ? `The 3D view could not be built: ${error}`
-            : cityStale
+            : lineMoved()
+              ? 'The metro line moved since this was built.'
+              : cityStale
               ? 'Landmarks or streets changed since this was built.'
               : roads?.busy || solving.busy
                 ? 'Updating the roads…'
                 : solving.error
                   ? `The roads here are not up to date: ${solving.error}`
                   : ''
-    const button = loading || settings.mode === '2d' ? '' : error ? 'Try again' : cityStale ? 'Update 3D' : ''
+    const button = loading || settings.mode === '2d' ? '' : error ? 'Try again' : cityStale || lineMoved() ? 'Update 3D' : ''
     if (text + button === shownNote) return
     shownNote = text + button
     noteText.textContent = text
@@ -494,6 +501,7 @@ export function createSplitView(env: {
       await env.roadsReady()
       if (!current()) return
       cityStale = false
+      builtLine = line6.sign()
       const { buildings, streets, areas, trees } = store.state
       const packed = packCorridor({ streets, buildings: { ...buildings, features: [] }, areas: { ...areas, features: [] }, trees: { ...trees, features: [] } })
       filled = null
@@ -863,12 +871,14 @@ export function createSplitView(env: {
       const c = view.cursor
       mark.visible = settings.mode === 'split' && !!c
       if (c) mark.position.set(c.x, HEIGHT, c.z)
-      tryRoads()
-      moveFootbridges()
-      moveViaduct()
-      moveWalls()
-      moveHouses()
-      moveLand()
+      if (!lineMoved()) {
+        tryRoads()
+        moveFootbridges()
+        moveViaduct()
+        moveWalls()
+        moveHouses()
+        moveLand()
+      }
       if (drawnStale || drawnRev !== store.previewRev) redrawLines()
       world.update(step)
       // The camera has moved: the handles keep their size and place on the screen.
