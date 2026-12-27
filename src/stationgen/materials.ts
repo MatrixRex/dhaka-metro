@@ -275,6 +275,12 @@ vec3 sPerturb(vec3 N, vec3 pos, vec2 uv, vec3 nTex, float strength) {
 }
 `
 
+/** geom.ts shadeFor, made continuous between its three values. */
+const FACE_SHADE = /* glsl */ `
+float sFaceShade(float y) {
+  return mix(0.94, y > 0.0 ? 1.0 : 0.78, smoothstep(0.0, 1.0, abs(y)));
+}`
+
 export function createStationMaterials(
   atlas: T.Texture | null = null,
   options: { baseY?: number } = {},
@@ -354,7 +360,21 @@ export function createStationMaterials(
   }`,
         )
     }
-    if (bevel) attachHotCompile('station-bevel', surface, 'station-surface-bevel-v2', withBevel(compile))
+    // The kit bakes a shade by the way each face looks (geom.ts shadeFor: top 1, sides 0.94,
+    // underside 0.78). Left in the vertex colour it steps at every edge and keeps a bevelled edge
+    // looking sharp, so across the bevel band it follows the bevelled normal instead.
+    const compileBevelled = (shader: T.WebGLProgramParametersWithUniforms, renderer: T.WebGLRenderer) => {
+      withBevel(compile)(shader, renderer)
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\n' + FACE_SHADE)
+        .replace(
+          'normal = bevelNormal(normal, -vViewPosition);',
+          /* glsl */ `vec3 sFlat = normal;
+normal = bevelNormal(normal, -vViewPosition);
+diffuseColor.rgb *= sFaceShade(inverseTransformDirection(normal, viewMatrix).y) / sFaceShade(inverseTransformDirection(sFlat, viewMatrix).y);`,
+        )
+    }
+    if (bevel) attachHotCompile('station-bevel', surface, 'station-surface-bevel-v3', compileBevelled)
     else attachHotCompile('architecture', surface, moving ? 'station-move-v6' : 'station-surface-v6', compile)
     surface.userData.archUniforms = archUniforms
     registerLiveObject('architecture', surface, (_m, p: ArchitectureParams) => {
