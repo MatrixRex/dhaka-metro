@@ -384,16 +384,15 @@ export const LAYOUTS = {
   agargaon: {
     // the three tracks south of the station: a middle one out of the left line, crossed from the right
     platform: { kind: 'island', north: { length: 90, apart: 60 }, south: { length: 160, apart: 350 } },
-    tracks: [track('M', join(0, 100), { kind: 'buffer', at: 435 }, [[190, 0, 'deck'], [215, 0, 'single']])],
-    // 122: the plan's 115 has the far toe's curve on the middle track's own lead
-    links: [{ id: 'l1', from: 1, to: 'M', at: 122 }],
+    tracks: [track('M', join(0, 100), { kind: 'buffer', at: 435 }, [[170, 0, 'deck'], [200, 0, 'deck'], [215, 0, 'single']])],
+    links: [{ id: 'l1', from: 1, to: 'M', at: 130 }],
   },
   uttara: {
     // the south fan is joined again by 280 m, on the curve below the station, as the satellite shows it
     platform: { kind: 'side' },
     tracks: [
-      track('S0', { kind: 'station' }, join(0, 280), [[95, -11.3, 'single'], [155, -6.45, 'deck']]),
-      track('S1', { kind: 'station' }, join(1, 280), [[95, 11.3, 'single'], [155, 6.45, 'deck']]),
+      track('S0', { kind: 'station' }, join(0, 280), [[95, -11.3, 'single'], [155, -6.45, 'deck'], [190, -6.45, 'deck'], [220, -6.45, 'deck']]),
+      track('S1', { kind: 'station' }, join(1, 280), [[95, 11.3, 'single'], [155, 6.45, 'deck'], [190, 6.45, 'deck'], [220, 6.45, 'deck']]),
       track('N0', { kind: 'line' }, { kind: 'station' }, [[-300, -11.3, 'single'], [-260, -11.3, 'deck'], [-145, -11.3, 'single']]),
       track('N1', { kind: 'line' }, { kind: 'station' }, [[-300, 11.3, 'single'], [-260, 11.3, 'deck'], [-145, 11.3, 'single']]),
     ],

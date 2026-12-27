@@ -34,6 +34,8 @@ export type LaidTrack = {
   u(s: number): number
   /** what carries it at s; running lines have none */
   carry?(s: number): TrackPoint['carry']
+  /** an extra track's control line, `at` from the station centre */
+  control?: Control[]
   start?: TrackEnd['kind']
   end?: TrackEnd['kind']
   /** a crossover: it takes no girder of its own */
@@ -63,54 +65,50 @@ export const leastRadius = (du: number, L: number) => (du ? (L * L) / (5.77 * Ma
 
 export const nameOf = (id: TrackRef) => (id === 0 ? 'line 0' : id === 1 ? 'line 1' : `track ${id}`)
 
-type Control = readonly [at: number, u: number]
-const controls = new WeakMap<readonly TrackPoint[], Control[]>()
+/** A place on a track's control line. */
+export type Control = { at: number; u: number }
 
-/** The points as a B-spline's control line, each end trebled along the line: the track starts and
- *  ends exactly on its end points, parallel to the line, and is pulled towards the others. */
-function controlsOf(points: readonly TrackPoint[]) {
-  let c = controls.get(points)
-  if (!c) {
-    const end = (p: TrackPoint, next: TrackPoint): Control[] => {
-      const h = Math.abs(next.at - p.at) / 3
-      return [[p.at - h, p.u], [p.at, p.u], [p.at + h, p.u]]
-    }
-    const n = points.length
-    c = [...end(points[0], points[1]), ...points.slice(1, -1).map((p) => [p.at, p.u] as const), ...end(points[n - 1], points[n - 2])]
-    controls.set(points, c)
+/** The control line: the points, with where the track leaves or joins another before and after
+ *  them. */
+const controlLine = (points: readonly TrackPoint[], from?: Control, to?: Control): Control[] => [...(from ? [from] : []), ...points.map(({ at, u }) => ({ at, u })), ...(to ? [to] : [])]
+
+/** A track's place across the line at `a`: the cubic B-spline of its control line, as the line's.
+ *  Each end is trebled along the line, so the track starts and ends exactly there, parallel to the
+ *  line; the points between pull it towards them. */
+function splineOf(line: readonly Control[]) {
+  const first = line[0],
+    last = line[line.length - 1]
+  if (line.length < 2) return () => first.u
+  const end = (p: Control, next: Control) => {
+    const h = Math.abs(next.at - p.at) / 3
+    return [{ at: p.at - h, u: p.u }, p, { at: p.at + h, u: p.u }]
   }
-  return c
-}
-
-/** A track's place between its own points: the cubic B-spline of them, as the line's. */
-export function between(points: readonly TrackPoint[], a: number) {
-  const first = points[0],
-    last = points[points.length - 1]
-  if (a <= first.at) return first.u
-  if (a >= last.at) return last.u
-  const c = controlsOf(points)
-  const value = (i: number, t: number, k: 0 | 1) => {
+  const c = [...end(first, line[1]), ...line.slice(1, -1), ...end(last, line[line.length - 2])]
+  const value = (i: number, t: number, k: keyof Control) => {
     const r = 1 - t
     return (r * r * r * c[i][k] + (3 * t * t * t - 6 * t * t + 4) * c[i + 1][k] + (-3 * t * t * t + 3 * t * t + 3 * t + 1) * c[i + 2][k] + t * t * t * c[i + 3][k]) / 6
   }
-  let i = 0
-  while (i < c.length - 4 && value(i, 1, 0) < a) i++
-  let lo = 0,
-    hi = 1
-  for (let k = 0; k < 30; k++) {
-    const m = (lo + hi) / 2
-    if (value(i, m, 0) < a) lo = m
-    else hi = m
+  return (a: number) => {
+    if (a <= first.at) return first.u
+    if (a >= last.at) return last.u
+    let i = 0
+    while (i < c.length - 4 && value(i, 1, 'at') < a) i++
+    let lo = 0,
+      hi = 1
+    for (let k = 0; k < 30; k++) {
+      const m = (lo + hi) / 2
+      if (value(i, m, 'at') < a) lo = m
+      else hi = m
+    }
+    return value(i, (lo + hi) / 2, 'u')
   }
-  return value(i, (lo + hi) / 2, 1)
 }
 
-/** The least radius a track's own bends get, on a straight line. */
-export function bendRadius(points: readonly TrackPoint[]) {
+/** The least radius a track's own bends get between s0 and s1, on a straight line. */
+export function bendRadius(u: (s: number) => number, s0: number, s1: number) {
   let least = Infinity
-  const last = points[points.length - 1].at
-  for (let a = points[0].at; a <= last; a += 2) {
-    const bend = Math.abs(between(points, a - 2) - 2 * between(points, a) + between(points, a + 2)) / 4
+  for (let s = s0 + 2; s <= s1 - 2; s += 2) {
+    const bend = Math.abs(u(s - 2) - 2 * u(s) + u(s + 2)) / 4
     if (bend > 1e-6) least = Math.min(least, 1 / bend)
   }
   return least
@@ -150,11 +148,11 @@ export function placeTracks(input: TrackInput): TrackLayout {
     for (const p of pts) if (Math.abs(p.at) < half - 0.01) warnings.push(`${name}: a point at ${p.at.toFixed(0)} m is inside the station`)
     const first = pts[0],
       last = pts[pts.length - 1]
-    const own = (s: number) => between(pts, s - centre)
-    let u = own
     let s0 = 0,
       s1 = length,
       built = true
+    const joined: { parent: LaidTrack; toe: number; dir: 1 | -1; near: number; sigma: 1 | -1 }[] = []
+    const anchor: { start?: Control; end?: Control } = {}
     const end = (e: TrackEnd, dir: 1 | -1) => {
       const p = dir > 0 ? first : last
       if (e.kind === 'line') return dir > 0 ? 0 : length
@@ -163,33 +161,19 @@ export function placeTracks(input: TrackInput): TrackLayout {
       const toe = centre + e.at,
         sPoint = centre + p.at
       const parent = build(e.to, seen)
-      const run = (sPoint - toe) * dir
-      if (!parent || run <= 1) {
+      if (!parent || (sPoint - toe) * dir <= 1) {
         warnings.push(`${name}: ${parent ? 'its join is past its first point' : `no ${nameOf(e.to)} to join`}, not built`)
         built = false
         return toe
       }
-      const off = p.u - parent.u(sPoint),
-        sigma: 1 | -1 = off < 0 ? -1 : 1
+      const off = p.u - parent.u(sPoint)
       if (Math.abs(off) < MIN_JOIN) {
         warnings.push(`${name}: only ${Math.abs(off).toFixed(2)} m from ${nameOf(e.to)} where it joins (needs ${MIN_JOIN} m), not built`)
         built = false
         return toe
       }
-      const ld = lead(Math.abs(off), TURN.ratio, TURN.radius)
-      const fits = ld.length <= run + 1e-6
-      if (!fits) warnings.push(`${name}: the lead from ${nameOf(e.to)} (${ld.length.toFixed(0)} m) passes its point at ${p.at.toFixed(0)} m`)
-      const before = u,
-        uToe = parent.u(toe)
-      u = (s) => {
-        const x = (s - toe) * dir
-        if (x >= run) return before(s)
-        return fits ? parent.u(s) + sigma * leadAt(ld, x) : uToe + (p.u - uToe) * ease(x / run)
-      }
-      const len = fits ? ld.length : run
-      switches.push({ main: parent.id, branch: t.id, toe, dir, sigma, length: len })
-      joins.push({ a: parent.id, b: t.id, s0: Math.min(toe, toe + dir * len), s1: Math.max(toe, toe + dir * len) })
-      checkLead(name, parent, Math.min(toe, toe + dir * len), Math.max(toe, toe + dir * len))
+      anchor[dir > 0 ? 'start' : 'end'] = { at: e.at, u: parent.u(toe) }
+      joined.push({ parent, toe, dir, near: sPoint, sigma: off < 0 ? -1 : 1 })
       return toe
     }
     s0 = end(t.start, 1)
@@ -199,6 +183,27 @@ export function placeTracks(input: TrackInput): TrackLayout {
     if (built && s1 - s0 < 1) {
       warnings.push(`${name}: ends before it starts, not built`)
       built = false
+    }
+    const control = controlLine(pts, anchor.start, anchor.end)
+    const own = splineOf(control)
+    // where the other track is itself moving, this one goes with it at the join and lets go by its
+    // first point; beside a parallel track this adds nothing
+    const u = (s: number) =>
+      joined.reduce((v, { parent, toe, dir, near }) => v + (parent.u(s) - parent.u(toe)) * (1 - ease(((s - toe) * dir) / Math.abs(near - toe))), own(s - centre))
+    if (built) {
+      // a turnout runs until the two tracks are clear of each other
+      for (const { parent, toe, dir, near, sigma } of joined) {
+        const run = Math.abs(near - toe)
+        let len = 1
+        while (len < run && sigma * (u(toe + dir * len) - parent.u(toe + dir * len)) < MIN_CENTRES) len++
+        const a = Math.min(toe, toe + dir * len),
+          b = Math.max(toe, toe + dir * len)
+        switches.push({ main: parent.id, branch: t.id, toe, dir, sigma, length: len })
+        joins.push({ a: parent.id, b: t.id, s0: a, s1: b })
+        checkLead(name, parent, a, b)
+      }
+      const radius = bendRadius(u, s0, s1)
+      if (radius < TURN.radius) warnings.push(`${name}: bends to a radius of ${radius.toFixed(0)} m (a turnout is ${TURN.radius} m)`)
     }
     const track: LaidTrack | null = built
       ? {
@@ -213,11 +218,9 @@ export function placeTracks(input: TrackInput): TrackLayout {
           },
           start: t.start.kind,
           end: t.end.kind,
+          control,
         }
       : null
-    if (!built)
-      for (const list of [switches, joins] as const)
-        for (let i = list.length - 1; i >= 0; i--) if ('branch' in list[i] ? (list[i] as Switch).branch === t.id : (list[i] as Join).b === t.id) list.splice(i, 1)
     laid.set(t.id, track)
     return track
   }

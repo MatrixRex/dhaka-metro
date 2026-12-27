@@ -89,7 +89,7 @@ const layoutFor = (m: DemoModel) => layoutOf(m, derive(m).curve, derive(m).centr
 /** Why the new turnouts of `ids` are no good, if they are not; a bend alone is only a caution. */
 function verdict(next: DemoModel, layout: TrackLayout, ids: string[]) {
   const own = layout.warnings.filter((w) => ids.some((id) => new RegExp(`(track|crossover) ${id}\\b`).test(w)))
-  const bad = own.find((w) => !w.includes('turnout on a curve') && !w.includes('centres only'))
+  const bad = own.find((w) => !w.includes('turnout on a curve') && !w.includes('centres only') && !w.includes('bends to a radius'))
   const missing = ids.find((id) => !layout.tracks.some((t) => t.id === id))
   const clean = (w: string) =>
     /not parallel/.test(w)

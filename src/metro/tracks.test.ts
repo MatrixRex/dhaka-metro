@@ -8,13 +8,14 @@ const spreads: Spread[] = [{ a: 300 - 91.5, b: 300 + 91.5, north: { length: 90, 
 const M: ExtraTrack = {
   id: 'M',
   points: [
-    { at: 190, u: 0, carry: 'deck' },
+    { at: 170, u: 0, carry: 'deck' },
+    { at: 200, u: 0, carry: 'deck' },
     { at: 215, u: 0, carry: 'single' },
   ],
   start: { kind: 'join', to: 0, at: 100 },
   end: { kind: 'buffer', at: 435 },
 }
-const base: TrackInput = { spreads, centre: 300, half: 91.5, length: 920, tracks: [M], links: [{ id: 'l1', from: 1, to: 'M', at: 122 }] }
+const base: TrackInput = { spreads, centre: 300, half: 91.5, length: 920, tracks: [M], links: [{ id: 'l1', from: 1, to: 'M', at: 130 }] }
 
 test('a lead runs smoothly from 0 to the offset', () => {
   const ld = lead(4.3, 9, 190)
@@ -34,10 +35,10 @@ test('a middle track leaves one line, is crossed from the other and ends at a bu
   const [u0, u1, m, x] = l.tracks
   assert.deepEqual([m.s0, m.s1], [400, 735])
   assert.ok(Math.abs(m.u(400) - u0.u(400)) < 1e-9)
-  assert.ok(Math.abs(m.u(490)) < 1e-9)
+  assert.ok(Math.abs(m.u(515)) < 1e-9 && Math.abs(m.u(490)) < 0.1)
   // the crossover leaves line 1 and lies on the middle track at its far toe
-  assert.equal(x.s0, 422)
-  assert.ok(Math.abs(x.u(422) - u1.u(422)) < 1e-9)
+  assert.equal(x.s0, 430)
+  assert.ok(Math.abs(x.u(430) - u1.u(430)) < 1e-9)
   assert.ok(Math.abs(x.u(x.s1) - m.u(x.s1)) < 1e-3, `${x.u(x.s1)} ${m.u(x.s1)}`)
   assert.equal(l.switches.length, 3)
   assert.equal(l.zones.length, 1)
@@ -59,7 +60,7 @@ test('tracks share a girder by carry, turnouts and collision', () => {
 
 test('problems are warnings', () => {
   const with_ = (over: Partial<ExtraTrack>) => placeTracks({ ...base, links: [], tracks: [{ ...M, ...over }] })
-  assert.match(with_({ start: { kind: 'join', to: 0, at: 150 } }).warnings.join(), /passes its point/)
+  assert.match(with_({ start: { kind: 'join', to: 0, at: 150 } }).warnings.join(), /bends to a radius/)
   const near = with_({ points: [{ at: 190, u: -6, carry: 'deck' }] })
   assert.match(near.warnings.join(), /not built/)
   assert.equal(near.tracks.length, 2)

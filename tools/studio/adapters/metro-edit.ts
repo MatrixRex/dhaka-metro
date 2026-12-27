@@ -314,14 +314,20 @@ export const adapter: StudioAdapter = {
           if (pointer) next.labels.push({ x: pointer.x, z: pointer.z, text: nameFor(laid.id), colour: '#fff' })
         }
       }
-      // the selected track's control line, as the line's: the curve is pulled towards its points
+      // the selected track's control line, as the line's: the curve is pulled towards its points.
+      // It is drawn in the line's own terms, so it follows the line's curve as the track does.
       if (!tool && editing === 'tracks' && selection?.type === 'track') {
         const m = shown(),
+          d = derive(m),
           id = selection.id,
-          t = m.tracks.find((q) => q.id === id)
-        if (t && t.points.length > 1) {
-          const d = derive(m)
-          next.lines.push({ pts: t.points.map((p) => at(d.curve, d.centre + p.at, p.u)), colour: colourOf(m, id), width: 0.5, dashed: true })
+          line = d.layout.tracks.find((q) => q.id === id)?.control
+        if (line && line.length > 1) {
+          const pts = line.slice(1).flatMap((q, i) => {
+            const p = line[i],
+              n = Math.max(1, Math.ceil(Math.abs(q.at - p.at) / 5))
+            return Array.from({ length: n + 1 }, (_, k) => at(d.curve, d.centre + p.at + ((q.at - p.at) * k) / n, p.u + ((q.u - p.u) * k) / n))
+          })
+          next.lines.push({ pts, colour: colourOf(m, id), width: 0.5, dashed: true })
         }
       }
       overlay = next
@@ -801,7 +807,7 @@ export const adapter: StudioAdapter = {
         const t = m.tracks.find((q) => q.id === s.id),
           laid = d.layout.tracks.find((q) => q.id === s.id)
         if (t) {
-          const least = bendRadius(t.points)
+          const least = laid ? bendRadius(laid.u, laid.s0, laid.s1) : Infinity
           const own = d.layout.warnings.filter((w) => w.includes(`track ${t.id}`))
           info.track = [laid ? `${(laid.s1 - laid.s0).toFixed(0)} m long` : 'not built', `sharpest bend ${least > 20000 ? 'none' : 'radius ' + least.toFixed(0) + ' m'}`, ...own.map((w) => `! ${plain(m, w)}`)].join('\n')
         }
