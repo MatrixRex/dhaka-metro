@@ -15,9 +15,9 @@ export type PillarSet = { type?: PillarType; at?: number; legLeft?: number; legR
 /** `pier`: the type of the span's pillars that have none of their own; `pillars`: in order along the span. */
 export type Span = { pier: PillarType; pierStyle: 'street' | 'plain'; spacing: number; ohe: 'cantilever' | 'portal' | 'none'; oheSpacing: number; pillars: PillarSet[] }
 /** An L pillar's column, metres from the line centre. */
-export const COLUMN = { min: 0, max: 20 }
+export const COLUMN = { min: 0 }
 /** Portal legs: metres from the line centre; absent is automatic. */
-export const LEG = { min: 1, max: 20 }
+export const LEG = { min: 1 }
 /** `span` is what holds from this point to the next (unused on the last). */
 export type Point = { id: string; x: number; z: number; span: Span }
 export type EntranceType = 'stair' | 'stair-lift' | 'double-stair' | 'escalator' | 'lift'

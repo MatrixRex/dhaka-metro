@@ -340,7 +340,7 @@ export function startDrag(start: DemoModel, hit: Hit, x0: number, z0: number): D
         to: (x, z) => {
           const [dx, dz] = delta(x, z)
           const u = from - dx * f.dz + dz * f.dx
-          const tenth = (v: number, range: { min: number; max: number }) => Math.round(Math.min(range.max, Math.max(range.min, v)) * 10) / 10
+          const tenth = (v: number, range: { min: number }) => Math.round(Math.max(range.min, v) * 10) / 10
           if (hit.kind === 'column') return setPillar(start, hit.i, hit.k, { side: u < 0 ? -1 : 1, out: tenth(Math.abs(u), COLUMN) })
           return setPillar(start, hit.i, hit.k, { [hit.side < 0 ? 'legLeft' : 'legRight']: tenth(hit.side * u, LEG) })
         },

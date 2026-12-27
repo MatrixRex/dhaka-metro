@@ -738,8 +738,8 @@ export const adapter: StudioAdapter = {
 
     /** The distance sliders follow a drag made in a view. */
     let distBoxes: { read: (p: NonNullable<ReturnType<typeof pillarOf>>) => number; box: { v: number }; binding: { refresh(): void } }[] = []
-    /** A slider: shown in 2D and as a ghost while it moves, committed when let go. */
-    function slider(folder: FolderApi, label: string, value: number, o: { min: number; max: number; step: number }, edit: (v: number) => DemoModel, done = (m: DemoModel) => m, track: Hit | null = null) {
+    /** A slider (with no `max`, a number box to type or drag in): shown in 2D and as a ghost while it moves, committed when let go. */
+    function slider(folder: FolderApi, label: string, value: number, o: { min: number; max?: number; step: number }, edit: (v: number) => DemoModel, done = (m: DemoModel) => m, track: Hit | null = null) {
       const box = { v: value }
       const binding = folder.addBinding(box, 'v', { label, ...o })
       binding.on('change', (ev: { value: number; last?: boolean }) => {
@@ -857,7 +857,7 @@ export const adapter: StudioAdapter = {
           span = d.spans[p.i]
         const set = (patch: PillarSet) => setPillar(model, p.i, p.k, patch)
         choice(f, 'Type', p.type, TYPES, (type) => set({ type }))
-        const distance = (label: string, range: { min: number; max: number }, read: (q: typeof p) => number, patch: (v: number) => PillarSet) => {
+        const distance = (label: string, range: { min: number; max?: number }, read: (q: typeof p) => number, patch: (v: number) => PillarSet) => {
           const l = slider(f, label, Math.round(read(p) * 10) / 10, { ...range, step: 0.1 }, (v) => set(patch(v)))
           distBoxes.push({ read, ...l })
         }
