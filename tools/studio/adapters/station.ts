@@ -144,6 +144,7 @@ function uttaraPresets(spec: StationSpec): CameraPreset[] {
     { label: 'Side elevation', eye: L(-95, -5, 0), target: L(0, -3, 0), fov: 50 },
     { label: 'Under the station', eye: L(-8, -12.3, 70), target: L(3, -9.5, 0), fov: 62 },
     { label: 'Platform', eye: L(-4.6, 2.75, 60), target: L(-6.5, 2.6, 0), fov: 62 },
+    { label: 'Service side', eye: L(-10.9, 2.75, 60), target: L(-11.5, 2.2, 0), fov: 68 },
   ]
 }
 
@@ -256,9 +257,9 @@ export const adapter: StudioAdapter = {
       if (spec.variant === 'uttara') {
         for (const [x, z] of [
           [5.2, -14.4],
-          [9.5, 30.6],
+          [8.6, 30.6],
           [-5.4, -40],
-          [-8.8, 3.5],
+          [-10.9, 3.5],
           [-5.0, 47],
           [6.0, 50],
         ]) {
@@ -449,7 +450,7 @@ export const adapter: StudioAdapter = {
       .on('change', () => rebuildBusy())
     panel.addBinding(state, 'entranceLod', { label: 'Entrance LOD', options: { LOD0: 0, LOD1: 1, LOD2: 2 } }).on('change', () => rebuildBusy())
 
-    panel.addBinding(state, 'outer', { label: 'Outer tracks ±', min: 11, max: 14.5, step: 0.1 }).on('change', (e: { last?: boolean }) => e.last && state.kind === 'uttara' && rebuildBusy())
+    panel.addBinding(state, 'outer', { label: 'Outer tracks ±', min: 12.2, max: 14.5, step: 0.1 }).on('change', (e: { last?: boolean }) => e.last && state.kind === 'uttara' && rebuildBusy())
     panel
       .addBinding(state, 'lod', { label: 'Uttara LOD', options: { Auto: 'auto', LOD0: 0, LOD1: 1, LOD2: 2 } })
       .on('change', () => (lod.forceLod = state.lod === 'auto' ? null : state.lod))

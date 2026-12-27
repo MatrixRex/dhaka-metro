@@ -5,16 +5,19 @@
 // underneath) and a close view of the concourse. Own structure, facades, roof, approaches and
 // ground; platforms, stairs, lifts, concourse rooms and street entrances are the kit's.
 //
-// Assumed (not seen in any photo): inside the station the outer tracks run straight past two
-// island platforms, one between each running track and its outer track. Outer track positions
-// are a parameter.
+// The outer tracks are service lines: passengers board on the running (inner) edges only. On each
+// side a wall (tiled base, glazed band) parts the boarding platform from a walkway strip with the
+// roof columns, which ends at a railing over the service track (platform photos, Feb 2026).
+//
+// Assumed (not seen in any photo): where the doorways through that wall are, and that the outer
+// tracks run straight past. Outer track positions are a parameter.
 import * as T from 'three'
 import { Ctx, rectMinus, v3, lit, PART, style } from './geom'
 import { C } from './kit'
 import { DIMS, type StationNames, type StationSpec } from './types.ts'
 import { stationSpec } from './layout.ts'
 import type { SignAtlas } from './signs'
-import { arc, hangTop, overheadLine } from './roof'
+import { arc, hangTop, lightingTruss, overheadLine } from './roof'
 import { frameLines } from './structure'
 import { platformLevel, trackway } from './platform'
 import { concourse } from './concourse'
@@ -37,6 +40,8 @@ const RUN = 2.15
 const FX = 16.5
 /** Outer columns: centre, size across and along. */
 const COL = { x: 16.2, w: 1.3, d: 1.4 }
+/** Half the length of the wall's pilaster on the frame lines between the columns. */
+const PILASTER = 0.25
 /** Roof: overhang past the station ends; depth of the truss's chords under the sheet. */
 const OVER = 2.5
 const TRUSS = { top: 0.42, bot: 1.2 }
@@ -51,6 +56,11 @@ const PIERS = [12, 34, 56, 78, 97]
 /** Platform columns with the V struts. */
 const VX = 10.05
 const NODE = 5.3
+/** The wall between a boarding platform and its service strip: centre line, half thickness. */
+const WALL = { x: 9.45, half: 0.08, base: 1.25, top: 2.55 }
+/** Doorways through that wall, clear of the columns, lifts and stair wells (z of the middle). */
+const DOORWAYS = [-45.75, -4.6, 4.6, 45.75]
+const DOORWAY_HALF = 1
 
 const S = {
   roof: style('#3fe288', PART.sheet),
@@ -69,9 +79,11 @@ export function uttaraSpec(names: StationNames, params: UttaraParams = UTTARA, l
   const bay = length / 24
   const dims = { ...DIMS, length, bay, joints: [6, 18], half: HALF, eave: 19, yEave: 7.8, yCrest: 11.6 }
   const e = dims.edge
+  // the boarding platforms, between the running tracks and the wall
   const inner = RUN + e,
-    outer = params.outer - e
-  const xc = (inner + outer) / 2
+    outer = WALL.x - WALL.half
+  // stairs and lifts stand against the wall, leaving the walkway on the boarding side
+  const xc = 7.35
   const base = stationSpec('island', names, dims)
   return {
     ...base,
@@ -79,8 +91,8 @@ export function uttaraSpec(names: StationNames, params: UttaraParams = UTTARA, l
     uttara: params,
     tracks: [-params.outer, -RUN, RUN, params.outer],
     platforms: [
-      { x0: -outer, x1: -inner, edges: [-1, 1] },
-      { x0: inner, x1: outer, edges: [-1, 1] },
+      { x0: -outer, x1: -inner, edges: [1] },
+      { x0: inner, x1: outer, edges: [-1] },
     ],
     circulation: ([-1, 1] as const).flatMap((s) => [
       { x: s * xc, z: 27, dir: -1 as const, stairWidth: 2, escalators: 1, stairSide: s, running: [1 as const] },
@@ -106,9 +118,10 @@ type P2 = [number, number]
 
 /**
  * A closed (x, y) profile swept from z0 to z1, with normals smoothed where faces meet at under
- * 35 degrees and hard elsewhere.
+ * 35 degrees and hard elsewhere. `uAt` puts u = 0 at that point (matched on |x| and y), so two
+ * profiles that share a face carry the texture across.
  */
-function extrude(ctx: Ctx, profile: P2[], z0: number, z1: number, s: ReturnType<typeof style>, caps = true) {
+function extrude(ctx: Ctx, profile: P2[], z0: number, z1: number, s: ReturnType<typeof style>, caps = true, uAt?: P2) {
   let area = 0
   profile.forEach(([ax, ay], i) => {
     const [bx, by] = profile[(i + 1) % profile.length]
@@ -131,6 +144,11 @@ function extrude(ctx: Ctx, profile: P2[], z0: number, z1: number, s: ReturnType<
   }
   const buf = ctx.buf('surface')
   let run = 0
+  if (uAt)
+    for (let i = 0; i < n && (Math.abs(p[i][0]) !== uAt[0] || p[i][1] !== uAt[1]); i++) {
+      const [bx, by] = p[(i + 1) % n]
+      run -= Math.hypot(bx - p[i][0], by - p[i][1])
+    }
   for (let i = 0; i < n; i++) {
     const [ax, ay] = p[i],
       [bx, by] = p[(i + 1) % n]
@@ -177,18 +195,31 @@ const arcPts = (y: (x: number) => number, x0: number, x1: number, off: number, n
     return [x, y(x) + off] as P2
   })
 
-/** Outer face of the upper girder: parapet, a crease, then the deep chamfer under it. */
-const SIDE_GIRDER: P2[] = [
-  [15, -3.9],
+/**
+ * Outer face of the upper girder: the deep chamfer, a crease, then the parapet. The station and
+ * both approaches share it, so the girder runs past the station in one line at one profile.
+ */
+const GIRDER_FACE: P2[] = [
   [16.25, -3.9],
   [17.3, -0.95],
   [17.5, -0.7],
   [17.5, 2.2],
   [17.35, 2.35],
   [17.05, 2.35],
-  [17.05, -0.54],
-  [15, -0.54],
 ]
+/** Along the station: the face, closed against the platform-level deck. */
+const SIDE_GIRDER: P2[] = [[15, -3.9], ...GIRDER_FACE, [17.05, DIMS.yDeck], [15, DIMS.yDeck]]
+/** Along the approaches: the face, closed as the outer track's own girder. */
+const APPROACH_GIRDER: P2[] = [[SLOT, DIMS.yDeck], [SLOT, -0.9], [11.4, -3.9], ...GIRDER_FACE, [17.05, DIMS.yDeck]]
+/** Single pier under an approach girder: centred under its flat soffit, with the head's half-width. */
+const OUTER_PIER = { x: 13.8, head: 2.75, top: -3.85 }
+
+/** A segment joint across the girder face: down the parapet, then slanting down the chamfer. */
+function joint(ctx: Ctx, s: number, z: number) {
+  ctx.beam(v3(s * 17.505, 2.18, z), v3(s * 17.505, -0.7, z), 0.015, 0.07, S.dim)
+  ctx.beam(v3(s * 17.505, -0.7, z), v3(s * 17.305, -0.95, z), 0.015, 0.07, S.dim)
+  ctx.beam(v3(s * 17.31, -0.95, z), v3(s * 16.26, -3.9, z + 0.45), 0.015, 0.07, S.dim)
+}
 
 // ------------------------------------------------------------------ structure and facades
 
@@ -213,7 +244,7 @@ function column(ctx: Ctx, spec: StationSpec, s: number, z: number, tall: boolean
   across(ctx, prof, Math.min(a, b), Math.max(a, b), S.concrete)
 }
 
-function structure(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
+function structure(ctx: Ctx, spec: StationSpec, lod: EntranceLod, ends: boolean) {
   const d = spec.dims
   const L2 = d.length / 2
   const frames = frameLines(spec)
@@ -226,7 +257,8 @@ function structure(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
   // middle columns in the road's median and the beams they carry
   frames.forEach((z, i) => {
     if (i % 2 === 0) ctx.box(-0.7, 0.7, d.yGround, -9, z - 0.7, z + 0.7, S.concrete, 'ny py')
-    if (!lod || (lod === 1 && i % 2 === 0)) ctx.box(-15.8, 15.8, -9, d.ySoffit, z - 0.45, z + 0.45, S.concrete, 'py')
+    // (the end frames' beams stop inside the end walls, clear of the name band)
+    if (!lod || (lod === 1 && i % 2 === 0)) ctx.box(-15.8, 15.8, -9, d.ySoffit, Math.max(z - 0.45, -L2 + 0.1), Math.min(z + 0.45, L2 - 0.1), S.concrete, 'py')
   })
   if (lod < 2) ctx.box(-0.45, 0.45, -9, d.ySoffit, -L2, L2, S.concrete, 'py')
   // concourse slab
@@ -238,14 +270,13 @@ function structure(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
   // the upper girders either side, their chamfered walls the station's side elevation
   if (!lod) ctx.group = 'structure'
   for (const s of [-1, 1]) {
-    extrude(ctx, mirror(s, SIDE_GIRDER), -L2, L2, S.concrete)
+    // (with approaches the girder runs on past both ends, so it has no end faces of its own)
+    extrude(ctx, mirror(s, SIDE_GIRDER), -L2, L2, S.concrete, ends, GIRDER_FACE[0])
     if (lod) continue
     // segment joints over the column heads
     frames.forEach((z, i) => {
       if (i % 2 || i === 0 || i === frames.length - 1) return
-      ctx.beam(v3(s * 17.505, 2.18, z), v3(s * 17.505, -0.7, z), 0.015, 0.07, S.dim)
-      ctx.beam(v3(s * 17.505, -0.7, z), v3(s * 17.305, -0.95, z), 0.015, 0.07, S.dim)
-      ctx.beam(v3(s * 17.31, -0.95, z), v3(s * 16.26, -3.9, z + 0.45), 0.015, 0.07, S.dim)
+      joint(ctx, s, z)
     })
     // drain pipes beside the column heads
     frames.forEach((z, i) => {
@@ -255,14 +286,22 @@ function structure(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
   }
 }
 
-/** One bay of the concourse wall, z0..z1: orange panels, windows, louvres. */
-function wallBay(ctx: Ctx, s: number, z0: number, z1: number, lod: EntranceLod, night: number) {
+/**
+ * One bay of the concourse wall, z0..z1: orange panels, windows, louvres. An `end` bay has no
+ * windows: the orange runs up to the louvres.
+ */
+function wallBay(ctx: Ctx, s: number, z0: number, z1: number, lod: EntranceLod, night: number, end: boolean) {
   const x = (a: number) => s * a
   if (lod === 2) return
-  ctx.box(x(FX - 0.25), x(FX), -7.6, -6.35, z0, z1, S.orange)
-  ctx.box(x(FX - 0.3), x(FX + 0.1), -6.35, -6.2, z0, z1, S.concrete)
-  if (!lod) ctx.box(x(FX), x(FX + 0.015), -7.05, -6.88, z0, z1, S.stripe, 'ny')
-  ctx.box(x(FX - 0.16), x(FX - 0.12), -6.2, -5.25, z0, z1, lit(C.window, night))
+  if (end) {
+    ctx.box(x(FX - 0.25), x(FX), -7.6, -5.25, z0, z1, S.orange)
+    if (!lod) ctx.box(x(FX), x(FX + 0.015), -6.75, -6.45, z0, z1, S.stripe, 'ny')
+  } else {
+    ctx.box(x(FX - 0.25), x(FX), -7.6, -6.35, z0, z1, S.orange)
+    ctx.box(x(FX - 0.3), x(FX + 0.1), -6.35, -6.2, z0, z1, S.concrete)
+    if (!lod) ctx.box(x(FX), x(FX + 0.015), -7.05, -6.88, z0, z1, S.stripe, 'ny')
+    ctx.box(x(FX - 0.16), x(FX - 0.12), -6.2, -5.25, z0, z1, lit(C.window, night))
+  }
   ctx.box(x(FX - 0.3), x(FX + 0.06), -5.25, -5.1, z0, z1, S.concrete)
   ctx.box(x(FX - 0.3), x(FX), -4.1, -3.6, z0, z1, S.concrete)
   if (lod === 1) return void ctx.box(x(FX - 0.2), x(FX - 0.08), -5.1, -4.1, z0, z1, S.louvre)
@@ -271,7 +310,7 @@ function wallBay(ctx: Ctx, s: number, z0: number, z1: number, lod: EntranceLod, 
   const n = Math.max(2, Math.round((z1 - z0) / 1.1))
   for (let k = 0; k <= n; k++) {
     const z = z0 + 0.04 + ((z1 - z0 - 0.08) * k) / n
-    ctx.box(x(FX - 0.2), x(FX - 0.02), -6.2, -5.25, z - 0.035, z + 0.035, C.steelWhiteOut, 'ny py')
+    if (!end) ctx.box(x(FX - 0.2), x(FX - 0.02), -6.2, -5.25, z - 0.035, z + 0.035, C.steelWhiteOut, 'ny py')
     if (k % 2 === 0) ctx.box(x(FX - 0.2), x(FX + 0.01), -5.1, -4.1, z - 0.06, z + 0.06, S.concrete, 'ny py')
   }
 }
@@ -281,19 +320,32 @@ function facades(ctx: Ctx, spec: StationSpec, atlas: SignAtlas, lod: EntranceLod
   const L2 = d.length / 2
   const frames = frameLines(spec)
   if (!lod) ctx.group = 'facade'
+  // the column bay at each end of the station
+  const endBay = (i: number) => i < 2 || i >= frames.length - 3
   for (const s of [-1, 1]) {
     if (lod === 2) {
-      ctx.box(s * (FX - 0.3), s * FX, -7.6, -6.3, -L2, L2, S.orange, 'py ny')
-      ctx.box(s * (FX - 0.3), s * (FX - 0.05), -6.3, -3.6, -L2, L2, S.louvre, 'py ny')
+      const za = frames[2],
+        zb = frames[frames.length - 3]
+      for (const [a, b, top] of [
+        [-L2, za, -5.1],
+        [za, zb, -6.3],
+        [zb, L2, -5.1],
+      ]) {
+        ctx.box(s * (FX - 0.3), s * FX, -7.6, top, a, b, S.orange, 'py ny')
+        ctx.box(s * (FX - 0.3), s * (FX - 0.05), top, -3.6, a, b, S.louvre, 'py ny')
+      }
       continue
     }
     for (let i = 0; i < frames.length - 1; i++) {
-      const z0 = frames[i] + COL.d / 2 - 0.02,
-        z1 = frames[i + 1] - COL.d / 2 + 0.02
+      // every second frame line has a column; on the others a pilaster closes the wall
+      const half = (k: number) => (k % 2 ? PILASTER : COL.d / 2)
+      const z0 = frames[i] + half(i) - 0.02,
+        z1 = frames[i + 1] - half(i + 1) + 0.02
+      if (i % 2) ctx.box(s * (FX - 0.3), s * (FX + 0.12), -7.6, -3.6, frames[i] - PILASTER, frames[i] + PILASTER, S.concrete, 'ny py')
       const door = spec.entrances.find((e) => e.side === s && e.z >= frames[i] && e.z < frames[i + 1])
       const night = 0.3 + 0.7 * (((i * 7 + s + 9) % 5) / 4)
       if (!door) {
-        wallBay(ctx, s, z0, z1, lod, night)
+        wallBay(ctx, s, z0, z1, lod, night, endBay(i))
         continue
       }
       const zc = Math.min(z1 - 2.25, Math.max(z0 + 2.25, door.z))
@@ -301,7 +353,8 @@ function facades(ctx: Ctx, spec: StationSpec, atlas: SignAtlas, lod: EntranceLod
         [z0, zc - 2.2],
         [zc + 2.2, z1],
       ])
-        if (b - a > 0.3) wallBay(ctx, s, a, b, lod, night)
+        if (b - a > 0.3) wallBay(ctx, s, a, b, lod, night, endBay(i))
+        else ctx.box(s * (FX - 0.3), s * FX, -7.6, -3.6, a, b, S.concrete, 'ny py')
       // glazed doors from the footbridge
       ctx.box(s * (FX - 0.3), s * FX, -7.6, d.yConcourse, zc - 2.2, zc + 2.2, S.orange)
       ctx.box(s * (FX - 0.22), s * (FX - 0.18), d.yConcourse, DOOR_TOP, zc - 2.2, zc + 2.2, C.window)
@@ -398,7 +451,7 @@ function roof(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
     if (i % 4) return
     for (const s of [-1, 1]) {
       const end = i === 0 || i === frames.length - 1
-      ctx.tube(v3(s * VX, d.yPlatform, z), v3(s * VX, NODE, z), end ? 0.3 : 0.21, S.steel, lod ? 4 : 10, false)
+      ctx.tube(v3(s * VX, d.yPlatform, z), v3(s * VX, NODE, z), end ? 0.36 : 0.33, S.steel, lod ? 5 : 16, false)
       for (const dx of [-5.6, 5.6]) {
         const x = VX + dx
         ctx.tube(v3(s * VX, NODE - 0.1, z), v3(s * x, y(x) - (end ? 2.2 : TRUSS.bot), z), end ? 0.24 : 0.14, S.steel, end ? 8 : sides, false)
@@ -416,6 +469,87 @@ function roof(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
     }
   }
   overheadLine(ctx, spec, (x) => hangTop(spec, x, 0))
+}
+
+// ------------------------------------------------------------------ service sides
+
+/**
+ * Both outer sides at platform level: the separating wall, the walkway strip with the column
+ * plinths, the railing over the service track, and the ledge and pipe rail along the parapet.
+ */
+function serviceSides(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
+  const d = spec.dims
+  const L2 = d.length / 2 - 0.3
+  const y = d.yPlatform
+  const outer = spec.uttara!.outer
+  const edge = outer - d.edge
+  const face = WALL.x + WALL.half
+  // the wall's runs between the doorways
+  const cuts = [-L2, ...DOORWAYS.flatMap((z) => [z - DOORWAY_HALF, z + DOORWAY_HALF]), L2]
+  for (const s of [-1, 1]) {
+    const box = (a: number, b: number, y0: number, y1: number, z0: number, z1: number, st: ReturnType<typeof style>, skip = '') => ctx.box(s * a, s * b, y0, y1, z0, z1, st, skip)
+    // the strip itself (the wall stands on its inner edge)
+    box(WALL.x - WALL.half, edge, d.yDeck, y - 0.05, -L2, L2, S.concrete, 'py')
+    box(WALL.x - WALL.half, edge, y - 0.05, y, -L2, L2, C.floor, 'ny')
+    // ledge along the parapet, past the service track
+    const ledge = Math.max(15.2, outer + 1.6)
+    if (lod < 2 && ledge < 17) box(ledge, 17.05, d.yDeck, 0.35, -d.length / 2, d.length / 2, C.concrete, s > 0 ? 'ny px' : 'ny nx')
+
+    for (let i = 0; i < cuts.length; i += 2) {
+      const a = cuts[i],
+        b = cuts[i + 1]
+      box(WALL.x - WALL.half, face, y, y + WALL.base, a, b, lod ? C.floor : C.tile, 'ny')
+      if (lod === 2) continue
+      // sill, head rail and the posts of the glazed band
+      if (!lod) box(WALL.x - WALL.half - 0.03, face + 0.03, y + WALL.base, y + WALL.base + 0.08, a, b, C.stainless)
+      box(WALL.x - 0.06, WALL.x + 0.06, y + WALL.top - 0.12, y + WALL.top, a, b, C.steelWhite)
+      const n = Math.max(1, Math.round((b - a) / (lod ? 4.4 : 1.1)))
+      for (let k = 0; k <= n; k++) {
+        const z = a + 0.035 + ((b - a - 0.07) * k) / n
+        box(WALL.x - 0.035, WALL.x + 0.035, y + WALL.base, y + WALL.top - 0.12, z - 0.035, z + 0.035, C.steelWhite, 'ny py')
+      }
+      if (!lod) ctx.quad(v3(s * WALL.x, y + WALL.base + 0.08, a + 0.07), v3(s * WALL.x, y + WALL.base + 0.08, b - 0.07), v3(s * WALL.x, y + WALL.top - 0.12, b - 0.07), v3(s * WALL.x, y + WALL.top - 0.12, a + 0.07), C.glass, 'glass')
+    }
+
+    if (lod === 2) continue
+    // railing: along the edge over the service track, and across both ends of the strip
+    const rx = edge - 0.1
+    const steel = C.stainless
+    box(rx - 0.035, rx + 0.035, y + 1.03, y + 1.1, -L2, L2, steel)
+    const posts = Math.round((2 * L2) / (lod ? 3.6 : 1.8))
+    for (let k = 0; k <= posts; k++) {
+      const z = -L2 + 0.04 + ((2 * L2 - 0.08) * k) / posts
+      box(rx - 0.035, rx + 0.035, y, y + 1.03, z - 0.035, z + 0.035, steel, 'ny py')
+    }
+    for (const z of [-L2 + 0.04, L2 - 0.04]) {
+      box(face, rx - 0.035, y + 1.03, y + 1.1, z - 0.035, z + 0.035, steel)
+      for (let x = face + 0.12; x < rx - 0.1; x += lod ? 0.9 : 0.14) box(x - 0.012, x + 0.012, y, y + 1.03, z - 0.012, z + 0.012, steel, 'ny py')
+    }
+    if (lod) continue
+    for (const h of [0.14, 0.88]) box(rx - 0.02, rx + 0.02, y + h, y + h + 0.035, -L2, L2, steel)
+    for (let z = -L2 + 0.11; z < L2 - 0.08; z += 0.14) box(rx - 0.009, rx + 0.009, y + 0.175, y + 0.88, z - 0.009, z + 0.009, steel, 'ny py')
+    // coping, the yellow warning strip and the ribbed drain
+    box(edge - 0.32, edge, y, y + 0.004, -L2, L2, C.stone, 'ny')
+    box(edge - 0.85, edge - 0.55, y, y + 0.006, -L2 + 0.5, L2 - 0.5, C.tactile, 'ny')
+    box(edge - 1.4, edge - 1.18, y, y + 0.005, -L2 + 0.5, L2 - 0.5, C.steelGrey, 'ny')
+    // pipe rail on brackets along the parapet
+    for (const h of [0.75, 1.0]) ctx.tube(v3(s * 16.96, h, -d.length / 2), v3(s * 16.96, h, d.length / 2), 0.03, C.steelGrey, 5, false)
+    for (let z = -d.length / 2 + 1; z < d.length / 2; z += 3) box(16.94, 17.05, 0.7, 1.05, z - 0.02, z + 0.02, C.steelGrey)
+    lightingTruss(ctx, spec, s * (edge - 1.3), -L2 + 1, L2 - 1)
+  }
+  if (lod === 2) return
+  // the roof columns' tiled plinths and downpipes
+  frameLines(spec).forEach((z, i) => {
+    if (i % 4) return
+    // (the end columns stand past the platform slab, so their plinths go down to the deck)
+    const foot = Math.abs(z) > L2 - 0.5 ? d.yDeck : y
+    const k = z > 0 ? -1 : 1
+    for (const s of [-1, 1]) {
+      ctx.box(s * VX - 0.45, s * VX + 0.45, foot, y + 0.5, z - 0.45, z + 0.45, C.tile, 'ny py')
+      ctx.box(s * VX - 0.47, s * VX + 0.47, y + 0.5, y + 0.55, z - 0.47, z + 0.47, C.floor)
+      if (!lod) ctx.pipe([v3(s * VX, NODE, z + k * 0.42), v3(s * VX, y + 0.75, z + k * 0.42), v3(s * VX, y + 0.55, z + k * 0.5)], 0.06, S.gantry, 6, false)
+    }
+  })
 }
 
 // ------------------------------------------------------------------ approaches
@@ -495,13 +629,13 @@ function approaches(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
     if (!lod) ctx.group = 'structure'
     extrude(ctx, [[-MID_HALF, y], [-MID_HALF, -1.15], [-3.2, -2.9], [3.2, -2.9], [MID_HALF, -1.15], [MID_HALF, y]], z(0), z(REACH), S.concrete)
     for (const s of [-1, 1]) {
-      extrude(ctx, mirror(s, [[SLOT, y], [SLOT, -0.9], [11.4, -3], [15.6, -3], [HALF, -0.9], [HALF, y]]), z(0), z(REACH), S.concrete)
-      // parapets: the outer one full length, the two either side of the gap while apart
-      ctx.box(s * 17.15, s * HALF, y, 1.45, z(0), z(REACH), S.concrete, 'ny')
+      extrude(ctx, mirror(s, APPROACH_GIRDER), z(0), z(REACH), S.concrete, true, GIRDER_FACE[0])
+      if (!lod) for (const a of [0, ...PIERS]) joint(ctx, s, z(a))
+      // parapets either side of the gap while apart (the outer one is part of the girder)
       ctx.box(s * (MID_HALF - 0.3), s * MID_HALF, y, 0.9, z(0), z(apart), S.concrete, 'ny')
       ctx.box(s * SLOT, s * (SLOT + 0.3), y, 0.9, z(0), z(apart), S.concrete, 'ny')
       if (e > 0) ctx.box(s * MID_HALF, s * SLOT, -1.15, y, z(MERGE), z(REACH), S.concrete, 'px nx')
-      for (const a of PIERS) pierFlared(ctx, spec, s * outer, z(a), 3.2, -2.95, lod)
+      for (const a of PIERS) pierFlared(ctx, spec, s * OUTER_PIER.x, z(a), OUTER_PIER.head, OUTER_PIER.top, lod)
     }
     for (const a of PIERS) pierFlared(ctx, spec, 0, z(a), 3.6, -2.85, lod)
     if (!lod) ctx.group = 'platform'
@@ -571,19 +705,23 @@ function platformsFar(ctx: Ctx, spec: StationSpec) {
 export function* uttaraSteps(ctx: Ctx, spec: StationSpec, atlas: SignAtlas, lod: EntranceLod, opts: { ground?: boolean; approach?: boolean; entrances?: boolean; concourse?: boolean }): Generator<void, void> {
   const one = 'uttara_LOD' + lod
   if (lod) ctx.group = one
-  structure(ctx, spec, lod)
+  structure(ctx, spec, lod, opts.approach === false)
   facades(ctx, spec, atlas, lod)
   yield
   roof(ctx, spec, lod)
   yield
-  if (lod) platformsFar(ctx, spec)
-  else {
+  if (lod) {
+    platformsFar(ctx, spec)
+    serviceSides(ctx, spec, lod)
+  } else {
     platformLevel(ctx, spec, atlas)
     yield
     for (const c of spec.circulation) {
       ctx.group = 'circulation'
       circulationSet(ctx, spec, c)
     }
+    ctx.group = 'platform'
+    serviceSides(ctx, spec, lod)
     // the concourse's rooms end at the facade plane, not at the girder's face
     if (opts.concourse !== false) concourse(ctx, { ...spec, dims: { ...spec.dims, half: FX } })
     yield

@@ -85,7 +85,9 @@ Studio, Stations adapter: pick the station "Uttara North". Code: `src/stationgen
 - A, station end from above: `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-be7a0db1-a1cc-49d4-9b69-edadd8a676c2.jpg`
 - B, road side: `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-758760f8-102d-4021-8fdb-f2b7e91aa017.jpg`
 - C, concourse close up: `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-9113d7f3-867e-4f01-810b-8d5d659c6180.jpg`
-- Assumed, not seen: two island platforms, each between a running line and its outer single track, outer tracks at ±13.5 m (`UTTARA.outer`; slider in the panel). The demo's track preset has ±11.3 m.
+- Outer tracks are **service lines** (user, 2026-12-27): passengers board on the inner edges only. On each side a wall (tiled base, glazed band) parts the boarding platform from a walkway strip with the roof columns, then a railing, the service track, a ledge and the parapet. Platform photo (Feb 2026, supersedes Dec 2024): a5306690-1e2b-4b49-961b-33c3f9d0bad2.png in the same attachments folder.
+- The viaduct girder and the station girder share one outer face (GIRDER_FACE in uttara.ts); change them together. The end bays of the concourse wall have no windows.
+- Assumed, not seen: where the doorways through the platform wall are (z = +-4.6 and +-45.75); outer tracks at +-13.5 m (UTTARA.outer; slider in the panel, 12.2 to 14.5). The demo track preset has +-11.3 m.
 - Studio only: the game, map data and the other stations are unchanged.
 
 ## Line height and the Diabari depot (2026-12-27)
