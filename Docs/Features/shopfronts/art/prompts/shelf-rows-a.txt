@@ -1,0 +1,7 @@
+Use your image generation tool to create exactly one image and save it as shelf-rows-a.png in the current directory. Target size 1536x1024. Do not write any other files.
+
+The attached photos are reference only, of roadside grocery shops in Dhaka, Bangladesh. Redraw in their style; do not cut out or copy parts.
+
+This is a texture sheet for a 3D game: photorealistic, used and a little grimy, perfectly straight-on orthographic with no perspective; flat even light, no cast shadows or glare; no people, no real brands or logos, no readable text, no watermark. The background and all separating gaps are one flat pure magenta #FF00FF; never use magenta or hot pink on the objects.
+
+Subject: five separate shop shelf rows stacked vertically, each spanning the full width, separated by clear magenta bands. Each row is a thin worn shelf board running the whole width with goods standing on it. Arrange the goods irregularly like a real busy shop, not a showroom: mixed sizes and heights, leaning and slumped packets, uneven stacks, half-empty stretches with gaps where magenta shows, items turned slightly. Mix: biscuit packets, chips, noodles, tins, soap, small boxes.

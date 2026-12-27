@@ -1,0 +1,752 @@
+// Packs the raw shopfront art (Docs/Features/shopfronts/art/raw) into public/shops:
+//   atlas.webp  colour atlas, at most 2048 px (keyed on #FF00FF; shelf rows and cells cut at the magenta gaps)
+//   ids.png     item ID per texel (red channel), same layout; sample with nearest filtering, no mips
+//   shops.json  sheet and item rects in atlas pixels
+//   tint.json   hand-edited "may this item be tinted" flags: only missing keys are ever added
+// and writes a numbered debug sheet to Docs/Features/shopfronts/art/items-debug.png.
+// Missing raw files get synthetic placeholders. No dependencies beyond node.
+//   npm run shops:pack
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { crc32, deflateSync, inflateSync } from 'node:zlib'
+import { execFileSync } from 'node:child_process'
+import { rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+
+const RAW = 'Docs/Features/shopfronts/art/raw'
+const OUT = 'public/shops'
+const DEBUG = 'Docs/Features/shopfronts/art/items-debug.png'
+const PAD = 6
+const ATLAS_MAX = 2048
+
+// scale: how much the raw art is reduced on the way in
+const SHEETS = [
+  { name: 'shutter', file: 'shutter.png', size: [1024, 1024], mode: 'tile', scale: 0.5 },
+  { name: 'counter', file: 'grocery-counter.png', size: [1536, 1024], mode: 'counter', scale: 0.5 },
+  { name: 'hanging', file: 'grocery-hanging.png', size: [1536, 1024], mode: 'parts', letter: 'H', scale: 0.45 },
+  { name: 'items', file: 'grocery-items.png', size: [1536, 1024], mode: 'parts', letter: 'I', scale: 0.5, keep: { I4: 'waterpack', I5: 'broom' } },
+  { name: 'rows', file: 'shelf-rows-a.png', size: [1536, 1024], mode: 'rows', first: 1 },
+  { name: 'rows', file: 'shelf-rows-b.png', size: [1536, 1024], mode: 'rows', first: 6 },
+  { name: 'jars', file: 'jar-contents.png', size: [1536, 1024], mode: 'cells', keys: ['J1', 'J2', 'J3', 'J4', 'J5', 'J6'], cell: 224 },
+  { name: 'faces', file: 'box-faces.png', size: [1536, 1024], mode: 'cells', keys: ['crate', 'carton', 'freezer', 'counter', 'drum', 'sack'], cell: 300 },
+]
+/** a shelf row's full width: metres, and the pixels it is kept at */
+const ROW_M = 3.0
+const ROW_PX = 1024
+
+// ---------------------------------------------------------------- PNG
+
+const image = (w, h) => ({ w, h, d: new Uint8Array(w * h * 4) })
+
+function readPng(path) {
+  const buf = readFileSync(path)
+  if (buf.readUInt32BE(0) !== 0x89504e47) throw new Error('not a PNG')
+  let w = 0, h = 0, depth = 0, type = 0, interlace = 0, palette = null, trns = null
+  const idat = []
+  for (let p = 8; p < buf.length; ) {
+    const len = buf.readUInt32BE(p)
+    const tag = buf.toString('ascii', p + 4, p + 8)
+    const data = buf.subarray(p + 8, p + 8 + len)
+    if (tag === 'IHDR') {
+      w = data.readUInt32BE(0)
+      h = data.readUInt32BE(4)
+      depth = data[8]
+      type = data[9]
+      interlace = data[12]
+    } else if (tag === 'PLTE') palette = data
+    else if (tag === 'tRNS') trns = data
+    else if (tag === 'IDAT') idat.push(data)
+    else if (tag === 'IEND') break
+    p += 12 + len
+  }
+  if ((depth !== 8 && depth !== 16) || interlace) throw new Error(`unsupported PNG (depth ${depth}, interlace ${interlace})`)
+  const ch = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[type]
+  const bpp = ch * (depth / 8)
+  const stride = w * bpp
+  const raw = inflateSync(Buffer.concat(idat))
+  const line = new Uint8Array(stride), prev = new Uint8Array(stride)
+  const img = image(w, h)
+  for (let y = 0; y < h; y++) {
+    const filter = raw[y * (stride + 1)]
+    for (let x = 0; x < stride; x++) {
+      const v = raw[y * (stride + 1) + 1 + x]
+      const a = x >= bpp ? line[x - bpp] : 0, b = prev[x], c = x >= bpp ? prev[x - bpp] : 0
+      let add = 0
+      if (filter === 1) add = a
+      else if (filter === 2) add = b
+      else if (filter === 3) add = (a + b) >> 1
+      else if (filter === 4) {
+        const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c)
+        add = pa <= pb && pa <= pc ? a : pb <= pc ? b : c
+      }
+      line[x] = v + add
+    }
+    prev.set(line)
+    for (let x = 0; x < w; x++) {
+      const s = x * bpp, step = depth / 8, o = (y * w + x) * 4
+      const at = (i) => line[s + i * step]
+      let r, g, b, a = 255
+      if (type === 2 || type === 6) { r = at(0); g = at(1); b = at(2); if (type === 6) a = at(3) }
+      else if (type === 3) { const i = at(0); r = palette[i * 3]; g = palette[i * 3 + 1]; b = palette[i * 3 + 2]; a = trns && i < trns.length ? trns[i] : 255 }
+      else { r = g = b = at(0); if (type === 4) a = at(1) }
+      img.d[o] = r; img.d[o + 1] = g; img.d[o + 2] = b; img.d[o + 3] = a
+    }
+  }
+  return img
+}
+
+function writePng(path, img) {
+  const chunk = (tag, data) => {
+    const out = Buffer.alloc(12 + data.length)
+    out.writeUInt32BE(data.length, 0)
+    out.write(tag, 4, 'ascii')
+    data.copy(out, 8)
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length)
+    return out
+  }
+  const head = Buffer.alloc(13)
+  head.writeUInt32BE(img.w, 0)
+  head.writeUInt32BE(img.h, 4)
+  head[8] = 8
+  head[9] = 6
+  const stride = img.w * 4
+  const raw = Buffer.alloc((stride + 1) * img.h)
+  for (let y = 0; y < img.h; y++) {
+    // "up" filter: cheap and compresses these well
+    raw[y * (stride + 1)] = 2
+    for (let x = 0; x < stride; x++) raw[y * (stride + 1) + 1 + x] = img.d[y * stride + x] - (y ? img.d[(y - 1) * stride + x] : 0)
+  }
+  writeFileSync(path, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(raw, { level: 8 })), chunk('IEND', Buffer.alloc(0))]))
+}
+
+// ---------------------------------------------------------------- image work
+
+/** Box-filtered resize, colour weighted by alpha. */
+function resize(src, w, h) {
+  const out = image(w, h)
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.floor((y * src.h) / h), y1 = Math.max(y0 + 1, Math.floor(((y + 1) * src.h) / h))
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.floor((x * src.w) / w), x1 = Math.max(x0 + 1, Math.floor(((x + 1) * src.w) / w))
+      let r = 0, g = 0, b = 0, a = 0, n = 0, wsum = 0
+      for (let j = y0; j < y1; j++) for (let i = x0; i < x1; i++) {
+        const o = (j * src.w + i) * 4, k = src.d[o + 3] / 255 + 1e-4
+        r += src.d[o] * k; g += src.d[o + 1] * k; b += src.d[o + 2] * k; a += src.d[o + 3]; wsum += k; n++
+      }
+      out.d.set([r / wsum, g / wsum, b / wsum, a / n], (y * w + x) * 4)
+    }
+  }
+  return out
+}
+
+const smooth = (a, b, x) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
+  return t * t * (3 - 2 * t)
+}
+
+/** Keys out magenta: soft alpha and despill within a few pixels of the background. */
+function keyMagenta(img) {
+  const { w, h, d } = img
+  const key = new Uint8Array(w * h)
+  for (let i = 0; i < w * h; i++) {
+    const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2]
+    if (Math.min(r, b) - g > 140 && r > 160 && b > 160) key[i] = 1
+  }
+  const near = grow(key, w, h, 3)
+  for (let i = 0; i < w * h; i++) {
+    const o = i * 4
+    if (key[i]) { d[o + 3] = 0; continue }
+    if (!near[i]) continue
+    const spill = Math.max(0, Math.min(d[o], d[o + 2]) - d[o + 1])
+    d[o + 3] = Math.round(d[o + 3] * (1 - smooth(20, 150, spill)))
+    d[o] -= spill
+    d[o + 2] -= spill
+  }
+}
+
+function grow(mask, w, h, times) {
+  let cur = mask
+  for (let t = 0; t < times; t++) {
+    const next = cur.slice()
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x
+      if (cur[i]) continue
+      if ((x && cur[i - 1]) || (x < w - 1 && cur[i + 1]) || (y && cur[i - w]) || (y < h - 1 && cur[i + w])) next[i] = 1
+    }
+    cur = next
+  }
+  return cur
+}
+
+/** Connected parts of the opaque pixels; specks are dropped. */
+function components(img, single) {
+  const { w, h, d } = img
+  const solid = new Uint8Array(w * h)
+  for (let i = 0; i < w * h; i++) solid[i] = d[i * 4 + 3] > 127 ? 1 : 0
+  const joined = grow(solid, w, h, 3)
+  const label = new Int32Array(w * h)
+  const parts = []
+  const stack = []
+  for (let start = 0; start < w * h; start++) {
+    if (!joined[start] || label[start]) continue
+    const id = parts.length + 1
+    const part = { id, x0: w, y0: h, x1: 0, y1: 0, area: 0 }
+    parts.push(part)
+    stack.push(start)
+    label[start] = id
+    while (stack.length) {
+      const i = stack.pop()
+      const x = i % w, y = (i / w) | 0
+      if (solid[i]) {
+        part.area++
+        part.x0 = Math.min(part.x0, x); part.x1 = Math.max(part.x1, x)
+        part.y0 = Math.min(part.y0, y); part.y1 = Math.max(part.y1, y)
+      }
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx, ny = y + dy
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue
+        const j = ny * w + nx
+        if (joined[j] && !label[j]) { label[j] = id; stack.push(j) }
+      }
+    }
+  }
+  let keep = parts.filter((p) => p.area > w * h * 0.002)
+  if (single && keep.length) {
+    const all = keep.reduce((a, p) => ({ id: a.id, x0: Math.min(a.x0, p.x0), y0: Math.min(a.y0, p.y0), x1: Math.max(a.x1, p.x1), y1: Math.max(a.y1, p.y1), area: a.area + p.area }))
+    all.ids = new Set(keep.map((p) => p.id))
+    keep = [all]
+  }
+  // rows top to bottom, then left to right
+  keep.sort((a, b) => (Math.abs((a.y0 + a.y1) - (b.y0 + b.y1)) > h * 0.4 ? a.y0 - b.y0 : a.x0 - b.x0))
+  return keep.map((p) => {
+    const ids = p.ids ?? new Set([p.id])
+    const cw = p.x1 - p.x0 + 1, ch = p.y1 - p.y0 + 1
+    const out = image(cw, ch)
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+      const i = (y + p.y0) * w + x + p.x0
+      if (!ids.has(label[i])) continue
+      out.d.set(d.subarray(i * 4, i * 4 + 4), (y * cw + x) * 4)
+    }
+    return out
+  })
+}
+
+/** Spreads colour into transparent texels so filtering and mips never pull in a fringe. */
+function bleed(img, times) {
+  const { w, h, d } = img
+  const filled = new Uint8Array(w * h)
+  for (let i = 0; i < w * h; i++) filled[i] = d[i * 4 + 3] > 0 ? 1 : 0
+  for (let t = 0; t < times; t++) {
+    const add = []
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x
+      if (filled[i]) continue
+      let r = 0, g = 0, b = 0, n = 0
+      for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y ? i - w : -1, y < h - 1 ? i + w : -1]) {
+        if (j < 0 || !filled[j]) continue
+        r += d[j * 4]; g += d[j * 4 + 1]; b += d[j * 4 + 2]; n++
+      }
+      if (n) add.push([i, r / n, g / n, b / n])
+    }
+    for (const [i, r, g, b] of add) { d[i * 4] = r; d[i * 4 + 1] = g; d[i * 4 + 2] = b; filled[i] = 1 }
+  }
+}
+
+// ---------------------------------------------------------------- slicing by magenta gaps
+
+const isMagenta = (d, i) => Math.min(d[i], d[i + 2]) - d[i + 1] > 140 && d[i] > 160 && d[i + 2] > 160
+
+/** Runs of lines that are not (almost) all background, along one axis of a region. */
+function runs(img, axis, x0, y0, x1, y1) {
+  const out = []
+  const [from, to, a, b] = axis === 'y' ? [y0, y1, x0, x1] : [x0, x1, y0, y1]
+  let start = -1
+  for (let i = from; i <= to; i++) {
+    let n = 0
+    if (i < to) for (let j = a; j < b; j++) if (isMagenta(img.d, (axis === 'y' ? i * img.w + j : j * img.w + i) * 4)) n++
+    const gap = i === to || n >= (b - a) * 0.985
+    if (!gap && start < 0) start = i
+    else if (gap && start >= 0) {
+      if (i - start > (to - from) * 0.04) out.push([start, i])
+      start = -1
+    }
+  }
+  return out
+}
+
+function cut(img, x0, y0, x1, y1) {
+  const out = image(x1 - x0, y1 - y0)
+  for (let y = 0; y < out.h; y++) out.d.set(img.d.subarray(((y + y0) * img.w + x0) * 4, ((y + y0) * img.w + x1) * 4), y * out.w * 4)
+  return out
+}
+
+function sliceRows(img) {
+  return runs(img, 'y', 0, 0, img.w, img.h).map(([y0, y1]) => {
+    const xs = runs(img, 'x', 0, y0, img.w, y1)
+    const row = cut(img, xs[0][0], y0, xs[xs.length - 1][1], y1)
+    keyMagenta(row)
+    return resize(row, ROW_PX, Math.round((row.h * ROW_PX) / row.w))
+  })
+}
+
+function sliceCells(img) {
+  const out = []
+  for (const [y0, y1] of runs(img, 'y', 0, 0, img.w, img.h))
+    for (const [x0, x1] of runs(img, 'x', 0, y0, img.w, y1)) {
+      // inset past the soft edge of the gutter
+      const cell = cut(img, x0 + 4, y0 + 4, x1 - 4, y1 - 4)
+      keyMagenta(cell)
+      for (let i = 3; i < cell.d.length; i += 4) cell.d[i] = 255
+      out.push(cell)
+    }
+  return out
+}
+
+/**
+ * A shelf row is its board (the full-width lines at the bottom) and the groups of goods standing on it,
+ * parted by the gaps that run from the top of the row down to the board.
+ */
+function splitRow(row) {
+  const { w, h, d } = row
+  const solid = (x, y) => d[(y * w + x) * 4 + 3] > 127
+  const share = (y) => {
+    let n = 0
+    for (let x = 0; x < w; x++) if (solid(x, y)) n++
+    return n / w
+  }
+  let bottom = h - 1
+  while (bottom > 0 && share(bottom) < 0.5) bottom--
+  let top = bottom
+  while (top > h * 0.55 && share(top - 1) > 0.955) top--
+  const clusters = []
+  let start = -1
+  for (let x = 0; x <= w; x++) {
+    let n = 0
+    if (x < w) for (let y = 0; y < top; y++) if (solid(x, y)) n++
+    if (n > 1 && start < 0) start = x
+    else if (n <= 1 && start >= 0) {
+      if (x - start > 14) {
+        let y0 = 0
+        scan: for (; y0 < top; y0++) for (let i = start; i < x; i++) if (solid(i, y0)) break scan
+        clusters.push(cut(row, start, y0, x, top))
+      }
+      start = -1
+    }
+  }
+  return { clusters, board: cut(row, 0, top, w, bottom + 1) }
+}
+
+// ---------------------------------------------------------------- placeholders
+
+function placeholder(spec) {
+  const [w, h] = spec.size
+  const img = image(w, h)
+  const fill = (x0, y0, x1, y1, c) => {
+    for (let y = Math.max(0, y0 | 0); y < Math.min(h, y1 | 0); y++) for (let x = Math.max(0, x0 | 0); x < Math.min(w, x1 | 0); x++) img.d.set([...c, 255], (y * w + x) * 4)
+  }
+  const cols = [[190, 70, 60], [60, 120, 180], [200, 160, 60], [80, 140, 90], [150, 120, 90], [180, 180, 170]]
+  if (spec.mode === 'tile') {
+    fill(0, 0, w, h, [165, 168, 170])
+    for (let y = 0; y < h; y += 40) fill(0, y, w, y + 5, [95, 98, 100])
+    return img
+  }
+  fill(0, 0, w, h, [255, 0, 255])
+  if (spec.mode === 'counter') {
+    fill(20, h * 0.35, w - 20, h - 20, [50, 110, 130])
+  } else if (spec.mode === 'parts') {
+    for (let i = 0; i < 8; i++) {
+      const x = (i + 0.2) * (w / 8)
+      fill(x, 20, x + (w / 8) * 0.55, h * (0.5 + 0.08 * (i % 4)), cols[i % cols.length])
+    }
+  } else if (spec.mode === 'rows') {
+    for (let r = 0; r < 5; r++) {
+      const base = (r + 1) * (h / 5) - 16
+      fill(0, base, w, base + 12, [110, 85, 60])
+      for (let x = 4, i = r + spec.first; x < w - 40; i++) {
+        const bw = 36 + ((i * 37) % 60)
+        const bh = 60 + ((i * 53) % 100)
+        if (i % 7) fill(x, base - bh, x + bw, base, cols[i % cols.length])
+        x += bw + 6
+      }
+    }
+  } else {
+    for (let i = 0; i < 6; i++) {
+      const x = (i % 3) * (w / 3) + 12
+      const y = Math.floor(i / 3) * (h / 2) + 12
+      fill(x, y, x + w / 3 - 24, y + h / 2 - 24, cols[i])
+      for (let k = 0; k < 9; k++) fill(x, y + k * 52 + 20, x + w / 3 - 24, y + k * 52 + 30, cols[(i + 2) % 6])
+    }
+  }
+  return img
+}
+
+// ---------------------------------------------------------------- load
+
+const entries = []
+const sheetsOut = {}
+for (const spec of SHEETS) {
+  const path = join(RAW, spec.file)
+  let img = null
+  if (existsSync(path)) {
+    try {
+      img = readPng(path)
+    } catch (err) {
+      console.warn(`[shops] cannot read ${spec.file} (${err.message}), using a placeholder`)
+    }
+  } else console.warn(`[shops] MISSING ${spec.file}, using a placeholder`)
+  const isPlaceholder = !img
+  img ??= placeholder(spec)
+  console.log(`[shops] ${spec.file}: ${img.w}x${img.h}${isPlaceholder ? ' (placeholder)' : ''}`)
+  const reduce = (e) => resize(e, Math.round(e.w * spec.scale), Math.round(e.h * spec.scale))
+  const add = (key, part) => entries.push({ spec, key, img: part, item: true, placeholder: isPlaceholder })
+  if (spec.mode === 'tile') {
+    entries.push({ spec, key: spec.name, img: reduce(img), wrapX: true })
+  } else if (spec.mode === 'rows') {
+    const rows = sliceRows(img)
+    console.log(`[shops]   ${rows.length} shelf rows: ${rows.map((r) => r.h).join(', ')} px high at ${ROW_PX} wide`)
+    rows.forEach((r, i) => {
+      const id = spec.first + i
+      const { clusters, board } = splitRow(r)
+      console.log(`[shops]   row ${id}: board ${board.h} px, clusters ${clusters.map((c) => `${c.w}x${c.h}`).join(' ')}`)
+      clusters.forEach((c, k) => entries.push({ spec, key: `R${id}.${k + 1}`, img: c, item: true, ppm: ROW_PX / ROW_M }))
+      // a few boards are enough
+      if (id === 1 || id === 6) entries.push({ spec: { name: 'boards' }, key: `B${id}`, img: board, item: true, ppm: ROW_PX / ROW_M })
+    })
+  } else if (spec.mode === 'cells') {
+    let cells = sliceCells(img)
+    if (cells.length !== 6) {
+      console.warn(`[shops]   found ${cells.length} cells, not 6: using a placeholder`)
+      cells = sliceCells(placeholder(spec))
+    }
+    console.log(`[shops]   cells: ${cells.map((c) => `${c.w}x${c.h}`).join(', ')}`)
+    cells.forEach((c, i) => {
+      const k = spec.cell / Math.max(c.w, c.h)
+      add(spec.keys[i], spec.name === 'jars' ? resize(c, spec.cell, spec.cell) : resize(c, Math.round(c.w * k), Math.round(c.h * k)))
+    })
+  } else {
+    keyMagenta(img)
+    const parts = components(img, spec.mode === 'counter')
+    if (!parts.length) throw new Error(`${spec.file}: nothing left after keying`)
+    if (spec.mode === 'counter') {
+      // the jars painted on top are cut away: they are models now
+      const body = parts[0]
+      let top = 0
+      for (; top < body.h - 1; top++) {
+        let n = 0
+        for (let x = 0; x < body.w; x++) if (body.d[(top * body.w + x) * 4 + 3] > 127) n++
+        if (n >= body.w * 0.995) break
+      }
+      add('C1', reduce(cut(body, 0, top < body.h - 1 ? top : 0, body.w, body.h)))
+    } else {
+      parts.forEach((part, i) => {
+        const key = `${spec.letter}${i + 1}`
+        if (!spec.keep) add(key, reduce(part))
+        else if (spec.keep[key]) add(spec.keep[key], reduce(part))
+      })
+    }
+  }
+}
+
+/** Shutter slats: pitch from the row brightness repeating, phase at a groove. */
+function slats(img) {
+  const rows = new Float64Array(img.h)
+  for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x += 4) rows[y] += img.d[(y * img.w + x) * 4 + 1]
+  const mean = rows.reduce((a, b) => a + b, 0) / img.h
+  let pitch = 40, best = -Infinity
+  for (let lag = Math.round(img.h / 80); lag < img.h / 8; lag++) {
+    let s = 0
+    for (let y = 0; y + lag < img.h; y++) s += (rows[y] - mean) * (rows[y + lag] - mean)
+    s /= img.h - lag
+    // the first clear repeat, not one of its multiples
+    if (s > best * 1.15 + 1e-9) { best = s; pitch = lag }
+  }
+  // refine over many periods
+  let fine = pitch, fineScore = -Infinity, phase = 0
+  for (let p = pitch - 1; p <= pitch + 1; p += 0.05) for (let ph = 0; ph < p; ph += 0.5) {
+    let s = 0, n = 0
+    for (let y = ph; y < img.h; y += p) { s += mean - rows[Math.round(y) % img.h]; n++ }
+    if (s / n > fineScore) { fineScore = s / n; fine = p; phase = ph }
+  }
+  return { pitch: +fine.toFixed(3), phase: +phase.toFixed(2) }
+}
+
+// ---------------------------------------------------------------- pack
+
+const WHITE = 16
+
+function pack(scale, source = entries, size = ATLAS_MAX) {
+  const list = source.map((e) => ({ ...e, img: scale === 1 ? e.img : resize(e.img, Math.round(e.img.w * scale), Math.round(e.img.h * scale)) }))
+  const white = image(WHITE, WHITE)
+  white.d.fill(255)
+  list.push({ spec: null, key: 'white', img: white })
+  list.sort((a, b) => b.img.h - a.img.h)
+  // skyline placement
+  const sky = new Int32Array(size)
+  let height = 0
+  for (const e of list) {
+    const cw = e.img.w + PAD * 2, ch = e.img.h + PAD * 2
+    let bx = -1, by = Infinity
+    for (let x = 0; x + cw <= size; x += 4) {
+      let y = 0
+      for (let i = x; i < x + cw && y < by; i++) if (sky[i] > y) y = sky[i]
+      if (y < by) { by = y; bx = x }
+    }
+    if (bx < 0 || by + ch > size) return null
+    sky.fill(by + ch, bx, bx + cw)
+    e.x = bx + PAD
+    e.y = by + PAD
+    height = Math.max(height, by + ch)
+  }
+  return { list, height: Math.ceil(height / 4) * 4 }
+}
+
+let scale = 1, packed
+while (!(packed = pack(scale))) scale *= 0.9
+if (scale < 1) console.log(`[shops] art scaled by ${scale.toFixed(3)} to fit ${ATLAS_MAX}px`)
+
+const atlas = image(ATLAS_MAX, packed.height)
+const ids = image(ATLAS_MAX, packed.height)
+for (let i = 3; i < ids.d.length; i += 4) ids.d[i] = 255
+
+const items = []
+let nextId = 1
+const order = [...packed.list].sort((a, b) => entries.findIndex((e) => e.key === a.key) - entries.findIndex((e) => e.key === b.key))
+for (const e of order) {
+  const { img } = e
+  // copy with a padded border: wrapped sideways for the tiling shutter, edge-extended otherwise
+  const cell = image(img.w + PAD * 2, img.h + PAD * 2)
+  for (let y = 0; y < cell.h; y++) for (let x = 0; x < cell.w; x++) {
+    let sx = x - PAD, sy = y - PAD
+    if (!e.item) {
+      sx = e.wrapX ? (sx + img.w) % img.w : Math.min(img.w - 1, Math.max(0, sx))
+      sy = Math.min(img.h - 1, Math.max(0, sy))
+    } else if (sx < 0 || sy < 0 || sx >= img.w || sy >= img.h) continue
+    cell.d.set(img.d.subarray((sy * img.w + sx) * 4, (sy * img.w + sx) * 4 + 4), (y * cell.w + x) * 4)
+  }
+  if (e.item) bleed(cell, PAD)
+  for (let y = 0; y < cell.h; y++) atlas.d.set(cell.d.subarray(y * cell.w * 4, (y + 1) * cell.w * 4), ((e.y - PAD + y) * atlas.w + e.x - PAD) * 4)
+
+  const rect = { x: e.x, y: e.y, w: img.w, h: img.h }
+  if (e.item) {
+    const id = nextId++
+    if (id > 255) throw new Error('more than 255 items')
+    const solid = new Uint8Array(cell.w * cell.h)
+    for (let i = 0; i < solid.length; i++) solid[i] = cell.d[i * 4 + 3] > 0 ? 1 : 0
+    const mask = grow(solid, cell.w, cell.h, 4)
+    for (let y = 0; y < cell.h; y++) for (let x = 0; x < cell.w; x++) if (mask[y * cell.w + x]) ids.d[((e.y - PAD + y) * ids.w + e.x - PAD + x) * 4] = id
+    const item = { key: e.key, id, sheet: e.spec.name, ...rect }
+    if (e.ppm) item.ppm = +(e.ppm * scale).toFixed(2)
+    items.push(item)
+  } else if (e.spec) {
+    sheetsOut[e.spec.name] = e.wrapX ? { ...rect, ...slats(img) } : rect
+  } else sheetsOut.white = rect
+}
+
+mkdirSync(OUT, { recursive: true })
+// lossy WebP through Pillow (as tools/tree-textures does), keeping the colour under transparent texels
+const tmp = join(tmpdir(), `shops-atlas-${process.pid}.png`)
+writePng(tmp, atlas)
+let file = 'atlas.webp'
+try {
+  execFileSync('python', ['scripts/shops/webp.py', tmp, join(OUT, file)])
+  rmSync(join(OUT, 'atlas.png'), { force: true })
+} catch (err) {
+  console.warn(`[shops] no WebP (${err.message.split('\n')[0]}), keeping PNG`)
+  file = 'atlas.png'
+  writePng(join(OUT, file), atlas)
+}
+rmSync(tmp, { force: true })
+writePng(join(OUT, 'ids.png'), ids)
+writeFileSync(join(OUT, 'shops.json'), JSON.stringify({ atlas: { w: atlas.w, h: atlas.h, file }, sheets: sheetsOut, items }, null, 1) + '\n')
+for (const f of [file, 'ids.png', 'shops.json']) console.log(`[shops] ${f}: ${Math.round(statSync(join(OUT, f)).size / 1024)} KB`)
+
+const tintPath = join(OUT, 'tint.json')
+const tint = existsSync(tintPath) ? JSON.parse(readFileSync(tintPath, 'utf8')) : {}
+const missing = items.filter((i) => !(i.key in tint))
+for (const i of missing) tint[i.key] = false
+if (missing.length) writeFileSync(tintPath, JSON.stringify(tint, null, 1) + '\n')
+
+// ---------------------------------------------------------------- debug sheet
+
+const GLYPHS = {
+  0: '111101101101111', 1: '010110010010111', 2: '111001111100111', 3: '111001111001111', 4: '101101111001001',
+  5: '111100111001111', 6: '111100111101111', 7: '111001001001001', 8: '111101111101111', 9: '111101111001111',
+  C: '111100100100111', R: '110101110101101', J: '001001001101111', H: '101101111101101', I: '111010010010111',
+}
+const half = resize(atlas, atlas.w, atlas.h)
+for (let i = 0; i < half.w * half.h; i++) {
+  const o = i * 4, a = half.d[o + 3] / 255
+  const bg = ((((i % half.w) >> 4) + ((i / half.w) >> 4)) & 1) ? 90 : 60
+  for (let c = 0; c < 3; c++) half.d[o + c] = half.d[o + c] * a + bg * (1 - a)
+  half.d[o + 3] = 255
+}
+const dot = (x, y, c) => { if (x >= 0 && y >= 0 && x < half.w && y < half.h) half.d.set([...c, 255], (y * half.w + x) * 4) }
+for (const item of items) {
+  const x0 = item.x, y0 = item.y, x1 = item.x + item.w, y1 = item.y + item.h
+  for (let x = x0; x <= x1; x++) { dot(x, y0, [255, 230, 0]); dot(x, y1, [255, 230, 0]) }
+  for (let y = y0; y <= y1; y++) { dot(x0, y, [255, 230, 0]); dot(x1, y, [255, 230, 0]) }
+  if (![...item.key].every((ch) => ch in GLYPHS)) continue
+  // shelf clusters are only boxed: their numbers would hide them
+  if (item.sheet === 'rows') continue
+  const S = 4
+  const width = item.key.length * 4 * S
+  for (let y = 0; y < 7 * S; y++) for (let x = 0; x < width + S; x++) dot(x0 + x + 1, y0 + y + 1, [0, 0, 0])
+  ;[...item.key].forEach((ch, n) => {
+    for (let k = 0; k < 15; k++) if (GLYPHS[ch][k] === '1') for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) dot(x0 + S + n * 4 * S + (k % 3) * S + x, y0 + S + ((k / 3) | 0) * S + y, [255, 255, 255])
+  })
+}
+writePng(DEBUG, half)
+console.log(`[shops] atlas ${atlas.w}x${atlas.h}, ${items.length} items: ${items.filter((i) => i.sheet !== 'rows').map((i) => `${i.key} ${i.w}x${i.h}`).join(', ')}`)
+
+// ---------------------------------------------------------------- the hand-laid target shop (src/shopgen/target.ts)
+
+const TARGET_RAW = 'Docs/Features/shopfronts/art/target'
+const TARGET_OUT = join(OUT, 'target')
+
+/** The JPEG art, through Pillow. */
+function readJpeg(name) {
+  const png = join(tmpdir(), `shops-${name}-${process.pid}.png`)
+  execFileSync('python', ['-c', 'import sys; from PIL import Image; Image.open(sys.argv[1]).convert("RGB").save(sys.argv[2])', join(TARGET_RAW, `${name}.jpeg`), png])
+  const img = readPng(png)
+  rmSync(png, { force: true })
+  return img
+}
+
+/** The opaque pixels' bounds. */
+function trim(img) {
+  let x0 = img.w, y0 = img.h, x1 = 0, y1 = 0
+  for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) if (img.d[(y * img.w + x) * 4 + 3] > 127) {
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x + 1); y0 = Math.min(y0, y); y1 = Math.max(y1, y + 1)
+  }
+  return cut(img, x0, y0, x1, y1)
+}
+
+/** Rects below are [x0, y0, x1, y1] on the picture shown `shown` px wide. */
+function region(img, shown, [x0, y0, x1, y1]) {
+  const k = img.w / shown
+  return cut(img, Math.round(x0 * k), Math.round(y0 * k), Math.round(x1 * k), Math.round(y1 * k))
+}
+
+/**
+ * The signboard is far longer than the art's 4:1: the red ground is rebuilt from the art's margins and the
+ * three groups are laid on it where the target has them (target pixels, board from 327,421 to 1872,580).
+ */
+function composeSign(art) {
+  const W = 2048, H = 212
+  const top = resize(region(art, 2576, [0, 0, 2576, 105]), W, H >> 1)
+  const bottom = resize(region(art, 2576, [0, 535, 2576, 644]), W, H >> 1)
+  const out = image(W, H)
+  out.d.set(top.d)
+  out.d.set(bottom.d, top.d.length)
+  // soften the seam between the two margins
+  for (let y = (H >> 1) - 14; y < (H >> 1) + 14; y++) for (let x = 0; x < W * 4; x++) {
+    const t = smooth((H >> 1) - 14, (H >> 1) + 14, y)
+    out.d[y * W * 4 + x] = out.d[((H >> 1) - 15) * W * 4 + x] * (1 - t) + out.d[((H >> 1) + 15) * W * 4 + x] * t
+  }
+  const k = W / 1545
+  const lay = (from, to) => {
+    const [x, y, x1, y1] = [(to[0] - 327) * k, (to[1] - 421) * k, (to[2] - 327) * k, (to[3] - 421) * k].map(Math.round)
+    const part = resize(region(art, 2576, from), x1 - x, y1 - y)
+    for (let j = 0; j < part.h; j++) for (let i = 0; i < part.w; i++) {
+      const a = smooth(0, 10, Math.min(i, part.w - 1 - i, j, part.h - 1 - j))
+      const o = ((y + j) * W + x + i) * 4, s = (j * part.w + i) * 4
+      for (let c = 0; c < 3; c++) out.d[o + c] = out.d[o + c] * (1 - a) + part.d[s + c] * a
+    }
+  }
+  lay([70, 108, 515, 525], [372, 432, 590, 560])
+  lay([478, 135, 2095, 368], [580, 428, 1550, 508])
+  lay([560, 376, 2018, 496], [700, 508, 1462, 554])
+  lay([2132, 140, 2545, 528], [1598, 440, 1850, 560])
+  lay([2040, 405, 2125, 505], [1546, 522, 1598, 553])
+  return out
+}
+
+function packTarget() {
+  const list = []
+  const add = (key, img, w, h) => list.push({ spec: null, key, item: true, img: resize(img, Math.round(w), Math.round(h ?? (img.h * w) / img.w)) })
+  const keyed = (name) => {
+    const img = readJpeg(name)
+    keyMagenta(img)
+    return img
+  }
+
+  add('shelves', readJpeg('back-shelves'), 1536)
+  add('sign', composeSign(readJpeg('sign')), 2048, 212)
+
+  const strips = keyed('strips')
+  // the packets only: the knotted ropes above them are geometry
+  for (let i = 0; i < 9; i++) {
+    const x = 168 + i * 259.25
+    add(`strip${i}`, trim(region(strips, 2576, [x, i === 7 ? 340 : 336, x + 168, i === 7 ? 1290 : 1374])), 128)
+  }
+
+  const counter = readJpeg('counter-front')
+  add('case', region(counter, 2576, [40, 0, 1165, 720]), 760, 520)
+  add('planks', region(counter, 2576, [1345, 0, 2172, 1040]), 620, 520)
+  add('door', region(counter, 2576, [2178, 0, 2540, 1040]), 250, 520)
+  add('pillar', region(counter, 2576, [1242, 0, 1332, 1060]), 72, 640)
+
+  const goods = keyed('front-goods')
+  const item = (key, img, shown, rect, w) => add(key, trim(region(img, shown, rect)), w)
+  item('freezer', goods, 2212, [88, 281, 655, 744], 640)
+  item('lid', goods, 2212, [96, 210, 645, 282], 560)
+  item('crates', goods, 2212, [776, 205, 1056, 765], 260)
+  item('waterpack', goods, 2212, [1200, 390, 1645, 768], 400)
+  item('jug', goods, 2212, [1785, 245, 2056, 766], 240)
+  item('rice', goods, 2212, [108, 1032, 555, 1505], 340)
+  item('lentil', goods, 2212, [648, 1080, 1112, 1505], 340)
+  item('carton', goods, 2212, [1383, 1232, 1605, 1470], 200)
+  item('tied', goods, 2212, [1712, 985, 2130, 1500], 250)
+
+  const small = keyed('counter-items')
+  const jar = [[128, 108, 392, 535], [466, 108, 730, 535], [805, 108, 1070, 535], [1145, 108, 1408, 535], [1482, 108, 1748, 535], [1820, 108, 2086, 535]]
+  jar.forEach((r, i) => item(`jar${i}`, small, 2212, r, 168))
+  item('scale', small, 2212, [335, 650, 1025, 1065], 420)
+  item('rack', small, 2212, [1345, 578, 1752, 1118], 300)
+  item('bag0', small, 2212, [268, 1115, 630, 1562], 220)
+  item('bag1', small, 2212, [702, 1118, 1062, 1562], 220)
+  item('puffed', small, 2212, [1272, 1152, 1905, 1595], 320)
+
+  const surfaces = readJpeg('surfaces')
+  for (const [key, x, y] of [['plaster', 0, 0], ['brick', 1, 0], ['tin', 0, 1], ['redwood', 1, 1]])
+    add(key, region(surfaces, 1932, [x * 966 + 6, y * 966 + 6, x * 966 + 960, y * 966 + 960]), 640, 640)
+
+  // the art's brick is redder and cleaner than the target's: greyed here, once
+  const brick = list.find((e) => e.key === 'brick').img
+  for (let i = 0; i < brick.d.length; i += 4) {
+    const l = 0.3 * brick.d[i] + 0.59 * brick.d[i + 1] + 0.11 * brick.d[i + 2]
+    for (let c = 0; c < 3; c++) brick.d[i + c] = Math.min(255, (brick.d[i + c] * 0.62 + l * 0.38) * 1.06)
+  }
+
+  const size = 4096
+  let k = 1, done
+  while (!(done = pack(k, list, size))) k *= 0.92
+  const sheet = image(size, done.height)
+  const items = {}
+  for (const e of done.list) {
+    if (e.key === 'white') e.img.d.fill(255)
+    const cell = image(e.img.w + PAD * 2, e.img.h + PAD * 2)
+    // opaque pictures are edge-extended into the padding, cutouts only bled
+    const opaque = e.img.d.every((v, i) => i % 4 !== 3 || v === 255)
+    for (let y = 0; y < cell.h; y++) for (let x = 0; x < cell.w; x++) {
+      let sx = x - PAD, sy = y - PAD
+      if (opaque) {
+        sx = Math.min(e.img.w - 1, Math.max(0, sx))
+        sy = Math.min(e.img.h - 1, Math.max(0, sy))
+      } else if (sx < 0 || sy < 0 || sx >= e.img.w || sy >= e.img.h) continue
+      cell.d.set(e.img.d.subarray((sy * e.img.w + sx) * 4, (sy * e.img.w + sx) * 4 + 4), (y * cell.w + x) * 4)
+    }
+    bleed(cell, PAD)
+    for (let y = 0; y < cell.h; y++) sheet.d.set(cell.d.subarray(y * cell.w * 4, (y + 1) * cell.w * 4), ((e.y - PAD + y) * size + e.x - PAD) * 4)
+    items[e.key] = { x: e.x, y: e.y, w: e.img.w, h: e.img.h }
+  }
+  mkdirSync(TARGET_OUT, { recursive: true })
+  const png = join(tmpdir(), `shops-target-${process.pid}.png`)
+  writePng(png, sheet)
+  execFileSync('python', ['scripts/shops/webp.py', png, join(TARGET_OUT, 'atlas.webp')])
+  rmSync(png, { force: true })
+  writeFileSync(join(TARGET_OUT, 'shops.json'), JSON.stringify({ atlas: { w: size, h: done.height }, items }, null, 1) + '\n')
+  console.log(`[shops] target atlas ${size}x${done.height} (scale ${k.toFixed(2)}), ${Math.round(statSync(join(TARGET_OUT, 'atlas.webp')).size / 1024)} KB`)
+}
+
+packTarget()

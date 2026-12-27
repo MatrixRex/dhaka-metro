@@ -86,6 +86,7 @@ const CONFIG_FILES: Record<string, string> = {
   lodQuality: 'src/lod/quality.json',
   traffic: 'src/traffic/params.json',
   wallgen: 'src/wallgen/params.json',
+  shopgen: 'src/shopgen/params.json',
   // Free-form, edited by the Traffic adapter rather than by a config schema.
   trafficMap: 'src/traffic/map.json',
 }
