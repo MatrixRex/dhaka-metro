@@ -13,6 +13,9 @@ import type { RoadNetwork } from './roads/types'
 import { createGameViaduct, getViaductMode, type GameViaduct, type ViaductMode } from './viaductgen/game'
 import { planLine6 } from './viaductgen/plan'
 import { metroPlanData } from './metro/pillars.data'
+import { yardData } from './metro/yard.data'
+import { layYard } from './metro/yard'
+import { createYard } from './viaductgen/yard'
 import { night, patch } from './nightlight'
 import { createTerrainMaterial } from './terrain/material'
 import { buildKitStation, updateStations } from './stations'
@@ -366,6 +369,10 @@ export async function scenery(
     viaduct = await createGameViaduct(world, sharedSections, viaductPlan, start)
     mark('createGameViaduct (textures, materials)')
   }
+  // The drawn tracks beside the line, in the viaduct's own material.
+  const yard = viaduct && createYard(world, viaduct.materials)
+  yard?.set(layYard(yardData))
+  yard?.update()
   await stage(45, 'Building city scenery…', 'Map data © OpenStreetMap contributors')
   const skipRoad = roads ? (roads.mode === 'new' ? 'all' : roads.covers) : undefined
   const roadData =
@@ -463,6 +470,7 @@ export async function scenery(
     corridor,
     roads,
     viaduct,
+    yard,
     vehicles,
     traffic: city.traffic,
     trafficDebug: city.trafficDebug,
@@ -496,10 +504,12 @@ export async function scenery(
       }
       return { near, mid }
     },
-    updateScene: (p: number, far: number, budget = 3) => {
+    updateScene: (p: number, far: number, budget = 3, eye?: { x: number; z: number }) => {
       // The ground stays under the train, in render space.
       const here = bend(0, -p)
-      ground.position.set(here.x + world.position.x, base - 0.01, here.z + world.position.z)
+      // Far from the line (the depot, seen in the Studio) it is under the eye instead: it only reaches so far.
+      const at = eye && Math.hypot(eye.x - here.x, eye.z - here.z) > 600 ? eye : here
+      ground.position.set(at.x + world.position.x, base - 0.01, at.z + world.position.z)
       const began = performance.now()
       line.update(p, budget)
       // Share the frame's streaming budget across viaduct, city, and roads.
@@ -507,6 +517,7 @@ export async function scenery(
       const used = performance.now() - began
       city.update(p, far, Math.max(1, budget - used))
       roads?.update(p, far, Math.max(1, budget - (performance.now() - began)))
+      yard?.update(Math.max(1, budget - (performance.now() - began)))
       const prof = getActiveProfile()
       const stationDetailRange = STATION_LOD.detailRange * prof.distanceScale
       const stationHyst = LOD_CONFIG.classes.large.hysteresis

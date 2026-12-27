@@ -242,6 +242,9 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
       case 'walls':
         wallChecks(f, r)
         break
+      case 'metroTracks':
+        trackChecks(f, r)
+        break
     }
   }
   return r.issues
@@ -339,6 +342,24 @@ function wallChecks(f: any, r: Report) {
   spans.sort((p, q) => p[0] - q[0])
   for (let i = 0; i + 1 < spans.length; i++)
     if (spans[i + 1][0] - spans[i][1] < 0.5) r.error(id, `gates overlap or are less than 0.5 m apart at ${spans[i][1].toFixed(1)} m`, x, z)
+}
+
+/** A drawn track. Bad geometry is only a warning: the line is as it was drawn. */
+function trackChecks(f: any, r: Report) {
+  const id = f.id
+  if (!isRing(f.line)) {
+    r.error(id, 'line: not a list of x, z pairs of finite numbers')
+    return
+  }
+  const n = f.line.length / 2
+  const [x, z] = n ? [f.line[0], f.line[1]] : [NaN, NaN]
+  if (n < 2) r.warn(id, 'fewer than 2 points: no track', x, z)
+  if (f.h !== undefined && !(Array.isArray(f.h) && f.h.length === n && f.h.every((v: unknown) => v === null || finite(v)))) r.error(id, 'h: not one height or null for each point', x, z)
+  for (const key of ['start', 'end'] as const) {
+    const j = f[key]
+    if (j === undefined) continue
+    if (!(j && (j.to === 0 || j.to === 1 || (typeof j.to === 'string' && j.to !== id)) && (j.dir === 1 || j.dir === -1))) r.error(id, `${key}: not a track and a direction`, x, z)
+  }
 }
 
 /** The checks of one junction footbridge. */

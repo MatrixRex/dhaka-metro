@@ -24,6 +24,7 @@ const empty = (): Layers => ({
   metroSpans: file('metro-spans', []),
   metroStations: file('metro-stations', []),
   metroPillars: file('metro-pillars', []),
+  metroTracks: file('metro-tracks', []),
 })
 function beside(s: number, off: number): [number, number] {
   const f = line6.frame(s)

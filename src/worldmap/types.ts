@@ -311,6 +311,15 @@ export type MetroStation = {
   entrances: MetroEntrance[]
 }
 
+/** Where a track leaves another: the running tracks of the line (0 southbound, 1 northbound) or a drawn track; dir is the way the branch leaves along it. */
+export type TrackJoin = { to: 0 | 1 | Id; dir: 1 | -1 }
+/**
+ * A hand-drawn metro track: control points of a cubic B-spline [x0,z0,x1,z1,...], drawn data is the truth.
+ * `h`, per point, is the rail's height above the ground, null where it follows its neighbours.
+ * `start` / `end` join the first / last point to a track; an end without one is a buffer.
+ */
+export type MetroTrack = { id: Id; line: Ring; h?: (number | null)[]; start?: TrackJoin; end?: TrackJoin }
+
 export type LayerFile<T> = { layer: string; version: 1; nextId: number; features: T[] }
 
 export type Layers = {
@@ -330,6 +339,7 @@ export type Layers = {
   metroSpans: LayerFile<MetroSpan>
   metroStations: LayerFile<MetroStation>
   metroPillars: LayerFile<MetroPillar>
+  metroTracks: LayerFile<MetroTrack>
 }
 export type LayerName = keyof Layers
 
@@ -351,5 +361,6 @@ export const LAYERS: { [K in LayerName]: { file: string; layer: string; prefix: 
   metroSpans: { file: 'metro-spans.json', layer: 'metro-spans', prefix: 'ms' },
   metroStations: { file: 'metro-stations.json', layer: 'metro-stations', prefix: 'st' },
   metroPillars: { file: 'metro-pillars.json', layer: 'metro-pillars', prefix: 'pl' },
+  metroTracks: { file: 'metro-tracks.json', layer: 'metro-tracks', prefix: 'mt' },
 }
 export const LAYER_NAMES = Object.keys(LAYERS) as LayerName[]

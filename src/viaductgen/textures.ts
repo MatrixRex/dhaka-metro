@@ -25,6 +25,8 @@ export const VIADUCT_LAYERS = [
   { name: 'galv', metres: 1 },
   /** rusty rail steel */
   { name: 'rail', metres: 0.5 },
+  /** crushed stone under a track on the ground: painted in code, there is no file */
+  { name: 'ballast', metres: 1.6 },
   /** greyscale weathering mask: vertical rain streaks and grime on white (overlay only) */
   { name: 'streaks', metres: 6 },
 ] as const
@@ -100,6 +102,7 @@ const PLACEHOLDER: Record<ViaductLayer, { rgb: [number, number, number]; grain: 
   deck: { rgb: [140, 136, 128], grain: 0.08, mottle: 0.14, rust: 0.25 },
   galv: { rgb: [176, 181, 183], grain: 0.04, mottle: 0.08 },
   rail: { rgb: [112, 78, 58], grain: 0.12, mottle: 0.12 },
+  ballast: { rgb: [128, 116, 104], grain: 0.1, mottle: 0.08 },
   streaks: { rgb: [255, 255, 255], grain: 0, mottle: 0 },
 }
 
@@ -126,6 +129,29 @@ function placeholderLayer(name: ViaductLayer, S: number) {
         const l = 255 * (1 - Math.min(0.75, d + patch))
         r = g = b = l
         h = 0.5
+      } else if (name === 'ballast') {
+        // stones: the nearest of a jittered point per cell (32 to a tile), dark in the gaps between
+        const px = u * 32,
+          py = v * 32
+        let d1 = 9,
+          d2 = 9,
+          stone = 0
+        for (let j = -1; j <= 1; j++)
+          for (let i = -1; i <= 1; i++) {
+            const cx = Math.floor(px) + i,
+              cy = Math.floor(py) + j
+            const wx = (cx + 32) % 32,
+              wy = (cy + 32) % 32
+            const d = Math.hypot(cx + 0.1 + 0.8 * hash(wx, wy, k) - px, cy + 0.1 + 0.8 * hash(wx, wy, k + 1) - py)
+            if (d < d1) ((d2 = d1), (d1 = d), (stone = hash(wx, wy, k + 2)))
+            else if (d < d2) d2 = d
+          }
+        const gap = Math.min(1, (d2 - d1) * 2.4)
+        const f = (0.55 + 0.45 * gap) * (0.72 + 0.56 * stone) * (1 + P.grain * (hash(x, y, k) - 0.5) * 2)
+        r *= f
+        g *= f
+        b *= f
+        h = 0.25 + 0.5 * gap + 0.35 * (stone - 0.5) - 0.2 * d1
       } else {
         const grain = hash(x, y, k) - 0.5
         const mottle = fbm(u * 6, v * 6, 6, k, 4) - 0.5
@@ -150,7 +176,7 @@ function placeholderLayer(name: ViaductLayer, S: number) {
     }
   // normals from the height (OpenGL convention, rows read downwards as in an image)
   const nrm = new Uint8ClampedArray(S * S * 4)
-  const relief = name === 'rail' ? 2.5 : 1.2
+  const relief = name === 'rail' || name === 'ballast' ? 2.5 : 1.2
   for (let y = 0; y < S; y++)
     for (let x = 0; x < S; x++) {
       const at = (xx: number, yy: number) => height[(((yy + S) % S) * S + ((xx + S) % S))]
@@ -198,7 +224,7 @@ export function createViaductTextures(images: ViaductImages, size = 1024): Viadu
     const fallback = () => (ph ??= placeholderLayer(name, S))
     if (im?.albedo) put(albedo, i, S, pixels(im.albedo, S))
     else {
-      missing.push(name)
+      if (name !== 'ballast') missing.push(name)
       put(albedo, i, S, fallback().rgba)
     }
     if (im?.normal) put(normal, i, S, pixels(im.normal, S))
@@ -237,7 +263,8 @@ export async function loadViaductTextures(url: (layer: ViaductLayer, map: 'color
   const images: ViaductImages = {}
   await Promise.all(
     VIADUCT_LAYERS.map(async ({ name }) => {
-      const [albedo, normal] = await Promise.all([image(url(name, 'color')), name === 'streaks' ? Promise.resolve(null) : image(url(name, 'normal'))])
+      const file = name !== 'ballast'
+      const [albedo, normal] = await Promise.all([file ? image(url(name, 'color')) : null, file && name !== 'streaks' ? image(url(name, 'normal')) : null])
       images[name] = { albedo: albedo ?? undefined, normal: normal ?? undefined }
     }),
   )

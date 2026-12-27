@@ -107,22 +107,25 @@ export function withRings<T>(layer: LayerName, f: T, rings: Ring[]): T {
   return layer === 'zones' || layer === 'islands' ? { ...f, ring: rings[0] } : { ...f, rings }
 }
 
+/** Layers whose features are one open line. */
+const isLine = (layer: LayerName) => layer === 'walls' || layer === 'metroTracks'
+
 /** The editable point lists of a feature: its rings (closed), or the line of a wall (open). */
 export function shapesOf(layer: LayerName, f: any): { rings: Ring[]; closed: boolean } {
-  if (layer === 'walls') return { rings: f?.line ? [f.line] : [], closed: false }
+  if (isLine(layer)) return { rings: f?.line ? [f.line] : [], closed: false }
   return { rings: ringsOf(layer, f), closed: true }
 }
 
 /** The feature with these point lists (a copy). */
 export function withShapes<T>(layer: LayerName, f: T, rings: Ring[]): T {
-  return layer === 'walls' ? { ...f, line: rings[0] } : withRings(layer, f, rings)
+  return isLine(layer) ? { ...f, line: rings[0] } : withRings(layer, f, rings)
 }
 
 /** Layers whose features are edited point by point. */
-export const SHAPE_LAYERS: LayerName[] = ['buildings', 'areas', 'zones', 'islands', 'walls']
+export const SHAPE_LAYERS: LayerName[] = ['buildings', 'areas', 'zones', 'islands', 'walls', 'metroTracks']
 
 /** Layers that can be picked, drawn from the state. */
-const PICKABLE: LayerName[] = ['buildings', 'areas', 'trees', 'roadNodes', 'roads', 'streets', 'zones', 'footbridges', 'corners', 'islands', 'walls']
+const PICKABLE: LayerName[] = ['buildings', 'areas', 'trees', 'roadNodes', 'roads', 'streets', 'zones', 'footbridges', 'corners', 'islands', 'walls', 'metroTracks']
 
 /** The two ends of a footbridge's span: from the far side of its left footpath to the far side of its right. */
 export function footbridgeSpan(f: { x: number; z: number; dir: number; left: number; right: number; median: number; footLeft: number; footRight: number }): [[number, number], [number, number]] {
@@ -190,6 +193,12 @@ export function boxOf(layer: LayerName, f: any, nodes?: Map<string, { x: number;
       const pad = (f.t ?? 0) / 2
       return { x0: b.x0 - pad, z0: b.z0 - pad, x1: b.x1 + pad, z1: b.z1 + pad }
     }
+    case 'metroTracks': {
+      // The curve stays within its control points; the bed is wider than the line.
+      if (!f.line?.length) return null
+      const b = ringBox([f.line])
+      return { x0: b.x0 - 4, z0: b.z0 - 4, x1: b.x1 + 4, z1: b.z1 + 4 }
+    }
     case 'roads': {
       const a = nodes?.get(f.a),
         b = nodes?.get(f.b)
@@ -253,6 +262,8 @@ export type PickOptions = {
   get?: (layer: LayerName, id: string) => any
   /** How the roads join, for their lines; without it it is read from the state. */
   net?: BendNet
+  /** The laid curve of a metro track; without it its control line is picked. */
+  trackLine?: (id: string) => ArrayLike<number> | null | undefined
 }
 
 /**
@@ -386,6 +397,21 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
     }
     return found(best, bestD)
   }
+  const nearestTrack = (): Hit | null => {
+    let best: Hit | null = null
+    let bestD = tol
+    for (const id of byLayer.get('metroTracks') ?? []) {
+      const line = opts.trackLine?.(id) ?? feature('metroTracks', id)?.line
+      if (!line || line.length < 4) continue
+      // Half the gauge: a click on either rail is on the track.
+      const d = Math.max(0, lineDistance(x, z, line, false) - 0.8)
+      if (d <= bestD) {
+        bestD = d
+        best = { layer: 'metroTracks', id }
+      }
+    }
+    return found(best, bestD)
+  }
   let bends = opts.net
   const nearestLine = (layer: 'roads' | 'streets'): Hit | null => {
     let best: Hit | null = null
@@ -411,5 +437,8 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
   // Walls run along the roads, a few pixels off when the map is small: the nearer of the two is meant.
   const wall = nearestWall()
   if (wall && [corner, node, road].every((h) => !h || away.get(wall)! < away.get(h)!)) return wall
+  // A drawn track likewise.
+  const track = nearestTrack()
+  if (track && [corner, node, road, wall].every((h) => !h || away.get(track)! < away.get(h)!)) return track
   return corner ?? smallest('islands') ?? node ?? road ?? smallest('areas') ?? smallest('zones') ?? nearestLine('streets')
 }

@@ -80,7 +80,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   }
   const day = createDayNight(time.hour, time.speed)
   // The vehicle shaders keep this vector, which the clock moves in place.
-  const { updateScene, steel, corridor, roads, viaduct, vehicles, traffic, trees, buildings, setStationDebug, stationLodCounts } = await scenery(
+  const { updateScene, steel, corridor, roads, viaduct, yard, vehicles, traffic, trees, buildings, setStationDebug, stationLodCounts } = await scenery(
     scene,
     worldRoot,
     stations[from].at,
@@ -421,6 +421,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     train.updateLod(camera)
     if (oncoming?.group.visible) oncoming.updateLod(camera)
     viaduct?.updateLod(camera, origin)
+    yard?.updateLod(camera, origin)
     const inside = !fly.active && (view === 1 || view === 3)
     probes.update(streamAt, inside, quality === 'Low', reduced)
     if (present(dt)) dirty = true
@@ -543,6 +544,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     traffic.setDebug(on)
     roads?.setDebug(on)
     viaduct?.setDebug(on)
+    yard?.setDebug(on)
     setStationDebug(on)
     dirty = true
   }

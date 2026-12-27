@@ -69,6 +69,7 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
       { mark: line(PALETTE.metro.track, 1.5), name: 'Tracks', text: 'the two tracks on the deck' },
       { mark: poly(PALETTE.metro.platform), name: 'Platforms', text: 'at their true width; brighter over the public 126 m, fainter where the floor runs on to the ends of the box' },
       { mark: line(PALETTE.metro.mast, 1.6) + `<circle cx="4" cy="8" r="3" fill="${PALETTE.metro.mast}"/>`, name: 'Catenary masts', text: 'a dot for each pole, a line for its cantilever arm or portal beam' },
+      { mark: line(PALETTE.metro.ground, 6) + line(PALETTE.metro.track, 1.5), name: 'Drawn track', text: 'a hand-drawn track on its bed; an amber dot is a warning' },
       { mark: line(PALETTE.metro.control, 1.5, true), name: 'Metro control line', text: 'the control points that shape the curve: drag one, or drag the line to add one' },
       { mark: poly(PALETTE.metro.station), name: 'Station outlines', text: 'the station boxes, bent along the line' },
       { mark: poly({ fill: PALETTE.metro.entrance.fill, stroke: PALETTE.metro.entrance.stroke }), name: 'Entrances', text: 'stairs (treads), escalators (chevrons) and lifts (blue) with the footbridge to the station and the exit letter; a blue dot is a lift beside a stair' },

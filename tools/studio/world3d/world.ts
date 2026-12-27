@@ -24,6 +24,8 @@ import { wallSites, type WallSite } from '../../../src/walls.data'
 import type { StudioStage } from '../adapters/types'
 import type { Corridor } from '../../../src/corridor'
 import { planKey, planLine6, type Line6ViaductPlan } from '../../../src/viaductgen/plan'
+import type { Yard } from '../../../src/metro/yard'
+import { yardData } from '../../../src/metro/yard.data'
 import type { MetroPlanInput } from '../../../src/metro/plan-input.ts'
 import { CHUNK as ROAD_CHUNK } from '../../../src/roads/chunks'
 import { leaseKit, markShared } from './kit'
@@ -91,16 +93,18 @@ const lampBase = new WeakMap<T.MeshBasicMaterial, { base: T.Color; day: number; 
 /** The baked arrays the game modules already hold, refilled in place from a fresh read of the files. */
 async function rereadBaked() {
   const stamp = Date.now()
-  const [footbridges, landmarks, metro, walls] = await Promise.all([
+  const [footbridges, landmarks, metro, walls, yard] = await Promise.all([
     import(/* @vite-ignore */ '/src/footbridges.data.ts?t=' + stamp),
     import(/* @vite-ignore */ '/src/landmarks.data.ts?t=' + stamp),
     import(/* @vite-ignore */ '/src/metro/pillars.data.ts?t=' + stamp),
     import(/* @vite-ignore */ '/src/walls.data.ts?t=' + stamp),
+    import(/* @vite-ignore */ '/src/metro/yard.data.ts?t=' + stamp),
   ])
   footbridgeSites.splice(0, footbridgeSites.length, ...footbridges.footbridgeSites)
   landmarkSites.splice(0, landmarkSites.length, ...landmarks.landmarkSites)
   Object.assign(metroPlanData, metro.metroPlanData)
   wallSites.splice(0, wallSites.length, ...walls.wallSites)
+  yardData.splice(0, yardData.length, ...yard.yardData)
 }
 
 /** Two worlds are never built at the same time: scenery() has state of its own. */
@@ -187,6 +191,7 @@ async function build(
       corridor,
       roads,
       viaduct,
+      yard,
       vehicles,
       traffic,
       buildings,
@@ -225,6 +230,7 @@ async function build(
       lease.kit.fleet.removeFromParent()
       roads?.dispose()
       viaduct?.dispose()
+      yard?.dispose()
       holder.traverse((o) => (o as T.InstancedMesh).isInstancedMesh && (o as T.InstancedMesh).dispose())
       markShared(lease.kit)
       freeUniformTextures(holder)
@@ -379,8 +385,9 @@ async function build(
       const range = stage.getShadowRange()
       placeHalls(at)
       live?.roads.update()
-      updateScene(at, camera.far, budget)
+      updateScene(at, camera.far, budget, { x: camera.position.x + origin.x, z: camera.position.z + origin.z })
       viaduct?.updateLod(camera, origin)
+      yard?.updateLod(camera, origin)
       present(dt)
       street.update(at)
       if (casters.update(at, range, allCasters)) stage.invalidateShadows()
@@ -395,7 +402,7 @@ async function build(
 
     /** Pieces still to be streamed around here. */
     const pendingHere = () =>
-      (roads?.pending(at) ?? 0) + (viaduct?.pending(at) ?? 0) + linePending(at) + buildings.pending(at) + walls.pending(at)
+      (roads?.pending(at) ?? 0) + (viaduct?.pending(at) ?? 0) + (yard?.pending() ?? 0) + linePending(at) + buildings.pending(at) + walls.pending(at)
     // Zero once everything around the first view is in; later streaming is not reported.
     let left = pendingHere()
 
@@ -450,6 +457,7 @@ async function build(
       // The first frame only picks what to draw from the camera's pose: nothing is built ahead of it.
       if (drawn === 1) {
         viaduct?.updateLod(camera, origin)
+        yard?.updateLod(camera, origin)
         present(dt)
         applyLayers()
         return
@@ -497,6 +505,7 @@ async function build(
     let under = first?.network
     /** The pillars and spans markViaduct got last: newer than those that come back with the roads. */
     let marked: MetroPlanInput | undefined
+    let yardShown: Yard | undefined
     let supports: { of: Line6ViaductPlan; list: ReturnType<typeof supportsOf> } | undefined
     live?.roads.listen({
       network(next) {
@@ -599,6 +608,14 @@ async function build(
         viaduct.remark(marks)
         stage.invalidateShadows()
       },
+      /** The drawn tracks are these now, also while one is dragged: the cells that changed are built again. */
+      setYard(next: Yard) {
+        if (!yard || next === yardShown) return
+        yardShown = next
+        yard.set(next)
+        left = Math.max(left, 1)
+        stage.invalidateShadows()
+      },
       /** The girder, support or track a ray in render space meets first, in surveyed metres, `s` along the line; none while they are hidden. */
       pickViaduct(rays: T.Raycaster): { s: number; x: number; y: number; z: number; distance: number } | null {
         const hit = (['deck', 'piers', 'track'] as const).some(isLayerShown) ? viaduct?.pick(rays) : null
@@ -686,6 +703,7 @@ async function build(
         traffic.setDebug(on)
         roads?.setDebug(on)
         viaduct?.setDebug(on)
+        yard?.setDebug(on)
         setStationDebug(on)
       },
       dispose,

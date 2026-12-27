@@ -13,7 +13,7 @@ import { decodeCorridor } from '../../src/corridor.ts'
 import { decodeRoads } from '../../src/roads/network.ts'
 import { buildTrafficGraph, nearestJunction, onRoad } from '../../src/traffic/graph.ts'
 import { formatLayer, parseLayer } from '../../src/worldmap/format.ts'
-import { footbridgesModule, landmarksModule, packCorridor, metroPlanModule, wallsModule } from '../../src/worldmap/pack.ts'
+import { footbridgesModule, landmarksModule, packCorridor, metroPlanModule, wallsModule, yardModule } from '../../src/worldmap/pack.ts'
 import { metroPlanInput } from '../../src/metro/plan-input.ts'
 import { LAYERS, LAYER_NAMES } from '../../src/worldmap/types.ts'
 import { validateAll } from '../../src/worldmap/validate.ts'
@@ -26,7 +26,8 @@ const CORRIDOR = 'public/route/corridor.bin.gz',
   LANDMARKS = 'src/landmarks.data.ts',
   FOOTBRIDGES = 'src/footbridges.data.ts',
   METRO_PILLARS = 'src/metro/pillars.data.ts',
-  WALLS = 'src/walls.data.ts'
+  WALLS = 'src/walls.data.ts',
+  YARD = 'src/metro/yard.data.ts'
 /** The gzipped corridor must stay under this; above WARN_BYTES a warning is shown. */
 const MAX_BYTES = 1.5e6,
   WARN_BYTES = 1.2e6
@@ -39,6 +40,7 @@ const report = {
   footbridges: { changed: false },
   viaduct: { changed: false },
   walls: { changed: false },
+  yard: { changed: false },
   marks: { checked: 0, warnings: [] },
   issues: [],
 }
@@ -150,6 +152,11 @@ const wallsText = wallsModule(state.walls.features)
 report.walls.changed = !existsSync(WALLS) || readFileSync(WALLS, 'utf8') !== wallsText
 say('walls:', state.walls.features.length, 'walls,', report.walls.changed ? 'CHANGED' : 'unchanged')
 
+// ---- drawn tracks ---------------------------------------------------------------------------------
+const yardText = yardModule(state.metroTracks.features)
+report.yard.changed = !existsSync(YARD) || readFileSync(YARD, 'utf8') !== yardText
+say('tracks:', state.metroTracks.features.length, 'drawn,', report.yard.changed ? 'CHANGED' : 'unchanged')
+
 // ---- traffic marks --------------------------------------------------------------------------------
 // Hand-marked junctions of src/traffic/map.json must still find their junction, and not far from
 // where it was.
@@ -179,7 +186,7 @@ for (const w of report.marks.warnings) say('WARNING mark:', w)
 say('traffic marks:', report.marks.checked, 'checked,', report.marks.warnings.length, 'warnings')
 
 // ---- write ----------------------------------------------------------------------------------------
-const pending = report.corridor.changed || report.roads.changed || report.landmarks.changed || report.footbridges.changed || report.viaduct.changed || report.walls.changed
+const pending = report.corridor.changed || report.roads.changed || report.landmarks.changed || report.footbridges.changed || report.viaduct.changed || report.walls.changed || report.yard.changed
 if (check) {
   say(pending ? 'map:check: the baked files are out of date; run npm run map:bake' : 'map:check: the baked files are up to date')
   report.ok = !pending
@@ -191,6 +198,7 @@ if (report.landmarks.changed) await write(LANDMARKS, landmarksText)
 if (report.footbridges.changed) await write(FOOTBRIDGES, footbridgesText)
 if (report.viaduct.changed) await write(METRO_PILLARS, viaductText)
 if (report.walls.changed) await write(WALLS, wallsText)
+if (report.yard.changed) await write(YARD, yardText)
 say(pending ? 'written.' : 'nothing to write.')
 report.ok = true
 finish(0)

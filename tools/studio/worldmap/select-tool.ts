@@ -34,7 +34,7 @@ import type { Edit, MapStore } from './store'
 import type { EditorTool, SnapState } from './toolbox'
 import { geometryOf, placeOf, type PillarPart } from '../../../src/metro/edit.ts'
 import { moved as movedPoint, type Line as MetroLine } from '../../../src/metro/line-edit.ts'
-import { dragged as draggedPillar, metroData, metroOutlines, partsOnMap, pillarAt, pillarText, spanAt, beside as besideLine, controlAt, controlPointAt, cutEdits, lineEdits, removePoints, planStation, shownStation, stationAt, stationHandles, stationPreviews, stationText, type StationHandle, type StationPlan, draggedEntrance, entranceAt, entranceRings, entranceSpot, entranceText } from './metro-edit'
+import { dragged as draggedPillar, metroData, metroOutlines, partsOnMap, pillarAt, pillarText, spanAt, beside as besideLine, controlAt, controlPointAt, cutEdits, lineEdits, removePoints, planStation, shownStation, stationAt, stationHandles, stationPreviews, stationText, type StationHandle, type StationPlan, draggedEntrance, entranceAt, entranceRings, entranceSpot, entranceText, yardOf } from './metro-edit'
 import { stationArc } from '../../../src/metro/station-edit.ts'
 import { nearest } from '../../../src/metro/spline.ts'
 import type { MetroPillar, MetroStation } from '../../../src/worldmap/types.ts'
@@ -84,6 +84,7 @@ const LAYER: Partial<Record<LayerName, string>> = {
   corners: 'corners',
   islands: 'traffic islands',
   walls: 'walls',
+  metroTracks: 'metro tracks',
 }
 
 type Handle = { ring: number; vertex: number; mid?: boolean }
@@ -148,10 +149,23 @@ const KIND: Record<LayerName, string> = {
   metroSpans: 'metro span',
   metroStations: 'metro station',
   metroPillars: 'metro pillar',
+  metroTracks: 'metro track',
 }
 
 /** The feature with these point lists; the gates of a wall stay where they are. */
-const reshape = (layer: LayerName, f: Feature, rings: Ring[]): Feature => (layer === 'walls' ? (reshapeWall(f as unknown as Wall, rings[0]) as unknown as Feature) : withShapes(layer, f, rings))
+const reshape = (layer: LayerName, f: Feature, rings: Ring[]): Feature =>
+  layer === 'walls' ? (reshapeWall(f as unknown as Wall, rings[0]) as unknown as Feature) : layer === 'metroTracks' ? reshapeTrack(f, rings[0]) : withShapes(layer, f, rings)
+
+/** A track with a changed line: its heights stay with their points; a new point has none of its own. */
+function reshapeTrack(f: Feature, line: Ring): Feature {
+  if (!f.h || line.length === f.line.length) return { ...f, line }
+  let i = 0
+  while (i < f.line.length / 2 && f.line[2 * i] === line[2 * i] && f.line[2 * i + 1] === line[2 * i + 1]) i++
+  const h = (f.h as (number | null)[]).slice()
+  if (line.length > f.line.length) h.splice(i, 0, null)
+  else h.splice(i, 1)
+  return { ...f, line, h }
+}
 
 /** One line about a feature for the panel: id, kind, height, style. */
 export function describe(store: MapStore, t: Target | null): string {
@@ -332,7 +346,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     const ring = rings[at.ring]
     if (!f || !ring) return false
     if (ring.length / 2 <= (closed ? 3 : 2)) {
-      env.say?.(closed ? 'A shape needs at least 3 corners.' : 'A wall needs at least 2 points.', true)
+      env.say?.(closed ? 'A shape needs at least 3 corners.' : `A ${KIND[t.layer]} needs at least 2 points.`, true)
       return false
     }
     const next = ring.slice()
@@ -841,7 +855,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       // A value typed in the panel but not entered is set now, before a drag takes a copy of the feature.
       ;(document.activeElement as HTMLElement | null)?.blur()
       const sel = single()
-      const hit: Hit | null = pick(store.state, store.hash, at.x, at.z, PICK_PX / view.cam.scale, { selected: sel, visible: env.pickable, get: (l, id) => store.get(l, id) })
+      const hit: Hit | null = pick(store.state, store.hash, at.x, at.z, PICK_PX / view.cam.scale, { selected: sel, visible: env.pickable, get: (l, id) => store.get(l, id), trackLine: (id) => yardOf(store).tracks.get(id)?.curve.xz })
       const client = { x: ev.clientX, y: ev.clientY }
       // The handles of a selected pillar or station go before any road point under them.
       // A selected pillar has a handle on each leg or column, and one on the line.

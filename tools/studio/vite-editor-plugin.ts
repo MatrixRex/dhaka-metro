@@ -31,7 +31,7 @@ const MAX_CONFIG_BYTES = 256 * 1024
 const MAX_TEXTURE_BYTES = 60e6
 
 /** Baked map data in src/: the Studio's World 3D viewer re-reads them without a page reload. */
-const BAKED_MODULES = ['src/landmarks.data.ts', 'src/footbridges.data.ts', 'src/metro/pillars.data.ts', 'src/walls.data.ts']
+const BAKED_MODULES = ['src/landmarks.data.ts', 'src/footbridges.data.ts', 'src/metro/pillars.data.ts', 'src/walls.data.ts', 'src/metro/yard.data.ts']
 
 /** The baked metro line: no reload either, but code that was built from it is another code (codeId). */
 const LINE_MODULE = 'src/route/line6.data.ts'

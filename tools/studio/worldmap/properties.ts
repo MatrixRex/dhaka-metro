@@ -19,7 +19,7 @@ import { clusterOf, gapOf, setGap, kindOf, likeRoad, middleOfRoad, setMiddle, MI
 import type { EndCap, PointValues } from '../../../src/worldmap/roadedit.ts'
 import { writePoint } from '../../../src/worldmap/roadprops.ts'
 import { SPACING, type PillarPart } from '../../../src/metro/edit.ts'
-import { TYPE_NAME, createMetroActions, metroData, pillarText } from './metro-edit'
+import { TYPE_NAME, createMetroActions, metroData, pillarText, yardOf } from './metro-edit'
 import { planJoints } from '../../../src/worldmap/walls.ts'
 import { planWall } from '../../../src/wallgen/plan.ts'
 import wallParams from '../../../src/wallgen/params.json'
@@ -230,7 +230,7 @@ function convertOptions(sel: readonly Target[]): Record<string, string> | null {
   return null
 }
 
-const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', metroStations: 'station', metroPillars: 'pillar', metroSpans: 'span', metroPoints: 'metro point', roads: 'road', roadNodes: 'road node', corners: 'corner', islands: 'island', walls: 'wall' }
+const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', metroStations: 'station', metroPillars: 'pillar', metroSpans: 'span', metroPoints: 'metro point', roads: 'road', roadNodes: 'road node', corners: 'corner', islands: 'island', walls: 'wall', metroTracks: 'track' }
 
 /** The opening a median gets when it is given one, metres. */
 const GAP = 12
@@ -364,6 +364,14 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     }
   }
 
+  function trackInfo(id: string): string {
+    const yard = yardOf(store)
+    const t = yard.tracks.get(id)
+    if (!t) return 'no track: it needs two points apart'
+    const radius = t.radius > 5000 ? 'straight' : `least radius ${Math.round(t.radius)} m`
+    return [`${t.curve.length.toFixed(1)} m · ${radius}`, ...yard.warnings.filter((w) => w.id === id).map((w) => w.text)].join('\n')
+  }
+
   function infoText() {
     const t = infoFor
     if (!t) return
@@ -386,6 +394,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       info.preview = !f ? '' : most === null ? 'the kerbs do not meet' : `${most.toFixed(1)} m`
     }
     if (t.layer === 'walls') info.preview = wallInfo(t.id)
+    if (t.layer === 'metroTracks') info.preview = trackInfo(t.id)
     const issues = store.issuesFor(t.id)
     info.issues = issues.length ? issues.map((i) => `${i.level}: ${i.msg}`).join('\n') : 'no problems'
   }
@@ -905,6 +914,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
       folder.addButton({ title: 'Convert to buildings' }).on('click', () => convertZone(t))
     } else if (t.layer === 'areas' && info.preview) folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
+    else if (t.layer === 'metroTracks') folder.addBinding(info, 'preview', { label: 'track', readonly: true, multiline: true, rows: 3 })
     else if (t.layer === 'walls') {
       folder.addBinding(info, 'preview', { label: 'wall', readonly: true })
       folder.addButton({ title: 'Add a gate' }).on('click', () => {

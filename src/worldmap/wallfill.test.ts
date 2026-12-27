@@ -32,6 +32,7 @@ function emptyState(): Layers {
     metroSpans: file('metro-spans'),
     metroStations: file('metro-stations'),
     metroPillars: file('metro-pillars'),
+    metroTracks: file('metro-tracks'),
   }
 }
 

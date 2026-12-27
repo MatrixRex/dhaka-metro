@@ -1,3 +1,5 @@
+import { layYard, type Yard } from '../../../src/metro/yard.ts'
+import type { MetroTrack } from '../../../src/worldmap/types.ts'
 // The World Map's side of editing pillars and spans (src/metro/edit.ts): the metro layers as they are
 // stored or as a drag shows them, what a point of the map picks, the outlines of a selection, and the
 // steps that are committed.
@@ -31,6 +33,20 @@ type Previewed = MetroPillar & { gone?: boolean }
 function shownPillars(store: MapStore): MetroPillar[] {
   const added = [...store.previews.values()].filter((p) => p.target.layer === 'metroPillars' && !store.get('metroPillars', p.target.id))
   return [...store.state.metroPillars.features.map((p) => (store.previewOf('metroPillars', p.id) as Previewed | undefined) ?? p), ...added.map((p) => p.feature as unknown as Previewed)].filter((p: Previewed) => !p.gone)
+}
+
+const yards = new WeakMap<MapStore, { saved?: Yard; shown?: Yard }>()
+/** The drawn tracks laid; `shown`: as a drag has them now. The same object until a track changes. */
+export function yardOf(store: MapStore, shown = false): Yard {
+  let held = yards.get(store)
+  if (!held) yards.set(store, (held = {}))
+  const which = shown && store.previewCount ? 'shown' : 'saved'
+  let features = store.state.metroTracks.features
+  if (which === 'shown') {
+    const added = [...store.previews.values()].filter((p) => p.target.layer === 'metroTracks' && !store.get('metroTracks', p.target.id))
+    features = [...features.map((t) => (store.previewOf('metroTracks', t.id) as MetroTrack | undefined) ?? t), ...added.map((p) => p.feature as unknown as MetroTrack)]
+  }
+  return (held[which] = layYard(features, held[which] ?? held.saved))
 }
 
 export const shownStation = (store: MapStore, id: string) => (store.previewOf('metroStations', id) ?? store.get('metroStations', id)) as MetroStation | undefined

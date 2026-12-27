@@ -26,6 +26,10 @@ export const V = {
   walkway: style('#ffffff', VPART.deck),
   troughLid: style('#f0eee8', VPART.deck),
   railSteel: style('#ffffff', VPART.rail),
+  /** a track on the ground (yard-build.ts) */
+  ballast: style('#ffffff', VPART.ballast),
+  sleeper: style('#e2ddd2', VPART.sleeper),
+  clip: style('#3a2f28', VPART.paint),
   /** worn running surface of the rail head: bright steel */
   railHead: style('#8d9091', VPART.galv),
   baseplate: style('#202326', VPART.rubber),

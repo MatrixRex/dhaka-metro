@@ -29,6 +29,10 @@ export const VPART = {
   copper: 8,
   /** dark (blackened / painted) steel of the OHE registration assemblies, on the galv texture */
   steel: 9,
+  /** crushed stone of a track bed on the ground */
+  ballast: 10,
+  /** concrete sleepers of a track on ballast */
+  sleeper: 11,
 } as const
 
 /** Added to a part id to mark a small fitting (bolt, clip, extra insulator shed); drawn like the part. */
@@ -46,6 +50,8 @@ const PARTS: [number, number, number, number, number][] = [
   [-1, 0.85, 0, 0, 0],
   [-1, 0.4, 0.6, 0, 0],
   [VLAYER.galv, 0.62, 0.35, 0.3, 0.15],
+  [VLAYER.ballast, 0.95, 0, 0.9, 0.15],
+  [VLAYER.pier, 0.9, 0, 0.35, 0.35],
 ]
 const TILES = VIADUCT_LAYERS.map((l) => l.metres)
 const arr = (v: number[]) => `float[${v.length}](${v.map((x) => x.toFixed(3)).join(', ')})`
@@ -62,9 +68,13 @@ varying vec2 vVUv;
 const VERT_BODY = /* glsl */ `
 vVPart = aPart;
 if (aPart > ${(VDETAIL - 0.5).toFixed(1)}) vVPart = aPart - ${VDETAIL.toFixed(1)};
-vVWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+mat4 vModel = modelMatrix;
+#ifdef USE_INSTANCING
+  vModel = modelMatrix * instanceMatrix;
+#endif
+vVWorld = (vModel * vec4(transformed, 1.0)).xyz;
 vVWorld.xz += uVOrigin;
-vVNormal = normalize(mat3(modelMatrix) * objectNormal);
+vVNormal = normalize(mat3(vModel) * objectNormal);
 vVUv = uv;
 `
 
@@ -221,7 +231,7 @@ export function createViaductMaterials(textures: ViaductTextures = placeholderVi
   }`,
       )
   }
-  surface.customProgramCacheKey = () => 'viaduct-surface-v3'
+  surface.customProgramCacheKey = () => 'viaduct-surface-v4'
   const m: ViaductMaterials = {
     surface,
     glass: surface,

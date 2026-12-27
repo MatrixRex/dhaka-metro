@@ -17,7 +17,7 @@ import { chainageAt } from '../worldmap/viaduct'
 import { crossover } from './crossover'
 import { girders } from './girder'
 import { LineLod, VCtx, buildChunks, chunkBounds, chunksFrom, partsOf, rayDistance, replaceGroup, type ChunkParts, type Detail, type LineChunk } from './lod'
-import { createViaductMaterials } from './materials'
+import { createViaductMaterials, type ViaductMaterials } from './materials'
 import { crossoverWires, mast, mastPoints, wires } from './ohe'
 import { routePath, type Path } from './path'
 import { support } from './piers'
@@ -69,6 +69,8 @@ export type GameViaduct = {
   mode: ViaductMode
   plan: Line6ViaductPlan
   root: T.Group
+  /** The line's materials, which the drawn tracks wear too (yard.ts). */
+  materials: ViaductMaterials
   setOrigin: (origin: { x: number; z: number }) => void
   /** Stream segments around chainage `at` within frame `budgetMs` (0 = build all pending synchronously). */
   update: (at: number, far: number, budgetMs: number) => void
@@ -377,6 +379,7 @@ export async function createGameViaduct(
       return { s: chainageAt(point.x - _root.x, point.z - _root.z), point, distance: best }
     },
     root,
+    materials,
     setOrigin(origin) {
       materials.setOrigin(origin)
     },

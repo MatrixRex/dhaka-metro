@@ -46,6 +46,7 @@ const NAMED: Record<string, LayerId | 'casters'> = {
   Treeline: 'trees',
   Footbridges: 'footbridges',
   Walls: 'walls',
+  Yard: 'track',
   'Shadow casters': 'casters',
 }
 /** Groups and meshes the game shows and hides itself every frame: they are only ever forced off. */

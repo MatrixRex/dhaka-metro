@@ -40,7 +40,8 @@ import { createMetroHandles } from './metro-handles'
 import { createStationHandles } from './station-handles'
 import { createMetroGhost } from './metro-ghost'
 import { createMetroLineHandles } from './metro-line-handles'
-import { metroOutlines, metroData, planInput } from './metro-edit'
+import { metroOutlines, metroData, planInput, yardOf } from './metro-edit'
+import { createTrackHandles } from './track-handles'
 import { createWallHandles } from './wall-handles'
 import type { MapStore } from './store'
 import type { Camera, MapLayer, WorldMapView } from './view'
@@ -342,6 +343,11 @@ export function createSplitView(env: {
     if (!viaductDue || (viaductHeld && performance.now() < viaductNext)) return
     viaductDue = false
     world.markViaduct(planInput(store, true))
+  }
+
+  /** The drawn tracks follow every edit and drag: `yardOf` is the same object until a track changes. */
+  function moveYard() {
+    world?.setYard(yardOf(store, true))
   }
 
   // --- Boundary walls ---
@@ -648,6 +654,7 @@ export function createSplitView(env: {
       createMetroLineHandles({ store, select: env.select, world: () => world, camera: stage.camera, editing: () => settings.mode !== '2d' && env.selecting() && env.editing('metroPoints') && env.pickable('metroPoints') }),
       createMetroHandles({ store, select: env.select, world: () => world }),
       createStationHandles({ store, select: env.select, world: () => world }),
+      createTrackHandles({ store, select: env.select }),
       createAreaHandles({ store, select: env.select, layer: 'zones' }),
       createAreaHandles({ store, select: env.select, layer: 'areas' }),
     ],
@@ -697,7 +704,7 @@ export function createSplitView(env: {
     const list = selection()
     // Dragged roads, and a single road, round point, footbridge, section or shape, are drawn with their handles; so are trees.
     const others = (layer: LayerName, dragging: boolean) =>
-      layer === 'roads' || layer === 'roadNodes' ? !dragging && list.length > 1 : ['footbridges', 'areas', 'buildings', 'zones', 'metroPillars', 'metroSpans', 'walls', 'metroStations'].includes(layer) ? list.length > 1 : layer !== 'trees' || !list.every((t) => t.layer === 'trees')
+      layer === 'roads' || layer === 'roadNodes' ? !dragging && list.length > 1 : ['footbridges', 'areas', 'buildings', 'zones', 'metroPillars', 'metroSpans', 'walls', 'metroStations', 'metroTracks'].includes(layer) ? list.length > 1 : layer !== 'trees' || !list.every((t) => t.layer === 'trees')
     // A selected entrance has its own outline (station-handles.ts), not that of its station.
     const add = (layer: LayerName, f: unknown, look: typeof selected) => {
       const outlines = outlinesOf(layer, f).map(({ line, closed }) => (closed ? [...Array.from(line), line[0], line[1]] : line))
@@ -912,6 +919,7 @@ export function createSplitView(env: {
         tryRoads()
         moveFootbridges()
         moveViaduct()
+        moveYard()
         moveWalls()
         moveHouses()
         moveLand()

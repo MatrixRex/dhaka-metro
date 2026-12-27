@@ -64,6 +64,7 @@ const approaches = (list: any[] | undefined) =>
     )
     .join(',') +
   ']'
+const join = (j: { to: 0 | 1 | string; dir: number }) => `{"to":${JSON.stringify(j.to)},"dir":${raw(j.dir)}}`
 const writers: Record<string, Writer> = {
   buildings: (f) =>
     `{"id":${str(f.id)},"h":${num(f.h, 1)},"style":${raw(f.style)},"tint":${raw(f.tint)}${f.family === undefined ? '' : ',"family":' + str(f.family)}${f.look === undefined ? '' : ',"look":' + raw(f.look)},"rings":${rings(f.rings, 1)}}`,
@@ -89,6 +90,8 @@ const writers: Record<string, Writer> = {
   'metro-points': (f) => `{"id":${str(f.id)},"x":${num(f.x, 2)},"z":${num(f.z, 2)}${f.h === undefined ? '' : `,"h":${num(f.h, 2)}`}}`,
   'metro-spans': metroSpan,
   'metro-pillars': metroPillar,
+  'metro-tracks': (f) =>
+    `{"id":${str(f.id)},"line":${list(f.line, 2)}${f.h === undefined ? '' : ',"h":[' + f.h.map((v: number | null) => (v === null ? 'null' : num(v, 1))).join(',') + ']'}${f.start ? ',"start":' + join(f.start) : ''}${f.end ? ',"end":' + join(f.end) : ''}}`,
   'metro-stations': (f) =>
     `{"id":${str(f.id)},"en":${str(f.en)},"bn":${str(f.bn)},"x":${num(f.x, 2)},"z":${num(f.z, 2)},"length":${num(f.length, 1)},"kind":${str(f.kind)},"roof":${str(f.roof)},"edge":${str(f.edge)},"lifts":${raw(f.lifts)},"north":${approaches(f.north)},"south":${approaches(f.south)},"entrances":[${(f.entrances ?? [])
       .map((e: any) => `{"id":${str(e.id)},"side":${raw(e.side)},"along":${num(e.along, 2)},"out":${num(e.out, 2)},"dir":${raw(e.dir)},"type":${str(e.type)},"lifts":${raw(e.lifts)}}`)

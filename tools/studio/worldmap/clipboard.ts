@@ -10,7 +10,7 @@ type Feature = { id: string } & Record<string, any>
 const r1 = (v: number) => Math.round(v * 10) / 10
 
 /** Layers whose features can be selected, edited and deleted. Pillars and corners are not moved or copied: they have a place of their own, along the line and on the kerbs. */
-export const EDITABLE: ReadonlySet<LayerName> = new Set<LayerName>(['buildings', 'areas', 'trees', 'zones', 'footbridges', 'metroPillars', 'metroPoints', 'metroStations', 'corners', 'islands', 'walls'])
+export const EDITABLE: ReadonlySet<LayerName> = new Set<LayerName>(['buildings', 'areas', 'trees', 'zones', 'footbridges', 'metroPillars', 'metroPoints', 'metroStations', 'corners', 'islands', 'walls', 'metroTracks'])
 
 /** A copy of the feature moved by (dx, dz), rounded to 0.1 m. */
 export function translate(layer: LayerName, f: Feature, dx: number, dz: number): Feature {
@@ -19,7 +19,7 @@ export function translate(layer: LayerName, f: Feature, dx: number, dz: number):
   return { ...f, x: r1(f.x + dx), z: r1(f.z + dz) }
 }
 
-const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', islands: 'island', walls: 'wall' }
+const KIND: Partial<Record<LayerName, string>> = { buildings: 'building', areas: 'area', trees: 'tree', zones: 'zone', footbridges: 'footbridge', islands: 'island', walls: 'wall', metroTracks: 'track' }
 
 /** What was done, for a message, or why it was not. */
 export type Put = { label: string } | { error: string }
@@ -61,6 +61,11 @@ export function createClipboard(store: MapStore, select: { selection: readonly T
       const after = { ...translate(h.layer, h.feature, dx, dz), id } as Feature
       // Copies of a tree or a building do not all look the same: each follows from its own place.
       if (h.layer === 'trees' || h.layer === 'buildings') delete after.look
+      // A copy of a track is joined to nothing.
+      if (h.layer === 'metroTracks') {
+        delete after.start
+        delete after.end
+      }
       return { layer: h.layer, id, after }
     })
     const label = held.length === 1 ? `${verb} ${KIND[held[0].layer]}` : `${verb} ${held.length} features`

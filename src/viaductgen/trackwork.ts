@@ -97,8 +97,11 @@ function stationsOf(u: (s: number) => number, a: number, b: number) {
   return out
 }
 
-/** A buffer stop where a track ends; `dir` +1: the track comes from lower chainage. */
-function bufferStop(ctx: Ctx, path: Path, s: number, u: number, dir: 1 | -1) {
+/**
+ * A buffer stop where a track ends; `dir` +1: the track comes from lower chainage. `foot` is how far
+ * under the rail head its stays reach: the deck, or the top of a ballast bed.
+ */
+export function bufferStop(ctx: Ctx, path: Path, s: number, u: number, dir: 1 | -1, foot = -0.54) {
   setAnchor(ctx, s)
   atFrame(ctx, path, s, u, 0, () => {
     const z = -dir * 0.1
@@ -106,8 +109,8 @@ function bufferStop(ctx: Ctx, path: Path, s: number, u: number, dir: 1 | -1) {
     for (const x of [-GAUGE_HALF, GAUGE_HALF]) {
       ctx.boxC(x, 0.24, z, 0.18, 0.84, 0.28, V.galvDark, 'ny')
       // the stay behind the post, down to the deck
-      ctx.box(x - 0.06, x + 0.06, -0.54, -0.1, z - dir * 0.7, z - dir * 0.02, V.galvDark, 'ny')
-      ctx.boxC(x, -0.36, z - dir * 0.02, 0.22, 0.36, 0.3, V.galvDark, 'ny')
+      ctx.box(x - 0.06, x + 0.06, foot, -0.1, z - dir * 0.7, z - dir * 0.02, V.galvDark, 'ny')
+      ctx.boxC(x, (foot - 0.18) / 2 + (foot > -0.3 ? 0.05 : 0), z - dir * 0.02, 0.22, Math.max(0.12, -0.18 - foot), 0.3, V.galvDark, 'ny')
     }
     ctx.boxC(0, 0.76, z, 2.5, 0.32, 0.34, V.boardBlack)
     ctx.boxC(0, 0.76, z + dir * 0.176, 2.3, 0.18, 0.012, V.boardYellow)

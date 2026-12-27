@@ -4,6 +4,7 @@ import { PILLAR_FROM } from '../../../src/metro/height.ts'
 import { centreCurve, chainPoints } from '../../../src/metro/line.ts'
 import { curveChange } from '../../../src/metro/line-edit.ts'
 import { frameAt, nearest } from '../../../src/metro/spline.ts'
+import type { YardTrack } from '../../../src/metro/yard.ts'
 import { geometryOf, pillarParts, placeOf } from '../../../src/metro/edit.ts'
 import { stationArc } from '../../../src/metro/station-edit.ts'
 import { stationSpec } from '../../../src/stationgen/layout.ts'
@@ -11,12 +12,31 @@ import { dimsFor } from '../../../src/stationgen/types.ts'
 import { DIM } from '../../../src/viaductgen/kit.ts'
 import { lineMasts } from '../../../src/viaductgen/plan.ts'
 import type { MetroGeometry } from '../../../src/metro/plan-input.ts'
-import { beside, entranceRings, entranceSpot, metroData, planInput, shownStation, stationOutline } from './metro-edit'
+import { beside, entranceRings, entranceSpot, metroData, planInput, shownStation, stationOutline, yardOf } from './metro-edit'
 import type { DrawContext, MapLayer } from './view'
 import type { MapStore } from './store'
 import { PALETTE } from './palette'
 
-export type MetroId = 'metroDeck' | 'metroMasts' | 'metroCurve' | 'metroControl' | 'metroStations' | 'metroPillars' | 'metroEntrances'
+/** A drawn track: its bed and its two rails, or one line from far off. */
+const trackPaths = new WeakMap<YardTrack, { centre: Path2D; rails: Path2D }>()
+function trackPath(t: YardTrack) {
+  let made = trackPaths.get(t)
+  if (made) return made
+  const c = t.curve
+  const n = c.xz.length / 2
+  const rails = new Path2D()
+  for (const side of [-0.75, 0.75]) {
+    for (let i = 0; i < n; i++) {
+      const f = frameAt(c, i * c.step)
+      if (i) rails.lineTo(f.x - f.dz * side, f.z + f.dx * side)
+      else rails.moveTo(f.x - f.dz * side, f.z + f.dx * side)
+    }
+  }
+  trackPaths.set(t, (made = { centre: pathOf(c.xz), rails }))
+  return made
+}
+
+export type MetroId = 'metroTracks' | 'metroDeck' | 'metroMasts' | 'metroCurve' | 'metroControl' | 'metroStations' | 'metroPillars' | 'metroEntrances'
 
 /** A line through x, z pairs, without those from `skip[0]` to `skip[1]`. */
 function pathOf(xz: readonly number[], skip?: [number, number]) {
@@ -293,6 +313,38 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
    */
   const stale = (at: number) => !store.previewCount && at !== store.previewRev
   const layers: MapLayer[] = [
+    {
+      id: 'metroTracks',
+      draw(g) {
+        if (!shown('metroTracks')) return
+        const { ctx } = g
+        // The tracks follow a drag as it goes: only the one held is laid again.
+        const yard = yardOf(store, true)
+        const near = g.cam.scale >= 1
+        ctx.lineCap = 'butt'
+        ctx.lineJoin = 'round'
+        for (const t of yard.tracks.values()) {
+          const box = store.boxFor('metroTracks', (store.previewOf('metroTracks', t.id) ?? store.get('metroTracks', t.id)) as never)
+          if (box && (box.x1 < g.lo.x || box.x0 > g.hi.x || box.z1 < g.lo.z || box.z0 > g.hi.z)) continue
+          const path = trackPath(t)
+          ctx.strokeStyle = PALETTE.metro.ground
+          ctx.lineWidth = Math.max(3.2, 2.5 * g.px)
+          ctx.stroke(path.centre)
+          ctx.strokeStyle = PALETTE.metro.track
+          ctx.lineWidth = near ? Math.max(0.18, 1.1 * g.px) : 1.2 * g.px
+          ctx.stroke(near ? path.rails : path.centre)
+        }
+        if (g.cam.scale >= 1)
+          for (const w of yard.warnings) {
+            if (!inView(g, w.x, w.z, 10)) continue
+            ctx.beginPath()
+            ctx.arc(w.x, w.z, 3.5 * g.px, 0, Math.PI * 2)
+            ctx.fillStyle = '#ffb020'
+            ctx.fill()
+            if (g.cam.scale >= 2) g.label(w.text, w.x, w.z, { fill: '#ffd27a', size: 10, dy: -10 })
+          }
+      },
+    },
     layer('metroDeck', (g, b) => {
       if (g.cam.scale < 0.1) return
       const { ctx } = g

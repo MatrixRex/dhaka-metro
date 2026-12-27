@@ -11,6 +11,7 @@ test('imagery is served round the line and over the Diabari depot, not elsewhere
   }
   assert.ok(fromLatLon(23.878, 90.356).x < track.x0 - 600, 'the depot is beyond the margin of the line')
   assert.ok(at(23.878, 90.356), 'depot sheds')
+  assert.ok(at(23.8768, 90.356) && at(23.882, 90.357), 'the yard tracks')
   assert.ok(at(23.876, 90.368), 'the turn off the line')
   assert.ok(!at(23.878, 90.34), 'west of the river')
   assert.ok(!at(23.9, 90.356), 'far north')
