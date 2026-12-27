@@ -7,6 +7,16 @@ Status: proposed 2026-12-28, not started.
 - Planning: `placeTracks` runs once per gap between stations inside `src/viaductgen/plan.ts`; 2D, 3D, checks, bake and game read that result.
 - Demo: no new features. Its pure logic moves to `src/metro/` phase by phase; delete it after phase 5.
 
+## Depot satellite pictures (user, 2026-12-28): changes phase 1
+The Diabari depot is a yard: the two running tracks fan into dozens through ladders of turnouts, several curve well away from the line into the workshop and stabling sheds, all on open ground with mast gantries across many tracks. So:
+- Tracks are **free-drawn splines in world coordinates** (like roads), branching from the line or from any track, at any angle. This replaces the offset-from-the-line anchoring (`span`, `along`, `u`) in Approach and phase 1. Moving the line carries the tracks joined beside it.
+- On the ground a track is its own ballast/sleepers/rail, no deck and no parapets; a shared deck only where tracks run together on viaduct or ramp.
+- Ladders need turnouts off curved and non-parallel tracks: warnings only.
+- Performance: a yard is a lot of rail; instance sleepers and clips, add track LODs, cull by section.
+- Sheds with tracks running into them are a separate later item.
+- Check the served imagery (`EXTRA_AREAS`) reaches the west end of the sheds.
+Phase 1's track data and planner steps must be re-planned for this before building.
+
 ## Found in the code
 - `segmentKey`, `layoutKey` (`plan.ts`), `deckOf`, `deckShape` (`viaductgen/game.ts`) compare piece specs only; dragging a siding would not rebuild 3D. Add placed tracks to all four, tolerance 0.02 m or finer (`SAME` is 0.15).
 - A low stretch (under 7 m) is one long piece; sidings there need cuts about every 30 m without a pillar.
@@ -58,7 +68,7 @@ Station LOD/HLOD (deferred, see NOTES): between phases 5 and 6.
 | Decision | Default |
 |---|---|
 | Siding height | Same as the line beside it |
-| Siding shape | Offsets from the line; a depot loop leaving the line is separate work |
+| Siding shape | Answered by the depot pictures: free-drawn |
 | Pillars under a widened deck | Warn only; change them yourself |
 | Walls beside tracks on the ground | Drop deck parapets near the ground (changes the line's look there too) |
 | Uttara North line is 25-35 m east of real | Drag it onto the satellite before phase 3 |
