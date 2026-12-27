@@ -517,6 +517,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
   // View modes: "wireframe" draws a single-colour wire overlay on top of the
   // geometry (materials untouched); "solid" swaps every mesh to one plain
   // untextured, opaque material. Both are re-applied idempotently via refreshViewModes().
+  const frameHooks = new Set<() => void>()
   let wireframeOn = false
   let solidOn = false
   const originalMaterials = new WeakMap<T.Mesh, T.Material | T.Material[]>()
@@ -878,6 +879,13 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     getSolid: () => solidOn,
     refreshViewModes: applyViewModes,
     runBusy,
+    /** Calls `hook` after each drawn frame; returns the way to stop. */
+    onFrame(hook: () => void) {
+      frameHooks.add(hook)
+      return () => void frameHooks.delete(hook)
+    },
+    /** The mesh's own material, also while Solid stands in for it. */
+    originalMaterial: (mesh: T.Mesh) => originalMaterials.get(mesh) ?? mesh.material,
     clearAdapter,
     setOrigin,
     getShadowRange: () => shadows.range,
@@ -954,6 +962,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
         } else {
           renderer.render(scene, camera)
         }
+        if (!renderPaused) for (const hook of frameHooks) hook()
 
         statsFrames++
         statsAccumTime += dt

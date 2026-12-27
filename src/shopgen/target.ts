@@ -6,6 +6,7 @@ import type { Rect, ShopArt } from './assets'
 import { Builder } from './build.ts'
 import type { Lamp } from './layout'
 import { KIND } from './material'
+import { gasCylinder, jug, openSack, tiedSack, type RoundArt } from './round.ts'
 
 /** Camera of the picture: level, at this height and distance from the wall. */
 export const TARGET_VIEW = { height: 1.62, distance: 5.5, fov: 44.3, aspect: 4 / 3 }
@@ -166,7 +167,7 @@ export function buildTarget(meta: TargetMeta, art: ShopArt, lod: 0 | 1): T.Buffe
   const turned = (cx: number, y0: number, z: number, w: number, h: number, key: string, profile: [number, number][], segments: number, extra: Look = {}, squash = 1, shade?: (band: number) => string | undefined) => {
     // one level down it is its picture on a flat card
     if (!near) return b.card(cx - w / 2, cx + w / 2, y0, y0 + h, z, cut(meta.items[key], extra))
-    const arc = Math.PI * 1.44
+    const arc = Math.PI * 2
     const point = (ring: number, s: number): V => {
       const a = -arc / 2 + (s / segments) * arc
       return [cx + Math.sin(a) * profile[ring][0] * w, y0 + profile[ring][1] * h, z + Math.cos(a) * profile[ring][0] * w * squash]
@@ -182,8 +183,11 @@ export function buildTarget(meta: TargetMeta, art: ShopArt, lod: 0 | 1): T.Buffe
       const other = ring === band ? band - 1 : band + 1
       if (other >= 0 && other < profile.length - 1) {
         const [o2, u2] = slope(other)
-        if (out * o2 + up * u2 > 0.6) [out, up] = [out + o2, up + u2]
+        ;[out, up] = [out + o2, up + u2]
       }
+      // smooth all over, rounding into the end caps
+      if (ring === 0) up -= 1
+      if (ring === profile.length - 1) up += 1
       const a = -arc / 2 + (s / segments) * arc
       const n = new T.Vector3(Math.sin(a) * out, up, (Math.cos(a) * out) / squash).normalize()
       return [n.x, n.y, n.z]
@@ -204,25 +208,21 @@ export function buildTarget(meta: TargetMeta, art: ShopArt, lod: 0 | 1): T.Buffe
         const tone = shade?.(band)
         for (const f of [[0, 1, 2], [0, 2, 3]]) b.tri(f.map((i) => at[i]), f.map((i) => n[i]), f.map((i) => t[i]), f.map((i) => local[i]), tone ? { ...look, colour: tone } : look)
       }
-  }
-  /** A flat round top: a lid, or the heap in an open sack (then `uv` is the patch of picture it shows). */
-  const disc = (cx: number, y: number, z: number, r: number, squash: number, segments: number, look: Look) => {
-    const uv = look.uv ?? { x: art.meta.sheets.white.x + 4, y: art.meta.sheets.white.y + 4, w: 8, h: 8 }
-    const up: V = [0, 1, 0]
-    const rim = (s: number): [V, number[]] => {
-      const a = (s / segments) * Math.PI * 2
-      return [[cx + Math.sin(a) * r, y, z + Math.cos(a) * r * squash], [uv.x + uv.w * (0.5 + Math.sin(a) * 0.5), uv.y + uv.h * (0.5 + Math.cos(a) * 0.5)]]
-    }
-    const flatLocal = [0.5, 0.5, 1, 1]
-    for (let s = 0; s < segments; s++) {
-      const [p, pu] = rim(s)
-      const [q, qu] = rim(s + 1)
-      b.tri([[cx, y + r * 0.12, z], p, q], [up, up, up], [[uv.x + uv.w / 2, uv.y + uv.h / 2], pu, qu], [flatLocal, flatLocal, flatLocal], look)
+    // shut both ends, so nothing is see-through from above or below
+    for (const [ring, up] of [[0, -1], [profile.length - 1, 1]]) {
+      const middle: V = [cx, y0 + profile[ring][1] * h, z]
+      const n: V = [0, up, 0]
+      const local = [0.5, 0.5, 1, 1]
+      for (let s = 0; s < segments; s++) {
+        const [i, k] = up > 0 ? [s, s + 1] : [s + 1, s]
+        const band = ring ? ring - 1 : 0
+        b.tri([middle, point(ring, i), point(ring, k)], [n, normal(ring, band, i), normal(ring, band, k)], [uv(ring, 0), uv(ring, i), uv(ring, k)], [local, local, local], look)
+      }
     }
   }
   /** A plain cylinder standing on a turned shape: a jar's lid, a jug's cap. */
   const lid = (cx: number, y0: number, z: number, r: number, h: number, colour: string, segments: number) => {
-    b.lathe(cx, y0, z, [[r, 0], [r, h]], segments, flat(colour, { deep: 0.05 }))
+    b.lathe(cx, y0, z, [[r, 0], [r, h * 0.75], [r * 0.86, h]], segments, flat(colour, { deep: 0.05 }), { soft: true })
   }
 
   // ---------------------------------------------------------------- the building
@@ -374,8 +374,8 @@ export function buildTarget(meta: TargetMeta, art: ShopArt, lod: 0 | 1): T.Buffe
     const y0 = py > 1060 && z > -0.4 ? counterTop : Y(py, z)
     const back = i > 13
     if (!near) return card(px - w / 2, py - h, px + w / 2, py, z, cut(sub(`jar${pick}`)))
-    turned(X(px, z), y0, z, w * s, h * s, `jar${pick}`, back ? [[0.45, 0], [0.5, 0.64], [0.36, 0.88]] : jarProfile, back ? 5 : 7, { deep: 0.12, colour: '#dcd6cc' }, 1, back ? undefined : glass)
-    lid(X(px, z), y0 + h * s * 0.875, z, w * s * 0.385, h * s * 0.125, cover, back ? 5 : 7)
+    turned(X(px, z), y0, z, w * s, h * s, `jar${pick}`, back ? [[0.45, 0], [0.5, 0.64], [0.36, 0.88]] : jarProfile, back ? 6 : 8, { deep: 0.12, colour: '#dcd6cc' }, 1, back ? undefined : glass)
+    lid(X(px, z), y0 + h * s * 0.875, z, w * s * 0.385, h * s * 0.125, cover, back ? 6 : 8)
   })
   // the raised jar stands on a tin
   if (near) block(X(1138, -0.46), X(1184, -0.46), counterTop, Y(998, -0.45), -0.5, -0.42, 'redwood', 0.8, '#b7b0ac', { deep: 0.3 }, 'flr')
@@ -452,67 +452,103 @@ export function buildTarget(meta: TargetMeta, art: ShopArt, lod: 0 | 1): T.Buffe
   // ---------------------------------------------------------------- front goods
 
   const front: Look = { lit: 0.8 }
-  /** A box whose front shows a picture; sides and top are a plain part of one. */
-  const goods = (px0: number, py0: number, px1: number, py1: number, z: number, d: number, key: string, side: Rect, lidColour = '#ffffff', y0?: number) => {
-    const [x0, x1, yb, yt] = [X(px0, z), X(px1, z), y0 ?? Y(py1, z), Y(py0, z)]
-    b.card(x0, x1, yb, yt, z, key === 'carton' ? pic(side, front) : cut(sub(key), front))
-    b.box(x0, x1, yb, yt, z - d, z, pic(side, { ...front, colour: '#efece8' }), ['left', 'right'])
-    b.box(x0, x1, yb, yt, z - d, z, pic(side, { ...front, colour: lidColour }), ['top'])
-    return yt
+  /** A box carrying its painted unwrap, `name`_front and so on. */
+  const boxed = (name: string, x0: number, x1: number, y0: number, y1: number, z: number, d: number, faces: ('front' | 'left' | 'right' | 'top' | 'back')[] = ['front', 'left', 'right', 'top', 'back']) => {
+    for (const face of faces) b.box(x0, x1, y0, y1, z - d, z, pic(sub(`${name}_${face}`), front), [face])
+  }
+  /** The shrink-wrapped bottles: a box with its top edges cut off at the bottles' shoulders. */
+  /**
+   * The shrink-wrapped water pack: top edges and corners bevelled all round. Each vertex takes the normal of the flat
+   * side it borders, so the sides stay flat and the bevels shade softly between them.
+   */
+  const waterPack = (x0: number, x1: number, y0: number, y1: number, z: number, d: number) => {
+    const c = 0.035
+    const ys = y1 - c
+    const zb = z - d
+    const cutAt = c / (y1 - y0)
+    const SIDES = ['front', 'right', 'back', 'left'] as const
+    const NORMAL: Record<(typeof SIDES)[number], V> = { front: [0, 0, 1], right: [1, 0, 0], back: [0, 0, -1], left: [-1, 0, 0] }
+    // eight points round, anticlockwise from above: two to a side, starting at the front
+    const ring = (y: number, inset: number, k: number): V[] => {
+      const [a, e, f, g] = [x0 + inset, x1 - inset, z - inset, zb + inset]
+      return [[a + k, y, f], [e - k, y, f], [e, y, f - k], [e, y, g + k], [e - k, y, g], [a + k, y, g], [a, y, g + k], [a, y, f - k]]
+    }
+    const foot = ring(y0, 0, c)
+    const shoulder = ring(ys, 0, c)
+    const crown = ring(y1, c, c * 0.41)
+    const up: V = [0, 1, 0]
+    const down: V = [0, -1, 0]
+    const tri = (at: V[], n: V[], uvs: number[][], look: Look) => b.tri(at, n, uvs, at.map(() => [0.5, 0.5, 1, 1]), look)
+    for (let i = 0; i < 8; i++) {
+      const j = (i + 1) % 8
+      // odd steps are the corner bevels, textured with the edge of the front or back picture
+      const s = Math.floor(i / 2)
+      const corner = i % 2 === 1
+      const na = NORMAL[SIDES[s]]
+      const nb = NORMAL[SIDES[corner ? (s + 1) % 4 : s]]
+      const face = corner ? (s < 2 ? (s === 0 ? 'front' : 'back') : s === 2 ? 'back' : 'front') : SIDES[s]
+      const span = face === 'left' || face === 'right' ? d : x1 - x0
+      // how far along its picture a point is, left to right as that side is seen
+      const u = (p: V) => Math.min(1, Math.max(0, (face === 'front' ? p[0] - x0 : face === 'back' ? x1 - p[0] : face === 'right' ? z - p[2] : p[2] - zb) / span))
+      const uv = (r: Rect, p: V, v: number) => [r.x + r.w * u(p), r.y + r.h * v]
+      const wall = pic(sub(`waterpack_${face}`, 0, cutAt, 1, 1), front)
+      const slope = pic(sub(`waterpack_${face}`, 0, 0, 1, cutAt), front)
+      for (const [look, lo, hi, nlo, nhi] of [
+        [wall, foot, shoulder, [na, nb], [na, nb]],
+        [slope, shoulder, crown, [na, nb], [up, up]],
+      ] as [Look, V[], V[], V[], V[]][]) {
+        const r = look.uv!
+        const at = [lo[i], lo[j], hi[j], hi[i]]
+        const n = [nlo[0], nlo[1], nhi[1], nhi[0]]
+        const uvs = [uv(r, lo[i], 1), uv(r, lo[j], 1), uv(r, hi[j], 0), uv(r, hi[i], 0)]
+        for (const f of [[0, 1, 2], [0, 2, 3]]) tri(f.map((k) => at[k]), f.map((k) => n[k]), f.map((k) => uvs[k]), look)
+      }
+    }
+    const lid = sub('waterpack_top')
+    const onTop = (p: V) => [lid.x + lid.w * ((p[0] - x0) / (x1 - x0)), lid.y + lid.h * ((p[2] - zb) / d)]
+    const under = sub('waterpack_top')
+    for (let i = 1; i < 7; i++) {
+      const t = [crown[0], crown[i], crown[i + 1]]
+      tri(t, [up, up, up], t.map(onTop), pic(lid, front))
+      const u = [foot[0], foot[i + 1], foot[i]]
+      tri(u, [down, down, down], u.map(onTop), pic(under, front))
+    }
   }
   // cartons with the tied sack on top
-  const lower = goods(213, 1380, 332, 1498, 0.55, 0.34, 'carton', sub('carton', 0.12, 0.3, 0.45, 0.8), '#faf6f0', 0)
-  goods(233, 1295, 332, 1380, 0.54, 0.3, 'carton', sub('carton', 0.45, 0.3, 0.8, 0.8), '#faf6f0', lower)
-  turned(X(298, 0.45), Y(1297, 0.45), 0.42, X(345) - X(262), Y(1210) - Y(1300), 'tied', [[0.34, 0], [0.46, 0.12], [0.34, 0.62], [0.08, 0.76], [0.2, 1]], 7, front, 0.8)
+  const lower = Y(1380, 0.55)
+  boxed('carton', X(213, 0.55), X(332, 0.55), 0, lower, 0.55, 0.34)
+  boxed('carton', X(233, 0.54), X(332, 0.54), lower, Y(1295, 0.54), 0.54, 0.3)
+  const round = (name: string): RoundArt => ({ side: sub(`${name}_side`), top: sub(`${name}_top`) })
+  tiedSack(b, { x: X(298, 0.45), y: Y(1295, 0.54), z: 0.42, w: X(345) - X(262), h: Y(1210) - Y(1300), art: round('sack-tied'), lod, look: front, seed: 3 })
   // freezer on two bricks
   const fz = 0.7
   const [fx0, fx1, fy0, fy1] = [X(335, fz), X(694, fz), Y(1484, fz), Y(1178, fz)]
-  b.card(fx0, fx1, fy0, fy1, fz, cut(sub('freezer'), front))
-  const cream = pic(sub('freezer', 0.02, 0.25, 0.14, 0.7), { ...front, colour: '#ece9e2' })
-  b.box(fx0, fx1, fy0, fy1, fz - 0.56, fz, cream, ['left', 'right'])
-  b.box(fx0, fx1, fy0, fy1, fz - 0.56, fz, pic(sub('lid', 0.05, 0.12, 0.95, 0.88), front), ['top'])
-  // the lid's rim and handle
-  b.box(fx0 - 0.008, fx1 + 0.008, fy1 - 0.012, fy1 + 0.035, fz - 0.57, fz + 0.012, flat('#c9c4b4', front), ['front', 'left', 'right', 'bottom'])
-  b.quad([fx0 - 0.008, fy1 + 0.035, fz + 0.012], [fx1 + 0.008, fy1 + 0.035, fz + 0.012], [fx1 + 0.008, fy1 + 0.035, fz - 0.57], [fx0 - 0.008, fy1 + 0.035, fz - 0.57], pic(sub('lid', 0.05, 0.12, 0.95, 0.88), front))
+  for (const face of ['front', 'left', 'right', 'top', 'back'] as const) b.box(fx0, fx1, fy0, fy1, fz - 0.56, fz, pic(sub(`freezer_${face}`), front), [face])
   if (near) b.box(X(455, fz), X(575, fz), fy1 - 0.02, fy1 + 0.008, fz + 0.012, fz + 0.035, flat('#d8d3c2', front), ['front', 'top', 'bottom', 'left', 'right'])
   for (const px of [352, 632]) block(X(px, fz), X(px + 72, fz), 0, fy0, fz - 0.2, fz - 0.02, 'brick', 1.45, '#d2cbc6', {}, 'flr')
   // two crates of bottles with the water pack on them
   const crz = 0.74
   const [cx0, cx1, cyt] = [X(712, crz), X(852, crz), Y(1256, crz)]
-  for (let i = 0; i < 2; i++) b.card(cx0, cx1, (cyt * i) / 2, (cyt * (i + 1)) / 2, crz, cut(sub('crates', 0, (1 - i) / 2, 1, (2 - i) / 2), front))
-  b.box(cx0 + 0.01, cx1 - 0.01, 0.01, cyt - 0.01, crz - 0.3, crz - 0.035, flat('#10161f', front), ['front'])
-  b.box(cx0, cx1, 0, cyt, crz - 0.3, crz, pic(sub('crates', 0.03, 0.05, 0.1, 0.45), { ...front, colour: '#e3e6eb' }), ['left', 'right'])
-  b.box(cx0, cx1, 0, cyt, crz - 0.3, crz, flat('#1c3468', front), ['top'])
-  const pz = 0.71
-  b.card(X(722, pz), X(846, pz), cyt, Y(1176, pz), pz, { kind: KIND.sprite, uv: sub('waterpack'), lit: 0.8 })
-  b.card(X(726, pz), X(842, pz), cyt, Y(1192, pz), pz - 0.14, { kind: KIND.sprite, uv: sub('waterpack'), colour: '#e6e9ec', lit: 0.25 })
+  boxed('crate-cola', cx0, cx1, 0, cyt / 2, crz, 0.3, ['front', 'left', 'right', 'back'])
+  boxed('crate-green', cx0, cx1, cyt / 2, cyt, crz, 0.3)
+  waterPack(X(722, 0.71), X(846, 0.71), cyt, Y(1176, 0.71), 0.71, 0.24)
   // open sacks, behind the jugs
-  const sackProfile: [number, number][] = [[0.44, 0], [0.5, 0.08], [0.42, 0.45], [0.38, 0.72], [0.43, 0.8], [0.41, 0.9]]
-  const sack = (px0: number, px1: number, py0: number, z: number, key: string) => {
+  const sack = (px0: number, px1: number, py0: number, z: number, name: string, seed: number) => {
     const foot = Y(1360, 0.12)
-    const h = Y(py0, z) - foot
-    const w = X(px1, z) - X(px0, z)
-    const x = X((px0 + px1) / 2, z)
-    turned(x, foot, z, w, h, key, sackProfile, 9, { lit: 0.8 }, 0.75)
-    if (near) disc(x, foot + h * 0.85, z, w * 0.4, 0.75, 9, pic(sub(key, 0.36, 0.09, 0.64, 0.19), { lit: 0.8 }))
+    openSack(b, { x: X((px0 + px1) / 2, z), y: foot, z, w: X(px1, z) - X(px0, z), h: Y(py0, z) - foot, art: round(name), lod, look: front, seed })
   }
-  sack(842, 960, 1198, 0.0, 'rice')
-  sack(952, 1078, 1208, 0.02, 'lentil')
-  // twenty-litre jugs
-  const jugProfile: [number, number][] = [[0.45, 0], [0.5, 0.05], [0.47, 0.32], [0.5, 0.36], [0.47, 0.55], [0.5, 0.6], [0.47, 0.71], [0.31, 0.8], [0.13, 0.85], [0.115, 0.95]]
-  const jug = (px: number, z: number, h: number) => {
-    const x = X(px, z)
-    const w = X(px + 98, z) - X(px, z)
-    const foot = z > 0.6 ? 0 : 0.03
-    turned(x, foot, z, w, h, 'jug', jugProfile, 9, { lit: 0.8, colour: '#c4dcff' })
-    if (near) lid(x, foot + h * 0.94, z, w * 0.13, h * 0.06, '#1d5cae', 7)
-  }
-  jug(924, 0.52, 0.46)
-  jug(1022, 0.5, 0.46)
-  jug(1105, 0.5, 0.465)
-  jug(886, 0.8, 0.47)
-  jug(984, 0.82, 0.47)
-  jug(1086, 0.81, 0.475)
+  sack(842, 960, 1198, 0.0, 'sack-rice', 1)
+  sack(952, 1078, 1208, 0.02, 'sack-lentil', 2)
+  // twenty-litre jugs, each turned a little differently
+  const water = (px: number, z: number, h: number, yaw: number) => jug(b, { x: X(px, z), y: z > 0.6 ? 0 : 0.03, z, w: X(px + 98, z) - X(px, z), h, yaw, art: round('jug'), lod, look: front })
+  water(924, 0.52, 0.46, 0.1)
+  water(1022, 0.5, 0.46, -0.5)
+  water(1105, 0.5, 0.465, 0.9)
+  water(886, 0.8, 0.47, -0.15)
+  water(984, 0.82, 0.47, 0.35)
+  water(1086, 0.81, 0.475, -0.3)
+  // the gas cylinder at the right end, before the counter
+  gasCylinder(b, { x: X(1600, 0.45), y: 0, z: 0.45, w: 0.31, h: 0.6, art: round('gas'), lod, look: front })
 
   // ---------------------------------------------------------------- tin awning
 

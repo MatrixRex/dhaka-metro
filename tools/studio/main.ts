@@ -15,6 +15,7 @@ import type {
   MountedAdapter,
   StudioAdapter,
 } from './adapters/types'
+import { createMeshInspector } from './inspect/inspector'
 import { createStudioStage } from './stage'
 import { requestHomeView } from './world3d/home'
 
@@ -433,6 +434,8 @@ solidBinding.on('change', (ev: { value: boolean }) => {
   stage.setSolid(ev.value)
 })
 
+const inspector = createMeshInspector(stage, stageFolder)
+
 stageFolder.addButton({ title: 'Reset View' }).on('click', () => {
   resetActiveView()
 })
@@ -678,6 +681,7 @@ async function switchAdapter(id: string): Promise<void> {
     }
     activeAdapter = null
   }
+  inspector.clear()
   stage.clearAdapter()
   stage.setRenderPaused(false)
 

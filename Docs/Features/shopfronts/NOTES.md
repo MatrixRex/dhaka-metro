@@ -107,3 +107,8 @@ Studio: Assets > "Shopfront: target copy" (`?adapter=shopfront-target`). Code `s
 - TARGET-SPEC corrections: eye height over the ground is 1.62 m, not 1.76 (image centre py 829.5, x 1106); awning is wall 3.15 m, lip 3.03 m, out 1.14 m; the sign is 9.7:1 while sign.jpeg is 4:1, so the board is recomposed in the packer.
 - The shop is turned -72 deg so the 13:00 sun falls on its front; `targetBounce` in params.json adds pavement bounce (target only).
 - Screenshots: previews/target-*.png. Awaiting verdict.
+
+- 2026-12-27: box textures from Flow work: draw a labelled unwrap template at real proportions (art/uv/*-template.png + faces json), give it as the first reference with the prop picture and target; the layout comes back on the template, faces are cut by the json rects in pack.mjs. Freezer done.
+- 2026-12-27: crates (cola below, green above), cartons and water pack now use Flow unwraps (scripts/shops/uv-template.py makes the templates). Water pack is a box with chamfered top edges (user sketch).
+- 2026-12-27: round props (src/shopgen/round.ts: 20 L jug, LPG cylinder, open sack, tied sack) are closed all round and use Flow wrap unwraps (a side strip plus a top disc; uv-template.py `wrap`). Counter jars and the old tank are full turns with capped ends too (their picture still mirrors round the back). User rule: no open holes in cylindrical props.
+- 2026-12-27: user rules: sacks, bottles, cylinders (and jars) are fully smooth shaded. Bevels go on all sides alike and are soft, not hard edged: the water pack bevels its four top edges and four corners, with face-weighted normals.

@@ -661,6 +661,51 @@ function composeSign(art) {
   return out
 }
 
+/** A painted unwrap at its template's size. */
+function readUnwrap(name, file) {
+  const png = join(tmpdir(), `shops-uv-${name}-${process.pid}.png`)
+  execFileSync('python', ['-c', 'import sys; from PIL import Image; Image.open(sys.argv[1]).convert("RGB").resize((3061, 1312)).save(sys.argv[2])', file, png])
+  const img = readPng(png)
+  rmSync(png, { force: true })
+  return img
+}
+
+/** Magenta the painter left inside a face is filled from its surroundings. */
+function unmagenta(img) {
+  const { d } = img
+  for (let p = 0; p < d.length; p += 4) if (d[p] > 150 && d[p + 1] < 110 && d[p + 2] > 150) d[p + 3] = 0
+  bleed(img, 40)
+  for (let p = 3; p < d.length; p += 4) d[p] = 255
+  return img
+}
+
+/** Blends a wrap-round strip's two ends into each other over `band` pixels. */
+function closeSeam(img, band) {
+  const { w, h, d } = img
+  for (let y = 0; y < h; y++) for (let i = 0; i < band; i++) {
+    const t = smooth(0, band, i)
+    const l = (y * w + i) * 4, r = (y * w + w - 1 - i) * 4
+    for (let c = 0; c < 3; c++) {
+      const mean = (d[l + c] + d[r + c]) / 2
+      d[l + c] = mean + (d[l + c] - mean) * t
+      d[r + c] = mean + (d[r + c] - mean) * t
+    }
+  }
+}
+
+/** Repeats the disc's rim outwards, so filtering never reaches the background. */
+function fillOutsideDisc(img) {
+  const { w, h, d } = img
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const dx = (x + 0.5) / w - 0.5, dy = (y + 0.5) / h - 0.5
+    const l = Math.hypot(dx, dy)
+    if (l <= 0.495) continue
+    const from = (Math.floor((0.5 + (dy / l) * 0.495) * h) * w + Math.floor((0.5 + (dx / l) * 0.495) * w)) * 4
+    d.copyWithin((y * w + x) * 4, from, from + 4)
+  }
+  return img
+}
+
 function packTarget() {
   const list = []
   const add = (key, img, w, h) => list.push({ spec: null, key, item: true, img: resize(img, Math.round(w), Math.round(h ?? (img.h * w) / img.w)) })
@@ -688,15 +733,29 @@ function packTarget() {
 
   const goods = keyed('front-goods')
   const item = (key, img, shown, rect, w) => add(key, trim(region(img, shown, rect)), w)
-  item('freezer', goods, 2212, [88, 281, 655, 744], 640)
-  item('lid', goods, 2212, [96, 210, 645, 282], 560)
-  item('crates', goods, 2212, [776, 205, 1056, 765], 260)
-  item('waterpack', goods, 2212, [1200, 390, 1645, 768], 400)
-  item('jug', goods, 2212, [1785, 245, 2056, 766], 240)
-  item('rice', goods, 2212, [108, 1032, 555, 1505], 340)
-  item('lentil', goods, 2212, [648, 1080, 1112, 1505], 340)
-  item('carton', goods, 2212, [1383, 1232, 1605, 1470], 200)
+  // box unwraps painted by Flow over art/uv/*-template.png (scripts/shops/uv-template.py): faces cut at the template's rects
+  for (const [prop, scale] of [['freezer', 0.6], ['crate-green', 0.35], ['crate-cola', 0.35], ['carton', 0.35], ['waterpack', 0.35]]) {
+    const unwrap = readUnwrap(prop, join(TARGET_RAW, `../uv/${prop}.jpeg`))
+    // magenta seen through a crate's slots is the dark inside of it
+    for (let p = 0; p < unwrap.d.length; p += 4) if (unwrap.d[p] > 150 && unwrap.d[p + 1] < 110 && unwrap.d[p + 2] > 150) unwrap.d.set([14, 17, 26, 255], p)
+    const faces = JSON.parse(readFileSync(join(TARGET_RAW, `../uv/${prop}-faces.json`), 'utf8'))
+    // inset past the black outline and the magenta between faces
+    for (const [face, [x0, y0, x1, y1]] of Object.entries(faces)) add(`${prop}_${face}`, cut(unwrap, x0 + 9, y0 + 9, x1 - 9, y1 - 9), (x1 - x0) * scale, (y1 - y0) * scale)
+  }
   item('tied', goods, 2212, [1712, 985, 2130, 1500], 250)
+
+  // round props (src/shopgen/round.ts): the side unrolled once round and a top disc; the template until the art is painted
+  for (const [prop, wide] of [['jug', 512], ['gas', 640], ['sack-rice', 640], ['sack-lentil', 640], ['sack-tied', 448]]) {
+    const art = join(TARGET_RAW, `../uv/${prop}.jpeg`)
+    const unwrap = readUnwrap(prop, existsSync(art) ? art : join(TARGET_RAW, `../uv/${prop}-template.png`))
+    const faces = JSON.parse(readFileSync(join(TARGET_RAW, `../uv/${prop}-faces.json`), 'utf8'))
+    const face = ([x0, y0, x1, y1], inset) => unmagenta(cut(unwrap, x0 + inset, y0 + inset, x1 - inset, y1 - inset))
+    const side = face(faces.side, 12)
+    closeSeam(side, Math.round(side.w * 0.03))
+    add(`${prop}_side`, side, wide)
+    add(`${prop}_top`, fillOutsideDisc(face(faces.top, 18)), 192, 192)
+    if (!existsSync(art)) console.log(`[shops]   ${prop}: no art yet, using the template`)
+  }
 
   const small = keyed('counter-items')
   const jar = [[128, 108, 392, 535], [466, 108, 730, 535], [805, 108, 1070, 535], [1145, 108, 1408, 535], [1482, 108, 1748, 535], [1820, 108, 2086, 535]]

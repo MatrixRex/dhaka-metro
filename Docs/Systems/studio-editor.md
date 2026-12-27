@@ -117,6 +117,12 @@ Add an entry to `ADAPTERS`:
 
 ---
 
+## Mesh inspector
+
+**Inspector** in the Stage folder, in every 3D adapter (off at first; off, it does nothing). A click without a drag selects what is under the cursor. **Scope** is *Part* (the triangles joined to the clicked one through shared positions; merged meshes such as a shop need this) or *Mesh* (the whole object, or the clicked instance). Edge overlays, each with a toggle: **UV seams** (magenta), **hard edges** (cyan: the normals differ across the edge; face normals for flat shading) and **open borders** (yellow). **UV view** shows the selection's `uv` over the material's `map` (else a checkerboard); it is the attribute as stored, so what a shader samples from other coordinates is not shown. A hidden LOD keeps the selection until it is shown again; a rebuild drops it. The code is `tools/studio/inspect/` (the analysis, tested, in `edges.ts`).
+
+---
+
 ## World Map editing
 
 The **World Map** adapter (`tools/studio/adapters/worldmap.ts`, code in `tools/studio/worldmap/`) edits the game's map data over Esri satellite imagery (a tracing backdrop only). **The files in `mapdata/` are the single source of the map**: the game's corridor, roads, landmarks and footbridges are baked from them (`npm run map:bake`) and nothing is fetched from any outside map service. Never re-import from or refer to an outside map source; fix the data here.

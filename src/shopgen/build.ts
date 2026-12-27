@@ -7,7 +7,7 @@ import { KIND } from './material'
 
 type V = [number, number, number]
 
-interface Look {
+export interface Look {
   kind?: number
   colour?: string
   /** atlas pixels shown on the face; plain faces use the white block */
@@ -35,7 +35,8 @@ export class Builder {
   private data: number[] = []
   private shop: number[] = []
   private atlas: { w: number; h: number }
-  private white: Rect
+  /** the middle of the white block */
+  readonly white: Rect
   private items = new Map<string, ShopItem>()
   private colours = new Map<string, T.Color>()
   seed = 0
@@ -128,7 +129,7 @@ export class Builder {
    * A turned shape about an upright axis. `profile` is [radius, height] from the bottom up; the last ring is capped.
    * The picture goes round `repeat` times. `bump` pushes single vertices in and out, `squash` flattens front to back.
    */
-  lathe(cx: number, cy: number, cz: number, profile: [number, number][], segments: number, look: Look, opts: { repeat?: number; squash?: number; bump?: (ring: number, seg: number) => number; cap?: Look; base?: number; open?: boolean } = {}) {
+  lathe(cx: number, cy: number, cz: number, profile: [number, number][], segments: number, look: Look, opts: { repeat?: number; squash?: number; bump?: (ring: number, seg: number) => number; cap?: Look; base?: number; open?: boolean; soft?: boolean } = {}) {
     const squash = opts.squash ?? 1
     const repeat = opts.repeat ?? 1
     const rect = look.uv ?? this.white
@@ -153,10 +154,15 @@ export class Builder {
       const other = ring === band ? band - 1 : band + 1
       if (other >= 0 && other < profile.length - 1) {
         const [o2, u2] = slope(other)
-        if (out * o2 + up * u2 > 0.82) {
+        if (opts.soft || out * o2 + up * u2 > 0.82) {
           const l = Math.hypot(out + o2, up + u2)
           ;[out, up] = [(out + o2) / l, (up + u2) / l]
         }
+      }
+      // a soft shape rounds off into its cap too
+      if (opts.soft && ring === profile.length - 1) {
+        const l = Math.hypot(out, up + 1) || 1
+        ;[out, up] = [out / l, (up + 1) / l]
       }
       const a = ((opts.base ?? 0) + seg / segments) * Math.PI * 2
       const n = new T.Vector3(Math.sin(a) * out, up, (Math.cos(a) * out) / squash).normalize()
@@ -181,7 +187,7 @@ export class Builder {
       const up: V = [0, 1, 0]
       const uv = [this.white.x, this.white.y]
       const flat = cap.uv ? [cap.uv.x + cap.uv.w / 2, cap.uv.y + cap.uv.h / 2] : uv
-      for (let s = 0; s < segments; s++) this.tri([mid, point(last, s), point(last, s + 1)], [up, up, up], [flat, flat, flat], [[0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1]], cap)
+      for (let s = 0; s < segments; s++) this.tri([mid, point(last, s), point(last, s + 1)], opts.soft ? [up, normal(last, last - 1, s), normal(last, last - 1, s + 1)] : [up, up, up], [flat, flat, flat], [[0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1]], cap)
     }
   }
 

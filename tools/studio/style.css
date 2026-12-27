@@ -1518,3 +1518,75 @@ kbd {
 .wm-split-bar button[hidden] {
   display: none;
 }
+
+/* Mesh inspector: colour keys of the edge toggles, and the UV panel. */
+.dock-scroll .inspect-swatch .tp-lblv_l::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border-radius: 2px;
+  background: var(--swatch);
+}
+
+.uv-panel {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: min(440px, 48%);
+  padding: 8px;
+  background: var(--bg-overlay);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--text);
+  z-index: 7;
+}
+
+.uv-panel[hidden],
+.studio.is-chrome-hidden .uv-panel {
+  display: none;
+}
+
+.uv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.uv-fit button {
+  margin-left: 4px;
+  padding: 3px 8px;
+  font: inherit;
+  color: var(--text-dim);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.uv-fit button.is-active {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.uv-panel canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  background: #17181b;
+}
+
+.uv-note {
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.dock-scroll textarea.tp-mllv_i {
+  white-space: pre-wrap;
+}
