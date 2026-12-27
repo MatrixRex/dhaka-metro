@@ -216,6 +216,6 @@ export function planTrack(m: DemoModel, clicks: Click[], pointer: Click | null):
     ? 'New track: click to start it. Click on a track to branch from it. Esc or right-click stops.'
     : status === 'bad'
       ? `Not possible: ${why}. Esc or right-click stops.`
-      : 'New track: click the next point, or click a track to join it. Enter or double-click ends with a buffer stop. Esc stops.'
+      : 'New track: click the next point, or click a track to join it. Enter or double-click ends with a buffer stop. Backspace removes the last point, Ctrl-click any point. Esc stops.'
   return { overlay: { lines, labels }, status, text, next }
 }

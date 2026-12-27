@@ -379,6 +379,13 @@ export const adapter: StudioAdapter = {
       }
     }
 
+    /** Takes one point out of the track being drawn. */
+    function dropClick(i: number) {
+      if (i < 0 || i >= clicks.length) return
+      clicks = clicks.filter((_, k) => k !== i)
+      refreshOverlay()
+    }
+
     function finish() {
       if (tool !== 'track') return
       const made = trackFrom(model, clicks)
@@ -516,6 +523,10 @@ export const adapter: StudioAdapter = {
     view.setTool({
       cursor: 'default',
       pointerDown(p, ev) {
+        if (tool === 'track' && ev.ctrlKey) {
+          const c = clickAt(model, p.x, p.z, 10 / view.cam.scale)
+          return dropClick(clicks.findIndex((q) => Math.abs(q.at - c.at) < 10 / view.cam.scale))
+        }
         if (tool) return void placeClick({ ...p, tol: 10 / view.cam.scale })
         const hit = hitAt(p.x, p.z, 9 / view.cam.scale)
         if (hit?.kind === 'point' && ev.ctrlKey) return void commit(removePoint(model, hit.id))
@@ -577,6 +588,7 @@ export const adapter: StudioAdapter = {
       else if (key === 'escape' && tool) arm(null)
       else if (key === 'escape') select(null)
       else if (key === 'enter' && tool) finish()
+      else if (key === 'backspace' && tool === 'track') dropClick(clicks.length - 1)
       else if (tool) return
       else if (key === 'delete' && selection?.type === 'point') commit(removePoint(model, selection.id))
       else if (key === 'delete' && selection?.type === 'entrance') commit(removeEntrance(model, selection.id), null)
