@@ -119,7 +119,7 @@ export type Hit =
   | { kind: 'column'; i: number; k: number; s: number }
   | { kind: 'track-point'; id: string; i: number }
   | { kind: 'track-end'; id: string; which: 'start' | 'end' }
-  | { kind: 'link'; id: string }
+  | { kind: 'link'; id: string; far?: boolean }
   | { kind: 'track'; id: string }
 
 /** What is being edited: only its things have handles and can be picked. */
@@ -183,6 +183,8 @@ export function handles(m: DemoModel): Handle[] {
   for (const l of m.links) {
     const laid = d.layout.tracks.find((q) => q.id === l.id) ?? d.layout.tracks.find((q) => q.id === l.from)
     out.push({ hit: { kind: 'link', id: l.id }, ...place(c + l.at, laid ? laid.u(c + l.at) : 0), y: 0.6 })
+    // the far toe: dragging it sets the length
+    if (laid?.link) out.push({ hit: { kind: 'link', id: l.id, far: true }, ...place(laid.s1, laid.u(laid.s1)), y: 0.6 })
   }
   for (const p of m.points) out.push({ hit: { kind: 'point', id: p.id }, x: p.x, z: p.z, y: 0.4 })
   for (const { i, k, s, plan } of d.pillars) {
@@ -290,7 +292,13 @@ export function startDrag(start: DemoModel, hit: Hit, x0: number, z0: number): D
     }
     case 'link': {
       const l = start.links.find((q) => q.id === hit.id)!
-      return { selection: { type: 'link', id: l.id }, to: (x, z) => setLink(start, l.id, { at: moved(l.at, 0, x, z).at }), done: frameApproaches }
+      const laid = d.layout.tracks.find((q) => q.id === l.id)
+      const length = l.length ?? (laid ? laid.s1 - laid.s0 : 0)
+      return {
+        selection: { type: 'link', id: l.id },
+        to: hit.far ? (x, z) => setLink(start, l.id, { length: moved(l.at + length, 0, x, z).at - l.at }) : (x, z) => setLink(start, l.id, { at: moved(l.at, 0, x, z).at }),
+        done: frameApproaches,
+      }
     }
     case 'point': {
       const p = start.points.find((q) => q.id === hit.id)!

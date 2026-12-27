@@ -12,8 +12,10 @@ export type TrackEnd = { kind: 'join'; to: TrackRef; at: number } | { kind: 'sta
 export type TrackPoint = { at: number; u: number; carry: 'deck' | 'single' }
 /** `points` in rising `at`. */
 export type ExtraTrack = { id: string; points: TrackPoint[]; start: TrackEnd; end: TrackEnd }
-/** A crossover: its toe on `from`, the far toe on `to` follows. A scissors is two links. */
-export type Link = { id: string; from: TrackRef; to: TrackRef; at: number }
+/** A crossover: its toe on `from`, the far toe on `to`, `length` metres on; without one it is a 1:9
+ *  turnout pair's own. A scissors is two links. */
+export type Link = { id: string; from: TrackRef; to: TrackRef; at: number; length?: number }
+export const LINK_LENGTH = { min: 20, max: 300 }
 
 export const TURN = { ratio: 9, radius: 190 }
 /** The least separation of the two tracks a turnout pair can be laid between. */
@@ -250,6 +252,7 @@ export function placeTracks(input: TrackInput): TrackLayout {
       if (lengthFor(m) > m) lo = m
       else hi = m
     }
+    if (l.length) hi = l.length
     const far = toe + hi,
       D = sigma * apart(far)
     if (D < MIN_JOIN - 1e-6 || hi >= 600) {
@@ -257,18 +260,21 @@ export function placeTracks(input: TrackInput): TrackLayout {
       continue
     }
     const ld = lead(D, TURN.ratio, TURN.radius)
+    // a set length stretches or squeezes the turnout pair along the line
+    const stretch = l.length ? l.length / ld.length : 1
     if (toe < Math.max(from.s0, 0) - 0.01 || far > Math.min(to.s1, length) + 0.01 || toe > from.s1 + 0.01 || far < to.s0 - 0.01) {
       warnings.push(`${name}: runs past the end of a track, not built`)
       continue
     }
-    links.push({ id: l.id, s0: toe, s1: far, u: (s) => from.u(Math.min(far, Math.max(toe, s))) + sigma * leadAt(ld, s - toe), link: { from: l.from, to: l.to } })
-    switches.push({ main: l.from, branch: l.id, toe, dir: 1, sigma, length: ld.length })
-    switches.push({ main: l.to, branch: l.id, toe: far, dir: -1, sigma: sigma > 0 ? -1 : 1, length: ld.length })
+    links.push({ id: l.id, s0: toe, s1: far, u: (s) => from.u(Math.min(far, Math.max(toe, s))) + sigma * leadAt(ld, (s - toe) / stretch), link: { from: l.from, to: l.to } })
+    switches.push({ main: l.from, branch: l.id, toe, dir: 1, sigma, length: ld.length * stretch })
+    switches.push({ main: l.to, branch: l.id, toe: far, dir: -1, sigma: sigma > 0 ? -1 : 1, length: ld.length * stretch })
+    if (stretch < 0.98) warnings.push(`${name}: ${(far - toe).toFixed(0)} m is sharper than a 1:9 turnout (${ld.length.toFixed(0)} m)`)
     joins.push({ a: l.from, b: l.to, s0: toe, s1: far })
     // a crossover rides on the track it leaves, so it can only kink where it meets the far one
     const pair = `${nameOf(l.from)} and ${nameOf(l.to)} are`
-    checkLead(name, pair, () => 0, 0.02, toe, toe + ld.arc)
-    checkLead(name, pair, apart, 0.02, far - ld.arc, far)
+    checkLead(name, pair, () => 0, 0.02, toe, toe + ld.arc * stretch)
+    checkLead(name, pair, apart, 0.02, far - ld.arc * stretch, far)
   }
 
   // zones: each turnout and a little past it, clear of the station

@@ -9,7 +9,7 @@ import { DIM } from '../../../src/viaductgen/index'
 import { createImagery } from '../worldmap/tiles'
 import { createWorldMapView } from '../worldmap/view'
 import { minRadius } from '../../../src/metro/spread.ts'
-import { bendRadius, type TrackEnd, type TrackPoint, type TrackRef } from '../../../src/metro/tracks.ts'
+import { bendRadius, LINK_LENGTH, type TrackEnd, type TrackPoint, type TrackRef } from '../../../src/metro/tracks.ts'
 import { areaHit, approachEnd, at, derive, edgesAt, handles, isTrackHit, legDistance, modeOf, pillarOf, spanCounts, startDrag, trackAt, type Drag, type EditMode, type Hit, type Selection } from '../metro-demo/edit.ts'
 import { clickAt, colourOf, COLOUR, labelOf, path, plain, planCross, planTrack, trackAt as laidAt, trackFrom, where, type Click, type Overlay, type Placement, type ToolKind } from '../metro-demo/tool.ts'
 import {
@@ -741,7 +741,8 @@ export const adapter: StudioAdapter = {
       binding.on('change', (ev: { value: number; last?: boolean }) => {
         if (filling) return
         const next = edit(ev.value)
-        if (ev.last) commit(done(next))
+        // after the event: the commit rebuilds the panel this slider is in
+        if (ev.last) queueMicrotask(() => commit(done(next)))
         else {
           dragSelection = selection
           draggedTrack = track
@@ -956,6 +957,9 @@ export const adapter: StudioAdapter = {
       choice(f, 'From', refName(l.from), refs(), (v) => frameApproaches(setLink(model, id, { from: refOf(v) })))
       choice(f, 'To', refName(l.to), refs(), (v) => frameApproaches(setLink(model, id, { to: refOf(v) })))
       slider(f, 'Starts: m from station', l.at, reach(), (v) => setLink(model, id, { at: v }), frameApproaches, { kind: 'link', id })
+      const laid = derive(model).layout.tracks.find((q) => q.id === id)
+      slider(f, 'Length m', l.length ?? Math.round(laid ? laid.s1 - laid.s0 : LINK_LENGTH.min), { ...LINK_LENGTH, step: 1 }, (v) => setLink(model, id, { length: v }), frameApproaches, { kind: 'link', id, far: true })
+      if (l.length) f.addButton({ title: 'Standard length (1:9)' }).on('click', () => queueMicrotask(() => commit(frameApproaches(setLink(model, id, { length: undefined })))))
     }
 
     function added(side: -1 | 1) {
@@ -1119,7 +1123,7 @@ export const adapter: StudioAdapter = {
       if (editing === 'tracks') {
         if (hover?.kind === 'track-point') return 'Drag to move this point. Ctrl-click removes it.'
         if (hover?.kind === 'track-end') return 'Drag to move where the track joins or ends.'
-        if (hover?.kind === 'link') return `Crossover ${labelOf(model, hover.id)}: ${isSelected(hover) ? 'drag to slide it along the line. Del removes it.' : 'click to select it, drag to slide it.'}`
+        if (hover?.kind === 'link') return `Crossover ${labelOf(model, hover.id)}: ${hover.far ? 'drag this end to make it longer or shorter.' : isSelected(hover) ? 'drag to slide it along the line. Del removes it.' : 'click to select it, drag to slide it.'}`
         if (hover?.kind === 'track') return `Track ${labelOf(model, hover.id)}: ${isSelected(hover) ? 'drag to bend it. Del removes it.' : 'click to select it.'}`
         if (hoverLine !== null) return `Track ${labelOf(model, hoverLine)} is a main line. Change its shape in Line mode.`
         return 'Click a track or crossover to select it. To add one, use the + buttons at the top.'
@@ -1151,7 +1155,7 @@ export const adapter: StudioAdapter = {
         view.frame()
         scene.update(stage.getHour() * 3600 + elapsed)
         let text = preview ? 'Release to build' : tool ? (plan?.text ?? `Move over the tracks to see the ${tool === 'cross' ? 'crossover' : 'scissors'}, then click. Esc or right-click stops.`) : hintFor()
-        if (preview && draggedTrack && draggedTrack.kind === 'link') text = `Crossover ${labelOf(preview, draggedTrack.id)}: starts ${where(preview.links.find((l) => l.id === (draggedTrack as { id: string }).id)!.at)}. Let go to build`
+        if (preview && draggedTrack && draggedTrack.kind === 'link') text = `Crossover ${labelOf(preview, draggedTrack.id)}: ${draggedTrack.far ? `${preview.links.find((l) => l.id === (draggedTrack as { id: string }).id)!.length} m long` : `starts ${where(preview.links.find((l) => l.id === (draggedTrack as { id: string }).id)!.at)}`}. Let go to build`
         else if (preview && draggedTrack && draggedTrack.kind !== 'track') text = `${trackText(preview, draggedTrack)}. Release to build`
         if (preview && draggedLeg) text = `ms${draggedLeg.i + 1}.${draggedLeg.k + 1} ${dragText(preview, draggedLeg)} from the line centre. Release to build`
         if (hint.textContent !== text) hint.textContent = text

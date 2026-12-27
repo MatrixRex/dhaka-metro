@@ -1,7 +1,7 @@
 // The demo metro editor's model: a B-spline of the viaduct centre with span attributes on its
 // points, and one station carried by the line. Pure: every operation returns a new model.
 import { halfAt, type Split, type Spread } from '../../../src/metro/spread.ts'
-import { girdersOf, groupEdges, placeTracks, type ExtraTrack, type Link, type TrackEnd, type TrackLayout, type TrackPoint, type TrackRef } from '../../../src/metro/tracks.ts'
+import { girdersOf, groupEdges, LINK_LENGTH, placeTracks, type ExtraTrack, type Link, type TrackEnd, type TrackLayout, type TrackPoint, type TrackRef } from '../../../src/metro/tracks.ts'
 import { lineToWorld } from '../../../src/roads/section.ts'
 import { fitSpline, frameAt, lengthAt, nearest, sampleSpline, support, type Degree, type Pt, type Sampled } from '../../../src/metro/spline.ts'
 import { piecesOf } from './pieces.ts'
@@ -370,7 +370,17 @@ export function addLink(m: DemoModel, from: TrackRef = 0, to: TrackRef = 1, at =
 }
 export const addScissors = (m: DemoModel, at = half(m.station.length / 2 + 40)) => addLink(addLink(m, 0, 1, at), 1, 0, at)
 export function setLink(m: DemoModel, id: string, patch: Partial<Omit<Link, 'id'>>): DemoModel {
-  return { ...m, links: m.links.map((l) => (l.id === id ? { ...l, ...patch, at: half(patch.at ?? l.at) } : l)) }
+  const one = m.links.find((l) => l.id === id)
+  // a scissors keeps both its crossovers the same length
+  const twin = (l: Link) => !!one && l.from === one.to && l.to === one.from && Math.abs(l.at - one.at) < 0.5
+  return {
+    ...m,
+    links: m.links.map((l) => {
+      if (l.id === id) return { ...l, ...patch, at: half(patch.at ?? l.at), ...(patch.length === undefined ? {} : { length: clampTo(half(patch.length), LINK_LENGTH) }) }
+      if (!('length' in patch) || !twin(l)) return l
+      return { ...l, length: patch.length === undefined ? undefined : clampTo(half(patch.length), LINK_LENGTH) }
+    }),
+  }
 }
 export function removeLink(m: DemoModel, id: string): DemoModel {
   return { ...m, links: m.links.filter((l) => l.id !== id) }
