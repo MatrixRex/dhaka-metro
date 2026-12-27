@@ -421,6 +421,13 @@ stageFolder.addButton({ title: 'Reset View' }).on('click', () => {
   resetActiveView()
 })
 
+// A made-up HDR surrounding to test reflections against (tools/studio/hdri.ts). Starts off.
+const hdriFolder = stageFolder.addFolder({ title: 'Test HDRI', expanded: true })
+hdriFolder.addBinding(stage.hdri, 'enabled', { label: 'Enabled' })
+hdriFolder.addBinding(stage.hdri, 'intensity', { label: 'Intensity', min: 0, max: 3, step: 0.05 })
+hdriFolder.addBinding(stage.hdri, 'background', { label: 'Show behind' })
+hdriFolder.addBinding(stage.hdri, 'rotation', { label: 'Rotation', min: -180, max: 180, step: 1 })
+
 buildConfigFolder(stageFolder, 'env', { expanded: false })
 
 // Toast feedback helper.

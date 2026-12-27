@@ -7,6 +7,7 @@ import { createPost } from '../../src/post'
 import { createShadows } from '../../src/shadows'
 import { createSky } from '../../src/sky'
 import type { CameraMode, CameraPose, CameraPreset, EnvTuning, MountedAdapter } from './adapters/types'
+import { createHdri } from './hdri'
 
 export type StudioQuality = 'Low' | 'Balanced' | 'High'
 
@@ -116,6 +117,8 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
 
   // Real game sky dome + live PMREM environment light.
   const sky = createSky(renderer, scene)
+  // Optional made-up HDR surrounding for testing reflections (Stage > Test HDRI).
+  const hdri = createHdri(renderer, scene, sky.mesh)
 
   // Subtle neutral studio ground plane.
   const groundMat = new T.MeshStandardMaterial({ color: 0x77726a, roughness: 0.96, metalness: 0 })
@@ -834,6 +837,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     camera,
     fog,
     sky,
+    hdri: hdri.settings,
     sun,
     ambient,
     ground,
@@ -934,26 +938,28 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
         fogSky[18] = worldOrigin.x
         fogSky[19] = worldOrigin.z
         if (!renderPaused) shadows.update(camera, worldOrigin, false)
-        if (renderPaused) {
-          // Nothing is drawn: an adapter's 2D view covers the canvas.
-        } else if (gamePost) {
-          forward.set(0, 0, -1).applyQuaternion(camera.quaternion)
-          post.render(
-            dt,
-            {
-              riding: false,
-              inside: false,
-              speed: 0,
-              forward,
-              position: -99999,
-              origin: worldOrigin,
-              fogDensity: fog.density,
-            },
-            [],
-          )
-        } else {
-          renderer.render(scene, camera)
-        }
+        hdri.around(() => {
+          if (renderPaused) {
+            // Nothing is drawn: an adapter's 2D view covers the canvas.
+          } else if (gamePost) {
+            forward.set(0, 0, -1).applyQuaternion(camera.quaternion)
+            post.render(
+              dt,
+              {
+                riding: false,
+                inside: false,
+                speed: 0,
+                forward,
+                position: -99999,
+                origin: worldOrigin,
+                fogDensity: fog.density,
+              },
+              [],
+            )
+          } else {
+            renderer.render(scene, camera)
+          }
+        })
 
         statsFrames++
         statsAccumTime += dt
@@ -1005,6 +1011,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
       skyRefreshTimer = null
     }
     clearAdapter()
+    hdri.dispose()
     ground.geometry.dispose()
     groundMat.dispose()
     renderer.dispose()

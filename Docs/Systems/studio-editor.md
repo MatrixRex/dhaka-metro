@@ -22,6 +22,8 @@ Unified workbench (`npm run studio`, served at `/tools/studio/index.html`) plus 
 | In-game overlay | `src/editor/overlay.ts` | Collapsible drawer imported dynamically behind `import.meta.env.DEV` |
 | Dev navigation | `src/editor/nav.ts` | 16 stations + 6 landmarks + chainage teleport, `window.__dev`, backed by `world.focus(chainage)` |
 
+**Test HDRI** (Stage folder, `tools/studio/hdri.ts`): a made-up HDR surrounding (sun disc, sky, skyline blocks, dark ground) to check reflections in any adapter. **Enabled** puts it in `scene.environment`, **Intensity** scales it, **Show behind** draws it in place of the sky, **Rotation** turns it. Off on every page load. It adds diffuse light as well as reflections, is not blocked by roofs or walls, and does not reach materials with their own `envMap` (`nightlight.reflect`: parts of the train, cab, saloon, landmarks) or ones that are not Standard or Physical.
+
 ---
 
 ## Recipe: Add a New Generator or Shader Preview
