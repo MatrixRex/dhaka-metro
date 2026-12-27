@@ -165,6 +165,134 @@ try {
     await shot(name)
   }
 
+  // --- Joins: a ladder track, five tracks off it, and they go where it goes ---
+  const lad = (dx, dz) => at(dx, -220 + dz)
+  const draw = async (points, scale = 2) => {
+    const mid = { x: (points[0].x + points.at(-1).x) / 2, z: (points[0].z + points.at(-1).z) / 2 }
+    await M(({ mid, scale }) => window.__worldmap.view.centreOn(mid.x, mid.z, scale), { mid, scale })
+    await page.waitForTimeout(200)
+    await page.keyboard.press('y')
+    for (const p of points) {
+      const q = await on2d(p)
+      await page.mouse.click(q.x, q.y)
+      await page.waitForTimeout(350)
+    }
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(200)
+    return (await tracks()).at(-1)
+  }
+  await M(() => window.__worldmap.split.setMode?.('2d'))
+  const ladder = await draw([lad(-200, 0), lad(0, 0), lad(230, 0)])
+  const toes = [-160, -110, -60, -10, 40]
+  const branches = []
+  for (const x of toes) branches.push(await draw([lad(x, 0.6), lad(x + 90, 10), lad(x + 190, 190 / 9)]))
+  check(branches.every((t) => t.start?.to === ladder.id && t.start.dir === 1 && Math.abs(t.line[1] - ladder.line[1]) < 0.02), `five tracks join the ladder: ${branches.map((t) => t.start?.to).join()}`)
+  const yard = () =>
+    M(async () => {
+      const { yardOf } = await import('/tools/studio/worldmap/metro-edit.ts')
+      const { planYard } = await import('/src/viaductgen/yard-build.ts')
+      const y = yardOf(window.__worldmap.store)
+      const plan = planYard(y)
+      return {
+        warnings: y.warnings.map((w) => `${w.id} ${w.text}`),
+        turnouts: plan.turnouts.map((t) => ({ switches: t.switches, x0: Math.round(t.plan.x0), x1: Math.round(t.plan.x1), crossings: t.plan.crossings.length, blades: t.plan.tapers.length, skipped: t.plan.skippedChecks })),
+      }
+    })
+  const made2 = await yard()
+  console.log('turnouts', JSON.stringify(made2.turnouts), 'warnings', JSON.stringify(made2.warnings))
+  check(made2.turnouts.reduce((n, t) => n + t.switches, 0) === 5 && made2.turnouts.every((t) => t.blades === 2 * t.switches && t.crossings >= t.switches), 'each has its blades and crossing')
+  await M((d) => window.__worldmap.view.centreOn(d.x, d.z, 2.5), lad(-90, 8))
+  await page.waitForTimeout(500)
+  await shot('8-ladder-2d')
+
+  // A crossover between the first two, by their places on them.
+  const on = (t, x) => lad(x, (x - t) / 9)
+  const cross = await draw([on(-160, -45), on(-110, 50)], 5)
+  check(cross.start?.to === branches[0].id && cross.end?.to === branches[1].id, `a crossover joins two of them (${cross.start?.to}, ${cross.end?.to})`)
+  const crossed = await yard()
+  console.log('with a crossover', JSON.stringify(crossed.turnouts), JSON.stringify(crossed.warnings))
+  check(crossed.turnouts.reduce((n, t) => n + t.switches, 0) === 7, 'with a turnout at each of its ends')
+  await M(() => window.__worldmap.split.setMode?.('3d'))
+  await look({ ...lad(-75, 6), y: 12 }, lad(0, 16))
+  await quiet()
+  await quiet()
+  await shot('10a-crossover')
+  await M(() => window.__worldmap.split.setMode?.('2d'))
+  await page.keyboard.press('Control+z')
+
+  // Drag the ladder track: the five go along, in one undo step.
+  await page.keyboard.press('v')
+  await M((d) => window.__worldmap.view.centreOn(d.x, d.z, 2), lad(-150, -10))
+  await page.waitForTimeout(300)
+  const before = await tracks()
+  let a0 = await on2d(lad(-180, 0))
+  await page.mouse.click(a0.x, a0.y)
+  await page.waitForTimeout(400)
+  const a1 = await on2d(lad(-180, -30))
+  await page.mouse.move(a0.x, a0.y)
+  await page.mouse.down()
+  await page.mouse.move(a1.x, a1.y, { steps: 8 })
+  await page.waitForTimeout(400)
+  await shot('9-ladder-dragging')
+  await page.mouse.up()
+  await page.waitForTimeout(600)
+  list = await tracks()
+  const startZ = (l) => branches.map((b) => l.find((t) => t.id === b.id).line[1])
+  check(startZ(list).every((z, i) => Math.abs(z - startZ(before)[i] + 30) < 0.6) && list.find((t) => t.id === ladder.id).line[1] < ladder.line[1] - 29, `the joined ends go with the ladder (${startZ(list).map((z, i) => (z - startZ(before)[i]).toFixed(1))})`)
+  await page.keyboard.press('Control+z')
+  await page.waitForTimeout(400)
+  check(JSON.stringify(await tracks()) === JSON.stringify(before), 'one undo takes all of it back')
+
+  // Delete the ladder: the five end in buffers.
+  a0 = await on2d(lad(-180, 0))
+  await page.mouse.click(a0.x, a0.y)
+  await page.keyboard.press('Delete')
+  await page.waitForTimeout(400)
+  list = await tracks()
+  check(!list.some((t) => t.id === ladder.id) && branches.every((b) => !list.find((t) => t.id === b.id).start), 'deleting the ladder leaves the five with buffers')
+  await page.keyboard.press('Control+z')
+  await page.waitForTimeout(400)
+  check(JSON.stringify(await tracks()) === JSON.stringify(before), 'and undo joins them again')
+
+  // An end dragged off is a buffer, dragged back on it joins.
+  const last = branches[4].id
+  const endOn = async (from, to) => {
+    await M((d) => window.__worldmap.view.centreOn(d.x, d.z, 4), from)
+    await page.waitForTimeout(200)
+    const p = await on2d(from),
+      r = await on2d(to)
+    await page.mouse.move(p.x, p.y)
+    await page.mouse.down()
+    await page.mouse.move(r.x, r.y, { steps: 6 })
+    await page.mouse.up()
+    await page.waitForTimeout(500)
+    return (await tracks()).find((t) => t.id === last)
+  }
+  await M((id) => window.__worldmap.select.select({ layer: 'metroTracks', id }), last)
+  let end = await endOn(lad(40, 0), lad(36, -20))
+  check(end && !end.start, 'an end dragged off the ladder is a buffer')
+  end = await endOn(lad(36, -20), lad(40, -0.8))
+  check(end?.start?.to === ladder.id && Math.abs(end.line[1] - ladder.line[1]) < 0.02, 'dragged onto it again it joins, on the track')
+
+  // --- The turnouts in 3D ---
+  await M(() => window.__worldmap.split.setMode?.('3d'))
+  await M((d) => window.__worldmap.split.goTo(d.x, d.z, 300), lad(-90, 8))
+  await settle()
+  for (const [name, from, target] of [
+    ['10-turnout-toe', { ...lad(-168, -5), y: 4 }, lad(-148, 1)],
+    ['11-turnout-crossing', { ...lad(-140, 7), y: 4 }, lad(-132, 2)],
+    ['12-turnout-top', { ...lad(-135, 1.01), y: 30 }, lad(-135, 1)],
+    ['13-zone-end', { ...lad(-96, -6), y: 6 }, lad(-108, 4)],
+    ['14-ladder-mid', { ...lad(-220, -30), y: 30 }, lad(-90, 8)],
+    ['15-ladder-far', { ...lad(-120, -260), y: 160 }, lad(-20, 8)],
+  ]) {
+    await look(from, target)
+    await quiet()
+    await quiet()
+    await shot(name)
+  }
+  await M(() => window.__worldmap.split.setMode?.('split'))
+
   // --- 30 tracks of 500 m: how long an edit takes to show ---
   const perf = await M(async (d) => {
     const { store, split, stage } = window.__worldmap
@@ -198,8 +326,22 @@ try {
     mine.update()
     const edit = performance.now() - t0
     const count = mine.root.children.length
+    // A ladder of 29 joined tracks: laying it, its turnouts, and building it.
+    const { planYard } = await import('/src/viaductgen/yard-build.ts')
+    const ladder = [{ id: 'l0', line: [d.x - 700, d.z, d.x, d.z, d.x + 700, d.z] }, ...Array.from({ length: 29 }, (_, i) => ({ id: 'l' + (i + 1), line: [d.x - 690 + i * 45, d.z, d.x - 600 + i * 45, d.z + 10, d.x - 390 + i * 45, d.z + 300 / 9], start: { to: 'l0', dir: 1 } }))]
+    t0 = performance.now()
+    const joined = layYard(ladder)
+    const layLadder = performance.now() - t0
+    t0 = performance.now()
+    const planned = planYard(joined)
+    const planLadder = performance.now() - t0
+    t0 = performance.now()
+    mine.set(joined)
+    mine.update()
+    const buildLadder = performance.now() - t0
+    const ladderStats = { layMs: Math.round(layLadder), planMs: Math.round(planLadder), buildMs: Math.round(buildLadder), turnouts: planned.turnouts.map((t) => t.switches), cells: mine.root.children.length }
     mine.dispose()
-    return { layMs: Math.round(lay), buildAllMs: Math.round(all), cells: count, meshesNear: meshes, trianglesNear: triangles, editCells: cells, editMs: Math.round(edit) }
+    return { ladder: ladderStats, layMs: Math.round(lay), buildAllMs: Math.round(all), cells: count, meshesNear: meshes, trianglesNear: triangles, editCells: cells, editMs: Math.round(edit) }
   }, depot)
   console.log('30 tracks of 500 m', JSON.stringify(perf))
 } finally {

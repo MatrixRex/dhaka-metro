@@ -1,5 +1,4 @@
 import { layYard, type Yard } from '../../../src/metro/yard.ts'
-import type { MetroTrack } from '../../../src/worldmap/types.ts'
 // The World Map's side of editing pillars and spans (src/metro/edit.ts): the metro layers as they are
 // stored or as a drag shows them, what a point of the map picks, the outlines of a selection, and the
 // steps that are committed.
@@ -35,18 +34,18 @@ function shownPillars(store: MapStore): MetroPillar[] {
   return [...store.state.metroPillars.features.map((p) => (store.previewOf('metroPillars', p.id) as Previewed | undefined) ?? p), ...added.map((p) => p.feature as unknown as Previewed)].filter((p: Previewed) => !p.gone)
 }
 
-const yards = new WeakMap<MapStore, { saved?: Yard; shown?: Yard }>()
+const yards = new WeakMap<MapStore, { saved?: { of: string; yard: Yard }; shown?: { of: string; yard: Yard } }>()
 /** The drawn tracks laid; `shown`: as a drag has them now. The same object until a track changes. */
 export function yardOf(store: MapStore, shown = false): Yard {
   let held = yards.get(store)
   if (!held) yards.set(store, (held = {}))
   const which = shown && store.previewCount ? 'shown' : 'saved'
-  let features = store.state.metroTracks.features
-  if (which === 'shown') {
-    const added = [...store.previews.values()].filter((p) => p.target.layer === 'metroTracks' && !store.get('metroTracks', p.target.id))
-    features = [...features.map((t) => (store.previewOf('metroTracks', t.id) as MetroTrack | undefined) ?? t), ...added.map((p) => p.feature as unknown as MetroTrack)]
-  }
-  return (held[which] = layYard(features, held[which] ?? held.saved))
+  const of = which === 'shown' ? `${store.trackRev} ${store.previewRev}` : `${store.trackRev}`
+  if (held[which]?.of === of) return held[which].yard
+  const { features, line } = which === 'shown' ? store.shownTracks() : { features: store.state.metroTracks.features, line: store.trackLine() }
+  const yard = layYard(features, held[which]?.yard ?? held.saved?.yard, line)
+  held[which] = { of, yard }
+  return yard
 }
 
 export const shownStation = (store: MapStore, id: string) => (store.previewOf('metroStations', id) ?? store.get('metroStations', id)) as MetroStation | undefined

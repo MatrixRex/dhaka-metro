@@ -1,9 +1,13 @@
 // Hand-drawn tracks beside the line (depot, sidings): each is a cubic B-spline through its own
-// control points in world metres, with a rail height along it. Drawn data is the truth: what a
-// train could not do is warned about, never changed or refused. Pure.
-import type { MetroTrack } from '../worldmap/types.ts'
+// control points in world metres, with a rail height along it. A joined end starts at its place on
+// the parent (a drawn track, or a running track of the line) with a standard lead, a 190 m arc to
+// 1:9 and straight until the centres are 3.6 m apart; the spline goes on tangent to the lead's end.
+// Drawn data is the truth: what a train could not do is warned about, never changed or refused. Pure.
+import type { MetroTrack, TrackJoin } from '../worldmap/types.ts'
 import { heightAt, MAX_GRADE } from './height.ts'
-import { evalSpline, sampleSpline, type Degree, type Pt, type Sampled } from './spline.ts'
+import { OFFSET } from './line.ts'
+import { evalSpline, frameAt, nearest, sampleSpline, type Degree, type Pt, type Sampled } from './spline.ts'
+import { lead, leadAt, type Lead } from './turnout.ts'
 
 /** Samples of a laid track are about this far apart, metres. */
 export const YARD_STEP = 0.5
@@ -13,6 +17,25 @@ export const YARD_GROUND = 0.7
 export const YARD_RADIUS = 190
 /** Track centres closer than this are warned about. */
 export const YARD_CENTRES = 3.6
+/** A turnout zone runs this far past the toe and the lead's end. */
+export const ZONE_PAD = 12
+/** Past the zone the height goes from the parent's to the track's own over this far. */
+const EASE = 30
+
+/** One joined end as it is laid. */
+export type YardLead = {
+  end: 'start' | 'end'
+  to: TrackJoin['to']
+  dir: 1 | -1
+  /** the toe's arc length on the parent: on its laid curve, or on the line's centre curve for 0 and 1 */
+  toe: number
+  /** the parent's offset right of that curve (the running tracks of the line; 0 for a drawn track) */
+  u0: number
+  /** the side the branch leaves to, +1 right of the parent's travel */
+  sigma: 1 | -1
+  /** metres along the parent from the toe to the lead's end */
+  length: number
+}
 
 export type YardTrack = {
   id: string
@@ -20,8 +43,12 @@ export type YardTrack = {
   curve: Sampled
   /** The least radius anywhere on it, metres (Infinity when straight). */
   radius: number
+  leads: YardLead[]
   /** What it was laid from: an unchanged track is kept from the last lay. */
   of: string
+  /** The curves it was laid on, and why an end could not be joined. */
+  on: (Sampled | null)[]
+  faults: string[]
 }
 export type YardWarning = { id: string; x: number; z: number; text: string }
 export type Yard = { tracks: Map<string, YardTrack>; warnings: YardWarning[] }
@@ -50,6 +77,24 @@ export function fillHeights(line: readonly number[], h: readonly (number | null)
   })
 }
 
+/** Where (x, z) stands on a curve: arc length, how far on along the tangent there (only past an
+ *  end), and how far right of it. */
+export function footOn(c: Sampled, x: number, z: number) {
+  const s = nearest(c, x, z).s,
+    f = frameAt(c, s)
+  return { s, along: (x - f.x) * f.dx + (z - f.z) * f.dz, u: (z - f.z) * f.dx - (x - f.x) * f.dz }
+}
+
+/** The place `u` metres right of the curve at `s`, `along` metres on. */
+export function placeOn(c: Sampled, s: number, u: number, along = 0): Pt {
+  const f = frameAt(c, s)
+  return [f.x + f.dx * along - f.dz * u, f.z + f.dz * along + f.dx * u]
+}
+
+const TURN = lead(2 * YARD_CENTRES, 9, YARD_RADIUS)
+const leadLength = (off: number) => (off <= TURN.off ? Math.sqrt(YARD_RADIUS ** 2 - (YARD_RADIUS - off) ** 2) : TURN.arc + (off - TURN.off) / Math.tan(TURN.theta))
+const leadOffset = (x: number) => (x <= TURN.arc ? YARD_RADIUS - Math.sqrt(YARD_RADIUS ** 2 - x * x) : TURN.off + (x - TURN.arc) * Math.tan(TURN.theta))
+
 /** The control points of a line, made enough for a curve: two are a straight, three a quadratic. */
 function controls(values: Pt[]): { pts: Pt[]; degree: Degree } {
   if (values.length === 2) {
@@ -60,13 +105,14 @@ function controls(values: Pt[]): { pts: Pt[]; degree: Degree } {
   return { pts: values, degree: values.length === 3 ? 2 : 3 }
 }
 
-function radiusOf(c: Sampled): { radius: number; i: number } {
+/** The least radius between samples `from` and `to`. */
+function radiusOf(c: Sampled, from = 0, to = c.xz.length / 2 - 1): { radius: number; i: number } {
   // Three samples 4 m apart give the circle: fine enough to see a kink, coarse enough to be steady.
   const n = c.xz.length / 2,
     w = Math.max(1, Math.min(Math.round(4 / c.step), (n - 1) >> 1))
   let radius = Infinity,
     at = 0
-  for (let i = w; i + w < n; i++) {
+  for (let i = Math.max(w, from); i + w < n && i <= to; i++) {
     const ax = c.xz[2 * (i - w)],
       az = c.xz[2 * (i - w) + 1],
       bx = c.xz[2 * i],
@@ -81,44 +127,325 @@ function radiusOf(c: Sampled): { radius: number; i: number } {
   return { radius, i: at }
 }
 
-/** One track's curve, or null when its points do not make one. */
-export function layTrack(t: MetroTrack): YardTrack | null {
-  const n = t.line.length / 2
-  if (!(n >= 2) || !t.line.every(Number.isFinite)) return null
-  const points = Array.from({ length: n }, (_, i): Pt => [t.line[2 * i], t.line[2 * i + 1]])
-  const { pts, degree } = controls(points)
-  const curve = sampleSpline(pts, degree, YARD_STEP)
-  if (!(curve.length > 0.5)) return null
-  const heights = controls(fillHeights(t.line, t.h).map((v): Pt => [v, 0])).pts
-  curve.h = curve.us!.map((u) => evalSpline(heights, degree, u)[0])
-  return { id: t.id, curve, radius: radiusOf(curve).radius, of: trackKey(t) }
+/** The samples of a track that are its own: its leads are a 1:9 turnout's and are not measured. */
+function ownRange(c: Sampled, leads: readonly YardLead[]): [number, number] {
+  const n = c.xz.length / 2 - 1
+  const of = (end: YardLead['end']) => leads.find((l) => l.end === end)?.length ?? 0
+  return [Math.floor(of('start') / c.step), n - Math.floor(of('end') / c.step)]
 }
 
-const trackKey = (t: MetroTrack) => JSON.stringify([t.line, t.h ?? null])
+export type YardParent = { curve: Sampled; u0: number }
 
-/** All tracks laid, with the warnings. `prev` lends the tracks that have not changed. */
-export function layYard(features: readonly MetroTrack[], prev?: Yard): Yard {
-  const tracks = new Map<string, YardTrack>()
-  for (const t of features) {
-    const old = prev?.tracks.get(t.id)
-    const laid = old && old.of === trackKey(t) ? old : layTrack(t)
-    if (laid) tracks.set(t.id, laid)
+/** One end's lead, worked out on its parent: points from the toe, the heading at its end. */
+type Laid = { info: YardLead; parent: Sampled; pts: Pt[]; h: number[]; e: Pt; t: Pt; toeH: number }
+
+function layLead(t: MetroTrack, end: 'start' | 'end', parent: YardParent): Laid {
+  const join = t[end]!,
+    n = t.line.length / 2
+  const point = (i: number): Pt => [t.line[2 * i], t.line[2 * i + 1]]
+  const own = end === 'start' ? 0 : n - 1,
+    step = end === 'start' ? 1 : -1
+  const c = parent.curve
+  const toe = footOn(c, ...point(own)).s
+  // The side of the next control point that stands to a side.
+  let sigma: 1 | -1 = 1
+  for (let i = own + step; i >= 0 && i < n; i += step) {
+    const u = footOn(c, ...point(i)).u - parent.u0
+    if (Math.abs(u) < 0.05) continue
+    sigma = u < 0 ? -1 : 1
+    break
   }
+  const length = leadLength(YARD_CENTRES)
+  const count = Math.max(2, Math.ceil(length / 0.25))
+  const pts: Pt[] = [],
+    h: number[] = []
+  for (let i = 0; i <= count; i++) {
+    const x = (length * i) / count,
+      s = toe + join.dir * x
+    pts.push(placeOn(c, s, parent.u0 + sigma * leadOffset(x)))
+    h.push(heightAt(c, s))
+  }
+  const e = pts[count],
+    b = pts[count - 1]
+  const l = Math.hypot(e[0] - b[0], e[1] - b[1]) || 1
+  return {
+    info: { end, to: join.to, dir: join.dir, toe, u0: parent.u0, sigma, length },
+    parent: c,
+    pts,
+    h,
+    e,
+    t: [(e[0] - b[0]) / l, (e[1] - b[1]) / l],
+    toeH: heightAt(c, toe),
+  }
+}
+
+const dist = (a: Pt, b: Pt) => Math.hypot(b[0] - a[0], b[1] - a[1])
+
+/**
+ * Two points, each on a track, and the two tracks side by side: a crossover, two 190 m curves and a
+ * straight between them, as sharp as the toes' spacing asks. Null when the ends are not like that;
+ * a string when the toes are too near each other.
+ */
+function crossover(t: MetroTrack, start: YardParent, end: YardParent): { curve: Sampled; leads: YardLead[] } | string | null {
+  if (t.line.length !== 4) return null
+  const c = start.curve,
+    dir = t.start!.dir
+  const toe = footOn(c, t.line[0], t.line[1]).s
+  const far = footOn(c, t.line[2], t.line[3])
+  const L = dir * (far.s + far.along - toe),
+    u = far.u - start.u0
+  const D = Math.abs(u),
+    sigma: 1 | -1 = u < 0 ? -1 : 1
+  if (!(L > 0) || D < 2 || D > 40) return null
+  // Side by side: the far track keeps about the same distance from the near one all the way.
+  const second = footOn(end.curve, t.line[2], t.line[3]).s
+  const back = footOn(end.curve, t.line[0], t.line[1]).s
+  const across: [number, number][] = []
+  for (let i = 0, n = Math.max(1, Math.ceil(Math.abs(back - second) / 2)); i <= n; i++) {
+    const f = footOn(c, ...placeOn(end.curve, second + ((back - second) * i) / n, end.u0))
+    across.push([dir * (f.s + f.along - toe), f.u - start.u0])
+  }
+  across.sort((p, q) => p[0] - q[0])
+  if (across.some(([, v]) => Math.abs(v - u) > 0.3 * D)) return null
+  /** How far the far track stands from the near one, x metres on from the toe. */
+  const apart = (x: number) => {
+    let i = 1
+    while (i < across.length - 1 && across[i][0] < x) i++
+    const [a, va] = across[i - 1],
+      [b, vb] = across[i] ?? across[i - 1]
+    return Math.abs(va + (vb - va) * Math.max(0, Math.min(1, (x - a) / (b - a || 1))))
+  }
+  const R = YARD_RADIUS
+  const most = Math.acos(1 - D / (2 * R))
+  const shape = (a: number): Lead => {
+    const arc = R * Math.sin(a),
+      off = R * (1 - Math.cos(a)),
+      straight = (D - 2 * off) / Math.tan(a)
+    return { D, R, theta: a, arc, off, straight, length: 2 * arc + straight }
+  }
+  if (L < shape(most).length - 0.01) return 'too short for its turnouts'
+  let lo = 1e-4,
+    hi = most
+  for (let i = 0; i < 50; i++) {
+    const m = (lo + hi) / 2
+    if (shape(m).length > L) lo = m
+    else hi = m
+  }
+  const ld = shape(hi)
+  const count = Math.ceil(L / 0.25)
+  const pts: Pt[] = [],
+    hs: number[] = []
+  const h0 = heightAt(c, toe),
+    h1 = heightAt(end.curve, second)
+  // Where the two are a turnout's distance apart, and no further than half way.
+  let length = L / 2
+  for (let i = 0; i <= count; i++) {
+    const x = (L * i) / count,
+      off = i === 0 ? 0 : (leadAt(ld, x) / D) * (i === count ? D : apart(x))
+    if (off >= Math.min(YARD_CENTRES, D / 2) && x < length) length = x
+    pts.push(placeOn(c, toe + dir * x, start.u0 + sigma * off))
+    hs.push(h0 + (h1 - h0) * (x / L))
+  }
+  const to = t.end!
+  const side = footOn(end.curve, ...pts[0]).u - end.u0
+  return {
+    curve: resample(pts, hs),
+    leads: [
+      { end: 'start', to: t.start!.to, dir, toe, u0: start.u0, sigma, length },
+      { end: 'end', to: to.to, dir: to.dir, toe: second, u0: end.u0, sigma: side < 0 ? -1 : 1, length },
+    ],
+  }
+}
+
+/** A polyline with heights, sampled evenly again. */
+function resample(pts: Pt[], h: number[]): Sampled {
+  const at = [0]
+  for (let i = 1; i < pts.length; i++) at.push(at[i - 1] + dist(pts[i - 1], pts[i]))
+  const length = at[at.length - 1],
+    count = Math.max(1, Math.round(length / YARD_STEP)),
+    step = length / count
+  const xz: number[] = [],
+    out: number[] = []
+  for (let i = 0, j = 1; i <= count; i++) {
+    const s = i === count ? length : i * step
+    while (j < pts.length - 1 && at[j] < s) j++
+    const f = (s - at[j - 1]) / (at[j] - at[j - 1] || 1)
+    xz.push(pts[j - 1][0] + (pts[j][0] - pts[j - 1][0]) * f, pts[j - 1][1] + (pts[j][1] - pts[j - 1][1]) * f)
+    out.push(h[j - 1] + (h[j] - h[j - 1]) * f)
+  }
+  return { xz, step, length, sAt: [], h: out }
+}
+
+/** The curve of a track with its ends on these parents; null for an end that is not joined. A
+ *  string says why a joined curve cannot be laid. */
+function layCurve(t: MetroTrack, start: YardParent | null, end: YardParent | null): { curve: Sampled; leads: YardLead[] } | string {
+  const n = t.line.length / 2
+  const points = Array.from({ length: n }, (_, i): Pt => [t.line[2 * i], t.line[2 * i + 1]])
+  const across = start && end && crossover(t, start, end)
+  if (across) return across
+  const a = start && layLead(t, 'start', start),
+    b = end && layLead(t, 'end', end)
+  const h = t.h ? t.h.slice() : undefined
+  let heights: (number | null)[] | undefined = h
+  if (a || b) {
+    heights = h ?? Array.from({ length: n }, () => null)
+    if (a) heights[0] = a.toeH
+    if (b) heights[n - 1] = b.toeH
+  }
+  const filled = fillHeights(t.line, heights)
+  if (!a && !b) {
+    const { pts, degree } = controls(points)
+    const curve = sampleSpline(pts, degree, YARD_STEP)
+    if (!(curve.length > 0.5)) return 'too short'
+    const hs = controls(filled.map((v): Pt => [v, 0])).pts
+    curve.h = curve.us!.map((u) => evalSpline(hs, degree, u)[0])
+    return { curve, leads: [] }
+  }
+  // Control points the lead has already gone past are left out.
+  const past = (l: Laid, p: Pt) => (p[0] - l.e[0]) * l.t[0] + (p[1] - l.e[1]) * l.t[1] <= 1
+  let i = a ? 1 : 0,
+    j = b ? n - 2 : n - 1
+  if (a) while (i <= j && past(a, points[i])) i++
+  if (b) while (j >= i && past(b, points[j])) j--
+  if (i > j && !(a && b)) return 'too short for its turnout'
+  const mid = points.slice(i, j + 1),
+    midH = filled.slice(i, j + 1)
+  const ctrl: Pt[] = [...mid],
+    ch: number[] = [...midH]
+  // Tangent to each lead: a control point on its heading, a third of the way to the next.
+  if (a) {
+    const next = mid[0] ?? b!.e,
+      d = dist(a.e, next) / 2
+    ctrl.unshift(a.e, [a.e[0] + a.t[0] * d, a.e[1] + a.t[1] * d])
+    ch.unshift(a.h[a.h.length - 1], a.h[a.h.length - 1])
+  }
+  if (b) {
+    const next = mid[mid.length - 1] ?? a!.e,
+      d = dist(b.e, next) / 2
+    ctrl.push([b.e[0] + b.t[0] * d, b.e[1] + b.t[1] * d], b.e)
+    ch.push(b.h[b.h.length - 1], b.h[b.h.length - 1])
+  }
+  let body: Pt[] = [],
+    bodyH: number[] = []
+  if (a && b && !mid.length && dist(a.e, b.e) < 2) {
+    // The two leads meet: nothing between them.
+    body = [a.e, b.e]
+    bodyH = [a.h[a.h.length - 1], b.h[b.h.length - 1]]
+  } else {
+    if (a && b && !mid.length && (b.e[0] - a.e[0]) * a.t[0] + (b.e[1] - a.e[1]) * a.t[1] <= 0) return 'too short for its turnouts'
+    const { pts, degree } = controls(ctrl)
+    const c = sampleSpline(pts, degree, 0.25)
+    const hs = controls(ch.map((v): Pt => [v, 0])).pts
+    for (let k = 0; 2 * k < c.xz.length; k++) body.push([c.xz[2 * k], c.xz[2 * k + 1]])
+    bodyH = c.us!.map((u) => evalSpline(hs, degree, u)[0])
+  }
+  const all: Pt[] = a ? [...a.pts, ...body.slice(1)] : body,
+    allH = a ? [...a.h, ...bodyH.slice(1)] : bodyH
+  if (b) {
+    all.pop()
+    allH.pop()
+    all.push(...[...b.pts].reverse())
+    allH.push(...[...b.h].reverse())
+  }
+  const curve = resample(all, allH)
+  if (!(curve.length > 0.5)) return 'too short'
+  // Level with the parent through each turnout zone, then easing to its own height.
+  for (const l of [a, b]) {
+    if (!l) continue
+    const zone = l.info.length + ZONE_PAD
+    for (let k = 0; k < curve.h!.length; k++) {
+      const x = l.info.end === 'start' ? k * curve.step : curve.length - k * curve.step
+      if (x >= zone + EASE) continue
+      const f = Math.max(0, (x - zone) / EASE),
+        keep = 1 - f * f * (3 - 2 * f)
+      curve.h![k] += (heightAt(l.parent, l.info.toe + l.info.dir * x) - curve.h![k]) * keep
+    }
+  }
+  return { curve, leads: [a, b].filter((l): l is Laid => !!l).map((l) => l.info) }
+}
+
+/** One track's curve on the parents its ends join, or null when its points do not make one. A join
+ *  that cannot be made leaves that end plain, with a fault. */
+export function layTrack(t: MetroTrack, parents: { start?: YardParent | string; end?: YardParent | string } = {}): YardTrack | null {
+  const n = t.line.length / 2
+  if (!(n >= 2) || !t.line.every(Number.isFinite)) return null
+  const faults: string[] = []
+  const of = (end: 'start' | 'end') => {
+    const p = t[end] ? parents[end] : undefined
+    if (typeof p === 'string') faults.push(p)
+    return typeof p === 'object' ? p : null
+  }
+  const start = of('start'),
+    end = of('end')
+  let laid = layCurve(t, start, end)
+  if (typeof laid === 'string' && (start || end)) {
+    faults.push(`not joined: ${laid}`)
+    laid = layCurve(t, null, null)
+  }
+  if (typeof laid === 'string') return null
+  const { curve, leads } = laid
+  curve.sAt = Array.from({ length: n }, (_, i) => nearest(curve, t.line[2 * i], t.line[2 * i + 1]).s)
+  return { id: t.id, curve, radius: radiusOf(curve, ...ownRange(curve, leads)).radius, leads, of: trackKey(t), on: [start?.curve ?? null, end?.curve ?? null], faults }
+}
+
+const trackKey = (t: MetroTrack) => JSON.stringify([t.line, t.h ?? null, t.start ?? null, t.end ?? null])
+
+/**
+ * All tracks laid, parents before children (the order of `tracks`), with the warnings. `prev` lends
+ * the tracks that have not changed; `line` is the line's centre curve, for joins to its tracks;
+ * `quiet` leaves the warnings out.
+ */
+export function layYard(features: readonly MetroTrack[], prev?: Yard, line?: Sampled, quiet = false): Yard {
+  const byId = new Map(features.map((t) => [t.id, t]))
+  const tracks = new Map<string, YardTrack>()
+  const failed = new Set<string>()
+  const busy = new Set<string>()
+
+  function build(t: MetroTrack): YardTrack | null {
+    const done = tracks.get(t.id)
+    if (done || failed.has(t.id)) return done ?? null
+    busy.add(t.id)
+    const parents: { start?: YardParent | string; end?: YardParent | string } = {}
+    for (const end of ['start', 'end'] as const) {
+      const join = t[end]
+      if (!join) continue
+      if (join.to === 0 || join.to === 1) parents[end] = line ? { curve: line, u0: join.to ? OFFSET : -OFFSET } : 'no line to join'
+      else if (busy.has(join.to)) parents[end] = `not joined: ${join.to} joins it in turn`
+      else {
+        const p = byId.get(join.to)
+        const laid = p && build(p)
+        parents[end] = laid ? { curve: laid.curve, u0: 0 } : `no track ${join.to} to join`
+      }
+    }
+    const old = prev?.tracks.get(t.id)
+    const on = (p: YardParent | string | undefined) => (typeof p === 'object' ? p.curve : null)
+    const same = old && old.of === trackKey(t) && old.on[0] === on(parents.start) && old.on[1] === on(parents.end)
+    const laid = same ? old : layTrack(t, parents)
+    busy.delete(t.id)
+    if (laid) tracks.set(t.id, laid)
+    else failed.add(t.id)
+    return laid
+  }
+  for (const t of features) build(t)
   // The same object when nothing changed, so that what is drawn from it can be kept.
   if (prev && tracks.size === prev.tracks.size && [...tracks].every(([id, t]) => prev.tracks.get(id) === t)) return prev
-  return { tracks, warnings: warningsOf(tracks) }
+  return { tracks, warnings: quiet ? [] : warningsOf(tracks) }
 }
 
 function warningsOf(tracks: Map<string, YardTrack>): YardWarning[] {
   const out: YardWarning[] = []
   const at = (t: YardTrack, i: number, text: string) => out.push({ id: t.id, x: t.curve.xz[2 * i], z: t.curve.xz[2 * i + 1], text })
+  /** Whether sample i of t is in the turnout by which it leaves o. */
+  const joining = (t: YardTrack, i: number, o: YardTrack) =>
+    t.leads.some((l) => l.to === o.id && (l.end === 'start' ? i * t.curve.step : t.curve.length - i * t.curve.step) <= l.length + ZONE_PAD)
   // Samples by 4 m square, for the tracks too close together.
   const cells = new Map<string, [YardTrack, number][]>()
   const near = new Set<string>()
   for (const t of tracks.values()) {
     const c = t.curve,
       n = c.xz.length / 2
-    if (t.radius < YARD_RADIUS) at(t, radiusOf(c).i, `radius ${Math.round(t.radius)} m, under ${YARD_RADIUS} m`)
+    for (const fault of t.faults) at(t, 0, fault)
+    if (t.radius < YARD_RADIUS) at(t, radiusOf(c, ...ownRange(c, t.leads)).i, `radius ${Math.round(t.radius)} m, under ${YARD_RADIUS} m`)
     for (let i = 1; i < n; i++)
       if (Math.abs(heightAt(c, i * c.step) - heightAt(c, (i - 1) * c.step)) / c.step > MAX_GRADE + 1e-6) {
         at(t, i, `slope over ${MAX_GRADE * 100}%`)
@@ -134,6 +461,7 @@ function warningsOf(tracks: Map<string, YardTrack>): YardWarning[] {
           for (const [o, j] of cells.get(`${cx + dx},${cz + dz}`) ?? []) {
             const pair = o.id + ' ' + t.id
             if (near.has(pair) || Math.hypot(o.curve.xz[2 * j] - x, o.curve.xz[2 * j + 1] - z) >= YARD_CENTRES - 0.05) continue
+            if (joining(t, i, o) || joining(o, j, t)) continue
             near.add(pair)
             at(t, i, `under ${YARD_CENTRES} m from ${o.id}`)
           }
@@ -145,5 +473,50 @@ function warningsOf(tracks: Map<string, YardTrack>): YardWarning[] {
       list.push([t, i])
     }
   }
+  return out
+}
+
+/** A joined end as seen from its parent. */
+export type JoinGeometry = {
+  id: string
+  end: 'start' | 'end'
+  /** the parent: a drawn track, or 0 / 1 for the line's southbound / northbound track */
+  to: TrackJoin['to']
+  /** the way the branch leaves along the parent */
+  dir: 1 | -1
+  /** the toe's arc length on the parent's curve (for 0 and 1: on the line's centre curve) */
+  toe: number
+  /** the parent track's offset right of that curve (-2.15, 2.15 for the line; 0 for a drawn track) */
+  u0: number
+  /** metres along the parent from the toe, rising from 0 */
+  s: number[]
+  /** the branch's offset from the parent track there, + right of the parent's travel */
+  u: number[]
+}
+
+/**
+ * Every joined end as the parent sees it: the branch from the toe along the parent, every metre or
+ * so, while it goes on and stays within `reach` metres of the parent's curve (the line's centre).
+ */
+export function joinGeometry(yard: Yard, reach = 8): JoinGeometry[] {
+  const out: JoinGeometry[] = []
+  for (const t of yard.tracks.values())
+    for (const l of t.leads) {
+      const parent = t.on[l.end === 'start' ? 0 : 1]!
+      const c = t.curve,
+        n = c.xz.length / 2 - 1
+      const every = Math.max(1, Math.round(1 / c.step))
+      const s: number[] = [],
+        u: number[] = []
+      for (let k = 0; k <= n; k += every) {
+        const i = l.end === 'start' ? k : n - k
+        const f = footOn(parent, c.xz[2 * i], c.xz[2 * i + 1])
+        const x = l.dir * (f.s + f.along - l.toe)
+        if ((s.length && x <= s[s.length - 1]) || Math.abs(f.u) > reach) break
+        s.push(x)
+        u.push(f.u - l.u0)
+      }
+      out.push({ id: t.id, end: l.end, to: l.to, dir: l.dir, toe: l.toe, u0: l.u0, s, u })
+    }
   return out
 }

@@ -47,7 +47,7 @@ export function createYard(parent: T.Object3D, materials: ViaductMaterials): Yar
   const sleeper = [sleeperGeometry(true, materials), sleeperGeometry(false, materials)]
   const built = new Map<string, Built>()
   const dirty = new Set<string>()
-  let plan: YardPlan = { cells: new Map(), near: null! }
+  let plan: YardPlan = { cells: new Map(), near: null!, gaps: new Map(), turnouts: [] }
   let shown: Yard | undefined
   let debug = false
   const _offset = new T.Vector3()

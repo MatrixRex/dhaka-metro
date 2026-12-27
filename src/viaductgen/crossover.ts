@@ -770,7 +770,7 @@ export function railPlan({ rails: input, switches, x0, x1, centreOf }: { rails: 
       const u = s.g.at(x)
       for (const h of heads) {
         if (h.kind === 'blade') continue
-        if (h.seg === s) continue
+        if (h.seg === s || x < h.x0 - 1e-6 || x > h.x1 + 1e-6) continue
         const sp = h.span(x)
         if (!sp) continue
         const dist = Math.max(0, sp[0] - u, u - sp[1]) + W / 2
@@ -919,6 +919,8 @@ function stationsOf(g: Graph, a: number, b: number, step = 3) {
 }
 
 const BLOCK_BOT = -0.17
+/** Long sleepers: their spacing (the plain track's) and how far past a rail head they reach. */
+const LONG = { gap: 0.65, out: 1.25 - GAUGE_HALF - W / 2 }
 
 function railRun(ctx: Ctx, map: Mapper, g: Graph, r: Run, caps: [boolean, boolean], top = 0, headStyle: Style = V.railHead) {
   const st = stationsOf(g, r.x0, r.x1)
@@ -957,8 +959,9 @@ export function crossover(ctx: Ctx, path: Path, p: Placed, lineStart: boolean, l
 /**
  * The rails, blades, castings, switch fittings, bearers and baseplates of a rail plan. `joints`:
  * girder joints the bearers leave open. `lineStart`, `lineEnd`: the plan's end is the line's end.
+ * `bed`: what it lies on: the deck (bearers), or ballast (long sleepers on the plain track's grid).
  */
-export function drawRailPlan(ctx: Ctx, map: Mapper, plan: RailPlan, { joints = [], lineStart = false, lineEnd = false }: { joints?: number[]; lineStart?: boolean; lineEnd?: boolean } = {}) {
+export function drawRailPlan(ctx: Ctx, map: Mapper, plan: RailPlan, { joints = [], lineStart = false, lineEnd = false, bed = 'deck' }: { joints?: number[]; lineStart?: boolean; lineEnd?: boolean; bed?: 'deck' | 'ballast' } = {}) {
   const { x0, x1 } = plan
   const lod = lodOf(ctx)
 
@@ -1002,27 +1005,16 @@ export function drawRailPlan(ctx: Ctx, map: Mapper, plan: RailPlan, { joints = [
       const e = curved.at(m.rod)
       const ub = sw.sigma > 0 ? e.lo : e.hi
       const um = sw.sigma > 0 ? m.u1 : m.u0
-      planBox(ctx, map, m.rod - 0.03, m.rod + 0.03, Math.min(ub, um), Math.max(ub, um), -0.24, -0.205, V.galvDark)
-      planBox(ctx, map, m.rod - 0.03, m.rod + 0.03, ub - 0.025, ub + 0.025, -0.205, -0.148, V.galvDark)
+      // under the far rail: above the ballast, or deeper down between the bearers
+      const [y0, y1] = bed === 'ballast' ? [-0.198, -0.172] : [-0.24, -0.205]
+      planBox(ctx, map, m.rod - 0.03, m.rod + 0.03, Math.min(ub, um), Math.max(ub, um), y0, y1, V.galvDark)
+      planBox(ctx, map, m.rod - 0.03, m.rod + 0.03, ub - 0.025, ub + 0.025, y1, -0.148, V.galvDark)
     }
     planBox(ctx, map, m.x0, m.x1, m.u0, m.u1, -0.18, 0.12, V.pointMachine, V.pointMachine)
     planBox(ctx, map, m.x0 + 0.08, m.x1 - 0.08, m.u0 + 0.05, m.u1 - 0.05, 0.12, 0.16, V.galvDark)
   }
 
-  // ---- bearers: transverse blocks under all rails standing close together, with drainage gaps
   const forcedGaps = [...plan.machines.map((m) => m.rod), ...joints]
-  const slots: [number, number][] = []
-  let x = x0
-  while (x < x1 - 1e-6) {
-    for (const g of forcedGaps) if (x > g - 0.15 && x < g + 0.15) x = g + 0.15
-    let e = Math.min(x1, x + TURNOUT.bearer)
-    if (x1 - e < 0.8) e = x1
-    for (const g of forcedGaps) if (g - 0.15 > x && g - 0.15 < e) e = g - 0.15
-    slots.push([x, e])
-    let nx = e + TURNOUT.bearerGap
-    for (const g of forcedGaps) if (Math.abs(e - (g - 0.15)) < 1e-6) nx = g + 0.15
-    x = e >= x1 ? x1 : nx
-  }
   const occupied = (xa: number, xb: number, pad: number) => {
     const iv: [number, number][] = []
     for (const h of plan.heads) {
@@ -1046,6 +1038,32 @@ export function drawRailPlan(ctx: Ctx, map: Mapper, plan: RailPlan, { joints = [
       else out.push([...r])
     }
     return out
+  }
+  if (bed === 'ballast') {
+    // ---- long sleepers: as wide as the rails above them, each with its plates (near only)
+    for (let k = Math.ceil(x0 / LONG.gap - 0.5); (k + 0.5) * LONG.gap < x1; k++) {
+      const q = (k + 0.5) * LONG.gap
+      if (lod === 2 || q - 0.125 < x0 || q + 0.125 > x1 || forcedGaps.some((g) => Math.abs(q - g) < 0.18)) continue
+      const iv = occupied(q - 0.125, q + 0.125, LONG.out)
+      for (const m of plan.machines) if (m.x1 > q - 0.125 && m.x0 < q + 0.125) iv.push([m.u0 - 0.07, m.u1 + 0.07])
+      for (const [u0, u1] of merge(iv, 0.55)) planBox(ctx, map, q - 0.125, q + 0.125, u0, u1, -0.37, -0.17, V.sleeper)
+      if (lod === 0) for (const [u0, u1] of merge(occupied(q - 0.08, q + 0.08, 0.13 - W / 2), 0.02)) planBox(ctx, map, q - 0.08, q + 0.08, u0, u1, -0.17, -0.156, V.clip)
+    }
+    return
+  }
+
+  // ---- bearers: transverse blocks under all rails standing close together, with drainage gaps
+  const slots: [number, number][] = []
+  let x = x0
+  while (x < x1 - 1e-6) {
+    for (const g of forcedGaps) if (x > g - 0.15 && x < g + 0.15) x = g + 0.15
+    let e = Math.min(x1, x + TURNOUT.bearer)
+    if (x1 - e < 0.8) e = x1
+    for (const g of forcedGaps) if (g - 0.15 > x && g - 0.15 < e) e = g - 0.15
+    slots.push([x, e])
+    let nx = e + TURNOUT.bearerGap
+    for (const g of forcedGaps) if (Math.abs(e - (g - 0.15)) < 1e-6) nx = g + 0.15
+    x = e >= x1 ? x1 : nx
   }
   for (const [a, b] of slots) {
     const iv = occupied(a, b, 0.25 - W / 2)

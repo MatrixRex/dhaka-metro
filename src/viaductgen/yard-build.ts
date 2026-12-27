@@ -6,17 +6,22 @@
 // Where two beds would overlap, each stops at the line half way between the tracks; closer than their
 // tops are wide, the track listed first keeps its top and the other gives way, so no two surfaces lie
 // on each other.
+//
+// Where a track leaves another the two share a turnout zone: the rails there, their blades,
+// crossings, check rails and long sleepers are the crossover's rail plan (crossover.ts), in the
+// frame of the parent, and the tracks' plain rails stop at its end planes with the same end rings.
 import * as T from 'three'
+import { drawRailPlan, Graph, planMapper, railPlan, type Pt, type RailInput, type RailPlan, type RailSwitch } from './crossover'
 import { GAUGE_HALF, railSweep } from './track'
 import { bufferStop } from './trackwork'
 import { railProfile } from './sections'
-import { sweep, pathMapper, tint, type P2, type Profile } from './sweep'
+import { sweep, pathMapper, tint, type Mapper, type P2, type Profile } from './sweep'
 import { V } from './kit'
 import type { Detail, VCtx } from './lod'
 import type { Path } from './path'
 import { heightAt, RAIL_HEIGHT } from '../metro/height'
 import { frameAt } from '../metro/spline'
-import type { Yard, YardTrack } from '../metro/yard'
+import { footOn, placeOn, ZONE_PAD, type Yard, type YardLead, type YardTrack } from '../metro/yard'
 
 export const CELL = 64
 /** Length of the pieces a track is cut into, along it. */
@@ -31,8 +36,14 @@ const APART = 3.6
 const GROUND = -RAIL_HEIGHT
 
 type Piece = { t: YardTrack; order: number; a: number; b: number }
-export type Cell = { key: string; ox: number; oz: number; pieces: Piece[]; sign: number }
-export type YardPlan = { cells: Map<string, Cell>; near: Near }
+export type Cell = { key: string; ox: number; oz: number; pieces: Piece[]; turnouts: Turnout[]; sign: number }
+/** Where a track's plain rail gives way to a turnout zone. `cutA`, `cutB`: that end is the zone's
+ *  end plane at `x` of its frame, where the track's left and right rail stand `u` across. */
+type Cut = { x: number; u: [number, number] }
+type Gap = { a: number; b: number; root: YardTrack; cutA?: Cut; cutB?: Cut }
+/** One cluster of turnouts: its rail plan along `root`. */
+export type Turnout = { root: YardTrack; plan: RailPlan; switches: number; sign: number }
+export type YardPlan = { cells: Map<string, Cell>; near: Near; gaps: Map<string, Gap[]>; turnouts: Turnout[] }
 
 /** The samples of all tracks by 4 m square. */
 class Near {
@@ -70,23 +81,190 @@ class Near {
 
 const hash = (h: number, v: number) => Math.imul(h ^ (v | 0), 16777619)
 
+type Turn = { main: YardTrack; branch: YardTrack; lead: YardLead; at: [YardTrack, number, number][] }
+
+/** The turnouts of the joins between drawn tracks, those whose zones overlap taken together. A join
+ *  at the very end of a track is only a continuation of it. */
+function clustersOf(yard: Yard): Turn[][] {
+  const turns: Turn[] = []
+  for (const branch of yard.tracks.values())
+    for (const lead of branch.leads) {
+      const main = typeof lead.to === 'string' ? yard.tracks.get(lead.to) : undefined
+      if (!main || lead.toe < 1 || lead.toe > main.curve.length - 1) continue
+      const far = lead.toe + lead.dir * lead.length,
+        reach = lead.length + ZONE_PAD,
+        L = branch.curve.length
+      turns.push({
+        main,
+        branch,
+        lead,
+        at: [
+          [main, Math.min(lead.toe, far) - ZONE_PAD, Math.max(lead.toe, far) + ZONE_PAD],
+          lead.end === 'start' ? [branch, 0, Math.min(L, reach)] : [branch, Math.max(0, L - reach), L],
+        ],
+      })
+    }
+  const group = turns.map((_, i) => i)
+  const find = (i: number): number => (group[i] === i ? i : (group[i] = find(group[i])))
+  for (let i = 0; i < turns.length; i++)
+    for (let j = 0; j < i; j++)
+      if (turns[i].at.some(([t, a, b]) => turns[j].at.some(([o, c, d]) => o === t && a <= d && c <= b))) group[find(i)] = find(j)
+  const out = new Map<number, Turn[]>()
+  turns.forEach((t, i) => {
+    const list = out.get(find(i))
+    if (list) list.push(t)
+    else out.set(find(i), [t])
+  })
+  return [...out.values()]
+}
+
+/** The rail plan of one cluster and what it takes out of the plain track. */
+function turnoutOf(turns: Turn[], gaps: Map<string, Gap[]>): Turnout {
+  const tracks = [...new Set(turns.flatMap((t) => [t.main, t.branch]))]
+  const root = tracks.find((t) => turns.every((o) => o.branch !== t)) ?? turns[0].main
+  /** (x along the root, u right of it) of a world place. */
+  const project = (x: number, z: number): Pt => {
+    const f = footOn(root.curve, x, z)
+    return [f.s + f.along, f.u]
+  }
+  const along = (t: YardTrack, s: number) => {
+    const f = frameAt(t.curve, s)
+    return project(f.x, f.z)[0]
+  }
+  const toes = turns.map(({ main, lead }) => {
+    const x = project(...placeOn(main.curve, lead.toe, 0))[0]
+    const dir: 1 | -1 = project(...placeOn(main.curve, lead.toe + lead.dir * lead.length, 0))[0] < x ? -1 : 1
+    return { x, dir }
+  })
+
+  const names = new Map(tracks.map((t, i) => [t, `t${i}`]))
+  const input: RailInput[] = []
+  const centres = new Map<string, Graph>()
+  const extent = new Map<YardTrack, [number, number]>()
+  /** Where the plain rail takes over, by route: the rails there are left open. */
+  const open = new Map<string, number[]>()
+  for (const t of tracks) {
+    const c = t.curve
+    const spans = turns.flatMap((o) => o.at).filter(([o]) => o === t)
+    const from = Math.max(0, Math.min(...spans.map((s) => s[1]))),
+      to = Math.min(c.length, Math.max(...spans.map((s) => s[2])))
+    // Which way along the frame the track runs.
+    const way = along(t, to) < along(t, from) ? -1 : 1
+    const toeAt = (end: 'start' | 'end') => turns.findIndex((o) => o.branch === t && o.lead.end === end)
+    /** An end of the zone on this track: a plane of the frame, but not at the track's own end. */
+    const lo = { s: from, plane: from > 0.01 ? along(t, from) : undefined },
+      hi = { s: to, plane: to < c.length - 0.01 ? along(t, to) : undefined }
+    // The rails a little past the ends, to read them at the planes.
+    const n = Math.max(2, Math.ceil((hi.s - lo.s + 2) / 0.25))
+    const sides: [Pt[], Pt[]] = [[], []],
+      centre: Pt[] = []
+    for (let i = 0; i <= n; i++) {
+      const s = Math.max(0, Math.min(c.length, lo.s - 1 + ((hi.s - lo.s + 2) * i) / n))
+      const f = frameAt(c, s)
+      centre.push(project(f.x, f.z))
+      for (const k of [0, 1]) {
+        const g = k ? GAUGE_HALF : -GAUGE_HALF
+        sides[k].push(project(f.x - f.dz * g, f.z + f.dx * g))
+      }
+    }
+    if (way < 0) for (const list of [centre, ...sides]) list.reverse()
+    const graphs = sides.map(Graph.of)
+    const endX = (r: { s: number; plane?: number }, end: 'start' | 'end') => r.plane ?? (toeAt(end) >= 0 ? toes[toeAt(end)].x : along(t, r.s))
+    const xLo = endX(lo, 'start'),
+      xHi = endX(hi, 'end')
+    const [a, b] = way > 0 ? [xLo, xHi] : [xHi, xLo]
+    extent.set(t, [a, b])
+    const name = names.get(t)!
+    centres.set(name, Graph.of(centre))
+    // Left is the lesser u, whichever way the track runs.
+    const left = graphs[0].at((a + b) / 2) < graphs[1].at((a + b) / 2) ? 0 : 1
+    input.push({ name: `${name}:L`, route: name, gamma: 1, a, b, f: graphs[left].at }, { name: `${name}:R`, route: name, gamma: -1, a, b, f: graphs[1 - left].at })
+    open.set(name, [lo.plane, hi.plane].filter((x) => x !== undefined))
+    const cut = (x: number | undefined): Cut | undefined => (x === undefined ? undefined : { x, u: [graphs[0].at(x), graphs[1].at(x)] })
+    let list = gaps.get(t.id)
+    if (!list) gaps.set(t.id, (list = []))
+    list.push({ a: lo.s, b: hi.s, root, cutA: cut(lo.plane), cutB: cut(hi.plane) })
+  }
+
+  const switches: RailSwitch[] = []
+  turns.forEach((o, i) => {
+    const { x, dir } = toes[i]
+    const main = names.get(o.main)!,
+      branch = names.get(o.branch)!
+    const m = extent.get(o.main)!,
+      b = extent.get(o.branch)!
+    if (m[0] > x - 0.5 || m[1] < x + 0.5 || Math.abs((dir > 0 ? b[0] : b[1]) - x) > 1e-6) return
+    const far = x + dir * o.lead.length
+    const sigma: 1 | -1 = centres.get(branch)!.at(far) < centres.get(main)!.at(far) ? -1 : 1
+    switches.push({ main, branch, toe: x, dir, sigma, state: 'straight' })
+  })
+  const x0 = Math.min(...input.map((r) => r.a)),
+    x1 = Math.max(...input.map((r) => r.b))
+  const plan = railPlan({ rails: input, switches, x0, x1, centreOf: (name, x) => centres.get(name)!.at(x) })
+  for (const seg of plan.segments) {
+    const meets = (x: number) => open.get(plan.chains[seg.chain].rail(x).split(':')[0])?.some((o) => Math.abs(o - x) < 1e-6)
+    if (meets(seg.g.a)) seg.capA = false
+    if (meets(seg.g.b)) seg.capB = false
+  }
+  let sign = hash(hash(2166136261, Math.round(x0 * 100)), Math.round(x1 * 100))
+  for (const r of input)
+    for (let x = r.a; x <= r.b; x += 1) sign = hash(hash(sign, Math.round(x * 100)), Math.round(r.f(x) * 100))
+  for (const s of switches) sign = hash(hash(sign, Math.round(s.toe * 100)), s.dir * 2 + s.sigma)
+  for (let x = x0; x <= x1; x += 4) {
+    const f = frameAt(root.curve, x)
+    sign = hash(hash(hash(sign, Math.round(f.x * 100)), Math.round(f.z * 100)), Math.round(heightAt(root.curve, x) * 100))
+  }
+  return { root, plan, switches: switches.length, sign }
+}
+
+const kept = new WeakMap<YardTrack, { of: YardTrack[]; turnout: Turnout; gaps: [string, Gap][] }>()
+
+/** `turnoutOf`, not worked out again while none of its tracks has changed. */
+function keptTurnout(turns: Turn[], gaps: Map<string, Gap[]>): Turnout {
+  const of = turns.flatMap((t) => [t.main, t.branch])
+  let made = kept.get(turns[0].branch)
+  if (!made || made.of.length !== of.length || made.of.some((t, i) => t !== of[i])) {
+    const own = new Map<string, Gap[]>()
+    const turnout = turnoutOf(turns, own)
+    made = { of, turnout, gaps: [...own].flatMap(([id, list]) => list.map((g): [string, Gap] => [id, g])) }
+    kept.set(turns[0].branch, made)
+  }
+  for (const [id, gap] of made.gaps) {
+    const list = gaps.get(id)
+    if (list) list.push(gap)
+    else gaps.set(id, [gap])
+  }
+  return made.turnout
+}
+
 /** Which cells there are, what is in each, and a number that changes when what it shows changes. */
 export function planYard(yard: Yard): YardPlan {
   const near = new Near(),
     cells = new Map<string, Cell>()
   for (const t of yard.tracks.values()) near.add(t)
+  const cellAt = (x: number, z: number) => {
+    const cx = Math.floor(x / CELL),
+      cz = Math.floor(z / CELL),
+      key = cx + ',' + cz
+    let cell = cells.get(key)
+    if (!cell) cells.set(key, (cell = { key, ox: (cx + 0.5) * CELL, oz: (cz + 0.5) * CELL, pieces: [], turnouts: [], sign: 0 }))
+    return cell
+  }
+  const gaps = new Map<string, Gap[]>()
+  const turnouts = clustersOf(yard).map((turns) => {
+    const made = keptTurnout(turns, gaps)
+    // It belongs to the cell of its first toe.
+    const [x, z] = placeOn(turns[0].main.curve, turns[0].lead.toe, 0)
+    cellAt(x, z).turnouts.push(made)
+    return made
+  })
   near.tracks.forEach((t, order) => {
     const n = Math.max(1, Math.round(t.curve.length / PIECE))
     for (let k = 0; k < n; k++) {
       const a = (t.curve.length * k) / n,
         b = (t.curve.length * (k + 1)) / n,
         m = frameAt(t.curve, (a + b) / 2)
-      const cx = Math.floor(m.x / CELL),
-        cz = Math.floor(m.z / CELL),
-        key = cx + ',' + cz
-      let cell = cells.get(key)
-      if (!cell) cells.set(key, (cell = { key, ox: (cx + 0.5) * CELL, oz: (cz + 0.5) * CELL, pieces: [], sign: 0 }))
-      cell.pieces.push({ t, order, a, b })
+      cellAt(m.x, m.z).pieces.push({ t, order, a, b })
     }
   })
   // Signed by every sample near the cell: a piece reaches half its length out, and a neighbour a bed further.
@@ -111,10 +289,18 @@ export function planYard(yard: Yard): YardPlan {
   }
   for (const cell of cells.values()) {
     let h = sign.get(cell.key) ?? 0
-    for (const p of cell.pieces) h = hash(hash(hash(h, p.order), Math.round(p.a * 100)), Math.round(p.b * 100))
+    for (const p of cell.pieces) {
+      h = hash(hash(hash(h, p.order), Math.round(p.a * 100)), Math.round(p.b * 100))
+      for (const g of gaps.get(p.t.id) ?? []) {
+        if (g.a >= p.b || g.b <= p.a) continue
+        h = hash(hash(h, Math.round(g.a * 100)), Math.round(g.b * 100))
+        for (const c of [g.cutA, g.cutB]) if (c) h = hash(hash(hash(h, Math.round(c.x * 100)), Math.round(c.u[0] * 1000)), Math.round(c.u[1] * 1000))
+      }
+    }
+    for (const t of cell.turnouts) h = hash(h, t.sign)
     cell.sign = h
   }
-  return { cells, near }
+  return { cells, near, gaps, turnouts }
 }
 
 function pathOf(t: YardTrack, ox: number, oz: number): Path {
@@ -131,36 +317,41 @@ function pathOf(t: YardTrack, ox: number, oz: number): Path {
   }
 }
 
-/** How far the bed of a track may reach to its left and right at s. */
+/**
+ * How far the bed of a track may reach to its left and right at s. Beside another, the one listed
+ * first keeps its top and the other starts where that ends: a negative reach is a side that starts
+ * beyond the track's own centre. All of it changes evenly as two tracks part, as the strips do.
+ */
 function limits(near: Near, p: Piece, s: number): [number, number] {
   const f = frameAt(p.t.curve, s),
     h = heightAt(p.t.curve, s)
-  const d = [Infinity, Infinity]
+  const d: [number, number] = [Infinity, Infinity]
   near.each(p.order, f.x, f.z, APART, (o, x, z, i) => {
     const vx = x - f.x,
-      vz = z - f.z,
-      dist = Math.hypot(vx, vz)
-    // Only what is abreast, and at about the same height.
-    if (dist >= APART || Math.abs(vx * f.dx + vz * f.dz) > 0.4) return
+      vz = z - f.z
+    // Only what is abreast, and at about the same height; how far across, so both sides agree.
+    if (Math.hypot(vx, vz) >= APART || Math.abs(vx * f.dx + vz * f.dz) > 0.4) return
     const c = near.tracks[o].curve
     if (Math.abs(heightAt(c, i * c.step) - h) > 1.5) return
-    const side = vz * f.dx - vx * f.dz >= 0 ? 1 : 0
-    // Listed before this one.
-    const v = o < p.order ? -dist - 1 : dist
-    if (Math.abs(v) - (v < 0 ? 1 : 0) < Math.abs(d[side]) - (d[side] < 0 ? 1 : 0)) d[side] = v
+    const across = vz * f.dx - vx * f.dz,
+      dist = Math.abs(across),
+      first = o > p.order
+    // The first of two on one spot keeps all its bed, slopes too.
+    if (first && dist < 0.01) return
+    const lim = dist >= 2 * TOP ? dist / 2 : first ? TOP : dist - TOP
+    let side = across >= 0 ? 1 : 0
+    // On one spot, the other lies on the side this one does not go on to.
+    if (dist < 0.01) {
+      const g = frameAt(p.t.curve, s + (s < p.t.curve.length / 2 ? 6 : -6))
+      side = (g.z - f.z) * f.dx - (g.x - f.x) * f.dz > 0 ? 0 : 1
+    }
+    d[side] = Math.min(d[side], lim)
   })
-  const gives = (v: number) => v < 0 && -v - 1 < 0.05
-  // On top of an earlier track: that one's bed is this one's.
-  if (gives(d[0]) || gives(d[1])) return [0, 0]
-  return d.map((v) => {
-    if (v === Infinity) return Infinity
-    const first = v >= 0,
-      dist = first ? v : -v - 1
-    if (dist >= 2 * TOP) return dist / 2
-    if (!first) return Math.max(0, dist - TOP)
-    return dist < 0.05 ? Infinity : Math.min(TOP, dist)
-  }) as [number, number]
+  return d
 }
+
+/** Whether a bed with these reaches has any width. */
+const some = ([l, r]: [number, number]) => Math.min(TOP, l) + Math.min(TOP, r) > 0.002
 
 /** One side of the bed at rail height y: its top edge and its foot, each no further than `lim`. */
 function edge(y: number, lim: number): { top: number; foot: number; fy: number } {
@@ -216,12 +407,41 @@ function crowded(near: Near, order: number, x: number, z: number, r: number, ear
   return hit
 }
 
-/** The bed, rails and buffer stops of a cell, around its centre, at the ctx's level. */
+/** The parts of a..b outside the turnout zones. */
+function outside(gaps: readonly Gap[], a: number, b: number): [number, number][] {
+  return gaps.reduce<[number, number][]>(
+    (spans, g) => spans.flatMap(([x, y]): [number, number][] => (g.b <= x || g.a >= y ? [[x, y]] : [...(g.a - x > 0.01 ? [[x, g.a] as [number, number]] : []), ...(y - g.b > 0.01 ? [[g.b, y] as [number, number]] : [])])),
+    [[a, b]],
+  )
+}
+
+/** A rail's mapper along its track, its ring at a zone's end plane sheared onto that plane. */
+function railMapper(cell: Cell, t: YardTrack, gaps: readonly Gap[], side: 0 | 1, a: number, b: number): Mapper {
+  const plain = pathMapper(pathOf(t, cell.ox, cell.oz))
+  const ends: [number, Mapper, Cut][] = []
+  for (const g of gaps)
+    for (const [s, at, cut] of [
+      [a, g.b, g.cutB],
+      [b, g.a, g.cutA],
+    ] as const)
+      if (cut && Math.abs(s - at) < 1e-6) ends.push([s, planMapper(pathOf(g.root, cell.ox, cell.oz), 0), cut])
+  if (!ends.length) return plain
+  const r = side ? GAUGE_HALF : -GAUGE_HALF
+  const map: Mapper = (s, u, y, out) => {
+    const end = ends.find((e) => s === e[0])
+    return end ? end[1](end[2].x, end[2].u[side] + u - r, y, out) : plain(s, u, y, out)
+  }
+  map.along = 0
+  return map
+}
+
+/** The turnouts, bed, rails and buffer stops of a cell, around its centre, at the ctx's level. */
 export function buildCell(ctx: VCtx, plan: YardPlan, cell: Cell) {
   const lod: Detail = ctx.lod
   const [turn, step, beside] = STEPS[lod]
   const ballast = lod === 2 ? tint(V.ballast, 0.82) : V.ballast
   ctx.group = 'track'
+  for (const t of cell.turnouts) drawRailPlan(ctx, planMapper(pathOf(t.root, cell.ox, cell.oz), 0), t.plan, { bed: 'ballast' })
   for (const p of cell.pieces) {
     const { t, a, b } = p
     const path = pathOf(t, cell.ox, cell.oz)
@@ -234,7 +454,7 @@ export function buildCell(ctx: VCtx, plan: YardPlan, cell: Cell) {
     const lims = stations.map((s) => (shared ? limits(plan.near, p, s) : ([Infinity, Infinity] as [number, number])))
     const caps: [boolean, boolean] = [a < 1e-3, b > t.curve.length - 1e-3]
     // Runs of strips with any bed of their own.
-    const has = (i: number) => lims[i][0] > 0.002 || lims[i][1] > 0.002
+    const has = (i: number) => some(lims[i])
     for (let i = 0; i + 1 < stations.length; ) {
       if (!has(i) && !has(i + 1)) {
         i++
@@ -249,22 +469,30 @@ export function buildCell(ctx: VCtx, plan: YardPlan, cell: Cell) {
         while (k + 2 < run.length && run[k + 1] < s) k++
         const f = Math.max(0, Math.min(1, (s - run[k]) / (run[k + 1] - run[k] || 1)))
         const mix = (side: 0 | 1) => Math.min(9, at[k][side]) + (Math.min(9, at[k + 1][side]) - Math.min(9, at[k][side])) * f
-        return [mix(0), mix(1)]
+        // Two earlier tracks, one on each side, may leave less than nothing.
+        return [mix(0), Math.max(mix(1), -Math.min(TOP, mix(0)))]
       }
       sweep(ctx, map, (s) => bed(GROUND + heightAt(t.curve, s), lim(s)), run, { style: ballast, open: true })
       i = j
     }
-    for (const side of [-1, 1]) sweep(ctx, map, (s) => railProfile(side * GAUGE_HALF, lod), stations, railSweep(lod, caps))
+    const gaps = plan.gaps.get(t.id) ?? []
+    for (const [from, to] of outside(gaps, a, b)) {
+      const at = from === a && to === b ? stations : stationsOf(t, from, to, turn, shared ? beside : step)
+      const shut: [boolean, boolean] = [from < 1e-3, to > t.curve.length - 1e-3]
+      for (const side of [0, 1] as const) sweep(ctx, railMapper(cell, t, gaps, side, from, to), () => railProfile(side ? GAUGE_HALF : -GAUGE_HALF, lod), at, railSweep(lod, shut))
+    }
     for (const [end, s, dir] of [
       [caps[0], 0, -1],
       [caps[1], t.curve.length, 1],
     ] as const) {
       if (!end) continue
+      const joined = t.leads.some((l) => l.end === (dir > 0 ? 'end' : 'start'))
       const f = frameAt(t.curve, s)
-      if (crowded(plan.near, p.order, f.x, f.z, 1.5, false)) continue
-      bufferStop(ctx, path, s, 0, dir, -UNDER)
+      if (!joined && crowded(plan.near, p.order, f.x, f.z, 1.5, false)) continue
+      if (!joined) bufferStop(ctx, path, s, 0, dir, -UNDER)
       // The end of the bed, closed.
       const i = dir > 0 ? lims.length - 1 : 0
+      if (!some(lims[i])) continue
       const [first, , last] = bed(GROUND + heightAt(t.curve, s), [Math.min(9, lims[i][0]), Math.min(9, lims[i][1])])
       const face = [...first, ...last].map(([u, y]) => map(s, u, y, new T.Vector3()))
       // Right foot, right top, left top, left foot: that way round faces back along the track.
@@ -280,7 +508,7 @@ export function sleepersOf(plan: YardPlan, cell: Cell): number[] {
     for (let k = Math.ceil(a / SLEEPER_GAP - 0.5 - 1e-6); (k + 0.5) * SLEEPER_GAP < b - 1e-6; k++) {
       const s = (k + 0.5) * SLEEPER_GAP,
         f = frameAt(t.curve, s)
-      if (crowded(plan.near, order, f.x, f.z, 1.3, true)) continue
+      if (plan.gaps.get(t.id)?.some((g) => s >= g.a && s <= g.b) || crowded(plan.near, order, f.x, f.z, 1.3, true)) continue
       out.push(f.x - cell.ox, GROUND + heightAt(t.curve, s) - 0.17, f.z - cell.oz, Math.atan2(-f.dx, -f.dz))
     }
   }
