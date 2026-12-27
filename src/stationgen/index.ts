@@ -10,6 +10,7 @@
 // platform level, concourse, stairs/escalators/lifts, street entrances, ground, approaches),
 // each writing into shared buffers: one mesh per scene group and material.
 import * as T from 'three'
+import { bakeBevel, compact } from '../bevel/bake'
 import { Ctx, type MatKey } from './geom'
 import type { StationMaterials } from './materials'
 import type { SignAtlas } from './signs'
@@ -79,7 +80,7 @@ export function buildStation(spec: StationSpec, materials: StationMaterials, atl
 /** The same build, pausing between its parts. */
 export function* buildStationSteps(
   spec: StationSpec,
-  materials: Record<MatKey, T.Material> & { setTime(seconds: number): void },
+  materials: Record<MatKey, T.Material> & { setTime(seconds: number): void; surfaceBevel?: T.Material },
   atlas: SignAtlas,
   opts: BuildOptions = {},
 ): Generator<void, BuiltStation> {
@@ -113,6 +114,19 @@ export function* buildStationSteps(
     if (opts.approach !== false) approach(ctx, spec)
   }
   const parts = ctx.finish(materials)
+  // the bevel sub shader on the Uttara North variant, up close only
+  if (spec.variant === 'uttara' && !opts.lod && materials.surfaceBevel)
+    for (const g of parts.values())
+      for (const m of g.children as T.Mesh[]) {
+        if (m.material !== materials.surface) continue
+        yield
+        const plain = m.geometry
+        m.geometry = compact(bakeBevel(plain, { maxWidth: 0.04, smoothNormals: true }).geometry)
+        m.geometry.computeBoundingSphere()
+        m.geometry.computeBoundingBox()
+        m.material = materials.surfaceBevel
+        plain.dispose()
+      }
   const group = new T.Group()
   group.name = 'station:' + spec.names.en
   group.position.x = CENTRE_X

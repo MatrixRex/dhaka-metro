@@ -93,8 +93,12 @@ gets a band on every facet and reads as twisted rope. The train uses it; the def
 The bake copies attributes by raw value, so normalized integer attributes (vertex colour, AO)
 survive on the copied vertices; `getComponent()` would have zeroed them.
 
+- The Uttara North station variant at LOD0 (`surfaceBevel` in `src/stationgen/materials.ts`, baked in
+  `buildStationSteps`), with the shared `width`. It takes the baked geometry from 36 to 73 MB and the
+  station build from about 0.3 s to 1.7 s; triangles and draw calls do not change.
+
 ## Not done yet
 
-The sub shader is not wired into the building and station generators. Doing it is one
-`bakeBevel` call on each merged LOD0/LOD1 part, plus `withBevel` on the material's compile
-function in `src/buildinggen/materials.ts` and `src/stationgen/materials.ts`.
+The sub shader is not wired into the building generator or the other station layouts. For those it
+is the same two steps: `bakeBevel` on each merged LOD0 part and `withBevel` on the material's compile
+function (`src/buildinggen/materials.ts`; the stations already have `surfaceBevel`).

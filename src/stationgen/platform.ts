@@ -155,22 +155,75 @@ function hangingSign(ctx: Ctx, spec: StationSpec, rect: [number, number, number,
   for (const s of [-1, 1]) ctx.tube(v3(x + s * w * 0.35, y + h / 2, z), v3(x + s * w * 0.35, hangTop(spec, x + s * w * 0.35, z), z), 0.015, C.steelGrey, 4, false)
 }
 
+/**
+ * The station name sign (platform photo, Uttara North; the same line-wide): a flat dark green ring
+ * on a wide dark post, with a white capsule plate through it that stands proud of both faces and
+ * reaches well past the ring either side. Reads from both sides.
+ */
+const SIGN = { y: 2.0, outer: 0.72, inner: 0.555, ring: 0.045, w: 1.95, h: 0.58, plate: 0.07 }
+
 function roundel(ctx: Ctx, atlas: SignAtlas, x: number, z: number, yaw: number) {
-  const y = 1.09
-  ctx.at(x, y, z, yaw, () => {
-    ctx.box(-0.06, 0.06, 0, 1.6, -0.04, 0.04, C.black)
-    // green ring
-    const ring: ReturnType<typeof v3>[] = []
-    for (let i = 0; i <= 24; i++) {
-      const a = (i / 24) * Math.PI * 2
-      ring.push(v3(Math.cos(a) * 0.62, 2.15 + Math.sin(a) * 0.62, 0))
+  const { y, outer, inner, ring, w, h, plate } = SIGN
+  ctx.at(x, 1.09, z, yaw, () => {
+    const buf = ctx.buf('surface')
+    // a smooth wall from z = -d to d along a closed outline of [x, y, nx, ny]
+    const wall = (line: number[][], d: number, s: typeof C.signWhite) => {
+      line.forEach(([ax, ay, anx, any], i) => {
+        const [bx, by, bnx, bny] = line[(i + 1) % line.length]
+        const at = buf.count
+        const na = ctx.worldDir(v3(anx, any, 0)),
+          nb = ctx.worldDir(v3(bnx, bny, 0))
+        buf.vert(ctx.world(ax, ay, -d), na, 0, 0, s)
+        buf.vert(ctx.world(bx, by, -d), nb, 0.1, 0, s)
+        buf.vert(ctx.world(bx, by, d), nb, 0.1, 2 * d, s)
+        buf.vert(ctx.world(ax, ay, d), na, 0, 2 * d, s)
+        buf.idx.push(at, at + 1, at + 2, at, at + 2, at + 3)
+      })
     }
-    ctx.pipe(ring, 0.09, C.green, 8)
-    ctx.box(-0.75, 0.75, 1.88, 2.42, -0.07, 0.07, C.signWhite)
-    ctx.card(0, 2.15, 0.072, 1.5, 0.56, atlas.rect.roundel, C.signWhite)
-    ctx.push().rotateY(Math.PI)
-    ctx.card(0, 2.15, 0.072, 1.5, 0.56, atlas.rect.roundel, C.signWhite)
-    ctx.pop()
+    // the ring: two flat faces and the walls round and inside it
+    const n = 48
+    const at = (r: number, i: number) => [Math.cos((i / n) * Math.PI * 2) * r, y + Math.sin((i / n) * Math.PI * 2) * r] as const
+    for (let i = 0; i < n; i++) {
+      const [a, b, c, d] = [at(inner, i), at(outer, i), at(outer, i + 1), at(inner, i + 1)]
+      ctx.poly([a, b, c, d].map(([px, py]) => v3(px, py, ring)), C.signRing)
+      ctx.poly([d, c, b, a].map(([px, py]) => v3(px, py, -ring)), C.signRing)
+    }
+    const circle = (r: number, out: 1 | -1) =>
+      Array.from({ length: n }, (_, i) => {
+        const k = out > 0 ? i : n - i
+        const [px, py] = at(r, k)
+        return [px, py, (out * px) / r, (out * (py - y)) / r]
+      })
+    wall(circle(outer, 1), ring, C.signRing)
+    wall(circle(inner, -1), ring, C.signRing)
+    // the capsule plate: outline counter-clockwise, its two faces from the sign atlas
+    const m = 18
+    const pill = [1, -1].flatMap((side) =>
+      Array.from({ length: m + 1 }, (_, i) => {
+        const a = -Math.PI / 2 + (i / m) * Math.PI + (side > 0 ? 0 : Math.PI)
+        const nx = Math.cos(a),
+          ny = Math.sin(a)
+        return [side * (w / 2 - h / 2) + (nx * h) / 2, y + (ny * h) / 2, nx, ny]
+      }),
+    )
+    wall(pill, plate, C.signWhite)
+    const [u0, v0, u1, v1] = atlas.rect.roundel
+    for (const f of [1, -1]) {
+      const pts = f > 0 ? pill : [...pill].reverse()
+      const uv = pts.flatMap(([px, py]) => [u0 + (0.5 + (f * px) / w) * (u1 - u0), v0 + (0.5 + (py - y) / h) * (v1 - v0)])
+      ctx.poly(
+        pts.map(([px, py]) => v3(px, py, f * plate)),
+        C.signWhite,
+        'sign',
+        uv,
+        1,
+      )
+    }
+    // post up into the ring, base plate, bolts
+    ctx.box(-0.105, 0.105, 0, y - inner, -0.035, 0.035, C.signPost, 'ny')
+    ctx.box(-0.17, 0.17, 0, 0.025, -0.1, 0.1, C.signPost, 'ny')
+    for (const bx of [-0.135, 0.135]) for (const bz of [-0.07, 0.07]) ctx.tube(v3(bx, 0.025, bz), v3(bx, 0.045, bz), 0.016, C.stainless, 8)
+    for (const by of [y - outer - 0.06, y - outer - 0.14, y - outer - 0.22]) for (const f of [-1, 1]) ctx.tube(v3(0, by, f * 0.035), v3(0, by, f * 0.043), 0.011, C.stainless, 8)
   })
 }
 

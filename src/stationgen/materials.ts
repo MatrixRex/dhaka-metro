@@ -18,6 +18,7 @@ import {
   getArchitectureTextures,
   type ArchitectureUniforms,
 } from '../architecture/material'
+import { withBevel } from '../bevel/shader'
 import { registerLiveObject } from '../editor/live'
 import { attachHotCompile } from '../editor/shader-hot'
 import type { ArchitectureParams } from '../editor/schemas'
@@ -43,6 +44,8 @@ export const ESC_SPEED = 0.5
 
 export interface StationMaterials extends Record<MatKey, T.Material> {
   surface: T.MeshStandardMaterial
+  /** `surface` with the bevel sub shader, for geometry run through bakeBevel() (Uttara North LOD0) */
+  surfaceBevel: T.MeshStandardMaterial
   glass: T.MeshStandardMaterial
   sign: T.MeshStandardMaterial
   glow: T.MeshBasicMaterial
@@ -277,9 +280,9 @@ export function createStationMaterials(
     hands: { value: new T.Vector3() },
   }
 
-  const shaded = (moving: boolean) => {
+  const shaded = (moving: boolean, bevel = false) => {
     const surface = new T.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.9, metalness: 0 })
-    attachHotCompile('architecture', surface, moving ? 'station-move-v5' : 'station-surface-v5', (shader) => {
+    const compile = (shader: T.WebGLProgramParametersWithUniforms) => {
       shader.uniforms.uAlbedo = { value: textures.albedo }
       shader.uniforms.uNormal = { value: textures.normal }
       shader.uniforms.uNight = look.night
@@ -339,7 +342,9 @@ export function createStationMaterials(
     totalEmissiveRadiance += diffuseColor.rgb * uLamp * fill;
   }`,
         )
-    })
+    }
+    if (bevel) attachHotCompile('station-bevel', surface, 'station-surface-bevel-v1', withBevel(compile))
+    else attachHotCompile('architecture', surface, moving ? 'station-move-v5' : 'station-surface-v5', compile)
     surface.userData.archUniforms = archUniforms
     registerLiveObject('architecture', surface, (_m, p: ArchitectureParams) => {
       applyArchitectureParams(archUniforms, p)
@@ -348,6 +353,7 @@ export function createStationMaterials(
   }
   const surface = shaded(false)
   const move = shaded(true)
+  const surfaceBevel = shaded(false, true)
 
   const glass = new T.MeshStandardMaterial({
     color: 0xffffff,
@@ -395,6 +401,7 @@ export function createStationMaterials(
 
   const m: StationMaterials = {
     surface,
+    surfaceBevel,
     glass,
     sign,
     glow,
@@ -436,6 +443,7 @@ export function createStationMaterials(
     },
     dispose() {
       surface.dispose()
+      surfaceBevel.dispose()
       move.dispose()
       glass.dispose()
       sign.dispose()

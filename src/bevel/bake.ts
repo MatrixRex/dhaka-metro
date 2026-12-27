@@ -322,3 +322,34 @@ export function bakeBevel(
   for (const g of source.groups) out.addGroup(g.start, g.count, g.materialIndex)
   return { geometry: out, stats }
 }
+
+/** Drops the vertices no triangle uses any more: the bake gives bevel triangles their own
+ *  copies and keeps the originals. */
+export function compact(g: T.BufferGeometry): T.BufferGeometry {
+  const index = g.index!
+  const count = g.getAttribute('position').count
+  const remap = new Int32Array(count).fill(-1)
+  let used = 0
+  for (let i = 0; i < index.count; i++) {
+    const v = index.getX(i)
+    if (remap[v] < 0) remap[v] = used++
+  }
+  if (used === count) return g
+  const out = new T.BufferGeometry()
+  for (const [name, attr] of Object.entries(g.attributes) as [string, T.BufferAttribute][]) {
+    const size = attr.itemSize
+    const src = attr.array
+    const arr = new (src.constructor as new (n: number) => T.TypedArray)(used * size)
+    for (let v = 0; v < count; v++) {
+      const to = remap[v]
+      if (to < 0) continue
+      for (let k = 0; k < size; k++) arr[to * size + k] = src[v * size + k]
+    }
+    out.setAttribute(name, new T.BufferAttribute(arr, size, attr.normalized))
+  }
+  const idx = used < 65536 ? new Uint16Array(index.count) : new Uint32Array(index.count)
+  for (let i = 0; i < index.count; i++) idx[i] = remap[index.getX(i)]
+  out.setIndex(new T.BufferAttribute(idx, 1))
+  for (const group of g.groups) out.addGroup(group.start, group.count, group.materialIndex)
+  return out
+}
