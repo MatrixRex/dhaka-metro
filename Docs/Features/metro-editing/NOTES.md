@@ -77,6 +77,9 @@ User: "next we need to make this, a 2-3 split rail ... for now just make the tra
 - The surveyed line runs about 25 to 35 m east of the real tracks and roof at Uttara North. The line data was not changed.
 - Not done: station boxes do not widen for extra tracks; there is no control for a portal's middle legs.
 
+## For later station work (2026-12-27, not to be built now)
+- Station width: Uttara North is 35 m; every other station, Agargaon included, is 25 m. Measured from one span to the other (the structure), not the roof edges.
+
 ## Uttara North station in the kit (2026-12-27)
 Studio, Stations adapter: pick the station "Uttara North". Code: `src/stationgen/uttara.ts`. Reference photos:
 - A, station end from above: `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-be7a0db1-a1cc-49d4-9b69-edadd8a676c2.jpg`
