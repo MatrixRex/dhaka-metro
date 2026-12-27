@@ -49,7 +49,10 @@ test('a shorter track beside a longer one joins it, and keeps its own deck beyon
 test('a turnout zone is one deck and leaves its rails to the plan', () => {
   const yard = layYard([track('mt1', [0, 0, 60, 0], 10), track('mt2', [0, 7, 60, 7], 10)])
   const d = planDecks(yard, [{ owner: 'mt1', a: 0, b: 60, tracks: [{ id: 'mt1', a: 0, b: 60 }, { id: 'mt2', a: 0, b: 60 }] }])
-  assert.ok(d.bays.every((b) => b.shared && b.members.every((m) => !m.rails)))
+  assert.ok(d.bays.every((b) => b.shared && b.members.every((m) => !m.rails.length)))
+  const part = planDecks(yard, [{ owner: 'mt1', a: 10, b: 20, tracks: [{ id: 'mt1', a: 10, b: 20 }] }])
+  const rails = part.bays.filter((b) => b.owner === 'mt1').flatMap((b) => b.members.find((m) => m.id === 'mt1')!.rails)
+  assert.ok(Math.abs(rails.reduce((n, [a, b]) => n + b - a, 0) - 50) < 0.1)
 })
 
 test('warnings: a pier on a road, and tracks crossing too close', () => {

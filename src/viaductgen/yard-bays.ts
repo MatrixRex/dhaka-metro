@@ -35,8 +35,8 @@ export type DeckBay = {
   /** along the owner */
   a: number
   b: number
-  /** the tracks on it, the owner first; `rails` false where a turnout plan draws them */
-  members: { id: string; a: number; b: number; rails: boolean }[]
+  /** the tracks on it, the owner first; `rails`: where it draws its own, outside the turnout plans */
+  members: { id: string; a: number; b: number; rails: Interval[] }[]
   /** the outermost tracks right of the owner, along the bay */
   cross: Cross[]
   /** one width for two or more tracks */
@@ -211,7 +211,6 @@ export function planDecks(yard: Yard, zones: readonly YardZone[] = []): Decks {
     }
     const members: DeckBay['members'] = []
     on.forEach((o, k) => {
-      const given = zone?.tracks.find((t) => t.id === o.id)
       const at = rows[k].flatMap((p) => (p ? [p.s] : []))
       let lo = k ? Math.min(...at) : a,
         hi = k ? Math.max(...at) : b
@@ -223,8 +222,8 @@ export function planDecks(yard: Yard, zones: readonly YardZone[] = []): Decks {
         if (Math.abs(hi - p) < SLIVER) hi = p
       }
       if (hi - lo < 0.05) return
-      if (given) members.push({ id: o.id, a: lo, b: hi, rails: false })
-      else members.push({ id: o.id, a: lo, b: hi, rails: true })
+      const planned = zones.flatMap((z) => z.tracks.filter((t) => t.id === o.id).map((t): Interval => [t.a, t.b]))
+      members.push({ id: o.id, a: lo, b: hi, rails: subtract([lo, hi], planned).filter(([p, q]) => q - p > 0.01) })
     })
     // Where a track does not reach, the width it last had is kept.
     const filled = rows.map((row) => {

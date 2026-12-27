@@ -125,7 +125,7 @@ function bayPart(yard: Yard, decks: Decks, bay: DeckBay, seed: number): Structur
       seed,
       ...course(owner, bay.a, bay.b),
       ...bay.cross.flatMap((c) => [c.l, c.r]),
-      ...bay.members.flatMap((m) => [m.id, +m.rails, ...course(yard.tracks.get(m.id)!, m.a, m.b)]),
+      ...bay.members.flatMap((m) => [m.id, ...m.rails.flat(), ...course(yard.tracks.get(m.id)!, m.a, m.b)]),
     ),
     draw(ctx, ox, oz) {
       const path = pathOf(owner, ox, oz),
@@ -136,14 +136,15 @@ function bayPart(yard: Yard, decks: Decks, bay: DeckBay, seed: number): Structur
       if (sealed && ctx.lod < 2) seal(ctx, path, g)
       ctx.group = 'track'
       for (const m of bay.members) {
-        if (!m.rails) continue
         const t = yard.tracks.get(m.id)!,
           own = pathOf(t, ox, oz),
           map = pathMapper(own)
-        const st = stationsBetween(m.a, m.b, [2, 4, 8][ctx.lod])
-        const ends: [boolean, boolean] = [m.a < 1e-3, m.b > t.curve.length - 1e-3]
-        for (const side of [-1, 1]) plinthRail(ctx, map, () => side * GAUGE_HALF, st, ends)
-        baseplates(ctx, own, m.a, m.b, () => 0)
+        for (const [a, b] of m.rails) {
+          const st = stationsBetween(a, b, [2, 4, 8][ctx.lod])
+          const ends: [boolean, boolean] = [a < 1e-3, b > t.curve.length - 1e-3]
+          for (const side of [-1, 1]) plinthRail(ctx, map, () => side * GAUGE_HALF, st, ends)
+          baseplates(ctx, own, a, b, () => 0)
+        }
       }
     },
   }
