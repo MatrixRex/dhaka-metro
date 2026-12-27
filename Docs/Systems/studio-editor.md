@@ -136,7 +136,7 @@ The **Edit** bar under the 2D / Split / 3D switch says what is being worked on; 
 | All | everything | all |
 | Roads | roads, crossings, corners, islands | Draw road, Split, Corner, Round, Island |
 | Structures | footbridges | Footbridge |
-| Metro | the line's control points, stations and entrances, viaduct spans and pillars | (Select only) |
+| Metro | the line's control points, stations and entrances, viaduct spans and pillars, drawn tracks | Draw track |
 | Buildings & walls | buildings, building zones, walls | Polygon, Rectangle, Line |
 | Land & trees | land cover, water, trees | Polygon, Rectangle, Tree, Line |
 
@@ -146,7 +146,7 @@ The groups are `EDIT_GROUPS` in `tools/studio/worldmap/edit-groups.ts` (tested i
 
 ### Tools and hotkeys
 
-The palette is a vertical toolbar on the left edge of the map, under the title: one button per tool with its hotkey, in groups (Roads, Structures, Land and buildings; `GROUPS` in `toolbox.ts`), then **Snap**, the **New** list (what the drawing tools make) and **Controls**. The active tool's one-line hint shows in a small chip at the bottom of the map; **Controls** (or `?`) opens a popover with the tool's full help, such as every select-tool gesture. Hotkeys never use `h` or digits 1-9, which belong to the Studio shell.
+The palette is a vertical toolbar on the left edge of the map, under the title: one button per tool with its hotkey, in groups (Roads, Structures, Metro, Land and buildings; `GROUPS` in `toolbox.ts`), then **Snap**, the **New** list (what the drawing tools make) and **Controls**. The active tool's one-line hint shows in a small chip at the bottom of the map; **Controls** (or `?`) opens a popover with the tool's full help, such as every select-tool gesture. Hotkeys never use `h` or digits 1-9, which belong to the Studio shell.
 
 | Key | Tool |
 |---|---|
@@ -158,6 +158,7 @@ The palette is a vertical toolbar on the left edge of the map, under the title: 
 | `B` | Footbridge, in two modes (buttons under the palette, or press `B` again): **Line**, hover a road and a bridge square to it is fitted from the baked road widths, click adds it; **Roundabout**, click where the middle of the bridge goes: it stays exactly there, and the arms reach to the footpath corners of the crossing within 25 m (a default X of four 20 m arms on free ground) |
 | `W` | Wall around selection (Select tool, with buildings, areas or zones selected): a closed wall round each, see Walls below |
 | `D` | Draw road: click points, Enter or double-click finishes, Backspace removes the last point, Esc cancels. The ends snap to a crossing, else to a road (which is split there); every road crossed gets a node and both are split. Alt (or snapping off) leaves a click where it is |
+| `Y` | Draw track: hand-drawn metro tracks, see Drawn tracks below |
 | `X` | Split road: click a road to cut it in two at a new node, so each part can have its own type and width |
 | `C` | Corner: drag from one road's kerb to another's to set the kerb of a crossing by hand (see Corners and islands) |
 | `I` | Island: draw a raised traffic island like a polygon (see Corners and islands) |
@@ -314,9 +315,23 @@ For selected roads it has **type**, **as built** (the width and median the finis
 
 With several features selected, a field they differ in says *mixed* and keeps every feature's own value until it is set. A value being typed goes to the features the field was opened for, also when another one is clicked meanwhile. Properties, convert, paste, duplicate and `Delete` leave features of a locked or hidden layer alone and say so.
 
+### Drawn tracks
+
+Depot and siding tracks are free-drawn splines in world coordinates (`mapdata/metro-tracks.json`, layer `metroTracks`, ids `mt`), edited in the Metro group.
+
+- **Draw (`Y`):** click the control points, Enter or double-click finishes. A first or last point on a drawn track or a running track of the line joins it with a turnout; **Alt** draws free. An end joined to nothing gets a buffer stop. Dragging an end onto a track joins it, off it leaves a buffer. Moving a parent takes what joins it along, in the same undo step; deleting one leaves buffers.
+- **Height:** per control point, **height m** in Properties or **Page Up / Page Down**; a point without one follows its neighbours, and a track with none lies on the ground. Under 1.5 m the track is on a ballast bank, from 1.5 to 7 m on a solid ramp, above 7 m on its own girder and piers.
+- **Shared decks:** tracks under 5.9 m apart and within 0.3 m of the same height share one deck. Where their decks would run into each other at different heights, a warning says so.
+- **Off the main line:** a track that joins the line stays level with it until it is 8 m from the line's centre and 60 m beyond, then takes its own heights. The viaduct planner widens its deck for it (`src/metro/branch-input.ts`), and the drawn track's deck starts where that ends (`src/viaductgen/yard-handover.ts`). A branch inside a station or scissors is warned about and not built.
+- **Warnings only:** bends tighter than 190 m, centres under 3.6 m, gradients over 4%, crossings, a pier on a carriageway.
+- **3D:** 64 m cells, built a little each frame while the old mesh stands. While a point is dragged, the control line follows; the built track and the viaduct catch up on letting go.
+- **Limits:** drawn tracks have no overhead wires, and a branch has no catenary or cable trough past the handover. The game's ground reaches 1200 m from the line, so the west end of the Diabari depot has none under it there.
+
+The model is `src/metro/yard.ts` and `yard-edit.ts`, the meshes `src/viaductgen/yard*.ts`. Bake writes `src/metro/yard.data.ts`. Check with `node tools/studio/verify-map-tracks.mjs`.
+
 ### Save and bake
 
-An edit made while a save is under way stays unsaved and in the draft. `Ctrl+S` or Save writes the changed layers to `mapdata/` (the dev server refuses if the files changed on disk or the checks find errors). Unsaved edits are kept in `localStorage` as a draft. **Bake** (or `npm run map:bake`) writes the metro track (`src/route/line6.data.ts`, from the `metro-*.json` layers) and packs the data into `public/route/corridor.bin.gz`, `public/route/roads.bin.gz`, `src/landmarks.data.ts`, `src/footbridges.data.ts`, `src/metro/pillars.data.ts` and `src/walls.data.ts`; the report names which changed. Commit the data and the baked files together. A bake that rewrites `src/landmarks.data.ts`, `src/footbridges.data.ts`, `src/metro/pillars.data.ts` or `src/walls.data.ts` does not reload the Studio (the dev plugin tells the page with `editor:asset-changed` instead); World 3D marks itself as updated on disk and **Reload baked world** (or the Reload button of the notice) re-reads them.
+An edit made while a save is under way stays unsaved and in the draft. `Ctrl+S` or Save writes the changed layers to `mapdata/` (the dev server refuses if the files changed on disk or the checks find errors). Unsaved edits are kept in `localStorage` as a draft. **Bake** (or `npm run map:bake`) writes the metro track (`src/route/line6.data.ts`, from the `metro-*.json` layers) and packs the data into `public/route/corridor.bin.gz`, `public/route/roads.bin.gz`, `src/landmarks.data.ts`, `src/footbridges.data.ts`, `src/metro/pillars.data.ts`, `src/metro/yard.data.ts` and `src/walls.data.ts`; the report names which changed. Commit the data and the baked files together. A bake that rewrites `src/landmarks.data.ts`, `src/footbridges.data.ts`, `src/metro/pillars.data.ts` or `src/walls.data.ts` does not reload the Studio (the dev plugin tells the page with `editor:asset-changed` instead); World 3D marks itself as updated on disk and **Reload baked world** (or the Reload button of the notice) re-reads them.
 
 ## World 3D
 

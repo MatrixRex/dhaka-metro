@@ -16,9 +16,11 @@ import { GAUGE_HALF, railSweep } from './track'
 import { bufferStop } from './trackwork'
 import { railProfile } from './sections'
 import { sweep, pathMapper, tint, type Mapper, type P2, type Profile } from './sweep'
-import { V } from './kit'
+import { DIM, V } from './kit'
 import type { Detail, VCtx } from './lod'
 import type { Path } from './path'
+import { planStructures, subtract, type Interval, type StructurePart, type Structures, type YardZone } from './yard-structure.ts'
+import { seamed, type Handovers, type Seam } from './yard-handover.ts'
 import { heightAt, RAIL_HEIGHT } from '../metro/height'
 import { frameAt } from '../metro/spline'
 import { footOn, placeOn, ZONE_PAD, type Yard, type YardLead, type YardTrack } from '../metro/yard'
@@ -36,14 +38,14 @@ const APART = 3.6
 const GROUND = -RAIL_HEIGHT
 
 type Piece = { t: YardTrack; order: number; a: number; b: number }
-export type Cell = { key: string; ox: number; oz: number; pieces: Piece[]; turnouts: Turnout[]; sign: number }
+export type Cell = { key: string; ox: number; oz: number; pieces: Piece[]; turnouts: Turnout[]; parts: StructurePart[]; sign: number }
 /** Where a track's plain rail gives way to a turnout zone. `cutA`, `cutB`: that end is the zone's
  *  end plane at `x` of its frame, where the track's left and right rail stand `u` across. */
 type Cut = { x: number; u: [number, number] }
 type Gap = { a: number; b: number; root: YardTrack; cutA?: Cut; cutB?: Cut }
 /** One cluster of turnouts: its rail plan along `root`. */
-export type Turnout = { root: YardTrack; plan: RailPlan; switches: number; sign: number }
-export type YardPlan = { cells: Map<string, Cell>; near: Near; gaps: Map<string, Gap[]>; turnouts: Turnout[] }
+export type Turnout = { root: YardTrack; plan: RailPlan; switches: number; zone: YardZone; sign: number }
+export type YardPlan = { cells: Map<string, Cell>; near: Near; gaps: Map<string, Gap[]>; turnouts: Turnout[]; structures: Structures; seams: Handovers['seams'] }
 
 /** The samples of all tracks by 4 m square. */
 class Near {
@@ -214,7 +216,8 @@ function turnoutOf(turns: Turn[], gaps: Map<string, Gap[]>): Turnout {
     const f = frameAt(root.curve, x)
     sign = hash(hash(hash(sign, Math.round(f.x * 100)), Math.round(f.z * 100)), Math.round(heightAt(root.curve, x) * 100))
   }
-  return { root, plan, switches: switches.length, sign }
+  const zone = { owner: root.id, a: x0, b: x1, tracks: tracks.flatMap((t) => gaps.get(t.id)?.map((g) => ({ id: t.id, a: g.a, b: g.b })) ?? []) }
+  return { root, plan, switches: switches.length, zone, sign }
 }
 
 const kept = new WeakMap<YardTrack, { of: YardTrack[]; turnout: Turnout; gaps: [string, Gap][] }>()
@@ -238,7 +241,7 @@ function keptTurnout(turns: Turn[], gaps: Map<string, Gap[]>): Turnout {
 }
 
 /** Which cells there are, what is in each, and a number that changes when what it shows changes. */
-export function planYard(yard: Yard): YardPlan {
+export function planYard(yard: Yard, { gone, seams }: Handovers = { gone: new Map(), seams: new Map() }): YardPlan {
   const near = new Near(),
     cells = new Map<string, Cell>()
   for (const t of yard.tracks.values()) near.add(t)
@@ -247,7 +250,7 @@ export function planYard(yard: Yard): YardPlan {
       cz = Math.floor(z / CELL),
       key = cx + ',' + cz
     let cell = cells.get(key)
-    if (!cell) cells.set(key, (cell = { key, ox: (cx + 0.5) * CELL, oz: (cz + 0.5) * CELL, pieces: [], turnouts: [], sign: 0 }))
+    if (!cell) cells.set(key, (cell = { key, ox: (cx + 0.5) * CELL, oz: (cz + 0.5) * CELL, pieces: [], turnouts: [], parts: [], sign: 0 }))
     return cell
   }
   const gaps = new Map<string, Gap[]>()
@@ -259,14 +262,32 @@ export function planYard(yard: Yard): YardPlan {
     return made
   })
   near.tracks.forEach((t, order) => {
-    const n = Math.max(1, Math.round(t.curve.length / PIECE))
-    for (let k = 0; k < n; k++) {
-      const a = (t.curve.length * k) / n,
-        b = (t.curve.length * (k + 1)) / n,
-        m = frameAt(t.curve, (a + b) / 2)
-      cellAt(m.x, m.z).pieces.push({ t, order, a, b })
+    // What the line's deck carries is not drawn here.
+    for (const [from, to] of subtract([0, t.curve.length], gone.get(t.id) ?? [])) {
+      if (to - from < 0.01) continue
+      const n = Math.max(1, Math.round((to - from) / PIECE))
+      for (let k = 0; k < n; k++) {
+        const a = from + ((to - from) * k) / n,
+          b = k === n - 1 ? to : from + ((to - from) * (k + 1)) / n,
+          m = frameAt(t.curve, (a + b) / 2)
+        cellAt(m.x, m.z).pieces.push({ t, order, a, b })
+      }
     }
   })
+  const structures = planStructures(
+    yard,
+    turnouts.map((t) => t.zone),
+    gone,
+    {
+      map: (t, side, a, b, ox, oz) => railMapper({ ox, oz }, t, gaps.get(t.id) ?? [], side, a, b, seams.get(t.id)),
+      sign: (id, a, b) =>
+        (gaps.get(id) ?? []).flatMap((g) =>
+          [g.cutA && Math.abs(b - g.a) < 1e-6 ? g.cutA : undefined, g.cutB && Math.abs(a - g.b) < 1e-6 ? g.cutB : undefined].flatMap((c) => (c ? [c.x, ...c.u] : [])),
+        ),
+    },
+    seams,
+  )
+  for (const part of structures.parts) cellAt(part.x, part.z).parts.push(part)
   // Signed by every sample near the cell: a piece reaches half its length out, and a neighbour a bed further.
   const sign = new Map<string, number>()
   const margin = PIECE / 2 + APART + 1
@@ -291,22 +312,28 @@ export function planYard(yard: Yard): YardPlan {
     let h = sign.get(cell.key) ?? 0
     for (const p of cell.pieces) {
       h = hash(hash(hash(h, p.order), Math.round(p.a * 100)), Math.round(p.b * 100))
+      for (const e of seams.get(p.t.id) ?? []) for (const v of [e.s, e.x, e.z, e.dx, e.dz]) h = hash(h, Math.round(v * 1000))
+      for (const run of structures.bankRuns(p.t.id, p.a, p.b)) h = hash(hash(h, Math.round(run[0] * 100)), Math.round(run[1] * 100))
       for (const g of gaps.get(p.t.id) ?? []) {
         if (g.a >= p.b || g.b <= p.a) continue
         h = hash(hash(h, Math.round(g.a * 100)), Math.round(g.b * 100))
         for (const c of [g.cutA, g.cutB]) if (c) h = hash(hash(hash(h, Math.round(c.x * 100)), Math.round(c.u[0] * 1000)), Math.round(c.u[1] * 1000))
       }
     }
-    for (const t of cell.turnouts) h = hash(h, t.sign)
+    for (const t of cell.turnouts) h = hash(hash(h, t.sign), +onDeck(structures, t))
+    for (const part of cell.parts) h = hash(h, part.sign)
     cell.sign = h
   }
-  return { cells, near, gaps, turnouts }
+  return { cells, near, gaps, turnouts, structures, seams }
 }
 
-function pathOf(t: YardTrack, ox: number, oz: number): Path {
+/** Whether a turnout lies on a deck rather than on ballast, by its middle. */
+const onDeck = (structures: Structures, t: Turnout) => structures.onDeck(t.root.id, (t.zone.a + t.zone.b) / 2)
+
+function pathOf(t: YardTrack, ox: number, oz: number, seams?: readonly Seam[]): Path {
   return {
     frame(s, out = { x: 0, y: 0, z: 0, dx: 0, dz: -1 }) {
-      const f = frameAt(t.curve, s)
+      const f = seamed(t, s, seams)
       out.x = f.x - ox
       out.y = GROUND + heightAt(t.curve, s)
       out.z = f.z - oz
@@ -416,8 +443,8 @@ function outside(gaps: readonly Gap[], a: number, b: number): [number, number][]
 }
 
 /** A rail's mapper along its track, its ring at a zone's end plane sheared onto that plane. */
-function railMapper(cell: Cell, t: YardTrack, gaps: readonly Gap[], side: 0 | 1, a: number, b: number): Mapper {
-  const plain = pathMapper(pathOf(t, cell.ox, cell.oz))
+function railMapper(cell: Pick<Cell, 'ox' | 'oz'>, t: YardTrack, gaps: readonly Gap[], side: 0 | 1, a: number, b: number, seams?: readonly Seam[]): Mapper {
+  const plain = pathMapper(pathOf(t, cell.ox, cell.oz, seams))
   const ends: [number, Mapper, Cut][] = []
   for (const g of gaps)
     for (const [s, at, cut] of [
@@ -435,52 +462,70 @@ function railMapper(cell: Cell, t: YardTrack, gaps: readonly Gap[], side: 0 | 1,
   return map
 }
 
-/** The turnouts, bed, rails and buffer stops of a cell, around its centre, at the ctx's level. */
-export function buildCell(ctx: VCtx, plan: YardPlan, cell: Cell) {
+/** The structures, turnouts, bed, rails and buffer stops of a cell, around its centre, at the ctx's level.
+ *  It stops after each of them: a cell can be built over several frames. */
+export function* buildCell(ctx: VCtx, plan: YardPlan, cell: Cell) {
   const lod: Detail = ctx.lod
   const [turn, step, beside] = STEPS[lod]
   const ballast = lod === 2 ? tint(V.ballast, 0.82) : V.ballast
   ctx.group = 'track'
-  for (const t of cell.turnouts) drawRailPlan(ctx, planMapper(pathOf(t.root, cell.ox, cell.oz), 0), t.plan, { bed: 'ballast' })
+  for (const part of cell.parts) {
+    part.draw(ctx, cell.ox, cell.oz)
+    yield
+  }
+  ctx.anchor = 0
+  for (const t of cell.turnouts) {
+    ctx.group = 'track'
+    drawRailPlan(ctx, planMapper(pathOf(t.root, cell.ox, cell.oz), 0), t.plan, { bed: onDeck(plan.structures, t) ? 'deck' : 'ballast' })
+    yield
+  }
   for (const p of cell.pieces) {
+    yield
+    ctx.group = 'track'
     const { t, a, b } = p
-    const path = pathOf(t, cell.ox, cell.oz)
+    const path = pathOf(t, cell.ox, cell.oz, plan.seams.get(t.id))
     const map = pathMapper(path)
     const shared = [0, 0.25, 0.5, 0.75, 1].some((k) => {
       const f = frameAt(t.curve, a + (b - a) * k)
       return crowded(plan.near, p.order, f.x, f.z, APART, false)
     })
-    const stations = stationsOf(t, a, b, turn, shared ? beside : step)
-    const lims = stations.map((s) => (shared ? limits(plan.near, p, s) : ([Infinity, Infinity] as [number, number])))
-    const caps: [boolean, boolean] = [a < 1e-3, b > t.curve.length - 1e-3]
-    // Runs of strips with any bed of their own.
-    const has = (i: number) => some(lims[i])
-    for (let i = 0; i + 1 < stations.length; ) {
-      if (!has(i) && !has(i + 1)) {
-        i++
-        continue
+    const width = shared ? beside : step
+    const limitsAt = (s: number) => (shared ? limits(plan.near, p, s) : ([Infinity, Infinity] as [number, number]))
+    const banks = plan.structures.bankRuns(t.id, a, b)
+    for (const [p0, p1] of banks) {
+      const stations = stationsOf(t, p0, p1, turn, width)
+      const lims = stations.map(limitsAt)
+      // Runs of strips with any bed of their own.
+      const has = (i: number) => some(lims[i])
+      for (let i = 0; i + 1 < stations.length; ) {
+        if (!has(i) && !has(i + 1)) {
+          i++
+          continue
+        }
+        let j = i + 1
+        while (j + 1 < stations.length && (has(j) || has(j + 1))) j++
+        const run = stations.slice(i, j + 1),
+          at = lims.slice(i, j + 1)
+        const lim = (s: number): [number, number] => {
+          let k = 0
+          while (k + 2 < run.length && run[k + 1] < s) k++
+          const f = Math.max(0, Math.min(1, (s - run[k]) / (run[k + 1] - run[k] || 1)))
+          const mix = (side: 0 | 1) => Math.min(9, at[k][side]) + (Math.min(9, at[k + 1][side]) - Math.min(9, at[k][side])) * f
+          // Two earlier tracks, one on each side, may leave less than nothing.
+          return [mix(0), Math.max(mix(1), -Math.min(TOP, mix(0)))]
+        }
+        sweep(ctx, map, (s) => bed(GROUND + heightAt(t.curve, s), lim(s)), run, { style: ballast, open: true })
+        i = j
       }
-      let j = i + 1
-      while (j + 1 < stations.length && (has(j) || has(j + 1))) j++
-      const run = stations.slice(i, j + 1),
-        at = lims.slice(i, j + 1)
-      const lim = (s: number): [number, number] => {
-        let k = 0
-        while (k + 2 < run.length && run[k + 1] < s) k++
-        const f = Math.max(0, Math.min(1, (s - run[k]) / (run[k + 1] - run[k] || 1)))
-        const mix = (side: 0 | 1) => Math.min(9, at[k][side]) + (Math.min(9, at[k + 1][side]) - Math.min(9, at[k][side])) * f
-        // Two earlier tracks, one on each side, may leave less than nothing.
-        return [mix(0), Math.max(mix(1), -Math.min(TOP, mix(0)))]
-      }
-      sweep(ctx, map, (s) => bed(GROUND + heightAt(t.curve, s), lim(s)), run, { style: ballast, open: true })
-      i = j
     }
     const gaps = plan.gaps.get(t.id) ?? []
-    for (const [from, to] of outside(gaps, a, b)) {
-      const at = from === a && to === b ? stations : stationsOf(t, from, to, turn, shared ? beside : step)
-      const shut: [boolean, boolean] = [from < 1e-3, to > t.curve.length - 1e-3]
-      for (const side of [0, 1] as const) sweep(ctx, railMapper(cell, t, gaps, side, from, to), () => railProfile(side ? GAUGE_HALF : -GAUGE_HALF, lod), at, railSweep(lod, shut))
-    }
+    for (const [bankA, bankB] of banks)
+      for (const [from, to] of outside(gaps, bankA, bankB)) {
+        const at = stationsOf(t, from, to, turn, width)
+        const shut: [boolean, boolean] = [from < 1e-3, to > t.curve.length - 1e-3]
+        for (const side of [0, 1] as const) sweep(ctx, railMapper(cell, t, gaps, side, from, to, plan.seams.get(t.id)), () => railProfile(side ? GAUGE_HALF : -GAUGE_HALF, lod), at, railSweep(lod, shut))
+      }
+    const caps: [boolean, boolean] = [a < 1e-3, b > t.curve.length - 1e-3]
     for (const [end, s, dir] of [
       [caps[0], 0, -1],
       [caps[1], t.curve.length, 1],
@@ -489,11 +534,13 @@ export function buildCell(ctx: VCtx, plan: YardPlan, cell: Cell) {
       const joined = t.leads.some((l) => l.end === (dir > 0 ? 'end' : 'start'))
       const f = frameAt(t.curve, s)
       if (!joined && crowded(plan.near, p.order, f.x, f.z, 1.5, false)) continue
-      if (!joined) bufferStop(ctx, path, s, 0, dir, -UNDER)
+      const deck = plan.structures.onDeck(t.id, s)
+      ctx.group = 'track'
+      if (!joined) bufferStop(ctx, path, s, 0, dir, deck ? DIM.deckTop : -UNDER)
       // The end of the bed, closed.
-      const i = dir > 0 ? lims.length - 1 : 0
-      if (!some(lims[i])) continue
-      const [first, , last] = bed(GROUND + heightAt(t.curve, s), [Math.min(9, lims[i][0]), Math.min(9, lims[i][1])])
+      const lim = limitsAt(s)
+      if (deck || !some(lim)) continue
+      const [first, , last] = bed(GROUND + heightAt(t.curve, s), [Math.min(9, lim[0]), Math.min(9, lim[1])])
       const face = [...first, ...last].map(([u, y]) => map(s, u, y, new T.Vector3()))
       // Right foot, right top, left top, left foot: that way round faces back along the track.
       ctx.poly(dir > 0 ? face.reverse() : face, ballast)
@@ -508,7 +555,7 @@ export function sleepersOf(plan: YardPlan, cell: Cell): number[] {
     for (let k = Math.ceil(a / SLEEPER_GAP - 0.5 - 1e-6); (k + 0.5) * SLEEPER_GAP < b - 1e-6; k++) {
       const s = (k + 0.5) * SLEEPER_GAP,
         f = frameAt(t.curve, s)
-      if (plan.gaps.get(t.id)?.some((g) => s >= g.a && s <= g.b) || crowded(plan.near, order, f.x, f.z, 1.3, true)) continue
+      if (plan.structures.onDeck(t.id, s) || plan.gaps.get(t.id)?.some((g) => s >= g.a && s <= g.b) || crowded(plan.near, order, f.x, f.z, 1.3, true)) continue
       out.push(f.x - cell.ox, GROUND + heightAt(t.curve, s) - 0.17, f.z - cell.oz, Math.atan2(-f.dx, -f.dz))
     }
   }

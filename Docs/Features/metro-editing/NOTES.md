@@ -113,3 +113,20 @@ To build, for every station layout, through the shared LOD system (`src/lod`, AG
 - HLOD: one very light mesh per station for far away (roof, concourse box, deck, piers), a draw or two.
 - No visible jump or flicker at the switch; report triangles and draws per level; measure frame time in the game before and after.
 - Entrances already have their own levels; keep them working alongside.
+
+## Drawn tracks, phase 1: measurements (2026-12-28)
+
+Studio on port 5173, long tasks (over 50 ms) from the browser's observer; `verify-map-tracks.mjs` in node.
+
+| Case | Before | After |
+|---|---|---|
+| Drag step, one drawn track | 50-115 ms | none over 50 ms |
+| Drag step, ladder | 51-171 ms | none over 50 ms |
+| Drag step, line point with tracks | 211-257 ms | none over 50 ms |
+
+- On release of a track edit: long tasks up to about 220 ms.
+- On release of a line point: up to about 1.2 s with tracks, about 1 s with none (station and viaduct re-line, phase 4).
+- 30 tracks of 500 m (node): lay 79 ms, build all 856 ms, 27 cells, 54 near meshes, 622,500 near triangles, edit of 9 cells 450 ms (the app spreads this over frames).
+- Ladder of 29 (node): lay 45 ms, plan 265 ms, build 993 ms, 45 cells.
+- Frame time and draw calls in the game on the user's machine: not measured.
+- With no tracks drawn, the planner input and baked files are unchanged (`map:check` passes).

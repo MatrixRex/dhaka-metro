@@ -27,6 +27,8 @@ Phase 1's track data and planner steps must be re-planned for this before buildi
 ## Phases
 
 ### 1. Sidings at any height, depot included (L)
+Status 2026-12-28: built as free-drawn tracks (`PHASE1-PLAN.md`, increments 1-4, wired together: structures, shared decks, branches off the line, bake and game). Waiting for the user's test. The bullets below are the replaced offset design. Open: square step where a shared deck splits, no OHE on drawn tracks or past a branch handover, game ground ends before the west of the depot, a line-point release still blocks about 1 s (phase 4). Measurements in `NOTES.md`.
+
 - Layers `metroTracks` (`mapdata/metro-tracks.json`, `mt`) and `metroLinks` (`metro-links.json`, `ml`). Track: `{id, points:[{span,along,u,carry}], start, end}`; an end is `join {to,span,along}`, `buffer {span,along}`, `station` or `line`.
 - `src/metro/tracks.ts`: `start` and `stations: [a,b][]` in place of `half`. New `src/metro/track-edit.ts` + test from the demo's model and tool. `followLine` carries track and link anchors in the same undo step.
 - `plan-input.ts`, `pack.ts`, `plan.ts` (`deck` pieces, low cuts, keys), `layout.ts` (no joint at a cut without support).

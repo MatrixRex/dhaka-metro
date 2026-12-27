@@ -13,7 +13,8 @@ import type { RoadNetwork } from './roads/types'
 import { createGameViaduct, getViaductMode, type GameViaduct, type ViaductMode } from './viaductgen/game'
 import { planLine6 } from './viaductgen/plan'
 import { metroPlanData } from './metro/pillars.data'
-import { yardData } from './metro/yard.data'
+import { yardData, yardLine } from './metro/yard.data'
+import { lineCurve } from './metro/yard-edit'
 import { layYard } from './metro/yard'
 import { createYard } from './viaductgen/yard'
 import { night, patch } from './nightlight'
@@ -371,7 +372,8 @@ export async function scenery(
   }
   // The drawn tracks beside the line, in the viaduct's own material.
   const yard = viaduct && createYard(world, viaduct.materials)
-  yard?.set(layYard(yardData))
+  yard?.setPlan(viaduct!.plan.segments)
+  yard?.set(layYard(yardData, undefined, lineCurve(yardLine.points, yardLine.spans)))
   yard?.update()
   await stage(45, 'Building city scenery…', 'Map data © OpenStreetMap contributors')
   const skipRoad = roads ? (roads.mode === 'new' ? 'all' : roads.covers) : undefined

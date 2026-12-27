@@ -102,6 +102,7 @@ async function rereadBaked() {
   ])
   footbridgeSites.splice(0, footbridgeSites.length, ...footbridges.footbridgeSites)
   landmarkSites.splice(0, landmarkSites.length, ...landmarks.landmarkSites)
+  delete metroPlanData.tracks
   Object.assign(metroPlanData, metro.metroPlanData)
   wallSites.splice(0, wallSites.length, ...walls.wallSites)
   yardData.splice(0, yardData.length, ...yard.yardData)
@@ -506,6 +507,8 @@ async function build(
     /** The pillars and spans markViaduct got last: newer than those that come back with the roads. */
     let marked: MetroPlanInput | undefined
     let yardShown: Yard | undefined
+    /** The viaduct says anew which parts of the tracks off the line it draws. */
+    const planned = () => viaduct && yard?.setPlan(viaduct.plan.segments)
     let supports: { of: Line6ViaductPlan; list: ReturnType<typeof supportsOf> } | undefined
     live?.roads.listen({
       network(next) {
@@ -522,6 +525,7 @@ async function build(
             const stands = JSON.stringify(marks) === JSON.stringify(next.marks) && next.planKey === planKey(viaduct.plan)
             viaduct.replan(stands ? viaduct.plan : planLine6(next.sections, marks), next.sections)
           }
+          planned()
         }
         left = Math.max(left, 1)
       },
@@ -570,6 +574,7 @@ async function build(
       followLine(marks: MetroPlanInput) {
         marked = marks
         viaduct?.reline(marks)
+        planned()
         relineStations()
         casters.reline()
         // The chainage under the camera is another.
@@ -606,6 +611,7 @@ async function build(
         if (!viaduct) return
         marked = marks
         viaduct.remark(marks)
+        planned()
         stage.invalidateShadows()
       },
       /** The drawn tracks are these now, also while one is dragged: the cells that changed are built again. */

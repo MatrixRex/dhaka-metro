@@ -340,14 +340,17 @@ export function createSplitView(env: {
       viaductHeld = now
       viaductNext = performance.now() + REST
     }
-    if (!viaductDue || (viaductHeld && performance.now() < viaductNext)) return
+    if (!viaductDue || tracksHeld() || (viaductHeld && performance.now() < viaductNext)) return
     viaductDue = false
     world.markViaduct(planInput(store, true))
   }
 
-  /** The drawn tracks follow every edit and drag: `yardOf` is the same object until a track changes. */
+  /** A track or line that is being dragged: what is built from it waits until it is let go. */
+  const tracksHeld = () => [...store.previews.values()].some((p) => p.target.layer === 'metroTracks' || p.target.layer === 'metroPoints')
+  /** The drawn tracks follow every edit: `yardOf` is the same object until a track changes. While one is
+   *  dragged its control line is what moves; building it again would hold up the drag. */
   function moveYard() {
-    world?.setYard(yardOf(store, true))
+    if (!tracksHeld()) world?.setYard(yardOf(store))
   }
 
   // --- Boundary walls ---
@@ -545,6 +548,7 @@ export function createSplitView(env: {
       corridor = liveCorridor(decodeCorridor(packed.raw.buffer as ArrayBuffer), houses, land)
       fillFootbridges()
       fill<LandmarkSite>(landmarkSites, store.state.landmarks.features.map(landmarkSite))
+      delete metroPlanData.tracks
       Object.assign(metroPlanData, marks())
       walls = newWalls()
       fill<WallSite>(wallSites, walls.sites())
@@ -608,7 +612,8 @@ export function createSplitView(env: {
     for (const t of c.touched) if (t.layer === 'walls') wallsDue.add(t.id)
     if (c.reset || c.touched.some((t) => t.layer === 'zones')) zonesDue = true
     const touched = (layer: LayerName) => c.reset || c.touched.some((t) => t.layer === layer)
-    const viaductTouched = touched('metroPillars') || touched('metroSpans')
+    // A drawn track may leave the line: the viaduct carries it off.
+    const viaductTouched = touched('metroPillars') || touched('metroSpans') || touched('metroTracks')
     if (viaductTouched) viaductDue = true
     if (store.previewCount) return
     followLine()

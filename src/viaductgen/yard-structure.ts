@@ -10,7 +10,8 @@ import type { VCtx } from './lod'
 import type { Path } from './path'
 import { support } from './piers'
 import { commonBox, singleBox } from './sections'
-import { pathMapper, stationsBetween } from './sweep'
+import { seamed, type Seam } from './yard-handover.ts'
+import { pathMapper, stationsBetween, type Mapper } from './sweep'
 import { baseplates, GAUGE_HALF, plinthRail } from './track'
 import type { Support } from './types'
 import { crossAt, halfOf, planDecks, subtract, type DeckBay, type DeckPier, type Decks, type Interval, type YardZone } from './yard-bays.ts'
@@ -43,10 +44,16 @@ const TOP = 1.6,
   BATTER = 1.5
 const GAP = DIM.jointGap / 2
 
-function pathOf(t: YardTrack, ox: number, oz: number): Path {
+/** A deck rail's mapper where a turnout zone ends on it, sheared onto the zone's end plane, and what that shows. */
+export type DeckRails = {
+  map(t: YardTrack, side: 0 | 1, a: number, b: number, ox: number, oz: number): Mapper
+  sign(id: string, a: number, b: number): number[]
+}
+
+function pathOf(t: YardTrack, ox: number, oz: number, seams?: readonly Seam[]): Path {
   return {
     frame(s, out = { x: 0, y: 0, z: 0, dx: 0, dz: -1 }) {
-      const f = frameAt(t.curve, s)
+      const f = seamed(t, s, seams)
       out.x = f.x - ox
       out.y = heightAt(t.curve, s) - RAIL_HEIGHT
       out.z = f.z - oz
@@ -94,7 +101,7 @@ function girderOf(bay: DeckBay): GirderRun {
   }
 }
 
-function bayPart(yard: Yard, decks: Decks, bay: DeckBay, seed: number): StructurePart {
+function bayPart(yard: Yard, decks: Decks, bay: DeckBay, seed: number, deckRails?: DeckRails, seams?: ReadonlyMap<string, Seam[]>): StructurePart {
   const owner = yard.tracks.get(bay.owner)!
   const mid = frameAt(owner.curve, (bay.a + bay.b) / 2)
   // Does a girder of the same owner and section meet this end? (`band`: of that band only.)
@@ -124,11 +131,12 @@ function bayPart(yard: Yard, decks: Decks, bay: DeckBay, seed: number): Structur
       +sealed,
       seed,
       ...course(owner, bay.a, bay.b),
+      ...[bay.owner, ...bay.members.map((m) => m.id)].flatMap((id) => (seams?.get(id) ?? []).flatMap((e) => [e.s, e.x, e.z, e.dx, e.dz])),
       ...bay.cross.flatMap((c) => [c.l, c.r]),
-      ...bay.members.flatMap((m) => [m.id, ...m.rails.flat(), ...course(yard.tracks.get(m.id)!, m.a, m.b)]),
+      ...bay.members.flatMap((m) => [m.id, ...m.rails.flat(), ...m.rails.flatMap(([a, b]) => deckRails?.sign(m.id, a, b) ?? []), ...course(yard.tracks.get(m.id)!, m.a, m.b)]),
     ),
     draw(ctx, ox, oz) {
-      const path = pathOf(owner, ox, oz),
+      const path = pathOf(owner, ox, oz, seams?.get(owner.id)),
         g = girderOf(bay)
       ctx.group = 'girder'
       girderRun(ctx, path, g, seed)
@@ -137,12 +145,12 @@ function bayPart(yard: Yard, decks: Decks, bay: DeckBay, seed: number): Structur
       ctx.group = 'track'
       for (const m of bay.members) {
         const t = yard.tracks.get(m.id)!,
-          own = pathOf(t, ox, oz),
+          own = pathOf(t, ox, oz, seams?.get(t.id)),
           map = pathMapper(own)
         for (const [a, b] of m.rails) {
           const st = stationsBetween(a, b, [2, 4, 8][ctx.lod])
           const ends: [boolean, boolean] = [a < 1e-3, b > t.curve.length - 1e-3]
-          for (const side of [-1, 1]) plinthRail(ctx, map, () => side * GAUGE_HALF, st, ends)
+          for (const side of [0, 1] as const) plinthRail(ctx, deckRails?.map(t, side, a, b, ox, oz) ?? map, () => (side ? GAUGE_HALF : -GAUGE_HALF), st, ends)
           baseplates(ctx, own, a, b, () => 0)
         }
       }
@@ -203,9 +211,9 @@ function endPart(t: YardTrack, s: number, dir: 1 | -1): StructurePart {
 }
 
 /** Everything of the yard that stands above the bank. Rails of zone tracks are left to the turnout plan. */
-export function planStructures(yard: Yard, zones: readonly YardZone[] = []): Structures {
-  const decks = planDecks(yard, zones)
-  const parts = decks.bays.map((bay, i) => bayPart(yard, decks, bay, signOf(bay.owner) + i))
+export function planStructures(yard: Yard, zones: readonly YardZone[] = [], gone?: ReadonlyMap<string, readonly Interval[]>, deckRails?: DeckRails, seams?: ReadonlyMap<string, Seam[]>): Structures {
+  const decks = planDecks(yard, zones, gone)
+  const parts = decks.bays.map((bay, i) => bayPart(yard, decks, bay, signOf(bay.owner) + i, deckRails, seams))
   for (const pier of decks.piers) parts.push(pierPart(yard, pier))
   for (const [id, list] of decks.deck) {
     const t = yard.tracks.get(id)!

@@ -4,6 +4,7 @@
 import * as T from 'three'
 import { buildChunks, LineLod, VCtx, type Detail } from './lod'
 import { buildCell, planYard, sleepersOf, type Cell, type YardPlan } from './yard-build'
+import { handovers, type HandoverSegment } from './yard-handover'
 import { V } from './kit'
 import { GAUGE_HALF } from './track'
 import type { ViaductMaterials } from './materials'
@@ -13,6 +14,8 @@ export interface YardView {
   root: T.Group
   /** The tracks to show; cells that changed are built by `update`. */
   set(yard: Yard): void
+  /** The viaduct's segments as planned: what of the tracks off the line it draws itself. */
+  setPlan(segments: readonly HandoverSegment[]): void
   /** Builds what has changed for up to `budgetMs` (0: all of it). */
   update(budgetMs?: number): void
   updateLod(camera: T.Camera, origin: T.Vector3): void
@@ -47,8 +50,11 @@ export function createYard(parent: T.Object3D, materials: ViaductMaterials): Yar
   const sleeper = [sleeperGeometry(true, materials), sleeperGeometry(false, materials)]
   const built = new Map<string, Built>()
   const dirty = new Set<string>()
-  let plan: YardPlan = { cells: new Map(), near: null!, gaps: new Map(), turnouts: [] }
+  let plan: YardPlan = { cells: new Map(), near: null!, gaps: new Map(), turnouts: [], structures: null!, seams: new Map() }
   let shown: Yard | undefined
+  let segments: readonly HandoverSegment[] = []
+  /** What the viaduct draws, as last planned by. */
+  let without = ''
   let debug = false
   const _offset = new T.Vector3()
   const _m = new T.Matrix4(),
@@ -66,13 +72,19 @@ export function createYard(parent: T.Object3D, materials: ViaductMaterials): Yar
     built.delete(key)
   }
 
-  function build(cell: Cell) {
-    const ctxs = ([0, 1, 2] as Detail[]).map((L) => {
+  /** The cell being built, a part at a time; the plan may change under it. */
+  let job: { cell: Cell; work: Generator<void, void> } | undefined
+
+  function* build(cell: Cell): Generator<void, void> {
+    const of = plan
+    const ctxs: VCtx[] = []
+    for (const L of [0, 1, 2] as Detail[]) {
       const ctx = new VCtx(L)
-      buildCell(ctx, plan, cell)
-      return ctx
-    })
-    const chunks = buildChunks(ctxs, [0, 1], materials, ['track'])
+      yield* buildCell(ctx, of, cell)
+      ctxs.push(ctx)
+      yield
+    }
+    const chunks = buildChunks(ctxs, [0, 1], materials, ['girder', 'piers', 'track'])
     const origin = new T.Vector3(cell.ox, 0, cell.oz)
     const group = new T.Group()
     group.name = `yard-${cell.key}`
@@ -81,7 +93,7 @@ export function createYard(parent: T.Object3D, materials: ViaductMaterials): Yar
     group.updateMatrix()
     for (const c of chunks) group.add(c.group)
 
-    const at = sleepersOf(plan, cell)
+    const at = sleepersOf(of, cell)
     let sleepers: T.InstancedMesh | null = null
     if (at.length) {
       sleepers = new T.InstancedMesh(sleeper[0], materials.surface, at.length / 4)
@@ -99,21 +111,41 @@ export function createYard(parent: T.Object3D, materials: ViaductMaterials): Yar
     built.set(cell.key, { group, origin, lod, sleepers, sign: cell.sign })
   }
 
+  function replan(changed: boolean) {
+      if (!shown) return
+      const gone = handovers(segments, shown)
+      const key = JSON.stringify([...gone.gone, ...gone.seams])
+      if (!changed && key === without) return
+      without = key
+      plan = planYard(shown, gone)
+      for (const key of [...built.keys()]) if (!plan.cells.has(key)) drop(key)
+      dirty.clear()
+      job = undefined
+      for (const cell of plan.cells.values()) if (built.get(cell.key)?.sign !== cell.sign) dirty.add(cell.key)
+  }
+
   return {
     root,
     set(yard) {
       if (yard === shown) return
       shown = yard
-      plan = planYard(yard)
-      for (const key of [...built.keys()]) if (!plan.cells.has(key)) drop(key)
-      dirty.clear()
-      for (const cell of plan.cells.values()) if (built.get(cell.key)?.sign !== cell.sign) dirty.add(cell.key)
+      replan(true)
+    },
+    setPlan(next) {
+      segments = next
+      replan(false)
     },
     update(budgetMs = 0) {
       const began = performance.now()
-      for (const key of dirty) {
-        build(plan.cells.get(key)!)
-        dirty.delete(key)
+      while (dirty.size) {
+        if (!job) {
+          const cell = plan.cells.get(dirty.values().next().value!)!
+          job = { cell, work: build(cell) }
+        }
+        if (job.work.next().done) {
+          dirty.delete(job.cell.key)
+          job = undefined
+        }
         if (budgetMs > 0 && performance.now() - began >= budgetMs) return
       }
     },

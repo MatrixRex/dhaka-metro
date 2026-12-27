@@ -162,11 +162,13 @@ function besideAt(owner: YardTrack, o: YardTrack, s: number): Beside | null {
  * The decks of a yard. Turnout zones first, then each track from the longest: what it has above the
  * bank and not yet on a deck is cut into bays in its own frame, taking the tracks beside it along.
  */
-export function planDecks(yard: Yard, zones: readonly YardZone[] = []): Decks {
+export function planDecks(yard: Yard, zones: readonly YardZone[] = [], gone: ReadonlyMap<string, readonly Interval[]> = new Map()): Decks {
   const tracks = [...yard.tracks.values()].sort((p, q) => q.curve.length - p.curve.length || (p.id < q.id ? -1 : 1))
   const near = indexOf(tracks)
   const taken = new Map<string, Interval[]>()
   const took = (id: string, a: number, b: number) => taken.set(id, merge([...(taken.get(id) ?? []), [a, b]]))
+  // What the line's deck carries (yard-handover.ts) is not the yard's.
+  for (const [id, list] of gone) for (const [a, b] of list) took(id, a, b)
   const has = (id: string, s: number) => (taken.get(id) ?? []).some(([a, b]) => s > a + 0.05 && s < b - 0.05)
   const bays: DeckBay[] = []
 
@@ -251,7 +253,8 @@ export function planDecks(yard: Yard, zones: readonly YardZone[] = []): Decks {
         if (b - a >= 0.6) lay(t, a, b, r.band)
         else took(t.id, a, b)
 
-  const carries = (id: string, s: number, not: DeckBay) => bays.find((o) => o !== not && o.members.some((m) => m.id === id && s >= m.a - 0.01 && s <= m.b + 0.01))
+  const carries = (id: string, s: number, not: DeckBay) =>
+    !!gone.get(id)?.some(([a, b]) => s >= a - 0.01 && s <= b + 0.01) || bays.some((o) => o !== not && o.members.some((m) => m.id === id && s >= m.a - 0.01 && s <= m.b + 0.01))
   for (const bay of bays) {
     bay.joinA = bay.a > 0.6 && !!carries(bay.owner, bay.a - 0.5, bay)
     bay.joinB = bay.b < yard.tracks.get(bay.owner)!.curve.length - 0.6 && !!carries(bay.owner, bay.b + 0.5, bay)
@@ -340,6 +343,7 @@ export function structureWarnings(yard: Yard, decks: Decks, onRoad?: OnRoad, onl
     for (const p of decks.piers)
       for (const id of p.ids)
         if ((!only || id === only) && onRoad(p.x, p.z, 1.35)) out.push({ id, x: p.x, z: p.z, text: 'pier on a carriageway' })
+  overlaps(yard, decks, out, only)
   type Seg = { t: YardTrack; a: number; b: number; x0: number; z0: number; x1: number; z1: number }
   const cells = new Map<string, Seg[]>()
   const done = new Set<string>()
@@ -389,6 +393,37 @@ export function structureWarnings(yard: Yard, decks: Decks, onRoad?: OnRoad, onl
     }
   }
   return out
+}
+
+/** Decks side by side at other heights run into each other: they are not one deck. */
+function overlaps(yard: Yard, decks: Decks, out: YardWarning[], only?: string) {
+  const done = new Set<string>()
+  for (const p of decks.bays)
+    for (const q of decks.bays) {
+      const pair = p.owner + ' ' + q.owner
+      if (p === q || p.owner === q.owner || done.has(pair) || done.has(q.owner + ' ' + p.owner)) continue
+      if (only && only !== p.owner && only !== q.owner) continue
+      if (p.members.some((m) => q.members.some((n) => n.id === m.id && m.a < n.b - 0.5 && m.b > n.a + 0.5))) continue
+      const a = yard.tracks.get(p.owner)!,
+        b = yard.tracks.get(q.owner)!
+      for (const f of [0.25, 0.5, 0.75]) {
+        const s = p.a + (p.b - p.a) * f
+        const at = besideAt(a, b, s)
+        if (!at || at.angle > 3 * SHARE_ANGLE || at.s < q.a || at.s > q.b) continue
+        const between = Math.abs(at.h - heightAt(a.curve, s))
+        const c = crossAt(p, s),
+          off = Math.abs(at.u - (c.l + c.r) / 2)
+        if (between <= SHARE_HEIGHT || between >= 2.5 || off > halfOf(p, c) + halfOf(q, crossAt(q, at.s)) - 0.05) continue
+        done.add(pair)
+        const w = frameAt(a.curve, s)
+        for (const [id, other] of [
+          [p.owner, q.owner],
+          [q.owner, p.owner],
+        ])
+          if (!only || id === only) out.push({ id, x: w.x, z: w.z, text: `its deck runs into ${other}'s, ${between.toFixed(1)} m apart in height: level them or part them` })
+        break
+      }
+    }
 }
 
 /** The track with these points at height `h` (null: inherited); `h` is left out when no point has one. */

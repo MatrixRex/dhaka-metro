@@ -8,6 +8,7 @@ import { heightAt, MAX_GRADE } from './height.ts'
 import { OFFSET } from './line.ts'
 import { evalSpline, frameAt, nearest, sampleSpline, type Degree, type Pt, type Sampled } from './spline.ts'
 import { lead, leadAt, type Lead } from './turnout.ts'
+import { CLEAR } from './tracks.ts'
 
 /** Samples of a laid track are about this far apart, metres. */
 export const YARD_STEP = 0.5
@@ -21,6 +22,9 @@ export const YARD_CENTRES = 3.6
 export const ZONE_PAD = 12
 /** Past the zone the height goes from the parent's to the track's own over this far. */
 const EASE = 30
+/** A track off the line stays at the line's height until this far past where it is clear of its deck:
+ *  the viaduct carries it to the next pillar (viaductgen/plan.ts). */
+const HANDOVER = 60
 
 /** One joined end as it is laid. */
 export type YardLead = {
@@ -349,9 +353,11 @@ function layCurve(t: MetroTrack, start: YardParent | null, end: YardParent | nul
   }
   const curve = resample(all, allH)
   if (!(curve.length > 0.5)) return 'too short'
+  // Off the line: level with it until the viaduct has let go, and its own slope starts there.
+  for (const l of [a, b]) if (l && typeof l.info.to === 'number') holdLevel(curve, l)
   // Level with the parent through each turnout zone, then easing to its own height.
   for (const l of [a, b]) {
-    if (!l) continue
+    if (!l || typeof l.info.to === 'number') continue
     const zone = l.info.length + ZONE_PAD
     for (let k = 0; k < curve.h!.length; k++) {
       const x = l.info.end === 'start' ? k * curve.step : curve.length - k * curve.step
@@ -362,6 +368,31 @@ function layCurve(t: MetroTrack, start: YardParent | null, end: YardParent | nul
     }
   }
   return { curve, leads: [a, b].filter((l): l is Laid => !!l).map((l) => l.info) }
+}
+
+function holdLevel(curve: Sampled, l: Laid) {
+  const n = curve.h!.length,
+    L = curve.length
+  const at = (k: number) => (l.info.end === 'start' ? k : n - 1 - k)
+  let hold = L
+  for (let k = 0; k < n; k += 4) {
+    const i = at(k)
+    if (Math.abs(footOn(l.parent, curve.xz[2 * i], curve.xz[2 * i + 1]).u) < CLEAR) continue
+    hold = Math.min(L, k * curve.step + HANDOVER)
+    break
+  }
+  const own = curve.h!.slice()
+  const ownAt = (x: number) => heightAt({ ...curve, h: own }, l.info.end === 'start' ? x : L - x)
+  const line = (x: number) => heightAt(l.parent, l.info.toe + l.info.dir * x)
+  const off = line(hold) - ownAt(0)
+  for (let k = 0; k < n; k++) {
+    const x = l.info.end === 'start' ? k * curve.step : L - k * curve.step
+    if (x <= hold) curve.h![k] = line(x)
+    else {
+      const f = (x - hold) / (L - hold)
+      curve.h![k] = ownAt(f * L) + off * (1 - f)
+    }
+  }
 }
 
 /** One track's curve on the parents its ends join, or null when its points do not make one. A join

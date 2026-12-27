@@ -70,3 +70,18 @@ test('heights are set per point, and left out when all are inherited', () => {
   assert.deepEqual(up.h, [null, 1.2])
   assert.equal(withHeights(up, [1], () => null).h, undefined)
 })
+
+test('what the line carries is not the yard’s to deck', () => {
+  const yard = layYard([track('mt1', [0, 0, 120, 0], 10)])
+  const d = planDecks(yard, [], new Map([['mt1', [[0, 40] as [number, number]]]]))
+  assert.ok(d.bays.every((b) => b.a >= 40 - 0.01))
+  assert.ok(d.bays.some((b) => Math.abs(b.a - 40) < 0.01 && b.joinA))
+})
+
+test('warnings: decks side by side at other heights run into each other', () => {
+  const yard = layYard([track('mt1', [0, 0, 120, 0], 10), track('mt2', [0, 4, 120, 4], 11)])
+  const w = structureWarnings(yard, planDecks(yard))
+  assert.ok(w.some((x) => x.id === 'mt2' && /runs into mt1/.test(x.text)))
+  const apart = layYard([track('mt1', [0, 0, 120, 0], 10), track('mt2', [0, 9, 120, 9], 11)])
+  assert.equal(structureWarnings(apart, planDecks(apart)).length, 0)
+})

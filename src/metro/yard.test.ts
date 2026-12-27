@@ -90,3 +90,12 @@ test('a missing parent, a loop or too short a track is a plain end with a warnin
   // The parent coming back lays the branch again.
   assert.equal(layYard([main, branch], gone).tracks.get('mt2')!.leads.length, 1)
 })
+
+test('a track off the line holds its height until it is clear of the line’s deck', () => {
+  const line = { xz: Array.from({ length: 2001 }, (_, i) => [i / 2, 0]).flat(), step: 0.5, length: 1000, sAt: [] }
+  const t = layYard([{ id: 'mt1', line: [100, 2.15, 250, 20, 400, 60, 600, 100], h: [null, null, null, 0.7], start: { to: 1, dir: 1 } }], undefined, line).tracks.get('mt1')!
+  let k = 0
+  while (Math.abs(t.curve.xz[2 * k + 1]) < 8) k++
+  assert.ok(heightAt(t.curve, k * t.curve.step + 55) > 13.99)
+  assert.ok(heightAt(t.curve, t.curve.length) < 0.8)
+})

@@ -3,7 +3,8 @@ import { layYard, type Yard } from '../../../src/metro/yard.ts'
 // stored or as a drag shows them, what a point of the map picks, the outlines of a selection, and the
 // steps that are committed.
 import { arcOf, geometryOf, movePart, movePillar, newPillar, pillarParts, placeOf, relaySpan, retype, SPACING, type Frame, type MetroData, type NewPillar, type PillarPart, type PillarType } from '../../../src/metro/edit.ts'
-import { metroPlanInput, type MetroGeometry, type MetroPlanInput } from '../../../src/metro/plan-input.ts'
+import { branchTracks } from '../../../src/metro/branch-input.ts'
+import { metroGeometry, metroPlanInput, type MetroGeometry, type MetroPlanInput } from '../../../src/metro/plan-input.ts'
 import { cut, extended, followLine, heightOf, removed, setHeights, slope, type Line } from '../../../src/metro/line-edit.ts'
 import { chainPoints } from '../../../src/metro/line.ts'
 import { frameAt, nearest } from '../../../src/metro/spline.ts'
@@ -39,11 +40,12 @@ const yards = new WeakMap<MapStore, { saved?: { of: string; yard: Yard }; shown?
 export function yardOf(store: MapStore, shown = false): Yard {
   let held = yards.get(store)
   if (!held) yards.set(store, (held = {}))
-  const which = shown && store.previewCount ? 'shown' : 'saved'
+  // Only a dragged track is laid anew: a drag of the line would work its whole curve out at every step.
+  const which = shown && [...store.previews.values()].some((p) => p.target.layer === 'metroTracks') ? 'shown' : 'saved'
   const of = which === 'shown' ? `${store.trackRev} ${store.previewRev}` : `${store.trackRev}`
   if (held[which]?.of === of) return held[which].yard
   const { features, line } = which === 'shown' ? store.shownTracks() : { features: store.state.metroTracks.features, line: store.trackLine() }
-  const yard = layYard(features, held[which]?.yard ?? held.saved?.yard, line)
+  const yard = layYard(features, held[which]?.yard ?? held.saved?.yard, line, which === 'shown')
   held[which] = { of, yard }
   return yard
 }
@@ -63,7 +65,10 @@ export function metroData(store: MapStore, shown = false): MetroData {
 
 export function planInput(store: MapStore, shown = false): MetroPlanInput {
   const d = metroData(store, shown)
-  return metroPlanInput(d.points, d.spans, d.stations, d.pillars)
+  const input = metroPlanInput(d.points, d.spans, d.stations, d.pillars)
+  if (!d.points.length || !d.stations.length || !store.state.metroTracks.features.length) return input
+  const tracks = branchTracks(yardOf(store, shown), metroGeometry(d.points, d.spans, d.stations))
+  return tracks.length ? { ...input, tracks } : input
 }
 
 /** A place u metres right of the centre line at a frame of it. */

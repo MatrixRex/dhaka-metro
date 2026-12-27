@@ -72,7 +72,9 @@ export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwor
     store.setExtraIssues([
       ...data.issues.map((i): Issue => {
         const at = lineToWorld(i.s)
-        return { level: 'warning', layer: 'metroPillars', id: i.id, msg: `${i.msg} (s ${Math.round(i.s)})`, x: at.x, z: at.z }
+        // A refused branch is named by its track, `:end` for the second time it leaves the line.
+        const id = i.id.replace(/:end$/, '')
+        return { level: 'warning', layer: id.startsWith('mt') ? 'metroTracks' : 'metroPillars', id, msg: `${i.msg} (s ${Math.round(i.s)})`, x: at.x, z: at.z }
       }),
       ...pillarIssues(data.onRoad),
     ])
