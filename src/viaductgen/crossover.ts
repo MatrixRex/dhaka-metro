@@ -21,6 +21,7 @@ import type { Ctx, Style } from '../stationgen/geom'
 import { DIM, V } from './kit'
 import type { Placed } from './layout'
 import { pointAt, type Frame, type Path } from './path'
+import { lead, type Lead } from '../metro/turnout'
 import { railProfile, rectProfile } from './sections'
 import { atFrame, sweep, type Mapper, type Profile } from './sweep'
 import { GAUGE_HALF, railSweep } from './track'
@@ -52,6 +53,7 @@ const W = TURNOUT.head,
   FW = TURNOUT.flangeway,
   G = GAUGE_HALF
 
+export type { Lead }
 export type Pt = [number, number]
 type Fn = (x: number) => number
 
@@ -99,25 +101,8 @@ export class Graph {
 // ------------------------------------------------------------------ layout
 
 /** Geometry of one crossover's centre line between tracks D apart. */
-export interface Lead {
-  R: number
-  /** crossing angle */
-  theta: number
-  /** x length and offset of each lead curve */
-  arc: number
-  off: number
-  /** x length of the straight between the curves (both crossings lie on it) */
-  straight: number
-  /** toe to toe */
-  length: number
-}
-
 export function crossoverLead(D = 2 * DIM.track, ratio = TURNOUT.ratio, R = TURNOUT.radius): Lead {
-  const theta = Math.atan(1 / ratio)
-  const arc = R * Math.sin(theta),
-    off = R * (1 - Math.cos(theta))
-  const straight = (D - 2 * off) / Math.tan(theta)
-  return { R, theta, arc, off, straight, length: 2 * arc + straight }
+  return lead(D, ratio, R)
 }
 
 /** Centre line samples (x, u, heading) of a crossover from u0 at xa to u1. */
