@@ -13,7 +13,7 @@ export type Pillar = { i: number; k: number; s: number; type: PillarType; set: P
 /** The shortest bay between two heavy pillars that the World Map's bridge rule allows. */
 export const BRIDGE_MIN = 40
 /** The least bay left when a pillar is moved along the line. */
-const NEAR = 5
+export const NEAR = 5
 const SHORT = 12
 /** A remainder at least this long is a span of its own. */
 const REMAINDER = 18

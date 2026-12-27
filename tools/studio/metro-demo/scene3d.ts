@@ -575,7 +575,7 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
       }
     }
     // legs are dragged at the height they are taken hold of, everything else on the ground line
-    plane.constant = hit?.kind === 'leg' || hit?.kind === 'column' ? -(Y + 2.5) : 0
+    plane.constant = hit?.kind === 'leg' || hit?.kind === 'column' || hit?.kind === 'pillar' ? -(Y + 2.5) : 0
     const ground = hit && onPlane(e)
     if (hit && ground) {
       e.stopImmediatePropagation()

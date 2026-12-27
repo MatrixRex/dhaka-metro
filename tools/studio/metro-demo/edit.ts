@@ -10,7 +10,7 @@ import type { PieceSpec, Support } from '../../../src/viaductgen/types.ts'
 import { halfAt } from '../../../src/metro/spread.ts'
 import type { TrackLayout } from '../../../src/metro/tracks.ts'
 import { addTrackPoint, COLUMN, cutSpan, frameApproaches, hasTracks, LEG, moveEntrance, movePoint, sampled, setApproach, setLength, setLink, setPillar, setTrackEnd, setTrackPoint, shiftStation, slideStation, spreadsOf, type DemoModel, type Entrance } from './model.ts'
-import { piecesOf, type Pillar, type SpanRange } from './pieces.ts'
+import { piecesOf, type Pillar, type SpanRange, NEAR } from './pieces.ts'
 
 // a median wide enough for the heavy block (4.6 m and its clearance)
 export const ROAD = { width: 24, median: 6 }
@@ -129,7 +129,7 @@ const modeOfHit = (k: Hit['kind']): EditMode => (k === 'track' || k === 'track-p
 
 /** The handles of a mode; a track's dots show only while it or its crossover is selected. */
 export function handlesIn(m: DemoModel, mode: EditMode, sel: Selection) {
-  return handles(m).filter(({ hit }) => modeOfHit(hit.kind) === mode && (mode !== 'tracks' || ((sel?.type === 'track' || sel?.type === 'link') && 'id' in hit && sel.id === hit.id)))
+  return handles(m).filter(({ hit }) => modeOfHit(hit.kind) === mode && (hit.kind !== 'pillar' || (sel?.type === 'pillar' && sel.i === hit.i && sel.k === hit.k)) && (mode !== 'tracks' || ((sel?.type === 'track' || sel?.type === 'link') && 'id' in hit && sel.id === hit.id)))
 }
 
 /** A drag that moves only tracks: the rest follows when it is let go. */
@@ -193,6 +193,9 @@ export function handles(m: DemoModel): Handle[] {
     if (plan.type !== 'portal') continue
     for (const side of [-1, 1] as const) out.push({ hit: { kind: 'leg', i, k, side, s }, ...at(d.curve, s, side * legDistance(plan.legs, side)), y })
   }
+  // the selected pillar's own dot, to slide it along
+  // an L pillar's dot stands on the line: its column has a dot of its own
+  for (const { i, k, s, plan } of d.pillars) out.push({ hit: { kind: 'pillar', i, k }, ...at(d.curve, s, plan.type === 'pier' && !plan.l ? plan.x : 0), y: DIM.ground + 2.5 })
   return out
 }
 
@@ -309,8 +312,23 @@ export function startDrag(start: DemoModel, hit: Hit, x0: number, z0: number): D
       const p = cut.points[hit.i + 1]
       return { selection: { type: 'point', id: p.id }, to: (x, z) => movePoint(cut, p.id, x, z) }
     }
-    case 'pillar':
-      return { selection: { type: 'pillar', i: hit.i, k: hit.k }, to: () => start }
+    case 'pillar': {
+      // along the line only, between its neighbours; the line's end pillars stay
+      const p = pillarOf(d, hit.i, hit.k)!,
+        j = d.pillars.indexOf(p),
+        s0 = d.spans[hit.i].s0
+      const lo = (d.pillars[j - 1]?.s ?? 0) + NEAR,
+        hi = (d.pillars[j + 1]?.s ?? d.curve.length) - NEAR
+      const held = nearest(d.curve, x0, z0).s,
+        ends = p.s <= 1e-6 || p.s >= d.curve.length - 1e-6
+      return {
+        selection: { type: 'pillar', i: hit.i, k: hit.k },
+        to: (x, z) => {
+          const s = Math.max(lo, Math.min(hi, p.s + nearest(d.curve, x, z).s - held))
+          return ends || Math.abs(s - p.s) < 0.05 ? start : setPillar(start, hit.i, hit.k, { at: Math.round((s - s0) * 10) / 10 })
+        },
+      }
+    }
     case 'leg':
     case 'column': {
       const f = frameAt(d.curve, hit.s)

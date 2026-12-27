@@ -858,7 +858,7 @@ export const adapter: StudioAdapter = {
           distBoxes.push({ read, ...l })
         }
         const reset = (title: string, patch: PillarSet) => f.addButton({ title }).on('click', () => commit(set(patch)))
-        distance('Along span m', { min: 0, max: Math.ceil(span.s1 - span.s0) }, (q) => q.s - span.s0, (at) => ({ at }))
+        distance('Along span m', { min: -30, max: Math.ceil(span.s1 - span.s0) + 30 }, (q) => q.s - span.s0, (at) => ({ at }))
         if (p.set.at !== undefined) reset('Back to the laid place', { at: undefined })
         if (p.plan.type === 'portal')
           for (const [side, key, name] of [
@@ -1138,7 +1138,7 @@ export const adapter: StudioAdapter = {
       }
       if (hover?.kind === 'point') return `Point ${hover.id}: drag to bend the line. Ctrl-click removes it.`
       if (hover?.kind === 'control') return 'Click to select this span, drag to add a point and bend the line.'
-      if (hover?.kind === 'pillar') return 'Click to select this pillar.'
+      if (hover?.kind === 'pillar') return 'Drag to slide this pillar along the line. Click to select it.'
       if (hover?.kind === 'leg' || hover?.kind === 'column') return 'Drag to move this pillar leg.'
       return 'Click the line or a pillar to select it. Drag a dot to move it. Drag elsewhere to move the view.'
     }
@@ -1157,6 +1157,8 @@ export const adapter: StudioAdapter = {
         let text = preview ? 'Release to build' : tool ? (plan?.text ?? `Move over the tracks to see the ${tool === 'cross' ? 'crossover' : 'scissors'}, then click. Esc or right-click stops.`) : hintFor()
         if (preview && draggedTrack && draggedTrack.kind === 'link') text = `Crossover ${labelOf(preview, draggedTrack.id)}: ${draggedTrack.far ? `${preview.links.find((l) => l.id === (draggedTrack as { id: string }).id)!.length} m long` : `starts ${where(preview.links.find((l) => l.id === (draggedTrack as { id: string }).id)!.at)}`}. Let go to build`
         else if (preview && draggedTrack && draggedTrack.kind !== 'track') text = `${trackText(preview, draggedTrack)}. Release to build`
+        const slid = preview && !draggedLeg && !draggedTrack && dragSelection?.type === 'pillar' ? pillarOf(derive(preview), dragSelection.i, dragSelection.k) : undefined
+        if (slid) text = `ms${slid.i + 1}.${slid.k + 1} ${(slid.s - derive(preview!).spans[slid.i].s0).toFixed(1)} m along the span. Release to build`
         if (preview && draggedLeg) text = `ms${draggedLeg.i + 1}.${draggedLeg.k + 1} ${dragText(preview, draggedLeg)} from the line centre. Release to build`
         if (hint.textContent !== text) hint.textContent = text
       },

@@ -440,7 +440,7 @@ export function planLayers(env: PlanEnv): MapLayer[] {
             if (env.show.extra) dot(g, h.x, h.z, hit.kind === 'track-point' ? 4.5 : 5, picked ? PALETTE.selection.accent : hit.kind === 'track-point' ? '#ff9a2e' : hit.kind === 'link' ? '#ff6bd0' : '#ffd23f')
           } else if (hit.kind === 'entrance') {
             if (env.show.entrances) dot(g, h.x, h.z, 4, PALETTE.handle.vertex)
-          } else if (hit.kind === 'leg' || hit.kind === 'column') {
+          } else if (hit.kind === 'leg' || hit.kind === 'column' || hit.kind === 'pillar') {
             if (env.show.pillars) dot(g, h.x, h.z, 4, PALETTE.section.portal.stroke)
           } else if (env.show.stations) {
             dot(g, h.x, h.z, 6, hit.kind === 'move' ? PALETTE.selection.accent : hit.kind === 'approach' ? '#ffd23f' : '#9ec5ff')
