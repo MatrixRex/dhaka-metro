@@ -63,15 +63,57 @@ export const leastRadius = (du: number, L: number) => (du ? (L * L) / (5.77 * Ma
 
 export const nameOf = (id: TrackRef) => (id === 0 ? 'line 0' : id === 1 ? 'line 1' : `track ${id}`)
 
-/** A track's place between its own points. */
-function between(points: readonly TrackPoint[], a: number) {
-  if (a <= points[0].at) return points[0].u
-  for (let i = 1; i < points.length; i++) {
-    const p = points[i - 1],
-      q = points[i]
-    if (a < q.at) return p.u + (q.u - p.u) * ease((a - p.at) / (q.at - p.at))
+type Control = readonly [at: number, u: number]
+const controls = new WeakMap<readonly TrackPoint[], Control[]>()
+
+/** The points as a B-spline's control line, each end trebled along the line: the track starts and
+ *  ends exactly on its end points, parallel to the line, and is pulled towards the others. */
+function controlsOf(points: readonly TrackPoint[]) {
+  let c = controls.get(points)
+  if (!c) {
+    const end = (p: TrackPoint, next: TrackPoint): Control[] => {
+      const h = Math.abs(next.at - p.at) / 3
+      return [[p.at - h, p.u], [p.at, p.u], [p.at + h, p.u]]
+    }
+    const n = points.length
+    c = [...end(points[0], points[1]), ...points.slice(1, -1).map((p) => [p.at, p.u] as const), ...end(points[n - 1], points[n - 2])]
+    controls.set(points, c)
   }
-  return points[points.length - 1].u
+  return c
+}
+
+/** A track's place between its own points: the cubic B-spline of them, as the line's. */
+export function between(points: readonly TrackPoint[], a: number) {
+  const first = points[0],
+    last = points[points.length - 1]
+  if (a <= first.at) return first.u
+  if (a >= last.at) return last.u
+  const c = controlsOf(points)
+  const value = (i: number, t: number, k: 0 | 1) => {
+    const r = 1 - t
+    return (r * r * r * c[i][k] + (3 * t * t * t - 6 * t * t + 4) * c[i + 1][k] + (-3 * t * t * t + 3 * t * t + 3 * t + 1) * c[i + 2][k] + t * t * t * c[i + 3][k]) / 6
+  }
+  let i = 0
+  while (i < c.length - 4 && value(i, 1, 0) < a) i++
+  let lo = 0,
+    hi = 1
+  for (let k = 0; k < 30; k++) {
+    const m = (lo + hi) / 2
+    if (value(i, m, 0) < a) lo = m
+    else hi = m
+  }
+  return value(i, (lo + hi) / 2, 1)
+}
+
+/** The least radius a track's own bends get, on a straight line. */
+export function bendRadius(points: readonly TrackPoint[]) {
+  let least = Infinity
+  const last = points[points.length - 1].at
+  for (let a = points[0].at; a <= last; a += 2) {
+    const bend = Math.abs(between(points, a - 2) - 2 * between(points, a) + between(points, a + 2)) / 4
+    if (bend > 1e-6) least = Math.min(least, 1 / bend)
+  }
+  return least
 }
 
 export function placeTracks(input: TrackInput): TrackLayout {

@@ -9,7 +9,7 @@ import { DIM } from '../../../src/viaductgen/index'
 import { createImagery } from '../worldmap/tiles'
 import { createWorldMapView } from '../worldmap/view'
 import { minRadius } from '../../../src/metro/spread.ts'
-import { leastRadius, type TrackEnd, type TrackPoint, type TrackRef } from '../../../src/metro/tracks.ts'
+import { bendRadius, type TrackEnd, type TrackPoint, type TrackRef } from '../../../src/metro/tracks.ts'
 import { areaHit, approachEnd, at, derive, edgesAt, handles, isTrackHit, legDistance, modeOf, pillarOf, spanCounts, startDrag, trackAt, type Drag, type EditMode, type Hit, type Selection } from '../metro-demo/edit.ts'
 import { clickAt, colourOf, COLOUR, labelOf, path, plain, planCross, planTrack, trackAt as laidAt, trackFrom, where, type Click, type Overlay, type Placement, type ToolKind } from '../metro-demo/tool.ts'
 import {
@@ -312,6 +312,16 @@ export const adapter: StudioAdapter = {
         if (laid) {
           next.lines.push({ pts: path(model, laid), colour: COLOUR.hover, width: 1.6 })
           if (pointer) next.labels.push({ x: pointer.x, z: pointer.z, text: nameFor(laid.id), colour: '#fff' })
+        }
+      }
+      // the selected track's control line, as the line's: the curve is pulled towards its points
+      if (!tool && editing === 'tracks' && selection?.type === 'track') {
+        const m = shown(),
+          id = selection.id,
+          t = m.tracks.find((q) => q.id === id)
+        if (t && t.points.length > 1) {
+          const d = derive(m)
+          next.lines.push({ pts: t.points.map((p) => at(d.curve, d.centre + p.at, p.u)), colour: colourOf(m, id), width: 0.5, dashed: true })
         }
       }
       overlay = next
@@ -779,8 +789,7 @@ export const adapter: StudioAdapter = {
         const t = m.tracks.find((q) => q.id === s.id),
           laid = d.layout.tracks.find((q) => q.id === s.id)
         if (t) {
-          let least = Infinity
-          for (let i = 1; i < t.points.length; i++) least = Math.min(least, leastRadius(t.points[i].u - t.points[i - 1].u, t.points[i].at - t.points[i - 1].at))
+          const least = bendRadius(t.points)
           const own = d.layout.warnings.filter((w) => w.includes(`track ${t.id}`))
           info.track = [laid ? `${(laid.s1 - laid.s0).toFixed(0)} m long` : 'not built', `sharpest bend ${least > 20000 ? 'none' : 'radius ' + least.toFixed(0) + ' m'}`, ...own.map((w) => `! ${plain(m, w)}`)].join('\n')
         }
