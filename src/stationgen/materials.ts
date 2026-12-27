@@ -95,6 +95,10 @@ const PARTS: [number, number, number, number, number][] = [
 const arr = (i: number) => `float[${PARTS.length}](${PARTS.map((p) => p[i].toFixed(3)).join(', ')})`
 
 const VERT_PARS = /* glsl */ `
+#ifdef USE_INSTANCING
+// which world axes this vertex's uv was projected from (instancing.ts UV_AXIS)
+attribute float aAxis;
+#endif
 attribute float aPart;
 attribute float aLit;
 varying float vSPart;
@@ -106,9 +110,16 @@ varying vec2 vSUv;
 const VERT_BODY = /* glsl */ `
 vSPart = aPart;
 vSLit = aLit;
-vSWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
-vSNormal = normalize(mat3(modelMatrix) * objectNormal);
 vSUv = uv;
+vec4 sLocal = vec4(transformed, 1.0);
+#ifdef USE_INSTANCING
+// a copy is only moved: its world-projected uv moves with it, as if written out in place
+sLocal = instanceMatrix * sLocal;
+vec3 sAt = instanceMatrix[3].xyz;
+if (aAxis > 0.5) vSUv += aAxis < 1.5 ? sAt.xz : aAxis < 2.5 ? sAt.zy : sAt.xy;
+#endif
+vSWorld = (modelMatrix * sLocal).xyz;
+vSNormal = normalize(mat3(modelMatrix) * objectNormal);
 `
 
 // Moving geometry (see Ctx.moving). Escalator steps ride a chain path in the escalator's frame.
@@ -343,8 +354,8 @@ export function createStationMaterials(
   }`,
         )
     }
-    if (bevel) attachHotCompile('station-bevel', surface, 'station-surface-bevel-v1', withBevel(compile))
-    else attachHotCompile('architecture', surface, moving ? 'station-move-v5' : 'station-surface-v5', compile)
+    if (bevel) attachHotCompile('station-bevel', surface, 'station-surface-bevel-v2', withBevel(compile))
+    else attachHotCompile('architecture', surface, moving ? 'station-move-v6' : 'station-surface-v6', compile)
     surface.userData.archUniforms = archUniforms
     registerLiveObject('architecture', surface, (_m, p: ArchitectureParams) => {
       applyArchitectureParams(archUniforms, p)

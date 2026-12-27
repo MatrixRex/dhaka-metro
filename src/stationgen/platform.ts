@@ -99,6 +99,9 @@ function screenDoors(ctx: Ctx, atlas: SignAtlas, xEdge: number, face: number, zM
 }
 
 function bench(ctx: Ctx, x: number, z: number, along: boolean) {
+  ctx.solid(() => benchNow(ctx, x, z, along))
+}
+function benchNow(ctx: Ctx, x: number, z: number, along: boolean) {
   const y = 1.09
   ctx.at(x, y, z, along ? 0 : Math.PI / 2, () => {
     for (const s of [-1, 1]) ctx.box(-0.22, 0.22, 0, 0.4, s * 0.75 - 0.15, s * 0.75 + 0.15, C.plaster)
@@ -163,6 +166,9 @@ function hangingSign(ctx: Ctx, spec: StationSpec, rect: [number, number, number,
 const SIGN = { y: 2.0, outer: 0.72, inner: 0.555, ring: 0.045, w: 1.95, h: 0.58, plate: 0.07 }
 
 function roundel(ctx: Ctx, atlas: SignAtlas, x: number, z: number, yaw: number) {
+  ctx.solid(() => roundelNow(ctx, atlas, x, z, yaw))
+}
+function roundelNow(ctx: Ctx, atlas: SignAtlas, x: number, z: number, yaw: number) {
   const { y, outer, inner, ring, w, h, plate } = SIGN
   ctx.at(x, 1.09, z, yaw, () => {
     const buf = ctx.buf('surface')
@@ -228,6 +234,9 @@ function roundel(ctx: Ctx, atlas: SignAtlas, x: number, z: number, yaw: number) 
 }
 
 function bin(ctx: Ctx, x: number, z: number) {
+  ctx.solid(() => binNow(ctx, x, z))
+}
+function binNow(ctx: Ctx, x: number, z: number) {
   ctx.tube(v3(x, 1.09, z), v3(x, 1.95, z), 0.2, C.stainless, 10)
   ctx.tube(v3(x, 1.95, z), v3(x, 2.0, z), 0.16, C.black, 10)
 }

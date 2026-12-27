@@ -93,9 +93,24 @@ gets a band on every facet and reads as twisted rope. The train uses it; the def
 The bake copies attributes by raw value, so normalized integer attributes (vertex colour, AO)
 survive on the copied vertices; `getComponent()` would have zeroed them.
 
-- The Uttara North station variant at LOD0 (`surfaceBevel` in `src/stationgen/materials.ts`, baked in
-  `buildStationSteps`), with the shared `width`. It takes the baked geometry from 36 to 73 MB and the
-  station build from about 0.3 s to 1.7 s; triangles and draw calls do not change.
+- The Uttara North station variant at LOD0 (`surfaceBevel` in `src/stationgen/materials.ts`), with the
+  shared `width`. It is baked once per master piece (below), so it costs no more than about 0.3 s of
+  extra build time when nothing is cached and the geometry is smaller than before the bevel.
+
+## Station masters and copies
+
+The station kit marks every closed piece it writes (`Ctx.solid` in `src/stationgen/geom.ts`; the
+primitives do it themselves). `src/stationgen/instancing.ts` keeps pieces that differ only in where
+they stand as one master, bakes it once and caches it for every station after. With
+`BuildOptions.copies` (the Studio's Stations adapter) the masters that save the most triangles
+(`COPIES`: at most 40, at least 1000 triangles saved) are `InstancedMesh` draws that share the cached
+geometry; every other copy is written out from the baked master into its group's merged mesh.
+Copies are only moved, never turned, mirrored or stretched: each mirrored or other-sized piece is its
+own master. The shader moves a copy's world-projected UVs with it (`aAxis`).
+
+Without `copies` the meshes are as before, one merged mesh per group and material. The game
+(`src/stations.ts`) and the Metro Editor's worker need that, because they bend every vertex along the
+line; drawing copies there would mean placing each one on the curve instead.
 
 ## Not done yet
 

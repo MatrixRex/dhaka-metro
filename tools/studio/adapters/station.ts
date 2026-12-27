@@ -380,7 +380,7 @@ export const adapter: StudioAdapter = {
 
       atlas = createSignAtlas(nm)
       materials.setAtlas(atlas.texture)
-      built = buildStation(spec, materials, atlas, { entranceLod: state.entranceLod })
+      built = buildStation(spec, materials, atlas, { entranceLod: state.entranceLod, copies: true })
       stage.adapterRoot.add(built.group)
       if (spec.variant === 'uttara') {
         far = ([1, 2] as const).map((l) => buildStation(spec, materials, atlas!, { lod: l }))

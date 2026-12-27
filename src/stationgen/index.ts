@@ -10,7 +10,6 @@
 // platform level, concourse, stairs/escalators/lifts, street entrances, ground, approaches),
 // each writing into shared buffers: one mesh per scene group and material.
 import * as T from 'three'
-import { bakeBevel, compact } from '../bevel/bake'
 import { Ctx, type MatKey } from './geom'
 import type { StationMaterials } from './materials'
 import type { SignAtlas } from './signs'
@@ -24,6 +23,7 @@ import { circulationSet } from './vertical'
 import { entrances, type EntranceLod } from './entrance'
 import { ground, approach } from './ground'
 import { uttaraSteps } from './uttara'
+import { surfaceMeshes } from './instancing'
 
 export * from './types'
 export { stationSpec } from './layout'
@@ -63,6 +63,9 @@ export interface BuildOptions {
   lods?: boolean
   /** Which level of detail the part 'entrances' is built at, without `lods`. */
   entranceLod?: EntranceLod
+  /** Draw the most repeated pieces as InstancedMesh copies of masters shared by all stations
+   *  (instancing.ts). Only for stations that stand straight: a bent one needs its vertices. */
+  copies?: boolean
   /** The level of detail of a whole 'uttara' variant station. */
   lod?: EntranceLod
 }
@@ -113,20 +116,23 @@ export function* buildStationSteps(
     if (opts.ground !== false) ground(ctx, spec)
     if (opts.approach !== false) approach(ctx, spec)
   }
-  const parts = ctx.finish(materials)
   // the bevel sub shader on the Uttara North variant, up close only
-  if (spec.variant === 'uttara' && !opts.lod && materials.surfaceBevel)
-    for (const g of parts.values())
-      for (const m of g.children as T.Mesh[]) {
-        if (m.material !== materials.surface) continue
-        yield
-        const plain = m.geometry
-        m.geometry = compact(bakeBevel(plain, { maxWidth: 0.04, smoothNormals: true }).geometry)
-        m.geometry.computeBoundingSphere()
-        m.geometry.computeBoundingBox()
-        m.material = materials.surfaceBevel
-        plain.dispose()
-      }
+  const bevel = spec.variant === 'uttara' && !opts.lod && !!materials.surfaceBevel
+  // the far levels are a few thousand triangles: not worth a draw per master
+  const copies = !!opts.copies && !opts.lod
+  const repeats = bevel || copies
+  const parts = ctx.finish(materials, repeats ? 'surface' : undefined)
+  if (repeats) {
+    yield
+    const buffers = new Map([...ctx.buffers].flatMap(([name, m]) => (m.get('surface')?.idx.length ? [[name, m.get('surface')!] as const] : [])))
+    for (const [name, meshes] of surfaceMeshes(buffers, bevel ? materials.surfaceBevel! : materials.surface, { bevel, copies })) {
+      const g = parts.get(name)!
+      // surface first, as finish() orders them
+      const others = [...g.children]
+      g.clear()
+      g.add(...meshes, ...others)
+    }
+  }
   const group = new T.Group()
   group.name = 'station:' + spec.names.en
   group.position.x = CENTRE_X
@@ -141,7 +147,8 @@ export function* buildStationSteps(
       const m = o as T.Mesh
       if (m.isMesh) {
         meshes++
-        t += (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3
+        const n = (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3
+        t += n * ((m as T.InstancedMesh).isInstancedMesh ? (m as T.InstancedMesh).count : 1)
       }
     })
     perGroup[name] = t
@@ -157,7 +164,10 @@ export function* buildStationSteps(
     dispose() {
       group.traverse((o) => {
         const m = o as T.Mesh
-        if (m.isMesh) m.geometry.dispose()
+        if (!m.isMesh) return
+        // a master stays for the stations still to come; only its places go
+        if ((m as T.InstancedMesh).isInstancedMesh) (m as T.InstancedMesh).dispose()
+        if (!m.geometry.userData.shared) m.geometry.dispose()
       })
     },
   }

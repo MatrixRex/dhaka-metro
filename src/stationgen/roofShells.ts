@@ -353,6 +353,9 @@ export function shellRoof(ctx: Ctx, spec: StationSpec) {
 
 /** One shell's top sheet or underside: a grid over the arch (along) × s (across). */
 function shellSheet(ctx: Ctx, g: ShellGeom, zk: number, arch: [number, number][], ss: (number | ((t: number) => number))[], end: number, OV: number, st: Style, under: boolean, lift?: number) {
+  ctx.solid(() => shellSheetNow(ctx, g, zk, arch, ss, end, OV, st, under, lift))
+}
+function shellSheetNow(ctx: Ctx, g: ShellGeom, zk: number, arch: [number, number][], ss: (number | ((t: number) => number))[], end: number, OV: number, st: Style, under: boolean, lift?: number | undefined) {
   // offset along the vault normal: the underside 0.16 under the top (as the rims), a vent panel
   // lifted off the sheet
   const off = lift ?? (under ? -0.16 : 0)
@@ -419,6 +422,9 @@ function face(ctx: Ctx, q: T.Vector3[], uv: number[], want: T.Vector3, st: Style
 
 /** Thick rim along one shell edge (e = ±1) on one side, from the shoe to the glass apex. */
 function rim(ctx: Ctx, g: ShellGeom, zk: number, side: number, e: number, st: Style) {
+  ctx.solid(() => rimNow(ctx, g, zk, side, e, st))
+}
+function rimNow(ctx: Ctx, g: ShellGeom, zk: number, side: number, e: number, st: Style) {
   // down only to the sheet's underside: from inside the leg is what shows
   const up = 0.22,
     down = 0.16,
@@ -467,6 +473,9 @@ function rim(ctx: Ctx, g: ShellGeom, zk: number, side: number, e: number, st: St
 
 /** A pointed glazed triangle between shells at zA and zB on one side, triangulated, with bars. */
 function glassBay(ctx: Ctx, g: ShellGeom, zA: number, zB: number, side: number) {
+  ctx.solid(() => glassBayNow(ctx, g, zA, zB, side))
+}
+function glassBayNow(ctx: Ctx, g: ShellGeom, zA: number, zB: number, side: number) {
   const N = TIP
   const rows: T.Vector3[][] = []
   for (let i = 0; i <= N; i++) {
@@ -563,6 +572,9 @@ function diagrid(ctx: Ctx, g: ShellGeom, zMin: number, zMax: number, anchor: num
 
 /** An inclined leg under one shell edge, from the shoe up to the glass apex. */
 function leg(ctx: Ctx, g: ShellGeom, zk: number, side: number, e: number) {
+  ctx.solid(() => legNow(ctx, g, zk, side, e))
+}
+function legNow(ctx: Ctx, g: ShellGeom, zk: number, side: number, e: number) {
   const pts: T.Vector3[] = []
   for (let i = 0; i <= TIP; i++) {
     const t = (g.tj * i) / TIP
@@ -612,6 +624,9 @@ function sweep(ctx: Ctx, path: Frame[], sec: [number, number][], st: Style) {
  * through the same points as the cut in the sheet.
  */
 function roofVent(ctx: Ctx, g: ShellGeom, zc: number, halfZ: number, crown: number[]) {
+  ctx.solid(() => roofVentNow(ctx, g, zc, halfZ, crown))
+}
+function roofVentNow(ctx: Ctx, g: ShellGeom, zc: number, halfZ: number, crown: number[]) {
   const VX = VENT.halfX
   // shell surface at (x, z), on the shell whose frame is nearest
   const bay = 2 * g.W

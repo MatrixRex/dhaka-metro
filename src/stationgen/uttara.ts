@@ -127,6 +127,9 @@ type P2 = [number, number]
  * profiles that share a face carry the texture across.
  */
 function extrude(ctx: Ctx, profile: P2[], z0: number, z1: number, s: ReturnType<typeof style>, caps = true, uAt?: P2) {
+  ctx.solid(() => extrudeNow(ctx, profile, z0, z1, s, caps, uAt))
+}
+function extrudeNow(ctx: Ctx, profile: P2[], z0: number, z1: number, s: ReturnType<typeof style>, caps: boolean, uAt: P2 | undefined) {
   let area = 0
   profile.forEach(([ax, ay], i) => {
     const [bx, by] = profile[(i + 1) % profile.length]
@@ -395,6 +398,9 @@ function facades(ctx: Ctx, spec: StationSpec, atlas: SignAtlas, lod: EntranceLod
  * toward the ends (`ao`, 1 = none), where it runs into what it joins.
  */
 function rod(ctx: Ctx, a: T.Vector3, b: T.Vector3, r: number, s: ReturnType<typeof style>, sides: number, ao = 1, r2 = r, caps = false) {
+  ctx.solid(() => rodNow(ctx, a, b, r, s, sides, ao, r2, caps))
+}
+function rodNow(ctx: Ctx, a: T.Vector3, b: T.Vector3, r: number, s: ReturnType<typeof style>, sides: number, ao: number, r2: number, caps: boolean) {
   const axis = b.clone().sub(a)
   const len = axis.length()
   if (len < 1e-3) return
@@ -447,6 +453,9 @@ function strut(ctx: Ctx, a: T.Vector3, b: T.Vector3, r: number, lod: EntranceLod
  * a collar under the head, the struts that carry the roof, and the rain-water pipe.
  */
 function roofColumn(ctx: Ctx, spec: StationSpec, y: (x: number) => number, s: number, z: number, lod: EntranceLod) {
+  ctx.solid(() => roofColumnNow(ctx, spec, y, s, z, lod))
+}
+function roofColumnNow(ctx: Ctx, spec: StationSpec, y: (x: number) => number, s: number, z: number, lod: EntranceLod) {
   const d = spec.dims
   const L2 = d.length / 2
   const x = s * VX
