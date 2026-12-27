@@ -6,8 +6,9 @@ import { frameLines } from '../../../src/stationgen/structure.ts'
 import { mastReach } from '../../../src/viaductgen/layout.ts'
 import { PALETTE } from '../worldmap/palette'
 import type { DrawContext, MapLayer, Point, WorldMapView } from '../worldmap/view'
-import { at, derive, entrancePlace, halfOf, handles, isTrackHit, shiftOf, trackAt, type Hit, type Selection } from './edit.ts'
+import { at, derive, entrancePlace, halfOf, handles, handlesIn, isTrackHit, shiftOf, trackAt, type EditMode, type Hit, type Selection } from './edit.ts'
 import { namesOf, type DemoModel } from './model.ts'
+import { colourOf, labelOf, path, type Overlay } from './tool.ts'
 
 export const LAYERS = {
   survey: 'Surveyed centre line',
@@ -35,6 +36,16 @@ export type PlanEnv = {
   track(): Hit | null
   show: Record<LayerId, boolean>
   survey: number[]
+  edit(): EditMode
+  /** The hover highlight and the placement tool's preview, over everything. */
+  overlay(): Overlay
+}
+
+/** How solid each layer is while something else is being edited; left out: not drawn. */
+const FADE: Record<EditMode, Partial<Record<LayerId, number>>> = {
+  line: { survey: 1, spans: 1, pillars: 1, catenary: 1, track: 1, extra: 0.35, stations: 0.35, entrances: 0.35, control: 1 },
+  station: { track: 0.35, extra: 0.25, stations: 1, entrances: 1 },
+  tracks: { track: 1, extra: 1, stations: 0.35 },
 }
 
 /** A line along the curve from s0 to s1, u metres right of it. */
@@ -98,6 +109,55 @@ function traceTracks(g: DrawContext, m: DemoModel, colour: string, width: number
   // dark under light, so the edges read over any imagery
   stroke(g, 'rgba(8,10,14,0.85)', 4 * g.px, dash)
   stroke(g, '#ffe6a3', 1.8 * g.px, dash)
+}
+
+/** The deck as one faint shape: where tracks can stand. */
+function fillDeck(g: DrawContext, m: DemoModel) {
+  const d = derive(m)
+  g.ctx.beginPath()
+  for (const p of d.pieces)
+    for (const run of p.girders) {
+      const n = Math.max(1, Math.ceil((run.b - run.a) / 3))
+      for (let i = 0; i <= 2 * n + 1; i++) {
+        const back = i > n,
+          s = run.a + ((run.b - run.a) * (back ? 2 * n + 1 - i : i)) / n,
+          box = run.params(s),
+          q = at(d.curve, s, box.c + (back ? 1 : -1) * box.e)
+        if (i) g.ctx.lineTo(q.x, q.z)
+        else g.ctx.moveTo(q.x, q.z)
+      }
+      g.ctx.closePath()
+    }
+  g.ctx.fillStyle = 'rgba(225,230,240,0.3)'
+  g.ctx.fill()
+}
+
+/** Tracks mode: each track one line with its own colour and name. */
+function traceNamed(g: DrawContext, m: DemoModel, sel: Selection) {
+  const d = derive(m)
+  const picked = (id: unknown) => (sel?.type === 'track' || sel?.type === 'link') && sel.id === id
+  for (const t of d.layout.tracks) {
+    g.ctx.beginPath()
+    for (const q of path(m, t)) g.ctx.lineTo(q.x, q.z)
+    if (picked(t.id)) stroke(g, PALETTE.selection.accent, Math.max(1.6, 9 * g.px))
+    stroke(g, 'rgba(8,10,14,0.85)', Math.max(0.8, 5 * g.px))
+    stroke(g, colourOf(m, t.id), Math.max(0.5, 2.6 * g.px))
+    for (const [kind, s] of [
+      [t.start, t.s0],
+      [t.end, t.s1],
+    ] as const) {
+      if (kind !== 'buffer') continue
+      patch(g, m, s - 0.6, s + 0.6, t.u(s) - 1.4, t.u(s) + 1.4)
+      g.ctx.fillStyle = '#ff5c5c'
+      g.ctx.fill()
+    }
+    // the name a third along, clear of the station's own label
+    const half = m.station.length / 2
+    let s = t.link ? (t.s0 + t.s1) / 2 : t.s0 + (t.s1 - t.s0) * (t.id === 1 ? 0.3 : 0.22)
+    if (!t.link && Math.abs(s - d.centre) < half) s = d.centre + half + 25
+    const p = at(d.curve, Math.min(t.s1, Math.max(t.s0, s)), t.u(Math.min(t.s1, Math.max(t.s0, s))))
+    g.label(labelOf(m, t.id), p.x, p.z, { fill: colourOf(m, t.id), size: 15 })
+  }
 }
 
 /** The extra tracks and crossovers, their toes and buffer stops. */
@@ -170,7 +230,10 @@ export function planLayers(env: PlanEnv): MapLayer[] {
   const layer = (id: LayerId, draw: (g: DrawContext, m: DemoModel) => void, model = env.settled): MapLayer => ({
     id,
     draw: (g) => {
-      if (env.show[id]) draw(g, model())
+      const solid = FADE[env.edit()][id]
+      if (!env.show[id] || !solid) return
+      g.ctx.globalAlpha = solid
+      draw(g, model())
     },
   })
 
@@ -253,8 +316,8 @@ export function planLayers(env: PlanEnv): MapLayer[] {
         }
       }
     }),
-    layer('track', (g, m) => traceTracks(g, m, PALETTE.track, Math.max(0.35, 1.4 * g.px)), env.model),
-    layer('extra', (g, m) => traceExtra(g, m, env.selection()), env.model),
+    layer('track', (g, m) => (env.edit() === 'tracks' ? fillDeck(g, m) : traceTracks(g, m, PALETTE.track, Math.max(0.35, 1.4 * g.px))), env.model),
+    layer('extra', (g, m) => (env.edit() === 'tracks' ? traceNamed(g, m, env.selection()) : traceExtra(g, m, env.selection())), env.model),
     layer('stations', (g, m) => {
       const d = derive(m),
         half = m.station.length / 2,
@@ -273,6 +336,7 @@ export function planLayers(env: PlanEnv): MapLayer[] {
         g.ctx.fill()
         stroke(g, 'rgba(158,197,255,0.6)', g.px)
       }
+      if (env.edit() === 'tracks') return g.label('station', at(d.curve, d.centre, 0).x, at(d.curve, d.centre, 0).z, { fill: PALETTE.station.label, size: 12 })
       // the three rows of columns: both facades and the middle
       for (const z of frameLines(spec))
         for (const u of [-(wide - 0.2), 0, wide - 0.2]) {
@@ -367,7 +431,7 @@ export function planLayers(env: PlanEnv): MapLayer[] {
       draw: (g) => {
         const m = env.model(),
           sel = env.selection()
-        for (const h of handles(m)) {
+        for (const h of handlesIn(m, env.edit(), sel)) {
           const { hit } = h
           if (hit.kind === 'point') {
             if (env.show.control) dot(g, h.x, h.z, 5, sel?.type === 'point' && sel.id === hit.id ? PALETTE.selection.accent : PALETTE.handle.vertex)
@@ -396,6 +460,21 @@ export function planLayers(env: PlanEnv): MapLayer[] {
         if (h) g.label(text, h.x, h.z, { dy: -16, fill: '#ffd23f', size: 12 })
       },
     },
+    {
+      id: 'overlay',
+      draw: (g) => {
+        const o = env.overlay()
+        for (const l of o.lines) {
+          g.ctx.beginPath()
+          for (const q of l.pts) g.ctx.lineTo(q.x, q.z)
+          const w = Math.max(l.width * 0.6, l.width * 3 * g.px)
+          const dash = l.dashed ? [7 * g.px, 6 * g.px] : []
+          stroke(g, 'rgba(8,10,14,0.7)', w + 2.5 * g.px, dash)
+          stroke(g, l.colour, w, dash)
+        }
+        for (const l of o.labels) g.label(l.text, l.x, l.z, { dy: -20, fill: l.colour, size: 13 })
+      },
+    },
   ]
 }
 
@@ -419,12 +498,12 @@ export function dragText(m: DemoModel, drag: Extract<Hit, { kind: 'leg' | 'colum
   return `${drag.side < 0 ? 'left' : 'right'} leg ${(drag.side < 0 ? set.legLeft : set.legRight)?.toFixed(1)} m`
 }
 
-/** The round handle nearest the pointer, within `tol` metres; the first kind listed wins. */
-export function handleAt(m: DemoModel, p: Point, tol: number, show: Record<LayerId, boolean>): Hit | null {
+/** The mode's round handle nearest the pointer, within `tol` metres; the first kind listed wins. */
+export function handleAt(m: DemoModel, p: Point, tol: number, show: Record<LayerId, boolean>, mode: EditMode, sel: Selection): Hit | null {
   for (const group of ['entrance', 'station', 'track', 'point', 'leg'] as const) {
     let best = tol,
       hit: Hit | null = null
-    for (const h of handles(m)) {
+    for (const h of handlesIn(m, mode, sel)) {
       const k = h.hit.kind
       const is = k === 'entrance' || k === 'point' || k === 'leg' ? k : k === 'column' ? 'leg' : k === 'track-point' || k === 'track-end' || k === 'link' ? 'track' : 'station'
       if (is !== group || !show[is === 'entrance' ? 'entrances' : is === 'point' ? 'control' : is === 'leg' ? 'pillars' : is === 'track' ? 'extra' : 'stations']) continue

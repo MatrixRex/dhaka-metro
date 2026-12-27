@@ -92,6 +92,142 @@ try {
     await settle(1500)
   }
 
+  const ux = (name) => page.screenshot({ path: resolve(out, `ux-${name}.png`) })
+  const pointOn = async (view, at, u) => {
+    const q = await place(at, u)
+    return view === '2d' ? M((q) => window.__metroDemo.on2d(q.x, q.z), q) : M((q) => window.__metroDemo.on3d(q.x, 0, q.z), q)
+  }
+  const hover = async (view, at, u) => {
+    const p = await pointOn(view, at, u)
+    await page.mouse.move(p.x - 3, p.y)
+    await page.mouse.move(p.x, p.y)
+    await page.waitForTimeout(500)
+    return p
+  }
+  const button = (name) => page.locator(`.metro-edit-bar button[data-tool="${name}"]`)
+  const placement = () => M(() => window.__metroDemo.placement())
+  const armed = () => M(() => window.__metroDemo.tool())
+  const undo = async () => {
+    await page.keyboard.press('Control+z')
+    await settle()
+  }
+
+  /** The placement tools, the list and sliding a crossover, on Agargaon. */
+  async function tools() {
+    const before = JSON.stringify(await model())
+    const count = async () => {
+      const m = await model()
+      return [m.tracks.length, m.links.length]
+    }
+    await M(() => window.__metroDemo.setMode('2d'))
+    await map2d(220, 1.9)
+    await page.mouse.move(400, 450)
+    await page.waitForTimeout(500)
+    await ux('tracks-2d')
+
+    await button('cross').click()
+    check((await armed()) === 'cross' && (await button('cross').getAttribute('class')).includes('is-active'), 'the crossover button arms the tool and looks pressed')
+    await map2d(0, 3.2)
+    await hover('2d', 0, 0)
+    check((await placement())?.status === 'bad', `in the station it says why: ${(await placement())?.text}`)
+    await map2d(320, 3)
+    const spot = await hover('2d', 300, -1.5)
+    const seen = await placement()
+    check(seen?.status === 'ok' && JSON.stringify(await model()) === before, `hovering only previews: ${seen?.text}`)
+    await ux('cross-ghost-2d')
+    await M(() => window.__metroDemo.setMode('3d'))
+    await look([262, -28, 34], [325, 0, 0])
+    const spot3 = await hover('3d', 300, -1.5)
+    check((await placement())?.status === 'ok', `the 3D view previews it too: ${(await placement())?.text}`)
+    await ux('cross-ghost-3d')
+    await page.keyboard.press('Escape')
+    check((await armed()) === null && JSON.stringify(await model()) === before, 'Esc stops the tool and adds nothing')
+    await button('cross').click()
+    await page.mouse.click(spot3.x, spot3.y, { button: 'right' })
+    check((await armed()) === null, 'right-click stops the tool')
+
+    const n = await count()
+    await button('cross').click()
+    await hover('3d', 300, -1.5)
+    await page.mouse.click(spot3.x, spot3.y)
+    await settle()
+    check((await count())[1] === n[1] + 1 && (await armed()) === null, 'a click in 3D places the crossover')
+    await undo()
+
+    await M(() => window.__metroDemo.setMode('2d'))
+    await map2d(320, 3)
+    await button('scissors').click()
+    await hover('2d', 300, -1.5)
+    await ux('scissors-ghost-2d')
+    const at2 = await hover('2d', 300, -1.5)
+    await page.mouse.click(at2.x, at2.y)
+    await settle()
+    check((await count())[1] === n[1] + 2, 'a click places the scissors, two crossovers')
+    await undo()
+    await button('cross').click()
+    const at3 = await hover('2d', 300, -1.5)
+    await page.mouse.click(at3.x, at3.y)
+    await settle()
+    const link = (await model()).links.at(-1)
+    check((await M(() => window.__metroDemo.selection()))?.id === link.id, 'the new crossover is selected')
+    // slide it along the line
+    const onIt = await M(([id]) => {
+      const t = window.__metroDemo.layout()
+      return { centre: t.centre, s: t.tracks.find((q) => q.id === id) }
+    }, [link.id])
+    const mid = (onIt.s.s0 + onIt.s.s1) / 2 - onIt.centre
+    const uMid = await M(([id, s]) => window.__metroDemo.trackU(id, s), [link.id, onIt.centre + mid])
+    const grab = await pointOn('2d', mid, uMid),
+      to = await pointOn('2d', mid - 12, uMid)
+    await drag(grab, to)
+    await settle()
+    const slid = (await model()).links.at(-1).at
+    check(Math.abs(slid - link.at + 12) < 2, `dragging the crossover slides it (${link.at} to ${slid})`)
+    await undo()
+    await undo()
+
+    // drawing a track
+    await map2d(510, 2.6)
+    await button('track').click()
+    for (const [a, u] of [
+      [480, 18],
+      [520, 18],
+    ]) {
+      const q = await hover('2d', a, u)
+      await page.mouse.click(q.x, q.y)
+    }
+    await hover('2d', 565, 18)
+    check((await count())[0] === n[0], 'the points so far add nothing')
+    await ux('drawing-2d')
+    await page.keyboard.press('Enter')
+    await settle()
+    check((await count())[0] === n[0] + 1 && (await model()).tracks.at(-1).end.kind === 'buffer', 'Enter finishes it at a buffer stop')
+    await undo()
+    // from a track, and back to one
+    await button('track').click()
+    await map2d(290, 2.4)
+    let q = await hover('2d', 150, 7.1)
+    check((await placement()).status !== 'bad', 'the first point on a track branches from it')
+    await page.mouse.click(q.x, q.y)
+    q = await hover('2d', 290, 18)
+    await page.mouse.click(q.x, q.y)
+    await hover('2d', 430, 7.1)
+    await ux('drawing-join-2d')
+    q = await hover('2d', 430, 7.1)
+    await page.mouse.click(q.x, q.y)
+    await settle()
+    const made = (await model()).tracks.at(-1)
+    check(made?.start.kind === 'join' && made.end.kind === 'join' && (await armed()) === null, `clicking a track joins it (${JSON.stringify([made.start, made.end])})`)
+    await undo()
+    check(JSON.stringify(await model()) === before, 'undo leaves the layout as it was')
+
+    await page.getByRole('button', { name: /Crossover X1:/ }).click()
+    await page.waitForTimeout(600)
+    check((await M(() => window.__metroDemo.selection()))?.type === 'link' && (await page.getByRole('button', { name: 'Delete crossover X1 (Del)' }).isVisible()), 'the list selects a crossover and offers to delete it')
+    await ux('list-selected')
+    await M(() => window.__metroDemo.select(null))
+  }
+
   await settle(1500)
   for (const [id, spots] of [
     ['agargaon', { tracks: 'M', point: 0, plan: [[260, 1.1]], tops: [['above', 250, 450, 50]], street: [[150, -20, -11], [250, 0, -3]], deck: [[120, -16, 9], [210, 0, -1]], far: [[500, -240, 90], [200, 0, -6]] }],
@@ -106,15 +242,20 @@ try {
     // Uttara North's south fan really does join on the curve below the station, so it says so
     check(layout.warnings.every((w) => id === 'uttara' && /turnout on a curve/.test(w)), `${id}: no other track warnings`)
 
+    await page.locator('.metro-edit-bar button', { hasText: 'Tracks' }).click()
     await M(() => window.__metroDemo.setMode('2d'))
     for (const [at, scale, name] of spots.plan) {
       await map2d(at, scale)
       await shot(`${id}-2d${name ? '-' + name : ''}`)
     }
 
+    if (id === 'agargaon') await tools()
+
     // a point dragged on the map: the tracks move before it is let go, the rest does not rebuild
     const track = (await model()).tracks.find((t) => t.id === spots.tracks)
     const p = track.points[spots.point]
+    // its dots show once it is picked
+    await M((id) => window.__metroDemo.select({ type: 'track', id }), track.id)
     await map2d(p.at, 4)
     const from = await place(p.at, p.u),
       to = await place(p.at + 6, p.u + (p.u < 0 ? -2 : 2))

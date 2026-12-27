@@ -122,6 +122,16 @@ export type Hit =
   | { kind: 'link'; id: string }
   | { kind: 'track'; id: string }
 
+/** What is being edited: only its things have handles and can be picked. */
+export type EditMode = 'line' | 'station' | 'tracks'
+export const modeOf = (s: NonNullable<Selection>): EditMode => (s.type === 'track' || s.type === 'link' ? 'tracks' : s.type === 'station' || s.type === 'entrance' ? 'station' : 'line')
+const modeOfHit = (k: Hit['kind']): EditMode => (k === 'track' || k === 'track-point' || k === 'track-end' || k === 'link' ? 'tracks' : k === 'point' || k === 'control' || k === 'pillar' || k === 'leg' || k === 'column' ? 'line' : 'station')
+
+/** The handles of a mode; a track's dots show only while it or its crossover is selected. */
+export function handlesIn(m: DemoModel, mode: EditMode, sel: Selection) {
+  return handles(m).filter(({ hit }) => modeOfHit(hit.kind) === mode && (mode !== 'tracks' || ((sel?.type === 'track' || sel?.type === 'link') && 'id' in hit && sel.id === hit.id)))
+}
+
 /** A drag that moves only tracks: the rest follows when it is let go. */
 export const isTrackHit = (hit: Hit) => hit.kind === 'track' || hit.kind === 'track-point' || hit.kind === 'track-end' || hit.kind === 'link'
 
@@ -192,12 +202,16 @@ function segment(x: number, z: number, ax: number, az: number, bx: number, bz: n
   return Math.hypot(x - ax - dx * f, z - az - dz * f)
 }
 
-/** The pillar, control piece or station body under a map point. */
-export function areaHit(m: DemoModel, x: number, z: number, tol: number): Hit | null {
+/** The mode's pillar, control piece, track or station body under a map point. */
+export function areaHit(m: DemoModel, x: number, z: number, tol: number, mode: EditMode): Hit | null {
+  if (mode === 'tracks') return trackNear(m, x, z, Math.max(1, tol))
+  if (mode === 'station') {
+    const d = derive(m)
+    const n = nearest(d.curve, x, z)
+    return n.d < halfOf(m) && Math.abs(n.s - d.centre) < m.station.length / 2 ? { kind: 'station' } : null
+  }
   const found = pillarAt(m, x, z)
   if (found) return { kind: 'pillar', i: found.i, k: found.k }
-  const extra = trackNear(m, x, z, Math.max(1, tol))
-  if (extra) return extra
   let best = tol,
     i = -1
   m.points.slice(1).forEach((b, k) => {
@@ -207,10 +221,7 @@ export function areaHit(m: DemoModel, x: number, z: number, tol: number): Hit | 
       i = k
     }
   })
-  if (i >= 0) return { kind: 'control', i }
-  const d = derive(m)
-  const n = nearest(d.curve, x, z)
-  return n.d < halfOf(m) && Math.abs(n.s - d.centre) < m.station.length / 2 ? { kind: 'station' } : null
+  return i >= 0 ? { kind: 'control', i } : null
 }
 
 /** The pillar standing at a map point: across its footprint, or anywhere along a portal's beam. */

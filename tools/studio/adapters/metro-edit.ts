@@ -9,11 +9,11 @@ import { DIM } from '../../../src/viaductgen/index'
 import { createImagery } from '../worldmap/tiles'
 import { createWorldMapView } from '../worldmap/view'
 import { minRadius } from '../../../src/metro/spread.ts'
-import { leastRadius, nameOf, type TrackEnd, type TrackPoint, type TrackRef } from '../../../src/metro/tracks.ts'
-import { areaHit, approachEnd, at, derive, edgesAt, handles, isTrackHit, legDistance, pillarOf, spanCounts, startDrag, trackAt, type Drag, type Hit, type Selection } from '../metro-demo/edit.ts'
+import { leastRadius, type TrackEnd, type TrackPoint, type TrackRef } from '../../../src/metro/tracks.ts'
+import { areaHit, approachEnd, at, derive, edgesAt, handles, isTrackHit, legDistance, modeOf, pillarOf, spanCounts, startDrag, trackAt, type Drag, type EditMode, type Hit, type Selection } from '../metro-demo/edit.ts'
+import { clickAt, colourOf, COLOUR, labelOf, path, plain, planCross, planTrack, trackAt as laidAt, trackFrom, where, type Click, type Overlay, type Placement, type ToolKind } from '../metro-demo/tool.ts'
 import {
   addEntrance,
-  addLink,
   addScissors,
   addTrack,
   addTrackPoint,
@@ -78,7 +78,7 @@ function stored(key: string) {
   }
 }
 
-function readDraft(place: PlaceId): { model: DemoModel; mode: Mode } | null {
+function readDraft(place: PlaceId): { model: DemoModel; mode: Mode; edit?: EditMode } | null {
   try {
     const d = JSON.parse(localStorage.getItem(DRAFT + place) ?? 'null')
     return d?.model?.points?.length >= 4 && d.model.points.every((p: { span?: unknown; x: number }) => p.span && Number.isFinite(p.x)) && d.model.station?.entrances && d.model.station.kind && d.model.place === place && d.model.tracks && d.model.links ? d : null
@@ -120,6 +120,16 @@ export const adapter: StudioAdapter = {
     let preview: DemoModel | null = null
     let dragSelection: Selection = null
     let selection: Selection = null
+    let editing: EditMode = draft?.edit ?? 'line'
+    /** The armed placement tool, the track tool's clicks and its preview at the pointer. */
+    let tool: ToolKind | null = null
+    let clicks: Click[] = []
+    let plan: Placement | null = null
+    let pointer: { x: number; z: number; tol: number } | null = null
+    let hover: Hit | null = null
+    /** A running line under the pointer: it has a name but nothing to drag. */
+    let hoverLine: TrackRef | null = null
+    let overlay: Overlay = { lines: [], labels: [] }
     let draggedLeg: Extract<Hit, { kind: 'leg' | 'column' }> | null = null
     /** The track handle dragged; a panel slider over a track counts as one. */
     let draggedTrack: Hit | null = null
@@ -140,7 +150,7 @@ export const adapter: StudioAdapter = {
 
     const persist = () => {
       try {
-        localStorage.setItem(DRAFT + place, JSON.stringify({ model, mode }))
+        localStorage.setItem(DRAFT + place, JSON.stringify({ model, mode, edit: editing }))
       } catch {
         // Not essential.
       }
@@ -154,7 +164,7 @@ export const adapter: StudioAdapter = {
     viewport.append(host)
     const view = createWorldMapView(host, { x: origin.x, z: origin.z, scale: 1.2 })
     const tiles = createImagery(view, imagery)
-    view.layers.push(tiles.layer, ...planLayers({ model: shown, settled: () => (preview && draggedTrack ? model : shown()), track: () => (preview ? draggedTrack : null), before: () => (preview ? model : null), selection: () => (preview ? dragSelection : selection), leg: () => (preview ? draggedLeg : null), show, survey }))
+    view.layers.push(tiles.layer, ...planLayers({ model: shown, settled: () => (preview && draggedTrack ? model : shown()), track: () => (preview ? draggedTrack : null), before: () => (preview ? model : null), selection: () => (preview ? dragSelection : selection), leg: () => (preview ? draggedLeg : null), show, survey, edit: () => editing, overlay: () => overlay }))
 
     const bar = document.createElement('div')
     bar.className = 'wm-split-bar'
@@ -173,7 +183,49 @@ export const adapter: StudioAdapter = {
     })
     const hint = document.createElement('div')
     hint.className = 'wm-split-hint'
-    viewport.append(bar, hint)
+    // what is being edited, and in Tracks mode the placement tools
+    const editBar = document.createElement('div')
+    editBar.className = 'wm-edit-bar metro-edit-bar'
+    editBar.setAttribute('role', 'group')
+    editBar.style.top = '56px'
+    const button = (label: string, title: string, run: () => void) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.textContent = label
+      b.title = title
+      b.addEventListener('click', () => {
+        run()
+        b.blur()
+      })
+      editBar.append(b)
+      return b
+    }
+    const editButtons = (
+      [
+        ['line', 'Line', 'Bend the line, set spans and pillars'],
+        ['station', 'Station', 'Move and size the station and its entrances'],
+        ['tracks', 'Tracks', 'Add and change extra tracks and crossovers'],
+      ] as const
+    ).map(([id, label, title]) => {
+      const b = button(label, title, () => setEdit(id))
+      b.dataset.edit = id
+      return b
+    })
+    const gap = document.createElement('span')
+    gap.className = 'wm-solo'
+    editBar.append(gap)
+    const toolButtons = (
+      [
+        ['track', '+ Track', 'Draw a new track, point by point'],
+        ['cross', '+ Crossover', 'A way from one track to the one beside it'],
+        ['scissors', '+ Scissors', 'Two crossovers over each other, both ways'],
+      ] as const
+    ).map(([id, label, title]) => {
+      const b = button(label, title, () => arm(tool === id ? null : id))
+      b.dataset.tool = id
+      return b
+    })
+    viewport.append(bar, editBar, hint)
 
     function setMode(next: Mode) {
       mode = next
@@ -183,8 +235,8 @@ export const adapter: StudioAdapter = {
       viewport.style.setProperty('--map-share', `${(mode === 'split' ? share : 1) * 100}%`)
       stage.setViewLeft(mode === 'split' ? share : 0)
       stage.setRenderPaused(mode === '2d')
-      hint.style.left = mode === 'split' ? '50%' : '0'
-      hint.hidden = mode === '2d'
+      // on the map it stands clear of the coordinate readout
+      hint.style.bottom = mode === '3d' ? '48px' : '84px'
       for (const b of buttons) b.classList.toggle('is-active', b.dataset.mode === mode)
       view.redraw()
       persist()
@@ -205,7 +257,148 @@ export const adapter: StudioAdapter = {
         }
       },
       pick: (s) => select(s),
+      edit: () => editing,
+      tool: () => !!tool,
+      hover: (p, tol) => over(p && { ...p, tol }),
+      place: (p, tol) => placeClick({ ...p, tol }),
+      finish: () => finish(),
     })
+
+    // ---- modes, hover and the placement tools
+
+    function setEdit(next: EditMode) {
+      if (next === editing) return
+      editing = next
+      tool = null
+      clicks = []
+      hover = null
+      if (selection && modeOf(selection) !== next) selection = null
+      persist()
+      showButtons()
+      refreshOverlay()
+      properties()
+    }
+    function arm(next: ToolKind | null) {
+      setEdit('tracks')
+      tool = next
+      clicks = []
+      plan = null
+      hover = null
+      if (next && selection) select(null)
+      showButtons()
+      refreshOverlay()
+    }
+    function showButtons() {
+      for (const b of editButtons) b.classList.toggle('is-active', b.dataset.edit === editing)
+      for (const b of toolButtons) {
+        b.classList.toggle('is-active', b.dataset.tool === tool)
+        b.hidden = editing !== 'tracks'
+      }
+      gap.hidden = editing !== 'tracks'
+    }
+
+    /** The overlay follows the tool, the hover and, in Tracks mode, the model. */
+    function refreshOverlay() {
+      const next: Overlay = { lines: [], labels: [] }
+      plan = null
+      if (tool === 'track') plan = planTrack(model, clicks, pointer && clickAt(model, pointer.x, pointer.z, pointer.tol))
+      else if (tool && pointer) plan = planCross(model, tool, pointer.x, pointer.z)
+      if (plan) {
+        next.lines.push(...plan.overlay.lines)
+        next.labels.push(...plan.overlay.labels)
+      } else if (!tool && !preview && editing === 'tracks') {
+        const id = hover && 'id' in hover ? hover.id : hoverLine
+        const laid = id === null ? undefined : derive(model).layout.tracks.find((t) => t.id === id)
+        if (laid) {
+          next.lines.push({ pts: path(model, laid), colour: COLOUR.hover, width: 1.6 })
+          if (pointer) next.labels.push({ x: pointer.x, z: pointer.z, text: nameFor(laid.id), colour: '#fff' })
+        }
+      }
+      overlay = next
+      // in 3D the names stand over the tracks, as on the map
+      const marked: Overlay = { lines: [...next.lines], labels: [...next.labels] }
+      if (editing === 'tracks' && !preview) {
+        const d = derive(model)
+        for (const t of d.layout.tracks) {
+          const s = t.link ? (t.s0 + t.s1) / 2 : Math.min(t.s1, Math.max(t.s0, d.centre + model.station.length / 2 + (t.id === 1 ? 45 : 20)))
+          const q = at(d.curve, s, t.u(s))
+          marked.labels.push({ x: q.x, z: q.z, text: labelOf(model, t.id), colour: colourOf(model, t.id) })
+          if (selection && 'id' in selection && selection.id === t.id) marked.lines.push({ pts: path(model, t), colour: COLOUR.hover, width: 1 })
+        }
+      }
+      scene.setOverlay(marked)
+      view.redraw()
+    }
+
+    const nameFor = (id: TrackRef) => (model.links.some((l) => l.id === id) ? `Crossover ${labelOf(model, id)}` : `Track ${labelOf(model, id)}`)
+
+    /** What a click at a map point would take hold of. */
+    function hitAt(x: number, z: number, tol: number): Hit | null {
+      return handleAt(shown(), { x, z }, tol, show, editing, selection) ?? areaHit(shown(), x, z, show.control || editing !== 'line' ? tol : 0, editing)
+    }
+
+    function over(p: { x: number; z: number; tol: number } | null) {
+      pointer = p
+      if (preview) return
+      const before = JSON.stringify([hover, hoverLine])
+      hover = p && !tool ? hitAt(p.x, p.z, p.tol) : null
+      const line = p && !tool && !hover && editing === 'tracks' ? laidAt(model, p.x, p.z, p.tol) : null
+      hoverLine = line && typeof line.id === 'number' ? line.id : null
+      if (tool || editing === 'tracks' || before !== JSON.stringify([hover, hoverLine])) refreshOverlay()
+    }
+
+    /** A click of the armed tool. */
+    function placeClick(p: { x: number; z: number; tol: number }) {
+      pointer = p
+      if (tool === 'track') {
+        const c = clickAt(model, p.x, p.z, p.tol)
+        if (clicks.some((q) => Math.abs(q.at - c.at) < 1.5)) return
+        const next = planTrack(model, clicks, c)
+        if (clicks.length && next.status === 'bad') return refreshOverlay()
+        clicks = [...clicks, c]
+        // reaching a track ends it there
+        if (c.on !== null && clicks.length > 1) finish()
+        else refreshOverlay()
+      } else if (tool) {
+        const next = planCross(model, tool, p.x, p.z)?.next
+        if (!next) return refreshOverlay()
+        const added = next.links[next.links.length - 1].id
+        tool = null
+        showButtons()
+        commit(frameApproaches(next), { type: 'link', id: added })
+      }
+    }
+
+    function finish() {
+      if (tool !== 'track') return
+      const made = trackFrom(model, clicks)
+      if (typeof made === 'string' || !planTrack(model, clicks, null).next) return
+      tool = null
+      clicks = []
+      showButtons()
+      commit(frameApproaches(made.next), { type: 'track', id: made.id })
+    }
+
+    /** Right-click without moving stops the tool; a right-drag still pans or looks round. */
+    function cancelOnRightClick(target: HTMLElement) {
+      let from: { x: number; y: number } | null = null
+      const down = (e: PointerEvent) => {
+        if (e.button === 2) from = { x: e.clientX, y: e.clientY }
+      }
+      const up = (e: PointerEvent) => {
+        if (e.button === 2 && from && tool && Math.hypot(e.clientX - from.x, e.clientY - from.y) < 5) arm(null)
+        if (e.button === 2) from = null
+      }
+      target.addEventListener('pointerdown', down, true)
+      window.addEventListener('pointerup', up, true)
+      return () => {
+        target.removeEventListener('pointerdown', down, true)
+        window.removeEventListener('pointerup', up, true)
+      }
+    }
+    const uncancel = [cancelOnRightClick(view.canvas), cancelOnRightClick(stage.renderer.domElement)]
+    const onLeaveMap = () => over(null)
+    view.canvas.addEventListener('pointerleave', onLeaveMap)
 
     // ---- editing
 
@@ -232,15 +425,20 @@ export const adapter: StudioAdapter = {
 
     function commit(next: DemoModel, select?: Selection) {
       preview = null
+      hover = null
       if (select !== undefined) selection = select
-      if (next === model) return void (scene.setGhost(null), refresh())
+      if (select) {
+        editing = modeOf(select)
+        showButtons()
+      }
+      if (next === model) return void (scene.setGhost(null), refreshOverlay(), refresh())
       past.push(model)
       if (past.length > 100) past.shift()
       future.length = 0
       model = next
       tidy()
       persist()
-      view.redraw()
+      refreshOverlay()
       properties()
       void rebuild()
     }
@@ -250,9 +448,11 @@ export const adapter: StudioAdapter = {
       if (!next || preview) return
       to.push(model)
       model = next
+      clicks = []
+      hover = null
       tidy()
       persist()
-      view.redraw()
+      refreshOverlay()
       properties()
       void rebuild()
     }
@@ -269,6 +469,10 @@ export const adapter: StudioAdapter = {
     }
 
     function show2d(next: DemoModel) {
+      if (!preview) {
+        overlay = { lines: [], labels: [] }
+        scene.setOverlay(overlay)
+      }
       preview = next
       view.redraw()
       scene.setGhost(next, !!draggedTrack)
@@ -286,7 +490,13 @@ export const adapter: StudioAdapter = {
 
     function select(s: Selection) {
       selection = s
-      view.redraw()
+      if (s && modeOf(s) !== editing) {
+        editing = modeOf(s)
+        tool = null
+        showButtons()
+        persist()
+      }
+      refreshOverlay()
       properties()
     }
 
@@ -296,19 +506,24 @@ export const adapter: StudioAdapter = {
     view.setTool({
       cursor: 'default',
       pointerDown(p, ev) {
-        const tol = 9 / view.cam.scale
-        const hit = handleAt(shown(), p, tol, show) ?? areaHit(shown(), p.x, p.z, show.control ? 6 / view.cam.scale : 0)
+        if (tool) return void placeClick({ ...p, tol: 10 / view.cam.scale })
+        const hit = hitAt(p.x, p.z, 9 / view.cam.scale)
         if (hit?.kind === 'point' && ev.ctrlKey) return void commit(removePoint(model, hit.id))
         if (hit?.kind === 'track-point' && ev.ctrlKey) return void commit(frameApproaches(removeTrackPoint(model, hit.id, hit.i)), { type: 'track', id: hit.id })
         if (!hit) return void select(null)
         held = { hit, x: p.x, z: p.z, drag: null, ctrl: ev.ctrlKey }
       },
+      dblClick() {
+        finish()
+      },
       pointerMove(p) {
         if (!held) {
-          const hit = handleAt(shown(), p, 9 / view.cam.scale, show) ?? areaHit(shown(), p.x, p.z, show.control ? 6 / view.cam.scale : 0)
-          view.canvas.style.cursor = hit ? (hit.kind === 'control' || hit.kind === 'track' ? 'copy' : 'grab') : 'default'
+          over({ ...p, tol: 9 / view.cam.scale })
+          view.canvas.style.cursor = tool ? 'crosshair' : hover ? (hover.kind === 'control' ? 'copy' : hover.kind === 'track' && !isSelected(hover) ? 'pointer' : 'grab') : 'default'
           return
         }
+        // a track is bent only once it is selected: a first drag only picks it
+        if (held.hit.kind === 'track' && !isSelected(held.hit)) return
         // a click is not a drag
         if (!held.drag && Math.hypot(p.x - held.x, p.z - held.z) * view.cam.scale < 4) return
         draggedLeg = held.hit.kind === 'leg' || held.hit.kind === 'column' ? held.hit : null
@@ -339,6 +554,8 @@ export const adapter: StudioAdapter = {
       },
     })
 
+    const isSelected = (hit: Hit) => (selection?.type === 'track' || selection?.type === 'link') && 'id' in hit && selection.id === hit.id
+
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
       if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return
@@ -347,7 +564,10 @@ export const adapter: StudioAdapter = {
       else if ((e.ctrlKey || e.metaKey) && (key === 'y' || (key === 'z' && e.shiftKey))) step(future, past)
       else if (e.ctrlKey || e.metaKey || e.altKey) return
       else if (key === 'g') setMode(mode === '2d' ? 'split' : mode === 'split' ? '3d' : '2d')
+      else if (key === 'escape' && tool) arm(null)
       else if (key === 'escape') select(null)
+      else if (key === 'enter' && tool) finish()
+      else if (tool) return
       else if (key === 'delete' && selection?.type === 'point') commit(removePoint(model, selection.id))
       else if (key === 'delete' && selection?.type === 'entrance') commit(removeEntrance(model, selection.id), null)
       else if (key === 'delete' && selection?.type === 'track') commit(frameApproaches(removeTrack(model, selection.id)), null)
@@ -386,17 +606,63 @@ export const adapter: StudioAdapter = {
       location.reload()
     }
 
-    const tracks = panel.addFolder({ title: 'Extra tracks', expanded: true })
-    const trackInfo = { warnings: '' }
-    tracks.addButton({ title: 'Add track' }).on('click', () => {
-      const next = addTrack(model)
-      commit(frameApproaches(next), { type: 'track', id: next.tracks[next.tracks.length - 1].id })
-    })
-    tracks.addButton({ title: 'Add crossover' }).on('click', () => added2(addLink(model)))
-    tracks.addButton({ title: 'Add scissors' }).on('click', () => added2(addScissors(model)))
-    tracks.addBinding(trackInfo, 'warnings', { label: 'Warnings', readonly: true, multiline: true, rows: 4 })
-    function added2(next: DemoModel) {
-      commit(frameApproaches(next), { type: 'link', id: next.links[next.links.length - 1].id })
+    const tracks = panel.addFolder({ title: 'Tracks and crossovers', expanded: true })
+    const warns = panel.addFolder({ title: 'Warnings', expanded: true })
+    let listed = ''
+
+    /** Where a track or crossover stands, for both views to go to. */
+    function bringIntoView(s: number, u = 0) {
+      const d = derive(model)
+      const q = at(d.curve, s, u),
+        b = at(d.curve, Math.max(0, s - 55), u - 32)
+      view.centreOn(q.x, q.z, 3.2)
+      stage.camera.position.set(b.x - origin.x, 45, b.z - origin.z)
+      stage.controls.target.set(q.x - origin.x, 0, q.z - origin.z)
+      stage.controls.update()
+      stage.camera.lookAt(stage.controls.target)
+    }
+    function goTo(type: 'track' | 'link', id: string) {
+      arm(null)
+      select({ type, id })
+      const d = derive(model),
+        laid = d.layout.tracks.find((t) => t.id === id)
+      const s = laid ? (type === 'link' ? (laid.s0 + laid.s1) / 2 : (Math.max(laid.s0, Math.min(laid.s1, d.centre + model.station.length / 2)) + laid.s1) / 2) : d.centre + (model.links.find((l) => l.id === id)?.at ?? model.tracks.find((t) => t.id === id)!.points[0].at)
+      bringIntoView(s, laid ? laid.u(s) : 0)
+    }
+    function remove(type: 'track' | 'link', id: string) {
+      commit(frameApproaches(type === 'track' ? removeTrack(model, id) : removeLink(model, id)), null)
+    }
+    const endText = (e: TrackEnd) => (e.kind === 'join' ? labelOf(model, e.to) : e.kind === 'buffer' ? 'stop' : e.kind === 'station' ? 'station' : 'line end')
+    const short = (m: number) => `${Math.abs(Math.round(m))} m ${m < 0 ? 'N' : 'S'}`
+    /** The list and the warnings, made anew when they read differently. */
+    function fillList(m: DemoModel) {
+      const picked = (id: string) => (selection?.type === 'track' || selection?.type === 'link') && selection.id === id
+      const rows = [
+        ...m.tracks.map((t) => ({ type: 'track' as const, id: t.id, title: `Track ${labelOf(m, t.id)}: ${endText(t.start)} to ${endText(t.end)}, ${short(t.points[0].at)}` })),
+        ...m.links.map((l) => ({ type: 'link' as const, id: l.id, title: `Crossover ${labelOf(m, l.id)}: ${labelOf(m, l.from)} to ${labelOf(m, l.to)}, ${short(l.at)}` })),
+      ].map((r) => ({ ...r, picked: picked(r.id) }))
+      const warnings = rows.length ? derive(m).layout.warnings : []
+      const key = JSON.stringify([rows, warnings])
+      if (key === listed) return
+      listed = key
+      for (const f of [tracks, warns]) for (const c of [...f.children]) c.dispose()
+      if (!rows.length) tracks.addBlade({ view: 'text', label: 'None yet', value: 'use + Track or + Crossover above the view', parse: (v: string) => v, format: (v: string) => v })
+      for (const r of rows) {
+        tracks.addButton({ title: `${r.picked ? '▶ ' : ''}${r.title}` }).on('click', () => queueMicrotask(() => goTo(r.type, r.id)))
+        if (r.picked) tracks.addButton({ title: `Delete ${r.type === 'link' ? 'crossover' : 'track'} ${labelOf(m, r.id)} (Del)` }).on('click', () => queueMicrotask(() => remove(r.type, r.id)))
+      }
+      warns.hidden = editing !== 'tracks' || !warnings.length
+      for (const w of warnings)
+        warns.addButton({ title: `! ${plain(m, w)}` }).on('click', () =>
+          queueMicrotask(() => {
+            const id = /(?:track|crossover) ([a-zA-Z]\w*)/.exec(w)?.[1]
+            if (id && m.tracks.some((t) => t.id === id)) goTo('track', id)
+            else if (id && m.links.some((l) => l.id === id)) goTo('link', id)
+            const place = /at (-?\d+) m/.exec(w)
+            if (place) bringIntoView(derive(model).centre + Number(place[1]))
+          }),
+        )
+      for (const c of warns.children) (c.element as HTMLElement).title = c.element.textContent ?? ''
     }
 
     const general = panel.addFolder({ title: 'Line', expanded: true })
@@ -408,10 +674,11 @@ export const adapter: StudioAdapter = {
       commit(untouched ? sample(value as 2 | 3, place) : { ...model, degree: value as 2 | 3 }, null)
     })
     general.addBinding(readout, 'line', { label: 'Fit', readonly: true, multiline: true, rows: 2 })
-    general.addButton({ title: 'Undo (Ctrl+Z)' }).on('click', () => step(past, future))
-    general.addButton({ title: 'Redo (Ctrl+Y)' }).on('click', () => step(future, past))
+    places.addButton({ title: 'Undo (Ctrl+Z)' }).on('click', () => step(past, future))
+    places.addButton({ title: 'Redo (Ctrl+Y)' }).on('click', () => step(future, past))
 
-    general.addBinding({ v: '' }, 'v', { label: 'Station preset', options: { 'Choose…': '', 'Side platforms': 'side', 'Island, Agargaon style': 'agargaon', 'Island, Uttara North style': 'uttara' } }).on('change', ({ value }: { value: unknown }) => {
+    const stationFolder = panel.addFolder({ title: 'Station layout', expanded: true })
+    stationFolder.addBinding({ v: '' }, 'v', { label: 'Station preset', options: { 'Choose…': '', 'Side platforms': 'side', 'Island, Agargaon style': 'agargaon', 'Island, Uttara North style': 'uttara' } }).on('change', ({ value }: { value: unknown }) => {
       if (value) applyPreset(value as PresetId)
     })
     function applyPreset(id: PresetId) {
@@ -469,6 +736,13 @@ export const adapter: StudioAdapter = {
       const m = shown(),
         d = derive(m),
         s = preview ? dragSelection : selection
+      general.hidden = editing !== 'line'
+      stationFolder.hidden = editing !== 'station'
+      trainFolder.hidden = editing !== 'line'
+      tracks.hidden = editing !== 'tracks'
+      fillList(model)
+      warns.hidden = editing !== 'tracks' || !(m.tracks.length + m.links.length && d.layout.warnings.length)
+      if (props) props.hidden = !selection && editing === 'tracks'
       readout.line = `${m.points.length} points, ${offSurvey(d.curve, survey).toFixed(2)} m off\nthe surveyed line`
       if (s?.type === 'span' && s.i < d.spans.length) {
         const c = spanCounts(d, s.i),
@@ -501,8 +775,6 @@ export const adapter: StudioAdapter = {
           .join('\n')
         approachRead?.refresh()
       }
-      trackInfo.warnings = d.layout.warnings.length && (m.tracks.length || m.links.length) ? d.layout.warnings.map((w) => `! ${w}`).join('\n') : 'none'
-      tracks.refresh()
       if (s?.type === 'track') {
         const t = m.tracks.find((q) => q.id === s.id),
           laid = d.layout.tracks.find((q) => q.id === s.id)
@@ -510,7 +782,7 @@ export const adapter: StudioAdapter = {
           let least = Infinity
           for (let i = 1; i < t.points.length; i++) least = Math.min(least, leastRadius(t.points[i].u - t.points[i - 1].u, t.points[i].at - t.points[i - 1].at))
           const own = d.layout.warnings.filter((w) => w.includes(`track ${t.id}`))
-          info.track = [laid ? `${(laid.s1 - laid.s0).toFixed(0)} m long` : 'not built', `least radius ${least > 20000 ? 'straight' : least.toFixed(0) + ' m'}`, ...own.map((w) => `! ${w}`)].join('\n')
+          info.track = [laid ? `${(laid.s1 - laid.s0).toFixed(0)} m long` : 'not built', `sharpest bend ${least > 20000 ? 'none' : 'radius ' + least.toFixed(0) + ' m'}`, ...own.map((w) => `! ${plain(m, w)}`)].join('\n')
         }
       }
       const p = s?.type === 'pillar' ? pillarOf(d, s.i, s.k) : undefined
@@ -535,9 +807,9 @@ export const adapter: StudioAdapter = {
       approachRead = null
       distBoxes = []
       const s = selection
-      const title = !s ? 'Properties' : s.type === 'span' ? `Span ms${s.i + 1}` : s.type === 'pillar' ? `Pillar ms${s.i + 1}.${s.k + 1}` : s.type === 'point' ? `Point ${s.id}` : s.type === 'entrance' ? `Entrance ${s.id}` : s.type === 'track' ? `Track ${s.id}` : s.type === 'link' ? `Crossover ${s.id}` : `Station: ${namesOf(model).en}`
+      const title = !s ? 'Properties' : s.type === 'span' ? `Span ms${s.i + 1}` : s.type === 'pillar' ? `Pillar ms${s.i + 1}.${s.k + 1}` : s.type === 'point' ? `Point ${s.id}` : s.type === 'entrance' ? `Entrance ${s.id}` : s.type === 'track' ? `Track ${labelOf(model, s.id)}` : s.type === 'link' ? `Crossover ${labelOf(model, s.id)}` : `Station: ${namesOf(model).en}`
       const f = (props = panel.addFolder({ title, expanded: true, index: propsAt }))
-      if (!s) f.addBlade({ view: 'text', label: 'Select', value: 'click a span, station or entrance', parse: (v: string) => v, format: (v: string) => v })
+      if (!s) f.addBlade({ view: 'text', label: 'Select', value: editing === 'station' ? 'click the station or an entrance' : 'click the line or a pillar', parse: (v: string) => v, format: (v: string) => v })
       else if (s.type === 'span') {
         const span = model.points[s.i].span
         const set = (patch: Partial<Span>) => setSpan(model, s.i, patch)
@@ -613,8 +885,9 @@ export const adapter: StudioAdapter = {
       filling = false
     }
     const refName = (r: TrackRef) => (typeof r === 'number' ? `line${r}` : r)
+    const nameOfRef = (r: TrackRef) => `Track ${labelOf(model, r)}`
     const refOf = (v: string): TrackRef => (v === 'line0' ? 0 : v === 'line1' ? 1 : v)
-    const refs = (not?: string) => Object.fromEntries([0, 1, ...model.tracks.map((t) => t.id)].filter((r) => r !== not).map((r) => [nameOf(r as TrackRef), refName(r as TrackRef)]))
+    const refs = (not?: string) => Object.fromEntries([0, 1, ...model.tracks.map((t) => t.id)].filter((r) => r !== not).map((r) => [nameOfRef(r as TrackRef), refName(r as TrackRef)]))
     const reach = () => {
       const d = derive(model)
       return { min: Math.floor(-d.centre), max: Math.ceil(d.curve.length - d.centre), step: 0.5 }
@@ -630,18 +903,18 @@ export const adapter: StudioAdapter = {
         const laid = d.layout.tracks.find((q) => q.id === id)
         const here = Math.round(((which === 'start' ? laid?.s0 : laid?.s1) ?? d.centre) - d.centre)
         const set = (end: TrackEnd) => frameApproaches(setTrackEnd(model, id, which, end))
-        choice(f, Which, e.kind, { 'Joins a track': 'join', 'Station face': 'station', 'Buffer stop': 'buffer', "Line's end": 'line' }, (kind) =>
+        choice(f, `${Which}s at`, e.kind, { 'A track it joins': 'join', 'The station': 'station', 'A buffer stop': 'buffer', "The line's end": 'line' }, (kind) =>
           set(kind === 'join' ? { kind, to: t.points[which === 'start' ? 0 : t.points.length - 1].u < 0 ? 0 : 1, at: here } : kind === 'buffer' ? { kind, at: here } : { kind }),
         )
         if (e.kind === 'join') choice(f, `${Which} joins`, refName(e.to), refs(id), (v) => set({ ...e, to: refOf(v) }))
-        if (e.kind === 'join' || e.kind === 'buffer') slider(f, `${Which} at m`, e.at, reach(), (v) => setTrackEnd(model, id, which, { ...e, at: v }), frameApproaches, dragged)
+        if (e.kind === 'join' || e.kind === 'buffer') slider(f, `${Which}: m from station`, e.at, reach(), (v) => setTrackEnd(model, id, which, { ...e, at: v }), frameApproaches, dragged)
       }
       t.points.forEach((p, i) => {
-        const g = f.addFolder({ title: `Point ${i + 1}`, expanded: t.points.length < 4 })
+        const g = f.addFolder({ title: `Point ${i + 1}: ${where(p.at)}`, expanded: t.points.length < 2 })
         const set = (patch: Partial<TrackPoint>) => setTrackPoint(model, id, i, patch)
-        slider(g, 'Along m', p.at, reach(), (v) => set({ at: v }), frameApproaches, dragged)
-        slider(g, 'Across m', p.u, { min: -30, max: 30, step: 0.1 }, (u) => set({ u }), frameApproaches, dragged)
-        choice(g, 'Girder', p.carry, { 'Its own': 'single', 'Shared deck': 'deck' }, (carry) => frameApproaches(set({ carry })))
+        slider(g, 'Along (m)', p.at, reach(), (v) => set({ at: v }), frameApproaches, dragged)
+        slider(g, 'Sideways (m)', p.u, { min: -30, max: 30, step: 0.1 }, (u) => set({ u }), frameApproaches, dragged)
+        choice(g, 'Sits on', p.carry, { 'Its own girder': 'single', 'A shared deck': 'deck' }, (carry) => frameApproaches(set({ carry })))
         if (t.points.length > 1) g.addButton({ title: 'Remove point' }).on('click', () => commit(frameApproaches(removeTrackPoint(model, id, i))))
       })
       f.addButton({ title: 'Add point' }).on('click', () => {
@@ -649,15 +922,13 @@ export const adapter: StudioAdapter = {
         commit(frameApproaches(addTrackPoint(model, id, last.at + 30, last.u)))
       })
       counts = f.addBinding(info, 'track', { label: 'Built', readonly: true, multiline: true, rows: 4 })
-      f.addButton({ title: 'Remove track (Del)' }).on('click', () => commit(frameApproaches(removeTrack(model, id)), null))
     }
 
     function linkProps(f: FolderApi, id: string) {
       const l = model.links.find((q) => q.id === id)!
       choice(f, 'From', refName(l.from), refs(), (v) => frameApproaches(setLink(model, id, { from: refOf(v) })))
       choice(f, 'To', refName(l.to), refs(), (v) => frameApproaches(setLink(model, id, { to: refOf(v) })))
-      slider(f, 'Toe at m', l.at, reach(), (v) => setLink(model, id, { at: v }), frameApproaches, { kind: 'link', id })
-      f.addButton({ title: 'Remove crossover (Del)' }).on('click', () => commit(frameApproaches(removeLink(model, id)), null))
+      slider(f, 'Starts: m from station', l.at, reach(), (v) => setLink(model, id, { at: v }), frameApproaches, { kind: 'link', id })
     }
 
     function added(side: -1 | 1) {
@@ -717,6 +988,7 @@ export const adapter: StudioAdapter = {
     }
     const presets = presetList(model)
 
+    showButtons()
     setMode(mode)
     fitView(view, model)
     await rebuild()
@@ -737,6 +1009,11 @@ export const adapter: StudioAdapter = {
       selection: () => structuredClone(selection),
       idle: () => !building,
       select,
+      setEdit,
+      edit: () => editing,
+      arm,
+      tool: () => tool,
+      placement: () => plan && { status: plan.status, text: plan.text },
       setSpan: (i: number, patch: Partial<Span>) => commit(setSpan(model, i, patch)),
       setLength: (v: number) => commit(setLength(model, v)),
       setEntrance: (id: string, patch: Partial<Entrance>) => commit(moveEntrance(model, id, patch), { type: 'entrance', id }),
@@ -745,7 +1022,10 @@ export const adapter: StudioAdapter = {
       open,
       loadLayout: (id: LayoutId) => commit(setLayout(model, id), null),
       addTrack: () => commit(addTrack(model), null),
-      addScissors: () => added2(addScissors(model)),
+      addScissors: () => {
+        const next = addScissors(model)
+        commit(frameApproaches(next), { type: 'link', id: next.links[next.links.length - 1].id })
+      },
       edges: (s: number) => edgesAt(shown(), s),
       layout: () => {
         const d = derive(shown())
@@ -807,6 +1087,31 @@ export const adapter: StudioAdapter = {
       on3d: (x: number, y: number, z: number) => scene.screenOf(x, y, z),
     }
 
+    /** What a click or drag does right now, in plain words. */
+    function hintFor() {
+      if (editing === 'tracks') {
+        if (hover?.kind === 'track-point') return 'Drag to move this point. Ctrl-click removes it.'
+        if (hover?.kind === 'track-end') return 'Drag to move where the track joins or ends.'
+        if (hover?.kind === 'link') return `Crossover ${labelOf(model, hover.id)}: ${isSelected(hover) ? 'drag to slide it along the line. Del removes it.' : 'click to select it, drag to slide it.'}`
+        if (hover?.kind === 'track') return `Track ${labelOf(model, hover.id)}: ${isSelected(hover) ? 'drag to bend it. Del removes it.' : 'click to select it.'}`
+        if (hoverLine !== null) return `Track ${labelOf(model, hoverLine)} is a main line. Change its shape in Line mode.`
+        return 'Click a track or crossover to select it. To add one, use the + buttons at the top.'
+      }
+      if (editing === 'station') {
+        if (hover?.kind === 'entrance') return `Entrance ${hover.id}: drag to move it, click to select it.`
+        if (hover?.kind === 'move') return 'Drag to move the whole station.'
+        if (hover?.kind === 'end') return 'Drag to make the station longer or shorter.'
+        if (hover?.kind === 'approach') return 'Drag to change how far the tracks take to come together.'
+        if (hover?.kind === 'station') return 'Click to select the station, drag to slide it along the line.'
+        return 'Click the station or an entrance to select it. Drag its dots to change it.'
+      }
+      if (hover?.kind === 'point') return `Point ${hover.id}: drag to bend the line. Ctrl-click removes it.`
+      if (hover?.kind === 'control') return 'Click to select this span, drag to add a point and bend the line.'
+      if (hover?.kind === 'pillar') return 'Click to select this pillar.'
+      if (hover?.kind === 'leg' || hover?.kind === 'column') return 'Drag to move this pillar leg.'
+      return 'Click the line or a pillar to select it. Drag a dot to move it. Drag elsewhere to move the view.'
+    }
+
     return {
       presets,
       update(dt, elapsed) {
@@ -818,9 +1123,9 @@ export const adapter: StudioAdapter = {
         }
         view.frame()
         scene.update(stage.getHour() * 3600 + elapsed)
-        const s = preview ? '' : mode === '2d' ? '' : 'Drag a dot to edit. Click the viaduct to select a span. Drag elsewhere to look around.'
-        let text = preview ? 'Release to build' : s
-        if (preview && draggedTrack && draggedTrack.kind !== 'track') text = `${trackText(preview, draggedTrack)}. Release to build`
+        let text = preview ? 'Release to build' : tool ? (plan?.text ?? `Move over the tracks to see the ${tool === 'cross' ? 'crossover' : 'scissors'}, then click. Esc or right-click stops.`) : hintFor()
+        if (preview && draggedTrack && draggedTrack.kind === 'link') text = `Crossover ${labelOf(preview, draggedTrack.id)}: starts ${where(preview.links.find((l) => l.id === (draggedTrack as { id: string }).id)!.at)}. Let go to build`
+        else if (preview && draggedTrack && draggedTrack.kind !== 'track') text = `${trackText(preview, draggedTrack)}. Release to build`
         if (preview && draggedLeg) text = `ms${draggedLeg.i + 1}.${draggedLeg.k + 1} ${dragText(preview, draggedLeg)} from the line centre. Release to build`
         if (hint.textContent !== text) hint.textContent = text
       },
@@ -831,11 +1136,14 @@ export const adapter: StudioAdapter = {
       dispose() {
         delete (window as unknown as { __metroDemo?: unknown }).__metroDemo
         window.removeEventListener('keydown', onKey)
+        for (const off of uncancel) off()
+        view.canvas.removeEventListener('pointerleave', onLeaveMap)
         scene.dispose()
         tiles.dispose()
         view.dispose()
         host.remove()
         bar.remove()
+        editBar.remove()
         hint.remove()
         viewport.style.removeProperty('--map-share')
         stage.setViewLeft(0)

@@ -450,6 +450,8 @@ try {
   // --- the station's handles
   d = await D()
   m0 = await model()
+  // the station's handles show in Station mode
+  await M(() => window.__metroDemo.setEdit('station'))
   await M((q) => window.__metroDemo.view.centreOn(q.x, q.z, 2.2), m0.station)
   await page.waitForTimeout(500)
   const handle = async (s, u) => {
@@ -517,6 +519,7 @@ try {
   await settle()
 
   // --- a point dragged in 3D
+  await M(() => window.__metroDemo.setEdit('line'))
   m0 = await model()
   d = await D()
   const q = m0.points[2]
@@ -624,6 +627,7 @@ try {
   await page.waitForTimeout(2500)
   await shot('13-2d-station')
   await M(() => window.__metroDemo.setMode('split'))
+  await M(() => window.__metroDemo.setEdit('line'))
   await page.locator('.tp-lblv', { hasText: 'Curve' }).locator('select').selectOption({ label: 'Quadratic' })
   await settle()
   check((await model()).degree === 2 && (await D()).off < 0.65, `quadratic: ${(await model()).points.length} points, ${(await D()).off.toFixed(2)} m off`)

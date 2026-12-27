@@ -9,7 +9,8 @@ import { night } from '../../../src/nightlight'
 import { createSaloon } from '../../../src/saloon'
 import { createTrain } from '../../../src/train'
 import type { StudioStage } from '../adapters/types'
-import { at, derive, halfOf, handles, pillarAt, pillarOf, ROAD, spanAt, trackAt, trackNear, type Handle, type Hit, type Selection } from './edit.ts'
+import { at, derive, halfOf, handlesIn, pillarAt, pillarOf, ROAD, spanAt, trackAt, trackNear, type EditMode, type Handle, type Hit, type Selection } from './edit.ts'
+import type { Overlay } from './tool.ts'
 import { hasTracks, namesOf, type DemoModel, type Entrance } from './model.ts'
 
 const Y = DIM.ground
@@ -22,6 +23,13 @@ export type SceneEnv = {
   begin(hit: Hit, x: number, z: number): { move(x: number, z: number): void; end(): void }
   /** The viaduct was clicked without turning the camera. */
   pick(selection: Selection): void
+  edit(): EditMode
+  /** A placement tool is armed: clicks place, nothing is picked. */
+  tool(): boolean
+  /** The pointer over the deck, `tol` metres about; null: it left. */
+  hover(p: { x: number; z: number } | null, tol: number): void
+  place(p: { x: number; z: number }, tol: number): void
+  finish(): void
 }
 
 export async function createMetroScene(stage: StudioStage, origin: { x: number; z: number }, env: SceneEnv) {
@@ -394,6 +402,82 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
   let shown: Handle[] = []
   let knobsFor: DemoModel | null = null
   let knobsSel: Selection = null
+  let knobsMode: EditMode | null = null
+
+  // ---- the overlay: hover highlight, placement preview and, in Tracks mode, the names
+
+  const marks = new T.Group()
+  root.add(marks)
+  const paints = new Map<string, T.MeshBasicMaterial>()
+  const emptyMarks = () => {
+    for (const x of marks.children) {
+      if (x instanceof T.Mesh) x.geometry.dispose()
+      else if (x instanceof T.Sprite) {
+        x.material.map?.dispose()
+        x.material.dispose()
+      }
+    }
+    marks.clear()
+  }
+  function tag(text: string, colour: string) {
+    const canvas = document.createElement('canvas')
+    const c = canvas.getContext('2d')!
+    const font = '600 30px system-ui, sans-serif'
+    c.font = font
+    canvas.width = Math.ceil(c.measureText(text).width) + 24
+    canvas.height = 44
+    c.fillStyle = 'rgba(15,17,22,0.85)'
+    c.fillRect(0, 0, canvas.width, canvas.height)
+    c.font = font
+    c.fillStyle = colour
+    c.textAlign = 'center'
+    c.textBaseline = 'middle'
+    c.fillText(text, canvas.width / 2, 23)
+    const map = new T.CanvasTexture(canvas)
+    map.colorSpace = T.SRGBColorSpace
+    const s = new T.Sprite(new T.SpriteMaterial({ map, depthTest: false, sizeAttenuation: false, fog: false }))
+    s.scale.set((0.034 * canvas.width) / canvas.height, 0.034, 1)
+    s.center.set(0.5, -0.4)
+    s.renderOrder = 23
+    return s
+  }
+  function setOverlay(overlay: Overlay) {
+    emptyMarks()
+    for (const l of overlay.lines) {
+      const pos: number[] = [],
+        index: number[] = []
+      for (let i = 0; i + 1 < l.pts.length; i++) {
+        if (l.dashed && i % 2) continue
+        const a = l.pts[i],
+          b = l.pts[i + 1],
+          n = Math.hypot(b.x - a.x, b.z - a.z) || 1,
+          nx = (-(b.z - a.z) / n) * l.width * 0.3,
+          nz = ((b.x - a.x) / n) * l.width * 0.3,
+          base = pos.length / 3
+        for (const [p, side] of [
+          [a, -1],
+          [a, 1],
+          [b, -1],
+          [b, 1],
+        ] as const)
+          pos.push(p.x + nx * side - o.x, 0.45, p.z + nz * side - o.z)
+        index.push(base, base + 1, base + 2, base + 1, base + 3, base + 2)
+      }
+      const g = new T.BufferGeometry()
+      g.setAttribute('position', new T.Float32BufferAttribute(pos, 3))
+      g.setIndex(index)
+      let m = paints.get(l.colour)
+      if (!m) paints.set(l.colour, (m = new T.MeshBasicMaterial({ color: l.colour, depthTest: false, transparent: true, opacity: 0.85, side: T.DoubleSide, fog: false })))
+      const mesh = new T.Mesh(g, m)
+      mesh.renderOrder = 21
+      marks.add(mesh)
+    }
+    for (const l of overlay.labels) {
+      const s = tag(l.text, l.colour)
+      s.position.set(l.x - o.x, 0.6, l.z - o.z)
+      marks.add(s)
+    }
+  }
 
   /** An outline round the selected pillar. */
   const picked = new T.Group()
@@ -416,12 +500,14 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
   function drawKnobs() {
     const model = env.model(),
       sel = env.selection()
-    if (model !== knobsFor || sel !== knobsSel) {
+    const mode = env.edit()
+    if (model !== knobsFor || sel !== knobsSel || mode !== knobsMode) {
       knobsFor = model
       knobsSel = sel
+      knobsMode = mode
       knobs.clear()
       mark(model, sel)
-      shown = handles(model)
+      shown = handlesIn(model, mode, sel)
       for (const h of shown) {
         const group = new T.Group()
         group.position.set(h.x - o.x, h.y, h.z - o.z)
@@ -468,8 +554,16 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
 
   let drag: ReturnType<SceneEnv['begin']> | null = null
   let click: { x: number; y: number } | null = null
+  /** The deck under the pointer and how many metres a click may be off. */
+  const onDeck = (e: PointerEvent | MouseEvent) => {
+    plane.constant = 0
+    const p = onPlane(e as PointerEvent)
+    return p && { p, tol: Math.min(5, Math.max(1.2, Math.hypot(p.x - o.x - stage.camera.position.x, stage.camera.position.y, p.z - o.z - stage.camera.position.z) * 0.012)) }
+  }
   const onDown = (e: PointerEvent) => {
     if (e.button !== 0) return
+    // a click places; a drag still turns the camera
+    if (env.tool()) return void (click = { x: e.clientX, y: e.clientY })
     let best = 12,
       hit: Hit | null = null
     for (const h of knobs.visible ? shown : []) {
@@ -495,10 +589,18 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
     } else click = { x: e.clientX, y: e.clientY }
   }
   const onMove = (e: PointerEvent) => {
-    if (!drag) return
+    if (!drag) {
+      if (!e.buttons) {
+        const d = onDeck(e)
+        env.hover(d ? d.p : null, d ? d.tol : 0)
+      }
+      return
+    }
     const p = onPlane(e)
     if (p) drag.move(p.x, p.z)
   }
+  const onLeave = () => env.hover(null, 0)
+  const onDouble = () => env.finish()
   const onUp = (e: PointerEvent) => {
     if (drag) {
       drag.end()
@@ -507,13 +609,21 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
     }
     if (!click || Math.hypot(e.clientX - click.x, e.clientY - click.y) > 4) return
     click = null
+    if (env.tool()) {
+      const d = onDeck(e)
+      return d ? env.place(d.p, d.tol) : undefined
+    }
+    if (env.edit() === 'tracks') {
+      const d = onDeck(e)
+      const near = d && trackNear(env.model(), d.p.x, d.p.z, d.tol)
+      return env.pick(near && (near.kind === 'track' || near.kind === 'link') ? { type: near.kind, id: near.id } : null)
+    }
     aim(e)
     const hit = ray.intersectObjects([lineHolder, stationHolder], true)[0]
     if (!hit) return env.pick(null)
-    if (hit.object.parent === stationHolder) return env.pick({ type: 'station' })
+    if (env.edit() === 'station') return env.pick(hit.object.parent === stationHolder ? { type: 'station' } : null)
+    if (hit.object.parent === stationHolder) return env.pick(null)
     const model = env.model()
-    const extra = hit.point.y > -2.9 && trackNear(model, hit.point.x + o.x, hit.point.z + o.z, 1.2)
-    if (extra && (extra.kind === 'track' || extra.kind === 'link')) return env.pick({ type: extra.kind, id: extra.id })
     // below the girder it is the pillar that was clicked
     const pillar = hit.point.y < -2.9 && pillarAt(model, hit.point.x + o.x, hit.point.z + o.z, 3)
     env.pick(pillar ? { type: 'pillar', i: pillar.i, k: pillar.k } : { type: 'span', i: spanAt(model, hit.point.x + o.x, hit.point.z + o.z) })
@@ -522,6 +632,8 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
   canvas.addEventListener('pointermove', onMove)
   canvas.addEventListener('pointerup', onUp)
   canvas.addEventListener('pointercancel', onUp)
+  canvas.addEventListener('pointerleave', onLeave)
+  canvas.addEventListener('dblclick', onDouble)
 
   night.uStationBox.value[0].makeTranslation(1e6, 0, 0)
   night.uStationBox.value[1].makeTranslation(1e6, 0, 0)
@@ -529,6 +641,7 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
   return {
     rebuild,
     setGhost,
+    setOverlay,
     placeTrain,
     trackLength: () => track.at(-1)!.at,
     setTrainVisible(on: boolean) {
@@ -605,6 +718,10 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
       canvas.removeEventListener('pointermove', onMove)
       canvas.removeEventListener('pointerup', onUp)
       canvas.removeEventListener('pointercancel', onUp)
+      canvas.removeEventListener('pointerleave', onLeave)
+      canvas.removeEventListener('dblclick', onDouble)
+      emptyMarks()
+      for (const m of paints.values()) m.dispose()
       empty(lineHolder)
       line?.dispose()
       empty(stationHolder)
