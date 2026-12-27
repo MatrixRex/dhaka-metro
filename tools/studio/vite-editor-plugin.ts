@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import type { Plugin, ViteDevServer } from 'vite'
 import { formatLayer, parseLayer } from '../../src/worldmap/format.ts'
-import { tileRectENU } from '../../src/worldmap/geo.ts'
+import { tileServed } from '../../src/worldmap/tiles.ts'
 import { LAYERS, LAYER_NAMES } from '../../src/worldmap/types.ts'
 import type { LayerFile, LayerName, Layers } from '../../src/worldmap/types.ts'
 import { validateAll } from '../../src/worldmap/validate.ts'
@@ -146,7 +146,6 @@ function sendJson(res: ServerResponse, code: number, payload: unknown): void {
 
 const TILE_MIN_ZOOM = 15
 const TILE_MAX_ZOOM = 19
-const TILE_MARGIN = 600
 const TILE_UPSTREAM = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile'
 const TILE_AGENT = 'dhaka-metro-studio/1.0'
 
@@ -222,9 +221,7 @@ async function serveTile(root: string, pathname: string, res: ServerResponse): P
     sendJson(res, 400, { ok: false, error: 'tile out of range' })
     return true
   }
-  const t = tileRectENU(z, x, y)
-  const box = trackBounds()
-  if (t.x1 < box.x0 - TILE_MARGIN || t.x0 > box.x1 + TILE_MARGIN || t.z1 < box.z0 - TILE_MARGIN || t.z0 > box.z1 + TILE_MARGIN) {
+  if (!tileServed(z, x, y, trackBounds())) {
     sendJson(res, 403, { ok: false, error: 'outside the line' })
     return true
   }

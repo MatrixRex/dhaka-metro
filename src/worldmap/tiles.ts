@@ -1,9 +1,28 @@
 // Pure helpers for the satellite backdrop of the World Map editor: which tiles cover the view,
 // at what zoom, and a small LRU. Fetching and drawing live in tools/studio/worldmap/tiles.ts.
-import { perLon, toLatLon, tileXY } from './geo.ts'
+import { fromLatLon, perLon, tileRectENU, toLatLon, tileXY } from './geo.ts'
 
 export const MIN_ZOOM = 15
 export const MAX_ZOOM = 19
+
+/** Imagery is served within this many metres of the track's bounding box. */
+export const TILE_MARGIN = 600
+/** Places off the line whose imagery is served too: the metro's depot and the way down into it. */
+export const EXTRA_AREAS = [{ name: 'Diabari depot', south: 23.873, west: 90.352, north: 23.884, east: 90.371 }]
+
+export type Box = { x0: number; z0: number; x1: number; z1: number }
+
+/** Whether a tile may be asked for: near the track (its bounding box) or in one of the extra places. */
+export function tileServed(z: number, x: number, y: number, track: Box): boolean {
+  const t = tileRectENU(z, x, y)
+  const touches = (b: Box) => t.x1 >= b.x0 && t.x0 <= b.x1 && t.z1 >= b.z0 && t.z0 <= b.z1
+  if (touches({ x0: track.x0 - TILE_MARGIN, z0: track.z0 - TILE_MARGIN, x1: track.x1 + TILE_MARGIN, z1: track.z1 + TILE_MARGIN })) return true
+  return EXTRA_AREAS.some((a) => {
+    const nw = fromLatLon(a.north, a.west),
+      se = fromLatLon(a.south, a.east)
+    return touches({ x0: nw.x, z0: nw.z, x1: se.x, z1: se.z })
+  })
+}
 
 /** The zoom whose tile pixels are closest to screen pixels, between MIN_ZOOM and maxZoom. */
 export function zoomFor(scale: number, maxZoom = 18): number {
@@ -33,10 +52,13 @@ export function tileRange(z: number, x0: number, z0: number, x1: number, z1: num
 /** Least-recently-used map; `onEvict` lets the owner release what a value holds. */
 export class Lru<K, V> {
   private items = new Map<K, V>()
-  constructor(
-    readonly capacity: number,
-    private onEvict?: (value: V, key: K) => void,
-  ) {}
+  readonly capacity: number
+  private onEvict?: (value: V, key: K) => void
+
+  constructor(capacity: number, onEvict?: (value: V, key: K) => void) {
+    this.capacity = capacity
+    this.onEvict = onEvict
+  }
 
   get(key: K): V | undefined {
     const value = this.items.get(key)

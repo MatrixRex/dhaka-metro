@@ -119,7 +119,7 @@ Add an entry to `ADAPTERS`:
 
 ## World Map editing
 
-The **World Map** adapter (`tools/studio/adapters/worldmap.ts`, code in `tools/studio/worldmap/`) edits the game's map data over Esri satellite imagery (a tracing backdrop only). **The files in `mapdata/` are the single source of the map**: the game's corridor, roads, landmarks and footbridges are baked from them (`npm run map:bake`) and nothing is fetched from any outside map service. Never re-import from or refer to an outside map source; fix the data here.
+The **World Map** adapter (`tools/studio/adapters/worldmap.ts`, code in `tools/studio/worldmap/`) edits the game's map data over Esri satellite imagery (a tracing backdrop only; served within 600 m of the line's bounding box and over the places in `EXTRA_AREAS` of `src/worldmap/tiles.ts`, the Diabari depot). **The files in `mapdata/` are the single source of the map**: the game's corridor, roads, landmarks and footbridges are baked from them (`npm run map:bake`) and nothing is fetched from any outside map service. Never re-import from or refer to an outside map source; fix the data here.
 
 ### Edit by layer
 
