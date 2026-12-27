@@ -2,16 +2,18 @@
 // what the kits do not have, the drag ghost and the handles.
 import * as T from 'three'
 import { frameAt, nearest } from '../../../src/metro/spline.ts'
-import { bendAlong, bendMovingAlong, knotted, type BendLine } from '../../../src/stationbend.ts'
-import { buildStation, createSignAtlas, createStationMaterials, dimsFor, stationSpec, type StationSpec } from '../../../src/stationgen/index'
-import { buildLine, createViaductMaterials, DIM, loadViaductTextures, type BuiltLine, type Path } from '../../../src/viaductgen/index'
+import { bendAlong, knotted, type BendLine } from '../../../src/stationbend.ts'
+import { createSignAtlas, createStationMaterials, dimsFor } from '../../../src/stationgen/index'
+import { chunksFrom } from '../../../src/viaductgen/lod'
+import { createViaductMaterials, DIM, loadViaductTextures } from '../../../src/viaductgen/index'
 import { night } from '../../../src/nightlight'
 import { createSaloon } from '../../../src/saloon'
 import { createTrain } from '../../../src/train'
 import type { StudioStage } from '../adapters/types'
+import type { Built, BuildReply, BuildRequest } from './build.worker.ts'
 import { at, derive, halfOf, handlesIn, pillarAt, pillarOf, ROAD, spanAt, trackAt, trackNear, type EditMode, type Handle, type Hit, type Selection } from './edit.ts'
 import type { Overlay } from './tool.ts'
-import { hasTracks, namesOf, type DemoModel, type Entrance } from './model.ts'
+import { namesOf, type DemoModel, type Entrance } from './model.ts'
 
 const Y = DIM.ground
 const FLAT = { road: 0x3b3e44, footpath: 0x8d8a82, median: 0x6f8a57, kerb: 0xb9b6ad, double: 0x4f9bd9, escalator: 0xd98b3a, lift: 0x9a6fd0 }
@@ -58,8 +60,8 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
   root.add(lineHolder, stationHolder, standins, road, ghost, knobs)
   stage.adapterRoot.add(root)
 
-  let line: BuiltLine | null = null
-  let built: ReturnType<typeof buildStation> | null = null
+  /** What the worker built last, as shown. */
+  let line: Built | null = null
   let bend: BendLine | null = null
   /** Arc length of the station centre and half its length, as built. */
   let seated = { centre: 0, half: 0, length: 0 }
@@ -190,60 +192,81 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
     standins.add(text)
   }
 
+  // The geometry is built in a worker, one model at a time: of the edits made meanwhile only the
+  // last is built next, and what an older one gives is dropped. The old geometry stays until then.
+  let worker: Worker | null = null
+  let next: DemoModel | null = null
+  let running: Promise<void> | null = null
+  function ask(model: DemoModel) {
+    const w = (worker ??= new Worker(new URL('./build.worker.ts', import.meta.url), { type: 'module' }))
+    return new Promise<Built>((resolve, reject) => {
+      w.onmessage = ({ data }: MessageEvent<BuildReply>) => ('error' in data ? reject(new Error(data.error)) : resolve(data.built))
+      // the worker did not load or broke down: the next edit starts another
+      w.onerror = (e) => {
+        w.terminate()
+        worker = null
+        reject(new Error(e.message || 'the build worker failed'))
+      }
+      w.postMessage({ model, origin, names, rect: atlas.rect } satisfies BuildRequest)
+    })
+  }
+  async function drain() {
+    try {
+      while (next) {
+        const model = next
+        next = null
+        const began = performance.now()
+        try {
+          const built = await ask(model)
+          if (!next) show(model, built, began)
+        } catch (e) {
+          if (!next) throw e
+        }
+      }
+    } finally {
+      running = null
+    }
+  }
+  /** Settles once the latest model asked for is shown. */
   function rebuild(model: DemoModel) {
-    const began = performance.now()
+    next = model
+    return (running ??= drain())
+  }
+
+  function show(model: DemoModel, built: Built, began: number) {
     const d = derive(model)
     const c = d.curve
     empty(lineHolder)
-    line?.dispose()
     empty(stationHolder)
-    built = null
     empty(standins)
+    line = built
 
-    const path: Path = {
-      frame(s, out = { x: 0, y: 0, z: 0, dx: 0, dz: -1 }) {
-        const f = frameAt(c, s)
-        out.x = f.x - o.x
-        out.y = 0
-        out.z = f.z - o.z
-        out.dx = f.dx
-        out.dz = f.dz
-        return out
-      },
-    }
-    line = buildLine(d.specs, path, viaduct, { road: ROAD, lod: false, tracks: hasTracks(model) ? d.layout : undefined })
-    lineHolder.add(line.group)
+    const chunks = chunksFrom(built.viaduct, viaduct)
+    let step = chunks.next()
+    while (!step.done) step = chunks.next()
+    for (const chunk of step.value) lineHolder.add(chunk.group)
 
     const length = model.station.length
-    const kind = model.station.kind
-    const dims = { ...dimsFor(kind), length, bay: length / 24 }
-    const spec: StationSpec = stationSpec(kind, names, dims)
-    spec.columns = [0]
-    spec.entrances = model.station.entrances
-      .filter((e) => e.type === 'stair' || e.type === 'stair-lift')
-      .map((e) => ({ side: e.side, z: -e.along, dir: -e.dir as 1 | -1, lifts: e.lifts, letter: 'ABCD'[(e.id.charCodeAt(0) - 65) % 4], x: e.out }))
-    built = buildStation(spec, station, atlas, { approach: false, ground: false })
+    const dims = dimsFor(model.station.kind)
 
     bend = knotted((s) => frameAt(c, s), 5)
     seated = { centre: d.centre, half: length / 2, length }
-    const sOf = (z: number) => d.centre - z,
-      uOf = (x: number) => x
-    let triangles = 0,
-      meshes = 0
-    const found: T.Mesh[] = []
-    built.group.traverse((x) => {
-      if ((x as T.Mesh).isMesh) found.push(x as T.Mesh)
-    })
-    for (const mesh of found) {
-      if (mesh.geometry.attributes.aMoveB) {
-        bendMovingAlong(mesh.geometry, bend, sOf, uOf, o)
-        mesh.frustumCulled = false
-      } else mesh.geometry = bendAlong(mesh.geometry, bend, sOf, uOf, o)
-      triangles += mesh.geometry.index!.count / 3
-      meshes++
+    let triangles = 0
+    for (const m of built.station) {
+      const g = new T.BufferGeometry()
+      for (const [name, array, size] of m.attributes) g.setAttribute(name, new T.BufferAttribute(array, size))
+      g.setIndex(new T.BufferAttribute(m.index, 1))
+      g.computeBoundingSphere()
+      const mesh = new T.Mesh(g, station[m.mat])
+      mesh.name = m.name
+      mesh.castShadow = m.cast
+      mesh.receiveShadow = m.receive
+      mesh.renderOrder = m.order
+      mesh.frustumCulled = m.culled
+      triangles += m.index.length / 3
       stationHolder.add(mesh)
     }
-    stationStats = { triangles, meshes }
+    stationStats = { triangles, meshes: built.station.length }
 
     for (const e of model.station.entrances) if (e.type !== 'stair' && e.type !== 'stair-lift') standIn(e, d, dims.yConcourse, dims.half)
     buildRoad(d, halfOf(model))
@@ -667,7 +690,7 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
       station.setNight(stage.getDayState().lamps)
     },
     stats() {
-      const l = line!.stats.levels[0]
+      const l = line!
       return {
         triangles: Math.round(l.triangles + stationStats.triangles),
         drawCalls: l.meshes + stationStats.meshes,
@@ -680,7 +703,7 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
       }
     },
     /** The supports the built viaduct drew. */
-    supports: () => line!.supports.map((s) => ({ s: s.s, kind: s.plan.type })),
+    supports: () => line!.supports,
     /** The gap between the bent station and the swept viaduct at both deck joins, in metres. */
     joins() {
       const c = derive(env.model()).curve
@@ -720,10 +743,11 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
       canvas.removeEventListener('pointercancel', onUp)
       canvas.removeEventListener('pointerleave', onLeave)
       canvas.removeEventListener('dblclick', onDouble)
+      next = null
+      worker?.terminate()
       emptyMarks()
       for (const m of paints.values()) m.dispose()
       empty(lineHolder)
-      line?.dispose()
       empty(stationHolder)
       empty(standins)
       empty(road)

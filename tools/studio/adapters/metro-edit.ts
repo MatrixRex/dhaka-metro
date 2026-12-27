@@ -425,25 +425,29 @@ export const adapter: StudioAdapter = {
 
     // ---- editing
 
-    let due = false
     let building: Promise<void> | null = null
-    /** Builds the 3D view of the model behind the spinner; edits meanwhile are built after. */
+    /** Why the 3D view is not of the latest model. */
+    let failed = ''
+    /** What follows new geometry: the drag ghost goes and the train is set on the new track. */
+    function built() {
+      failed = ''
+      scene.setGhost(preview, !!draggedTrack)
+      setTrain(train.at)
+      refresh()
+    }
+    /** Has the 3D view of the model built; it can be worked on meanwhile. */
     function rebuild() {
-      due = true
-      building ??= stage
-        .runBusy('Rebuilding metro…', () => {
-          while (due) {
-            due = false
-            scene.rebuild(model)
-          }
-          scene.setGhost(preview, !!draggedTrack)
+      const run = scene.rebuild(model)
+      if (run === building) return
+      building = run
+      void run
+        .then(built, (e: Error) => {
+          console.error('metro demo build:', e)
+          failed = `! 3D not updated: ${e.message}`
         })
         .finally(() => {
-          building = null
-          setTrain(train.at)
-          refresh()
+          if (building === run) building = null
         })
-      return building
     }
 
     function commit(next: DemoModel, select?: Selection) {
@@ -463,7 +467,7 @@ export const adapter: StudioAdapter = {
       persist()
       refreshOverlay()
       properties()
-      void rebuild()
+      rebuild()
     }
 
     function step(from: DemoModel[], to: DemoModel[]) {
@@ -477,7 +481,7 @@ export const adapter: StudioAdapter = {
       persist()
       refreshOverlay()
       properties()
-      void rebuild()
+      rebuild()
     }
 
     /** Drops a selection whose feature has gone. */
@@ -1022,8 +1026,8 @@ export const adapter: StudioAdapter = {
     showButtons()
     setMode(mode)
     fitView(view, model)
-    await rebuild()
-    setTrain(train.at)
+    await scene.rebuild(model)
+    built()
     properties()
     // a layout chosen from another place loads here, so that undo takes it back
     const load = stored(LOAD)
@@ -1160,6 +1164,7 @@ export const adapter: StudioAdapter = {
         const slid = preview && !draggedLeg && !draggedTrack && dragSelection?.type === 'pillar' ? pillarOf(derive(preview), dragSelection.i, dragSelection.k) : undefined
         if (slid) text = `ms${slid.i + 1}.${slid.k + 1} ${(slid.s - derive(preview!).spans[slid.i].s0).toFixed(1)} m along the span. Release to build`
         if (preview && draggedLeg) text = `ms${draggedLeg.i + 1}.${draggedLeg.k + 1} ${dragText(preview, draggedLeg)} from the line centre. Release to build`
+        if (!preview && mode !== '2d') text = failed || (building ? `Updating 3D… ${text}` : text)
         if (hint.textContent !== text) hint.textContent = text
       },
       stats() {
