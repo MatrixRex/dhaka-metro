@@ -5,10 +5,16 @@
 //    cannot bridge, at switches, crossings and the diamond);
 //  - the flangeway beside the gauge face of both rails of that route is clear (an open blade,
 //    a wing, a nose or a check rail never stands in the flange's way);
-//  - the crossover is built as a whole line too, with finite geometry, over a road.
+//  - the crossover is built as a whole line too, with finite geometry, over a road;
+//  - the same for every turnout zone of the metro demo's two track layouts, straight and set for
+//    each turnout in turn, and their lines are built at all three levels of detail.
 import * as T from 'three'
 import { MAT_KEYS, type MatKey } from '../../src/stationgen/geom'
-import { buildLine, crossoverPlan, routeRails, routeThrough, straightPath, TURNOUT, type CrossoverPlan, type PieceSpec } from '../../src/viaductgen/index'
+import { buildLine, crossoverPlan, routeRails, routeThrough, straightPath, trackPlans, TURNOUT, type CrossoverPlan, type Path, type PieceSpec } from '../../src/viaductgen/index'
+import { frameAt } from '../../src/metro/spline'
+import type { TrackRef } from '../../src/metro/tracks'
+import { derive } from '../studio/metro-demo/edit'
+import { LAYOUTS, sample, setLayout, type LayoutId } from '../studio/metro-demo/model'
 import type { CrossoverKind, PointState, SwitchId } from '../../src/viaductgen/types'
 
 const W = TURNOUT.head
@@ -19,7 +25,9 @@ interface Fail {
   what: string
 }
 
-function overlaps(plan: CrossoverPlan, tag: string, fails: Fail[]) {
+type Checked = Pick<CrossoverPlan, 'x0' | 'x1' | 'heads'> & { switches: { toe: number }[] }
+
+function overlaps(plan: Checked, tag: string, fails: Fail[]) {
   let worst = 0
   for (let x = plan.x0 + STEP / 2; x < plan.x1; x += STEP) {
     const sp: [number, number, number][] = []
@@ -41,14 +49,13 @@ function overlaps(plan: CrossoverPlan, tag: string, fails: Fail[]) {
 }
 
 /** Tread support and flangeways along one route's two rails. */
-function routeCheck(plan: CrossoverPlan, id: ReturnType<typeof routeThrough>['route']['id'], tag: string, fails: Fail[]) {
-  const rails = routeRails(plan, id)
+function routeCheck(plan: Checked, rails: { at(x: number): number }[], id: string, tag: string, fails: Fail[], from = plan.x0, to = plan.x1) {
   let unsupported = 0,
     intrusion = 0
   rails.forEach((r, side) => {
     const g = side === 0 ? 1 : -1 // gauge side: the left rail's is +u
     let run = 0
-    for (let x = plan.x0 + STEP / 2; x < plan.x1; x += STEP) {
+    for (let x = from + STEP / 2; x < to; x += STEP) {
       const u = r.at(x)
       // tread: from just inside the gauge face to 0.10 m on the field side
       const t0 = Math.min(u + g * 0.02, u - g * 0.1),
@@ -82,6 +89,70 @@ function routeCheck(plan: CrossoverPlan, id: ReturnType<typeof routeThrough>['ro
   return { unsupported, intrusion }
 }
 
+/** The turnout zones of one of the demo's layouts, and its whole line. */
+function layoutCheck(id: LayoutId, dummy: Record<MatKey, T.Material>, cases: Record<string, unknown>[], fails: Fail[]) {
+  const d = derive(setLayout(sample(3, id), id))
+  const { layout } = d
+  const track = (ref: TrackRef) => layout.tracks.find((t) => t.id === ref)!
+  const linkOf = (i: number) => track(layout.switches[i].branch).link
+  // every track run straight through, then every turnout set (a crossover's two together)
+  const settings: number[][] = [[], ...layout.switches.flatMap((s, i) => (linkOf(i) && s.dir < 0 ? [] : [linkOf(i) ? [i, layout.switches.findIndex((o, j) => j !== i && o.branch === s.branch)] : [i]]))]
+  for (const on of settings) {
+    const plans = trackPlans(layout, (i) => (on.includes(i) ? 'diverging' : 'straight'))
+    for (const w of plans.warnings) fails.push({ case: id, what: w })
+    for (const { z0, z1, plan } of plans.zones) {
+      const checked: Checked = { x0: plan.x0, x1: plan.x1, heads: plan.heads, switches: layout.switches }
+      const tag = `${id} zone ${z0.toFixed(0)} ${on.length ? `turnout ${on.join('+')}` : 'straight'}`
+      const worst = overlaps(checked, tag, fails)
+      let unsupported = 0,
+        routes = 0
+      const run = (rails: { at(x: number): number }[], from: number, to: number, what: string) => {
+        if (to - from < 1) return
+        routes++
+        unsupported += routeCheck(checked, rails, what, `${tag} ${what}`, fails, from, to).unsupported
+      }
+      if (!on.length)
+        for (const t of layout.tracks) {
+          if (t.link || layout.switches.some((s) => s.branch === t.id)) continue
+          run(plans.rails.get(t.id)!, Math.max(z0, t.s0), Math.min(z1, t.s1), `track ${t.id}`)
+        }
+      else {
+        const sw = layout.switches[on[0]]
+        if (sw.toe < z0 || sw.toe > z1) continue
+        const far = on.length > 1 ? layout.switches[on[1]] : null
+        const branch = track(sw.branch)
+        const rails = [0, 1].map((side) => {
+          const rail = (ref: TrackRef) => plans.rails.get(ref)![side]
+          if (sw.dir < 0) return { at: (x: number) => (x < sw.toe ? rail(sw.branch) : rail(sw.main)).at(x) }
+          return { at: (x: number) => (x < sw.toe ? rail(sw.main) : far && x > far.toe ? rail(far.main) : rail(sw.branch)).at(x) }
+        })
+        const a = sw.dir > 0 ? Math.max(z0, track(sw.main).s0) : Math.max(z0, branch.s0)
+        const b = far ? Math.min(z1, track(far.main).s1) : sw.dir > 0 ? Math.min(z1, branch.s1) : Math.min(z1, track(sw.main).s1)
+        run(rails, a, b, `${sw.main} to ${sw.branch}`)
+      }
+      cases.push({ tag, crossings: plan.crossings.length, skippedChecks: plan.skippedChecks, worstOverlapMm: +(worst * 1000).toFixed(2), unsupportedM: +unsupported.toFixed(2), routes })
+    }
+  }
+  const path: Path = {
+    frame(s, out = { x: 0, y: 0, z: 0, dx: 0, dz: -1 }) {
+      const f = frameAt(d.curve, s)
+      return Object.assign(out, { x: f.x, y: 0, z: f.z, dx: f.dx, dz: f.dz })
+    },
+  }
+  const line = buildLine(d.specs, path, dummy, { road: { width: 24, median: 6 }, tracks: layout })
+  let bad = 0
+  line.group.traverse((o) => {
+    const mesh = o as T.Mesh
+    if (!mesh.isMesh) return
+    const a = mesh.geometry.attributes.position.array as Float32Array
+    for (let i = 0; i < a.length; i++) if (!Number.isFinite(a[i])) bad++
+  })
+  if (bad) fails.push({ case: id, what: `${bad} non-finite vertex values` })
+  const out = { label: `${id} layout`, levels: line.stats.levels.map((l) => ({ triangles: l.triangles, meshes: l.meshes })), perGroup: line.stats.perGroup, warnings: line.warnings }
+  line.dispose()
+  return out
+}
+
 export function run() {
   const fails: Fail[] = []
   const cases: Record<string, unknown>[] = []
@@ -107,7 +178,7 @@ export function run() {
             continue
           }
           routes.push(`t${track}${dir > 0 ? '+' : '-'}: ${ch.route.id} → t${ch.exit}`)
-          unsupported += routeCheck(plan, ch.route.id, `${tag} ${ch.route.id}`, fails).unsupported
+          unsupported += routeCheck(plan, routeRails(plan, ch.route.id), ch.route.id, `${tag} ${ch.route.id}`, fails).unsupported
         }
       cases.push({
         tag,
@@ -140,5 +211,6 @@ export function run() {
     lines.push({ label, triangles: line.stats.triangles, perPiece: line.stats.perPiece.map((p) => `${p.label}: ${(p.triangles / 1000).toFixed(1)}k`), warnings: line.warnings })
     line.dispose()
   }
+  for (const id of Object.keys(LAYOUTS) as LayoutId[]) lines.push(layoutCheck(id, dummy, cases, fails))
   return { cases: cases.length, failures: fails.length, firstFailures: fails.slice(0, 30), summary: cases, lines }
 }

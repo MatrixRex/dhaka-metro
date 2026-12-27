@@ -80,7 +80,7 @@ try {
     check(bad.length === 0, `${what}: three columns across at all ${columns.length} frame lines (${columns[0].join(', ')})${bad.length ? ' but ' + JSON.stringify(bad) : ''}`)
   }
 
-  await page.evaluate(() => localStorage.removeItem('dhaka-studio.metro-demo.v4'))
+  await page.evaluate(() => localStorage.removeItem('dhaka-studio.metro-demo.v5.shahbagh'))
   await page.reload()
   await settle(2500)
 

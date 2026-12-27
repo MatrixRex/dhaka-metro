@@ -10,6 +10,7 @@ import type { Placed } from './layout'
 import { lodOf, setAnchor } from './lod'
 import type { Path } from './path'
 import { rectProfile } from './sections'
+import type { PointState } from './types'
 import { atFrame, pathMapper, sweep } from './sweep'
 import { baseplates, GAUGE_HALF, plinthRail } from './track'
 
@@ -39,7 +40,7 @@ function railsOf(t: LaidTrack): [Graph, Graph] {
 }
 
 /** The rail plan of every turnout zone, worked out once for all levels of detail. */
-export function trackPlans(layout: TrackLayout): TrackPlans {
+export function trackPlans(layout: TrackLayout, set: (i: number) => PointState = () => 'straight'): TrackPlans {
   const rails = new Map(layout.tracks.map((t) => [t.id, railsOf(t)]))
   const names = new Map(layout.tracks.map((t, i) => [t.id, `t${i}`]))
   const byName = new Map(layout.tracks.map((t) => [names.get(t.id)!, t]))
@@ -57,7 +58,7 @@ export function trackPlans(layout: TrackLayout): TrackPlans {
       input.push({ name: `${name}:L`, route: name, gamma: 1, a, b, f: l.at }, { name: `${name}:R`, route: name, gamma: -1, a, b, f: r.at })
     }
     const switches: RailSwitch[] = []
-    for (const sw of layout.switches) {
+    for (const [i, sw] of layout.switches.entries()) {
       const main = extent.get(sw.main),
         branch = extent.get(sw.branch)
       if (sw.toe < z0 || sw.toe > z1) continue
@@ -66,7 +67,7 @@ export function trackPlans(layout: TrackLayout): TrackPlans {
         warnings.push(`turnout at s ${sw.toe.toFixed(0)}: its track does not run past the toe, drawn without points`)
         continue
       }
-      switches.push({ main: names.get(sw.main)!, branch: names.get(sw.branch)!, toe: sw.toe, dir: sw.dir, sigma: sw.sigma, state: 'straight' })
+      switches.push({ main: names.get(sw.main)!, branch: names.get(sw.branch)!, toe: sw.toe, dir: sw.dir, sigma: sw.sigma, state: set(i) })
     }
     return { z0, z1, plan: railPlan({ rails: input, switches, x0: z0, x1: z1, centreOf: (name, x) => byName.get(name)!.u(x) }) }
   })

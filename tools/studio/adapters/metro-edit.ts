@@ -1,5 +1,5 @@
-// Studio Workbench adapter: the demo metro editor. A 600 m stretch at Shahbagh as a B-spline with
-// span attributes and one station, edited on a 2D map and in 3D. The model lives in memory with a
+// Studio Workbench adapter: the demo metro editor. A stretch of the line (PLACES) as a B-spline with
+// span attributes, one station and hand-set extra tracks, edited on a 2D map and in 3D. The model lives in memory with a
 // draft in localStorage; nothing is written to mapdata/ or the game.
 import '@fontsource/noto-sans-bengali/bengali-700.css'
 import type { FolderApi } from 'tweakpane'
@@ -9,9 +9,26 @@ import { DIM } from '../../../src/viaductgen/index'
 import { createImagery } from '../worldmap/tiles'
 import { createWorldMapView } from '../worldmap/view'
 import { minRadius } from '../../../src/metro/spread.ts'
-import { areaHit, approachEnd, at, derive, handles, legDistance, pillarOf, spanCounts, startDrag, trackAt, type Drag, type Hit, type Selection } from '../metro-demo/edit.ts'
+import { leastRadius, nameOf, type TrackEnd, type TrackPoint, type TrackRef } from '../../../src/metro/tracks.ts'
+import { areaHit, approachEnd, at, derive, edgesAt, handles, isTrackHit, legDistance, pillarOf, spanCounts, startDrag, trackAt, type Drag, type Hit, type Selection } from '../metro-demo/edit.ts'
 import {
   addEntrance,
+  addLink,
+  addScissors,
+  addTrack,
+  addTrackPoint,
+  LAYOUTS,
+  namesOf,
+  PLACES,
+  removeLink,
+  removeTrack,
+  removeTrackPoint,
+  setLayout,
+  setLink,
+  setTrackEnd,
+  setTrackPoint,
+  type LayoutId,
+  type PlaceId,
   APART,
   APPROACH,
   frameApproaches,
@@ -42,18 +59,29 @@ import {
   type Span,
 } from '../metro-demo/model.ts'
 import { BRIDGE_MIN, bayText, pillarText } from '../metro-demo/pieces.ts'
-import { dragText, fitView, handleAt, LAYERS, planLayers, type LayerId } from '../metro-demo/plan2d.ts'
+import { dragText, fitView, handleAt, LAYERS, planLayers, trackText, type LayerId } from '../metro-demo/plan2d.ts'
 import { createMetroScene } from '../metro-demo/scene3d.ts'
 import type { CameraPreset, MountedAdapter, StudioAdapter, StudioStage } from './types'
 
-const DRAFT = 'dhaka-studio.metro-demo.v4'
+/** A draft for each place; the place shown, and the layout to load on opening it. */
+const DRAFT = 'dhaka-studio.metro-demo.v5.'
+const PLACE = 'dhaka-studio.metro-demo.place'
+const LOAD = 'dhaka-studio.metro-demo.load'
 const TYPES = { 'Single pier': 'pier', 'Portal frame': 'portal', 'Heavy pier': 'heavy', 'L pillar': 'L' } as const
 type Mode = '2d' | 'split' | '3d'
 
-function readDraft(): { model: DemoModel; mode: Mode } | null {
+function stored(key: string) {
   try {
-    const d = JSON.parse(localStorage.getItem(DRAFT) ?? 'null')
-    return d?.model?.points?.length >= 4 && d.model.points.every((p: { span?: unknown; x: number }) => p.span && Number.isFinite(p.x)) && d.model.station?.entrances && d.model.station.kind ? d : null
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function readDraft(place: PlaceId): { model: DemoModel; mode: Mode } | null {
+  try {
+    const d = JSON.parse(localStorage.getItem(DRAFT + place) ?? 'null')
+    return d?.model?.points?.length >= 4 && d.model.points.every((p: { span?: unknown; x: number }) => p.span && Number.isFinite(p.x)) && d.model.station?.entrances && d.model.station.kind && d.model.place === place && d.model.tracks && d.model.links ? d : null
   } catch {
     return null
   }
@@ -83,14 +111,18 @@ export const adapter: StudioAdapter = {
     stage.controls.maxDistance = 1500
     stage.setShadowRange(140)
 
-    const survey = surveyed()
-    const draft = readDraft()
-    let model = draft?.model ?? sample()
+    const kept = stored(PLACE)
+    const place: PlaceId = kept && kept in PLACES ? (kept as PlaceId) : 'shahbagh'
+    const survey = surveyed(place)
+    const draft = readDraft(place)
+    let model = draft?.model ?? sample(3, place)
     let mode: Mode = draft?.mode ?? 'split'
     let preview: DemoModel | null = null
     let dragSelection: Selection = null
     let selection: Selection = null
     let draggedLeg: Extract<Hit, { kind: 'leg' | 'column' }> | null = null
+    /** The track handle dragged; a panel slider over a track counts as one. */
+    let draggedTrack: Hit | null = null
     const past: DemoModel[] = [],
       future: DemoModel[] = []
     const shown = () => preview ?? model
@@ -108,7 +140,7 @@ export const adapter: StudioAdapter = {
 
     const persist = () => {
       try {
-        localStorage.setItem(DRAFT, JSON.stringify({ model, mode }))
+        localStorage.setItem(DRAFT + place, JSON.stringify({ model, mode }))
       } catch {
         // Not essential.
       }
@@ -122,7 +154,7 @@ export const adapter: StudioAdapter = {
     viewport.append(host)
     const view = createWorldMapView(host, { x: origin.x, z: origin.z, scale: 1.2 })
     const tiles = createImagery(view, imagery)
-    view.layers.push(tiles.layer, ...planLayers({ model: shown, before: () => (preview ? model : null), selection: () => (preview ? dragSelection : selection), leg: () => (preview ? draggedLeg : null), show, survey }))
+    view.layers.push(tiles.layer, ...planLayers({ model: shown, settled: () => (preview && draggedTrack ? model : shown()), track: () => (preview ? draggedTrack : null), before: () => (preview ? model : null), selection: () => (preview ? dragSelection : selection), leg: () => (preview ? draggedLeg : null), show, survey }))
 
     const bar = document.createElement('div')
     bar.className = 'wm-split-bar'
@@ -165,6 +197,7 @@ export const adapter: StudioAdapter = {
       selection: () => (preview ? dragSelection : selection),
       begin: (hit, x, z) => {
         draggedLeg = hit.kind === 'leg' || hit.kind === 'column' ? hit : null
+        draggedTrack = isTrackHit(hit) ? hit : null
         const drag = startDrag(model, hit, x, z)
         return {
           move: (px, pz) => previewDrag(drag, px, pz),
@@ -187,7 +220,7 @@ export const adapter: StudioAdapter = {
             due = false
             scene.rebuild(model)
           }
-          scene.setGhost(preview)
+          scene.setGhost(preview, !!draggedTrack)
         })
         .finally(() => {
           building = null
@@ -231,12 +264,14 @@ export const adapter: StudioAdapter = {
       if (s?.type === 'entrance' && !model.station.entrances.some((e) => e.id === s.id)) selection = null
       if (s?.type === 'span' && s.i > model.points.length - 2) selection = null
       if (s?.type === 'pillar' && (s.i > model.points.length - 2 || !pillarOf(derive(model), s.i, s.k))) selection = null
+      if (s?.type === 'track' && !model.tracks.some((t) => t.id === s.id)) selection = null
+      if (s?.type === 'link' && !model.links.some((l) => l.id === s.id)) selection = null
     }
 
     function show2d(next: DemoModel) {
       preview = next
       view.redraw()
-      scene.setGhost(next)
+      scene.setGhost(next, !!draggedTrack)
     }
 
     function previewDrag(drag: Drag, x: number, z: number) {
@@ -264,18 +299,20 @@ export const adapter: StudioAdapter = {
         const tol = 9 / view.cam.scale
         const hit = handleAt(shown(), p, tol, show) ?? areaHit(shown(), p.x, p.z, show.control ? 6 / view.cam.scale : 0)
         if (hit?.kind === 'point' && ev.ctrlKey) return void commit(removePoint(model, hit.id))
+        if (hit?.kind === 'track-point' && ev.ctrlKey) return void commit(frameApproaches(removeTrackPoint(model, hit.id, hit.i)), { type: 'track', id: hit.id })
         if (!hit) return void select(null)
         held = { hit, x: p.x, z: p.z, drag: null, ctrl: ev.ctrlKey }
       },
       pointerMove(p) {
         if (!held) {
           const hit = handleAt(shown(), p, 9 / view.cam.scale, show) ?? areaHit(shown(), p.x, p.z, show.control ? 6 / view.cam.scale : 0)
-          view.canvas.style.cursor = hit ? (hit.kind === 'control' ? 'copy' : 'grab') : 'default'
+          view.canvas.style.cursor = hit ? (hit.kind === 'control' || hit.kind === 'track' ? 'copy' : 'grab') : 'default'
           return
         }
         // a click is not a drag
         if (!held.drag && Math.hypot(p.x - held.x, p.z - held.z) * view.cam.scale < 4) return
         draggedLeg = held.hit.kind === 'leg' || held.hit.kind === 'column' ? held.hit : null
+        draggedTrack = isTrackHit(held.hit) ? held.hit : null
         held.drag ??= startDrag(model, held.hit, held.x, held.z)
         previewDrag(held.drag, p.x, p.z)
       },
@@ -293,7 +330,11 @@ export const adapter: StudioAdapter = {
                 ? { type: 'entrance', id: hit.id }
                 : hit.kind === 'leg' || hit.kind === 'column' || hit.kind === 'pillar'
                   ? { type: 'pillar', i: hit.i, k: hit.k }
-                  : { type: 'station' },
+                  : hit.kind === 'track' || hit.kind === 'track-point' || hit.kind === 'track-end'
+                    ? { type: 'track', id: hit.id }
+                    : hit.kind === 'link'
+                      ? { type: 'link', id: hit.id }
+                      : { type: 'station' },
         )
       },
     })
@@ -309,6 +350,8 @@ export const adapter: StudioAdapter = {
       else if (key === 'escape') select(null)
       else if (key === 'delete' && selection?.type === 'point') commit(removePoint(model, selection.id))
       else if (key === 'delete' && selection?.type === 'entrance') commit(removeEntrance(model, selection.id), null)
+      else if (key === 'delete' && selection?.type === 'track') commit(frameApproaches(removeTrack(model, selection.id)), null)
+      else if (key === 'delete' && selection?.type === 'link') commit(frameApproaches(removeLink(model, selection.id)), null)
       else return
       e.preventDefault()
     }
@@ -317,13 +360,52 @@ export const adapter: StudioAdapter = {
     // ---- panel
 
     const readout = { line: '' }
+    const places = panel.addFolder({ title: 'Place and layout', expanded: true })
+    const list: Record<string, string> = {
+      Shahbagh: 'shahbagh',
+      Agargaon: 'agargaon',
+      'Agargaon: 3 tracks (photo)': 'agargaon+',
+      'Uttara North': 'uttara',
+      'Uttara North: 4 tracks (photo)': 'uttara+',
+    }
+    places.addBinding({ v: place as string }, 'v', { label: 'Open', options: list }).on('change', ({ value }: { value: string }) => open(value))
+    function open(value: string) {
+      const next = value.replace('+', '') as PlaceId,
+        layout = value.endsWith('+') ? (next as LayoutId) : null
+      if (next === place) {
+        if (layout) commit(setLayout(model, layout), null)
+        return
+      }
+      persist()
+      try {
+        localStorage.setItem(PLACE, next)
+        if (layout) localStorage.setItem(LOAD, layout)
+      } catch {
+        return
+      }
+      location.reload()
+    }
+
+    const tracks = panel.addFolder({ title: 'Extra tracks', expanded: true })
+    const trackInfo = { warnings: '' }
+    tracks.addButton({ title: 'Add track' }).on('click', () => {
+      const next = addTrack(model)
+      commit(frameApproaches(next), { type: 'track', id: next.tracks[next.tracks.length - 1].id })
+    })
+    tracks.addButton({ title: 'Add crossover' }).on('click', () => added2(addLink(model)))
+    tracks.addButton({ title: 'Add scissors' }).on('click', () => added2(addScissors(model)))
+    tracks.addBinding(trackInfo, 'warnings', { label: 'Warnings', readonly: true, multiline: true, rows: 4 })
+    function added2(next: DemoModel) {
+      commit(frameApproaches(next), { type: 'link', id: next.links[next.links.length - 1].id })
+    }
+
     const general = panel.addFolder({ title: 'Line', expanded: true })
     const degree = { curve: model.degree }
     general.addBinding(degree, 'curve', { label: 'Curve', options: { Quadratic: 2, Cubic: 3 } }).on('change', ({ value }: { value: number }) => {
       if (value === model.degree) return
       // an untouched sample is fitted anew; an edited one keeps its points
-      const untouched = JSON.stringify(model) === JSON.stringify(sample(model.degree))
-      commit(untouched ? sample(value as 2 | 3) : { ...model, degree: value as 2 | 3 }, null)
+      const untouched = JSON.stringify(model) === JSON.stringify(sample(model.degree, place))
+      commit(untouched ? sample(value as 2 | 3, place) : { ...model, degree: value as 2 | 3 }, null)
     })
     general.addBinding(readout, 'line', { label: 'Fit', readonly: true, multiline: true, rows: 2 })
     general.addButton({ title: 'Undo (Ctrl+Z)' }).on('click', () => step(past, future))
@@ -352,13 +434,13 @@ export const adapter: StudioAdapter = {
     /** Set while the panel is filled, when bindings report changes that are none. */
     let filling = false
     let counts: { refresh(): void } | null = null
-    const info = { counts: '', shape: '', pillar: '', approach: '' }
+    const info = { counts: '', shape: '', pillar: '', approach: '', track: '' }
     let approachRead: { refresh(): void } | null = null
 
     /** The distance sliders follow a drag made in a view. */
     let distBoxes: { read: (p: NonNullable<ReturnType<typeof pillarOf>>) => number; box: { v: number }; binding: { refresh(): void } }[] = []
     /** A slider: shown in 2D and as a ghost while it moves, committed when let go. */
-    function slider(folder: FolderApi, label: string, value: number, o: { min: number; max: number; step: number }, edit: (v: number) => DemoModel, done = (m: DemoModel) => m) {
+    function slider(folder: FolderApi, label: string, value: number, o: { min: number; max: number; step: number }, edit: (v: number) => DemoModel, done = (m: DemoModel) => m, track: Hit | null = null) {
       const box = { v: value }
       const binding = folder.addBinding(box, 'v', { label, ...o })
       binding.on('change', (ev: { value: number; last?: boolean }) => {
@@ -367,6 +449,8 @@ export const adapter: StudioAdapter = {
         if (ev.last) commit(done(next))
         else {
           dragSelection = selection
+          draggedTrack = track
+          draggedLeg = null
           show2d(next)
           fill()
         }
@@ -417,6 +501,18 @@ export const adapter: StudioAdapter = {
           .join('\n')
         approachRead?.refresh()
       }
+      trackInfo.warnings = d.layout.warnings.length && (m.tracks.length || m.links.length) ? d.layout.warnings.map((w) => `! ${w}`).join('\n') : 'none'
+      tracks.refresh()
+      if (s?.type === 'track') {
+        const t = m.tracks.find((q) => q.id === s.id),
+          laid = d.layout.tracks.find((q) => q.id === s.id)
+        if (t) {
+          let least = Infinity
+          for (let i = 1; i < t.points.length; i++) least = Math.min(least, leastRadius(t.points[i].u - t.points[i - 1].u, t.points[i].at - t.points[i - 1].at))
+          const own = d.layout.warnings.filter((w) => w.includes(`track ${t.id}`))
+          info.track = [laid ? `${(laid.s1 - laid.s0).toFixed(0)} m long` : 'not built', `least radius ${least > 20000 ? 'straight' : least.toFixed(0) + ' m'}`, ...own.map((w) => `! ${w}`)].join('\n')
+        }
+      }
       const p = s?.type === 'pillar' ? pillarOf(d, s.i, s.k) : undefined
       if (p) {
         info.pillar = [`${p.type === 'L' ? 'L pillar' : p.type}\n${(p.s - d.spans[p.i].s0).toFixed(1)} m along the span`, ...p.plan.warnings.map((w) => `! ${w.slice(w.indexOf(': ') + 2).replace(' stands ', '\n  stands ')}`)].join('\n')
@@ -439,7 +535,7 @@ export const adapter: StudioAdapter = {
       approachRead = null
       distBoxes = []
       const s = selection
-      const title = !s ? 'Properties' : s.type === 'span' ? `Span ms${s.i + 1}` : s.type === 'pillar' ? `Pillar ms${s.i + 1}.${s.k + 1}` : s.type === 'point' ? `Point ${s.id}` : s.type === 'entrance' ? `Entrance ${s.id}` : 'Station: Shahbagh'
+      const title = !s ? 'Properties' : s.type === 'span' ? `Span ms${s.i + 1}` : s.type === 'pillar' ? `Pillar ms${s.i + 1}.${s.k + 1}` : s.type === 'point' ? `Point ${s.id}` : s.type === 'entrance' ? `Entrance ${s.id}` : s.type === 'track' ? `Track ${s.id}` : s.type === 'link' ? `Crossover ${s.id}` : `Station: ${namesOf(model).en}`
       const f = (props = panel.addFolder({ title, expanded: true, index: propsAt }))
       if (!s) f.addBlade({ view: 'text', label: 'Select', value: 'click a span, station or entrance', parse: (v: string) => v, format: (v: string) => v })
       else if (s.type === 'span') {
@@ -492,14 +588,18 @@ export const adapter: StudioAdapter = {
             ['south', 'South approach m'],
           ] as const) {
             choice(f, side === 'north' ? 'North end' : 'South end', st[side] ? 'rejoin' : 'apart', { 'Tracks rejoin': 'rejoin', 'Tracks stay apart': 'apart' }, (v) => setRejoin(model, side, v === 'rejoin'))
-            if (st[side]) slider(f, name, st[side]!.length, { ...APPROACH, step: 1 }, (length) => setApproach(model, side, { length }), frameApproaches)
+            if (st[side]) {
+              slider(f, name, st[side]!.length, { ...APPROACH, step: 1 }, (length) => setApproach(model, side, { length }), frameApproaches)
+              slider(f, `${side === 'north' ? 'North' : 'South'} tracks apart m`, st[side]!.apart, { ...APART, step: 1 }, (apart) => setApproach(model, side, { apart }), frameApproaches)
+            }
           }
-          slider(f, 'Single girders m', st.north?.apart ?? st.south?.apart ?? 0, { ...APART, step: 1 }, (apart) => setApproach(setApproach(model, 'north', { apart }), 'south', { apart }), frameApproaches)
           approachRead = f.addBinding(info, 'approach', { label: 'Approaches', readonly: true, multiline: true, rows: 2 })
         }
         f.addButton({ title: 'Add entrance, left of travel' }).on('click', () => added(-1))
         f.addButton({ title: 'Add entrance, right of travel' }).on('click', () => added(1))
-      } else {
+      } else if (s.type === 'track') trackProps(f, s.id)
+      else if (s.type === 'link') linkProps(f, s.id)
+      else {
         const e = model.station.entrances.find((q) => q.id === s.id)!
         const set = (patch: Partial<Entrance>) => moveEntrance(model, e.id, patch)
         choice(f, 'Type', e.type, { Stair: 'stair', 'Stair and lift': 'stair-lift', 'Double stair (stand-in)': 'double-stair', 'Escalator (stand-in)': 'escalator', 'Lift only (stand-in)': 'lift' }, (type) => set({ type }))
@@ -512,6 +612,54 @@ export const adapter: StudioAdapter = {
       fill()
       filling = false
     }
+    const refName = (r: TrackRef) => (typeof r === 'number' ? `line${r}` : r)
+    const refOf = (v: string): TrackRef => (v === 'line0' ? 0 : v === 'line1' ? 1 : v)
+    const refs = (not?: string) => Object.fromEntries([0, 1, ...model.tracks.map((t) => t.id)].filter((r) => r !== not).map((r) => [nameOf(r as TrackRef), refName(r as TrackRef)]))
+    const reach = () => {
+      const d = derive(model)
+      return { min: Math.floor(-d.centre), max: Math.ceil(d.curve.length - d.centre), step: 0.5 }
+    }
+
+    function trackProps(f: FolderApi, id: string) {
+      const t = model.tracks.find((q) => q.id === id)!,
+        d = derive(model)
+      const dragged: Hit = { kind: 'track', id }
+      for (const which of ['start', 'end'] as const) {
+        const e = t[which],
+          Which = which === 'start' ? 'Start' : 'End'
+        const laid = d.layout.tracks.find((q) => q.id === id)
+        const here = Math.round(((which === 'start' ? laid?.s0 : laid?.s1) ?? d.centre) - d.centre)
+        const set = (end: TrackEnd) => frameApproaches(setTrackEnd(model, id, which, end))
+        choice(f, Which, e.kind, { 'Joins a track': 'join', 'Station face': 'station', 'Buffer stop': 'buffer', "Line's end": 'line' }, (kind) =>
+          set(kind === 'join' ? { kind, to: t.points[which === 'start' ? 0 : t.points.length - 1].u < 0 ? 0 : 1, at: here } : kind === 'buffer' ? { kind, at: here } : { kind }),
+        )
+        if (e.kind === 'join') choice(f, `${Which} joins`, refName(e.to), refs(id), (v) => set({ ...e, to: refOf(v) }))
+        if (e.kind === 'join' || e.kind === 'buffer') slider(f, `${Which} at m`, e.at, reach(), (v) => setTrackEnd(model, id, which, { ...e, at: v }), frameApproaches, dragged)
+      }
+      t.points.forEach((p, i) => {
+        const g = f.addFolder({ title: `Point ${i + 1}`, expanded: t.points.length < 4 })
+        const set = (patch: Partial<TrackPoint>) => setTrackPoint(model, id, i, patch)
+        slider(g, 'Along m', p.at, reach(), (v) => set({ at: v }), frameApproaches, dragged)
+        slider(g, 'Across m', p.u, { min: -30, max: 30, step: 0.1 }, (u) => set({ u }), frameApproaches, dragged)
+        choice(g, 'Girder', p.carry, { 'Its own': 'single', 'Shared deck': 'deck' }, (carry) => frameApproaches(set({ carry })))
+        if (t.points.length > 1) g.addButton({ title: 'Remove point' }).on('click', () => commit(frameApproaches(removeTrackPoint(model, id, i))))
+      })
+      f.addButton({ title: 'Add point' }).on('click', () => {
+        const last = t.points[t.points.length - 1]
+        commit(frameApproaches(addTrackPoint(model, id, last.at + 30, last.u)))
+      })
+      counts = f.addBinding(info, 'track', { label: 'Built', readonly: true, multiline: true, rows: 4 })
+      f.addButton({ title: 'Remove track (Del)' }).on('click', () => commit(frameApproaches(removeTrack(model, id)), null))
+    }
+
+    function linkProps(f: FolderApi, id: string) {
+      const l = model.links.find((q) => q.id === id)!
+      choice(f, 'From', refName(l.from), refs(), (v) => frameApproaches(setLink(model, id, { from: refOf(v) })))
+      choice(f, 'To', refName(l.to), refs(), (v) => frameApproaches(setLink(model, id, { to: refOf(v) })))
+      slider(f, 'Toe at m', l.at, reach(), (v) => setLink(model, id, { at: v }), frameApproaches, { kind: 'link', id })
+      f.addButton({ title: 'Remove crossover (Del)' }).on('click', () => commit(frameApproaches(removeLink(model, id)), null))
+    }
+
     function added(side: -1 | 1) {
       const next = addEntrance(model, side)
       commit(next, { type: 'entrance', id: next.station.entrances[next.station.entrances.length - 1].id })
@@ -528,7 +676,7 @@ export const adapter: StudioAdapter = {
     for (const name of ['metro-points', 'metro-spans', 'metro-stations'] as const)
       data.addButton({ title: `Copy ${name}.json` }).on('click', () => void navigator.clipboard.writeText(layerTexts(model)[name]))
     data.addButton({ title: 'Copy metro-pillars.json' }).on('click', () => void navigator.clipboard.writeText(pillarText(model)))
-    data.addButton({ title: 'Reset the sample' }).on('click', () => commit(sample(model.degree), null))
+    data.addButton({ title: 'Reset the sample' }).on('click', () => commit(sample(model.degree, place), null))
 
     function refresh() {
       view.redraw()
@@ -574,6 +722,12 @@ export const adapter: StudioAdapter = {
     await rebuild()
     setTrain(train.at)
     properties()
+    // a layout chosen from another place loads here, so that undo takes it back
+    const load = stored(LOAD)
+    if (load && load === place && load in LAYOUTS) {
+      localStorage.removeItem(LOAD)
+      commit(setLayout(model, load as LayoutId), null)
+    }
     aimSun()
 
     // For tools/studio/verify-metro-demo.mjs.
@@ -586,7 +740,27 @@ export const adapter: StudioAdapter = {
       setSpan: (i: number, patch: Partial<Span>) => commit(setSpan(model, i, patch)),
       setLength: (v: number) => commit(setLength(model, v)),
       setEntrance: (id: string, patch: Partial<Entrance>) => commit(moveEntrance(model, id, patch), { type: 'entrance', id }),
-      reset: () => commit(sample(), null),
+      reset: () => commit(sample(3, place), null),
+      placeId: () => place,
+      open,
+      loadLayout: (id: LayoutId) => commit(setLayout(model, id), null),
+      addTrack: () => commit(addTrack(model), null),
+      addScissors: () => added2(addScissors(model)),
+      edges: (s: number) => edgesAt(shown(), s),
+      layout: () => {
+        const d = derive(shown())
+        return { centre: d.centre, warnings: d.layout.warnings, zones: d.layout.zones, switches: d.layout.switches, tracks: d.layout.tracks.map((t) => ({ id: t.id, s0: t.s0, s1: t.s1 })) }
+      },
+      trackU: (id: TrackRef, s: number) => derive(shown()).layout.tracks.find((t) => t.id === id)?.u(s),
+      /** Puts the 3D camera at eye, looking at target (scene coordinates from map x, z). */
+      look: (eye: [number, number, number], target: [number, number, number], fov = 55) => {
+        stage.camera.position.set(eye[0] - origin.x, eye[1], eye[2] - origin.z)
+        stage.controls.target.set(target[0] - origin.x, target[1], target[2] - origin.z)
+        stage.camera.fov = fov
+        stage.camera.updateProjectionMatrix()
+        stage.controls.update()
+        stage.camera.lookAt(stage.controls.target)
+      },
       preset: (id: PresetId) => applyPreset(id),
       setApproach: (side: 'north' | 'south', patch: { length?: number; apart?: number }) => commit(frameApproaches(setApproach(model, side, patch))),
       approachEnd: (side: 'north' | 'south') => approachEnd(shown(), side),
@@ -601,6 +775,11 @@ export const adapter: StudioAdapter = {
       },
       cars: () => scene.cars(),
       setMode,
+      /** Shows these 2D layers over the imagery and no others. */
+      showLayers: (ids: LayerId[]) => {
+        for (const id of Object.keys(LAYERS) as LayerId[]) show[id] = ids.includes(id)
+        view.redraw()
+      },
       setHandles: (on: boolean) => scene.setHandlesVisible(on),
       addEntrance: (side: -1 | 1) => added(side),
       view,
@@ -641,6 +820,7 @@ export const adapter: StudioAdapter = {
         scene.update(stage.getHour() * 3600 + elapsed)
         const s = preview ? '' : mode === '2d' ? '' : 'Drag a dot to edit. Click the viaduct to select a span. Drag elsewhere to look around.'
         let text = preview ? 'Release to build' : s
+        if (preview && draggedTrack && draggedTrack.kind !== 'track') text = `${trackText(preview, draggedTrack)}. Release to build`
         if (preview && draggedLeg) text = `ms${draggedLeg.i + 1}.${draggedLeg.k + 1} ${dragText(preview, draggedLeg)} from the line centre. Release to build`
         if (hint.textContent !== text) hint.textContent = text
       },

@@ -3,7 +3,8 @@ import { PIER } from '../../../src/viaductgen/road.ts'
 import { spreadPiece } from '../../../src/viaductgen/spread-pieces.ts'
 import type { PieceSpec } from '../../../src/viaductgen/types.ts'
 import type { Sampled } from '../../../src/metro/spline.ts'
-import { centreOf, sampled, spreadsOf, type DemoModel, type PillarSet, type PillarType, type Span } from './model.ts'
+import { centreOf, hasTracks, layoutOf, sampled, spreadsOf, type DemoModel, type PillarSet, type PillarType, type Span } from './model.ts'
+import { girdersOf, type TrackLayout } from '../../../src/metro/tracks.ts'
 
 /** Span i, from point i to point i + 1, in arc length; `bays` are its pillar spacings, a list per stretch. */
 export type SpanRange = { i: number; s0: number; s1: number; span: Span; bays: number[][] }
@@ -40,7 +41,7 @@ export function bayText(bays: number[]) {
   return runs.map((r) => `${r.n} x ${r.m} m`).join(' + ')
 }
 
-export function piecesOf(model: DemoModel, curve: Sampled): { specs: PieceSpec[]; centre: number; spans: SpanRange[]; pillars: Pillar[] } {
+export function piecesOf(model: DemoModel, curve: Sampled): { specs: PieceSpec[]; centre: number; spans: SpanRange[]; pillars: Pillar[]; layout: TrackLayout } {
   const centre = centreOf(model, curve),
     half = model.station.length / 2
   const spans: SpanRange[] = model.points.slice(0, -1).map((p, i) => ({ i, s0: curve.sAt[i], s1: curve.sAt[i + 1], span: p.span, bays: [] }))
@@ -48,6 +49,8 @@ export function piecesOf(model: DemoModel, curve: Sampled): { specs: PieceSpec[]
   spans[spans.length - 1].s1 = curve.length
   const pillars: Pillar[] = []
   const spreads = spreadsOf(model.station, centre)
+  const layout = layoutOf(model, curve, centre)
+  const extra = hasTracks(model) ? layout.tracks.filter((t) => typeof t.id !== 'number') : []
   const count = spans.map(() => 0)
   const side = (from: number, to: number): PieceSpec[] => {
     const parts = spans.map((r) => ({ s0: Math.max(r.s0, from), s1: Math.min(r.s1, to), r })).filter((p) => p.s1 - p.s0 > 1e-6)
@@ -101,7 +104,7 @@ export function piecesOf(model: DemoModel, curve: Sampled): { specs: PieceSpec[]
       bays.push(length)
       const support = (p: Pillar) => ({
         support: p.type,
-        ...(p.type === 'portal' && (p.set.legLeft !== undefined || p.set.legRight !== undefined) && { legsAt: { left: p.set.legLeft, right: p.set.legRight } }),
+        ...(p.type === 'portal' && (p.set.legLeft !== undefined || p.set.legRight !== undefined) && { legsAt: { left: p.set.legLeft, right: p.set.legRight, ...(p.set.legMid && { mid: p.set.legMid }) } }),
         ...(p.type === 'L' && { column: { side: p.set.side ?? 1, out: p.set.out } }),
       })
       const base = {
@@ -112,6 +115,7 @@ export function piecesOf(model: DemoModel, curve: Sampled): { specs: PieceSpec[]
         // the line's last support is drawn by the last piece
         ...(B && b > curve.length - 1e-6 && { endSupport: support(B) }),
       }
+      if (extra.some((t) => t.s0 < b - 0.01 && t.s1 > a + 0.01)) return { type: 'deck', length, girders: girdersOf(layout, a, b, spreads), pier: r.span.pierStyle, ...base }
       const spread = spreadPiece(a, b, spreads, base)
       if (spread) return spread
       // the girder follows the heavy pillars: haunched down into each, rising between two
@@ -126,7 +130,7 @@ export function piecesOf(model: DemoModel, curve: Sampled): { specs: PieceSpec[]
     return out
   }
   const station: PieceSpec = { type: 'station', kind: model.station.kind, length: model.station.length }
-  return { specs: [...side(0, centre - half), station, ...side(centre + half, curve.length)], centre, spans, pillars }
+  return { specs: [...side(0, centre - half), station, ...side(centre + half, curve.length)], centre, spans, pillars, layout }
 }
 
 /** The proposed metro-pillars layer: one feature for each pillar standing. */
@@ -142,6 +146,7 @@ export function pillarText(model: DemoModel) {
       type: p.type,
       ...(p.type === 'portal' && p.set.legLeft !== undefined && { legLeft: p.set.legLeft }),
       ...(p.type === 'portal' && p.set.legRight !== undefined && { legRight: p.set.legRight }),
+      ...(p.type === 'portal' && p.set.legMid && { legMid: p.set.legMid }),
       ...(p.type === 'L' && { side: p.set.side ?? 1, out: p.set.out ?? PIER.columnOut }),
     }),
   )

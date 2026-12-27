@@ -63,3 +63,16 @@ Make incremental commits (no push). After P3: split into the user's road work, t
 - Solo mode for Edit groups; 2D must show deck width, platforms, catenary masts like the demo.
 - Drags must be realtime: only the track (and dragged item) updates live, the rest follows async.
 - P8 approved to plan: Uttara North and Agargaon are island-platform stations (tracks split around). Plan first, then show in the demo.
+
+## Special track layouts (2026-12-27)
+User: "next we need to make this, a 2-3 split rail ... for now just make the track support these special types." Uttara North is NOT a plain island: split (island) type plus two more single rails, one on each side; how those two run inside the station is not known yet.
+- Agargaon 3-track section south of the station, user's red annotation: `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-e4958530-96d0-4b47-95f7-4adff22a3326.png` (clean: `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-78e40b22-9f2c-4a66-b314-b7e042359000.png`). Middle third track between the running lines, crossovers near the station end, two tracks again further south.
+- Uttara North, south approach (fan of tracks on a curve): `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-711bfa0a-8466-442c-97d2-80f9321f8b6d.png`
+- Uttara North, north exit (4 tracks, crossovers, wide deck): `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-97231b45-0f79-4e75-8a84-6a462eace1d3.png`
+
+## Special tracks built in the demo (2026-12-27)
+- Plan: `TRACKS-PLAN.md`. Checks: `npm test`, `node tools/viaduct-preview/crossovercheck.mjs`, `node tools/studio/verify-metro-tracks.mjs`.
+- The line data's station `at` is the station's centre, not the stop mark: the satellite roofs of Agargaon and Uttara North are centred on it. The demo uses Agargaon 10394.2 and Uttara North 0 (the plan said 60 m less).
+- Uttara North's south fan is joined again by 280 m, on the curve, as the satellite shows; the demo warns about turnouts on a curve there.
+- The surveyed line runs about 25 to 35 m east of the real tracks and roof at Uttara North. The line data was not changed.
+- Not done: station boxes do not widen for extra tracks; there is no control for a portal's middle legs.

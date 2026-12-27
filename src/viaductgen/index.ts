@@ -30,6 +30,7 @@ import { LineLod, VCtx, buildChunks, chunkBounds, setGroupVisible, type Detail, 
 export * from './types'
 export * from './path'
 export { DIM, V } from './kit'
+export { trackPlans, type TrackPlans } from './trackwork'
 export { layoutLine, pieceLength, transitionDepth, bridgeDepth, type Placed } from './layout'
 export { CONTACT_Y, MESSENGER_Y, GANTRY } from './ohe'
 export {

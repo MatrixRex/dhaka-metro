@@ -6,15 +6,16 @@ import { frameLines } from '../../../src/stationgen/structure.ts'
 import { mastReach } from '../../../src/viaductgen/layout.ts'
 import { PALETTE } from '../worldmap/palette'
 import type { DrawContext, MapLayer, Point, WorldMapView } from '../worldmap/view'
-import { at, derive, entrancePlace, deckAt, halfOf, handles, shiftOf, trackAt, type Hit, type Selection } from './edit.ts'
-import { NAMES, type DemoModel } from './model.ts'
+import { at, derive, entrancePlace, halfOf, handles, isTrackHit, shiftOf, trackAt, type Hit, type Selection } from './edit.ts'
+import { namesOf, type DemoModel } from './model.ts'
 
 export const LAYERS = {
   survey: 'Surveyed centre line',
   spans: 'Spans (pillar type)',
   pillars: 'Pillars',
   catenary: 'Catenary masts',
-  track: 'Tracks and deck',
+  track: 'Running lines and deck',
+  extra: 'Extra tracks',
   stations: 'Station',
   entrances: 'Entrances',
   control: 'Control line and points',
@@ -23,11 +24,15 @@ export type LayerId = keyof typeof LAYERS
 
 export type PlanEnv = {
   model(): DemoModel
+  /** What all but the tracks show: while tracks alone are dragged, the model before the drag. */
+  settled(): DemoModel
   /** The model before the drag under way, or null. */
   before(): DemoModel | null
   selection(): Selection
   /** The leg or L column being dragged, or null. */
   leg(): Extract<Hit, { kind: 'leg' | 'column' }> | null
+  /** The extra track or crossover handle being dragged, or null. */
+  track(): Hit | null
   show: Record<LayerId, boolean>
   survey: number[]
 }
@@ -61,21 +66,79 @@ function follow(g: DrawContext, m: DemoModel, u: (s: number) => number | null) {
   }
 }
 
-/** The two tracks, and the deck edges outside the station. */
+/** The two running lines, and every girder's deck edges. */
 function traceTracks(g: DrawContext, m: DemoModel, colour: string, width: number, dash: number[] = []) {
-  const d = derive(m),
-    half = m.station.length / 2
-  const outside = (s: number) => Math.abs(s - d.centre) > half
   for (const side of [-1, 1]) {
     follow(g, m, (s) => side * trackAt(m, s))
     stroke(g, colour, width, dash)
-    follow(g, m, (s) => (outside(s) ? side * deckAt(m, s).outer : null))
-    stroke(g, 'rgba(222,228,236,0.75)', g.px, dash)
-    follow(g, m, (s) => {
-      const inner = outside(s) ? deckAt(m, s).inner : null
-      return inner === null ? null : side * inner
-    })
-    stroke(g, 'rgba(222,228,236,0.75)', g.px, dash)
+  }
+  const d = derive(m)
+  g.ctx.beginPath()
+  for (const p of d.pieces)
+    for (const run of p.girders) {
+      const edge = (s: number, side: -1 | 1) => {
+        const b = run.params(s)
+        return b.c + side * b.e
+      }
+      const n = Math.max(1, Math.ceil((run.b - run.a) / 3))
+      for (const side of [-1, 1] as const)
+        for (let i = 0; i <= n; i++) {
+          const s = run.a + ((run.b - run.a) * i) / n,
+            q = at(d.curve, s, edge(s, side))
+          if (i) g.ctx.lineTo(q.x, q.z)
+          else g.ctx.moveTo(q.x, q.z)
+        }
+      for (const s of [run.a, run.b]) {
+        const a = at(d.curve, s, edge(s, -1)),
+          b = at(d.curve, s, edge(s, 1))
+        g.ctx.moveTo(a.x, a.z)
+        g.ctx.lineTo(b.x, b.z)
+      }
+    }
+  // dark under light, so the edges read over any imagery
+  stroke(g, 'rgba(8,10,14,0.85)', 4 * g.px, dash)
+  stroke(g, '#ffe6a3', 1.8 * g.px, dash)
+}
+
+/** The extra tracks and crossovers, their toes and buffer stops. */
+function traceExtra(g: DrawContext, m: DemoModel, sel: Selection) {
+  const d = derive(m)
+  for (const t of d.layout.tracks) {
+    if (typeof t.id === 'number') continue
+    g.ctx.beginPath()
+    const n = Math.max(1, Math.ceil((t.s1 - t.s0) / 3))
+    for (let i = 0; i <= n; i++) {
+      const s = t.s0 + ((t.s1 - t.s0) * i) / n,
+        q = at(d.curve, s, t.u(s))
+      g.ctx.lineTo(q.x, q.z)
+    }
+    const picked = (sel?.type === 'track' || sel?.type === 'link') && sel.id === t.id
+    stroke(g, 'rgba(8,10,14,0.8)', Math.max(0.5, 4 * g.px))
+    stroke(g, picked ? PALETTE.selection.accent : '#ff9a2e', Math.max(0.35, 2 * g.px))
+    for (const [kind, s] of [
+      [t.start, t.s0],
+      [t.end, t.s1],
+    ] as const) {
+      if (kind !== 'buffer') continue
+      patch(g, m, s - 0.6, s + 0.6, t.u(s) - 1.4, t.u(s) + 1.4)
+      g.ctx.fillStyle = '#ff5c5c'
+      g.ctx.fill()
+    }
+  }
+  if (!m.tracks.length && !m.links.length) return
+  for (const sw of d.layout.switches) {
+    // the toe: a wedge opening the way the branch leaves
+    const main = d.layout.tracks.find((t) => t.id === sw.main)!
+    const tip = at(d.curve, sw.toe, main.u(sw.toe)),
+      a = at(d.curve, sw.toe + sw.dir * 7, main.u(sw.toe + sw.dir * 7) + sw.sigma * 1.3),
+      b = at(d.curve, sw.toe + sw.dir * 7, main.u(sw.toe + sw.dir * 7))
+    g.ctx.beginPath()
+    g.ctx.moveTo(tip.x, tip.z)
+    g.ctx.lineTo(a.x, a.z)
+    g.ctx.lineTo(b.x, b.z)
+    g.ctx.closePath()
+    g.ctx.fillStyle = '#ff9a2e'
+    g.ctx.fill()
   }
 }
 
@@ -104,10 +167,10 @@ function dot(g: DrawContext, x: number, z: number, r: number, fill: string, line
 }
 
 export function planLayers(env: PlanEnv): MapLayer[] {
-  const layer = (id: LayerId, draw: (g: DrawContext, m: DemoModel) => void): MapLayer => ({
+  const layer = (id: LayerId, draw: (g: DrawContext, m: DemoModel) => void, model = env.settled): MapLayer => ({
     id,
     draw: (g) => {
-      if (env.show[id]) draw(g, env.model())
+      if (env.show[id]) draw(g, model())
     },
   })
 
@@ -190,7 +253,8 @@ export function planLayers(env: PlanEnv): MapLayer[] {
         }
       }
     }),
-    layer('track', (g, m) => traceTracks(g, m, PALETTE.track, Math.max(0.35, 1.4 * g.px))),
+    layer('track', (g, m) => traceTracks(g, m, PALETTE.track, Math.max(0.35, 1.4 * g.px)), env.model),
+    layer('extra', (g, m) => traceExtra(g, m, env.selection()), env.model),
     layer('stations', (g, m) => {
       const d = derive(m),
         half = m.station.length / 2,
@@ -201,7 +265,8 @@ export function planLayers(env: PlanEnv): MapLayer[] {
       g.ctx.fillStyle = 'rgba(61,139,253,0.14)'
       g.ctx.fill()
       stroke(g, env.selection()?.type === 'station' ? PALETTE.selection.accent : PALETTE.station.stroke, 2 * g.px)
-      const spec = stationSpec(m.station.kind, { ...NAMES, north: NAMES, south: NAMES }, { ...dimsFor(m.station.kind), length: m.station.length, bay: m.station.length / 24 })
+      const names = namesOf(m)
+      const spec = stationSpec(m.station.kind, { ...names, north: names, south: names }, { ...dimsFor(m.station.kind), length: m.station.length, bay: m.station.length / 24 })
       for (const p of spec.platforms) {
         patch(g, m, s0 + 2, s1 - 2, p.x0 + 0.3, p.x1 - 0.3)
         g.ctx.fillStyle = 'rgba(158,197,255,0.22)'
@@ -218,7 +283,7 @@ export function planLayers(env: PlanEnv): MapLayer[] {
         }
       // clear of the move handle beside the middle
       const f = frameAt(d.curve, d.centre - half / 4)
-      g.label(`${NAMES.en} · ${m.station.length} m`, f.x, f.z, { fill: PALETTE.station.label, size: 12 })
+      g.label(`${names.en} · ${m.station.length} m`, f.x, f.z, { fill: PALETTE.station.label, size: 12 })
     }),
     layer('entrances', (g, m) => {
       const d = derive(m),
@@ -283,7 +348,8 @@ export function planLayers(env: PlanEnv): MapLayer[] {
       id: 'ghost',
       draw: (g) => {
         const before = env.before()
-        if (!before) return
+        // a track drag shows its own tracks and deck, live
+        if (!before || env.track()) return
         const m = env.model()
         g.ctx.beginPath()
         trace(g, before, 0, derive(before).curve.length)
@@ -305,6 +371,9 @@ export function planLayers(env: PlanEnv): MapLayer[] {
           const { hit } = h
           if (hit.kind === 'point') {
             if (env.show.control) dot(g, h.x, h.z, 5, sel?.type === 'point' && sel.id === hit.id ? PALETTE.selection.accent : PALETTE.handle.vertex)
+          } else if (hit.kind === 'track-point' || hit.kind === 'track-end' || hit.kind === 'link') {
+            const picked = (sel?.type === 'track' || sel?.type === 'link') && sel.id === hit.id
+            if (env.show.extra) dot(g, h.x, h.z, hit.kind === 'track-point' ? 4.5 : 5, picked ? PALETTE.selection.accent : hit.kind === 'track-point' ? '#ff9a2e' : hit.kind === 'link' ? '#ff6bd0' : '#ffd23f')
           } else if (hit.kind === 'entrance') {
             if (env.show.entrances) dot(g, h.x, h.z, 4, PALETTE.handle.vertex)
           } else if (hit.kind === 'leg' || hit.kind === 'column') {
@@ -314,6 +383,11 @@ export function planLayers(env: PlanEnv): MapLayer[] {
             if (hit.kind === 'approach') g.label(`${hit.side} ${m.station[hit.side]!.length} m`, h.x, h.z, { dy: -13, size: 10 })
             if (hit.kind === 'move') g.label('move', h.x, h.z, { dy: -13, size: 10 })
           }
+        }
+        const t = env.track()
+        if (t && env.before() && isTrackHit(t)) {
+          const h = handles(m).find((q) => 'id' in q.hit && 'id' in t && q.hit.id === t.id && q.hit.kind === (t.kind === 'track' ? 'track-point' : t.kind) && (t.kind !== 'track-point' || (q.hit.kind === 'track-point' && q.hit.i === t.i)) && (t.kind !== 'track-end' || (q.hit.kind === 'track-end' && q.hit.which === t.which)))
+          if (h && t.kind !== 'track') g.label(trackText(m, t), h.x, h.z, { dy: -16, fill: '#ffd23f', size: 12 })
         }
         const drag = env.leg()
         if (!drag) return
@@ -325,6 +399,19 @@ export function planLayers(env: PlanEnv): MapLayer[] {
   ]
 }
 
+/** What a dragged track handle reads. */
+export function trackText(m: DemoModel, hit: Hit) {
+  if (hit.kind === 'track-point') {
+    const p = m.tracks.find((t) => t.id === hit.id)!.points[hit.i]
+    return `${p.at.toFixed(1)} m along, ${p.u.toFixed(1)} m across`
+  }
+  if (hit.kind === 'track-end') {
+    const e = m.tracks.find((t) => t.id === hit.id)![hit.which]
+    return 'at' in e ? `${e.kind} at ${e.at.toFixed(1)} m` : e.kind
+  }
+  return hit.kind === 'link' ? `toe at ${m.links.find((l) => l.id === hit.id)!.at.toFixed(1)} m` : ''
+}
+
 /** What a dragged leg or column reads. */
 export function dragText(m: DemoModel, drag: Extract<Hit, { kind: 'leg' | 'column' }>) {
   const set = m.points[drag.i].span.pillars[drag.k] ?? {}
@@ -334,13 +421,13 @@ export function dragText(m: DemoModel, drag: Extract<Hit, { kind: 'leg' | 'colum
 
 /** The round handle nearest the pointer, within `tol` metres; the first kind listed wins. */
 export function handleAt(m: DemoModel, p: Point, tol: number, show: Record<LayerId, boolean>): Hit | null {
-  for (const group of ['entrance', 'station', 'point', 'leg'] as const) {
+  for (const group of ['entrance', 'station', 'track', 'point', 'leg'] as const) {
     let best = tol,
       hit: Hit | null = null
     for (const h of handles(m)) {
       const k = h.hit.kind
-      const is = k === 'entrance' || k === 'point' || k === 'leg' ? k : k === 'column' ? 'leg' : 'station'
-      if (is !== group || !show[is === 'entrance' ? 'entrances' : is === 'point' ? 'control' : is === 'leg' ? 'pillars' : 'stations']) continue
+      const is = k === 'entrance' || k === 'point' || k === 'leg' ? k : k === 'column' ? 'leg' : k === 'track-point' || k === 'track-end' || k === 'link' ? 'track' : 'station'
+      if (is !== group || !show[is === 'entrance' ? 'entrances' : is === 'point' ? 'control' : is === 'leg' ? 'pillars' : is === 'track' ? 'extra' : 'stations']) continue
       const d = Math.hypot(h.x - p.x, h.z - p.z)
       if (d < best) {
         best = d

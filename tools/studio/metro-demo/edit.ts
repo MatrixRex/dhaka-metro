@@ -7,8 +7,9 @@ import { planSupport, type SupportPlan } from '../../../src/viaductgen/road.ts'
 import { supportTop } from '../../../src/viaductgen/piers.ts'
 import { DIM } from '../../../src/viaductgen/kit.ts'
 import type { PieceSpec, Support } from '../../../src/viaductgen/types.ts'
-import { halfAt, TRACK } from '../../../src/metro/spread.ts'
-import { COLUMN, cutSpan, frameApproaches, LEG, moveEntrance, movePoint, sampled, setApproach, setLength, setPillar, shiftStation, slideStation, spreadsOf, type DemoModel, type Entrance } from './model.ts'
+import { halfAt } from '../../../src/metro/spread.ts'
+import type { TrackLayout } from '../../../src/metro/tracks.ts'
+import { addTrackPoint, COLUMN, cutSpan, frameApproaches, hasTracks, LEG, moveEntrance, movePoint, sampled, setApproach, setLength, setLink, setPillar, setTrackEnd, setTrackPoint, shiftStation, slideStation, spreadsOf, type DemoModel, type Entrance } from './model.ts'
 import { piecesOf, type Pillar, type SpanRange } from './pieces.ts'
 
 // a median wide enough for the heavy block (4.6 m and its clearance)
@@ -19,13 +20,13 @@ export const halfOf = (m: DemoModel) => dimsFor(m.station.kind).half
 /** The track centres either side of the line at arc length s. */
 export const trackAt = (m: DemoModel, s: number) => halfAt(spreadsOf(m.station, derive(m).centre), s)
 
-/** Deck edges at s, right of the line: the outer pair, and the gap's pair where the girders are apart. */
-export function deckAt(m: DemoModel, s: number) {
-  const half = trackAt(m, s),
-    outer = half + DIM.parapetOuter - TRACK,
-    d = derive(m)
-  const p = d.pieces.find((q) => s <= q.s1) ?? d.pieces[d.pieces.length - 1]
-  return { outer, inner: p.spec.type === 'portal' ? half - DIM.single.edge : null }
+/** The deck's left and right edges at s, one pair for each girder; none under the station. */
+export function edgesAt(m: DemoModel, s: number): [number, number][] {
+  const p = derive(m).pieces.find((q) => s <= q.s1 + 1e-6)
+  return (p?.girders ?? []).map((g) => {
+    const b = g.params(Math.min(g.b, Math.max(g.a, s)))
+    return [b.c - b.e, b.c + b.e]
+  })
 }
 
 /** Where an approach's far end stands: the handle that sets its length. */
@@ -43,6 +44,7 @@ export type Derived = {
   centre: number
   spans: SpanRange[]
   pieces: Placed[]
+  layout: TrackLayout
   supports: { sup: Support; plan: SupportPlan }[]
   /** every pillar standing, with what is built for it */
   pillars: (Pillar & { sup: Support; plan: SupportPlan })[]
@@ -54,8 +56,8 @@ export function derive(m: DemoModel): Derived {
   let d = cache.get(m)
   if (d) return d
   const curve = sampled(m)
-  const { specs, centre, spans, pillars: laid } = piecesOf(m, curve)
-  const pieces = layoutLine(specs)
+  const { specs, centre, spans, pillars: laid, layout } = piecesOf(m, curve)
+  const pieces = layoutLine(specs, 0, hasTracks(m) ? layout : undefined)
   const supports = pieces.flatMap((p) =>
     p.supports
       .filter((sup) => sup.kind !== 'none' && sup.bearings.length)
@@ -66,7 +68,7 @@ export function derive(m: DemoModel): Derived {
     return found ? [{ ...p, ...found }] : []
   })
   const masts = pieces.flatMap((p) => p.masts.map((s) => ({ s, piece: p })))
-  cache.set(m, (d = { curve, specs, centre, spans, pieces, supports, pillars, masts }))
+  cache.set(m, (d = { curve, specs, centre, spans, pieces, layout, supports, pillars, masts }))
   return d
 }
 
@@ -95,7 +97,15 @@ export function spanCounts(d: Derived, i: number) {
   return { pillars: d.pillars.filter((p) => p.i === i).length, masts: d.masts.filter((x) => inside(x.s)).length }
 }
 
-export type Selection = { type: 'span'; i: number } | { type: 'pillar'; i: number; k: number } | { type: 'point'; id: string } | { type: 'station' } | { type: 'entrance'; id: string } | null
+export type Selection =
+  | { type: 'span'; i: number }
+  | { type: 'pillar'; i: number; k: number }
+  | { type: 'point'; id: string }
+  | { type: 'station' }
+  | { type: 'entrance'; id: string }
+  | { type: 'track'; id: string }
+  | { type: 'link'; id: string }
+  | null
 
 export type Hit =
   | { kind: 'entrance'; id: string }
@@ -107,6 +117,32 @@ export type Hit =
   | { kind: 'pillar'; i: number; k: number }
   | { kind: 'leg'; i: number; k: number; side: -1 | 1; s: number }
   | { kind: 'column'; i: number; k: number; s: number }
+  | { kind: 'track-point'; id: string; i: number }
+  | { kind: 'track-end'; id: string; which: 'start' | 'end' }
+  | { kind: 'link'; id: string }
+  | { kind: 'track'; id: string }
+
+/** A drag that moves only tracks: the rest follows when it is let go. */
+export const isTrackHit = (hit: Hit) => hit.kind === 'track' || hit.kind === 'track-point' || hit.kind === 'track-end' || hit.kind === 'link'
+
+/** The extra track or crossover within `tol` metres of a map point. */
+export function trackNear(m: DemoModel, x: number, z: number, tol: number): Hit | null {
+  if (!hasTracks(m)) return null
+  const d = derive(m)
+  const n = nearest(d.curve, x, z),
+    u = n.side * n.d
+  let best = tol,
+    hit: Hit | null = null
+  for (const t of d.layout.tracks) {
+    if (typeof t.id === 'number' || n.s < t.s0 - 0.5 || n.s > t.s1 + 0.5) continue
+    const gap = Math.abs(t.u(n.s) - u)
+    if (gap < best) {
+      best = gap
+      hit = t.link ? { kind: 'link', id: t.id } : { kind: 'track', id: t.id }
+    }
+  }
+  return hit
+}
 
 export type Handle = { hit: Hit; x: number; z: number; y: number }
 
@@ -122,6 +158,21 @@ export function handles(m: DemoModel): Handle[] {
   for (const side of ['north', 'south'] as const) {
     const s = approachEnd(m, side)
     if (s !== null) out.push({ hit: { kind: 'approach', side }, ...at(d.curve, s, -(wide - 1)), y: 1 })
+  }
+  const place = (s: number, u: number) => at(d.curve, Math.min(d.curve.length, Math.max(0, s)), u)
+  for (const t of m.tracks) {
+    t.points.forEach((p, i) => out.push({ hit: { kind: 'track-point', id: t.id, i }, ...place(c + p.at, p.u), y: 0.6 }))
+    const laid = d.layout.tracks.find((q) => q.id === t.id)
+    for (const which of ['start', 'end'] as const) {
+      const e = t[which]
+      if (e.kind !== 'join' && e.kind !== 'buffer') continue
+      const u = laid ? laid.u(c + e.at) : t.points[which === 'start' ? 0 : t.points.length - 1].u
+      out.push({ hit: { kind: 'track-end', id: t.id, which }, ...place(c + e.at, u), y: 0.6 })
+    }
+  }
+  for (const l of m.links) {
+    const laid = d.layout.tracks.find((q) => q.id === l.id) ?? d.layout.tracks.find((q) => q.id === l.from)
+    out.push({ hit: { kind: 'link', id: l.id }, ...place(c + l.at, laid ? laid.u(c + l.at) : 0), y: 0.6 })
   }
   for (const p of m.points) out.push({ hit: { kind: 'point', id: p.id }, x: p.x, z: p.z, y: 0.4 })
   for (const { i, k, s, plan } of d.pillars) {
@@ -145,6 +196,8 @@ function segment(x: number, z: number, ax: number, az: number, bx: number, bz: n
 export function areaHit(m: DemoModel, x: number, z: number, tol: number): Hit | null {
   const found = pillarAt(m, x, z)
   if (found) return { kind: 'pillar', i: found.i, k: found.k }
+  const extra = trackNear(m, x, z, Math.max(1, tol))
+  if (extra) return extra
   let best = tol,
     i = -1
   m.points.slice(1).forEach((b, k) => {
@@ -188,7 +241,46 @@ export type Drag = {
 export function startDrag(start: DemoModel, hit: Hit, x0: number, z0: number): Drag {
   const d = derive(start)
   const delta = (x: number, z: number) => [x - x0, z - z0]
+  /** Where along from the station centre, and across, the pointer's movement takes (at0, u0). */
+  const moved = (at0: number, u0: number, x: number, z: number) => {
+    const p = at(d.curve, Math.min(d.curve.length, Math.max(0, d.centre + at0)), u0)
+    const n = nearest(d.curve, p.x + x - x0, p.z + z - z0)
+    return { at: n.s - d.centre, u: n.side * n.d }
+  }
   switch (hit.kind) {
+    case 'track':
+    case 'track-point': {
+      let from = start,
+        i: number
+      if (hit.kind === 'track') {
+        const n = nearest(d.curve, x0, z0)
+        from = addTrackPoint(start, hit.id, n.s - d.centre, n.side * n.d)
+        const added = from.tracks.find((t) => t.id === hit.id)!
+        i = added.points.findIndex((p) => Math.abs(p.at - (n.s - d.centre)) < 0.5)
+      } else i = hit.i
+      const p = from.tracks.find((t) => t.id === hit.id)!.points[i]
+      return {
+        selection: { type: 'track', id: hit.id },
+        to: (x, z) => {
+          if (!p) return from
+          const q = moved(p.at, p.u, x, z)
+          return setTrackPoint(from, hit.id, i, { at: q.at, u: q.u })
+        },
+        done: frameApproaches,
+      }
+    }
+    case 'track-end': {
+      const e = start.tracks.find((t) => t.id === hit.id)![hit.which] as { kind: 'join' | 'buffer'; at: number }
+      return {
+        selection: { type: 'track', id: hit.id },
+        to: (x, z) => setTrackEnd(start, hit.id, hit.which, { ...e, at: moved(e.at, 0, x, z).at } as typeof e & { kind: 'buffer' }),
+        done: frameApproaches,
+      }
+    }
+    case 'link': {
+      const l = start.links.find((q) => q.id === hit.id)!
+      return { selection: { type: 'link', id: l.id }, to: (x, z) => setLink(start, l.id, { at: moved(l.at, 0, x, z).at }), done: frameApproaches }
+    }
     case 'point': {
       const p = start.points.find((q) => q.id === hit.id)!
       return { selection: { type: 'point', id: p.id }, to: (x, z) => movePoint(start, p.id, p.x + x - x0, p.z + z - z0) }

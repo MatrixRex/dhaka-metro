@@ -9,8 +9,8 @@ import { night } from '../../../src/nightlight'
 import { createSaloon } from '../../../src/saloon'
 import { createTrain } from '../../../src/train'
 import type { StudioStage } from '../adapters/types'
-import { at, derive, deckAt, halfOf, handles, pillarAt, pillarOf, ROAD, spanAt, trackAt, type Handle, type Hit, type Selection } from './edit.ts'
-import { NAMES, type DemoModel, type Entrance } from './model.ts'
+import { at, derive, halfOf, handles, pillarAt, pillarOf, ROAD, spanAt, trackAt, trackNear, type Handle, type Hit, type Selection } from './edit.ts'
+import { hasTracks, namesOf, type DemoModel, type Entrance } from './model.ts'
 
 const Y = DIM.ground
 const FLAT = { road: 0x3b3e44, footpath: 0x8d8a82, median: 0x6f8a57, kerb: 0xb9b6ad, double: 0x4f9bd9, escalator: 0xd98b3a, lift: 0x9a6fd0 }
@@ -27,7 +27,7 @@ export type SceneEnv = {
 export async function createMetroScene(stage: StudioStage, origin: { x: number; z: number }, env: SceneEnv) {
   const viaduct = createViaductMaterials(await loadViaductTextures((layer, map) => `/materials/viaduct/${layer}-${map}.webp`))
   const station = createStationMaterials()
-  const names = { ...NAMES, north: { en: 'Uttara North', bn: 'উত্তরা উত্তর' }, south: { en: 'Motijheel', bn: 'মতিঝিল' } }
+  const names = { ...namesOf(env.model()), north: { en: 'Uttara North', bn: 'উত্তরা উত্তর' }, south: { en: 'Motijheel', bn: 'মতিঝিল' } }
   const atlas = createSignAtlas(names)
   station.setAtlas(atlas.texture)
   const o = new T.Vector3(origin.x, 0, origin.z)
@@ -203,7 +203,7 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
         return out
       },
     }
-    line = buildLine(d.specs, path, viaduct, { road: ROAD, lod: false })
+    line = buildLine(d.specs, path, viaduct, { road: ROAD, lod: false, tracks: hasTracks(model) ? d.layout : undefined })
     lineHolder.add(line.group)
 
     const length = model.station.length
@@ -287,20 +287,55 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
   const ghostSolid = new T.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.4, depthWrite: false, side: T.DoubleSide })
   const ghostLine = new T.LineBasicMaterial({ color: 0x00e5ff, depthTest: false })
 
-  function setGhost(model: DemoModel | null) {
+  const edgeLine = new T.LineBasicMaterial({ color: 0xffe6a3, depthTest: false })
+
+  /** Every track and deck edge as lines over the built viaduct. */
+  function ghostTracks(model: DemoModel) {
+    const d = derive(model),
+      c = d.curve
+    const line = (s0: number, s1: number, u: (s: number) => number, material: T.LineBasicMaterial) => {
+      const n = Math.max(1, Math.ceil((s1 - s0) / 3))
+      const pts = Array.from({ length: n + 1 }, (_, i) => {
+        const s = s0 + ((s1 - s0) * i) / n,
+          p = at(c, s, u(s))
+        return new T.Vector3(p.x - o.x, 0.3, p.z - o.z)
+      })
+      const l = new T.Line(new T.BufferGeometry().setFromPoints(pts), material)
+      l.renderOrder = 18
+      ghost.add(l)
+    }
+    for (const t of d.layout.tracks) line(t.s0, t.s1, t.u, ghostLine)
+    for (const p of d.pieces)
+      for (const g of p.girders)
+        for (const side of [-1, 1])
+          line(g.a, g.b, (s) => g.params(s).c + side * g.params(s).e, edgeLine)
+  }
+
+  function setGhost(model: DemoModel | null, tracksOnly = false) {
     empty(ghost)
     if (!model) return
+    if (tracksOnly) return ghostTracks(model)
     const d = derive(model),
       c = d.curve
     const pos: number[] = [],
       index: number[] = []
-    const n = Math.ceil(c.length / 4)
-    for (let i = 0; i <= n; i++)
-      for (const side of [-1, 1]) {
-        const p = at(c, (c.length * i) / n, side * deckAt(model, (c.length * i) / n).outer)
-        pos.push(p.x - o.x, -0.3, p.z - o.z)
+    for (const piece of d.pieces)
+      for (const g of piece.girders) {
+        const k = Math.max(1, Math.ceil((g.b - g.a) / 4)),
+          base = pos.length / 3
+        for (let i = 0; i <= k; i++) {
+          const s = g.a + ((g.b - g.a) * i) / k,
+            box = g.params(s)
+          for (const side of [-1, 1]) {
+            const p = at(c, s, box.c + side * box.e)
+            pos.push(p.x - o.x, -0.3, p.z - o.z)
+          }
+        }
+        for (let i = 0; i < k; i++) {
+          const q = base + i * 2
+          index.push(q, q + 1, q + 2, q + 1, q + 3, q + 2)
+        }
       }
-    for (let i = 0; i < n; i++) index.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2)
     const deck = new T.BufferGeometry()
     deck.setAttribute('position', new T.Float32BufferAttribute(pos, 3))
     deck.setIndex(index)
@@ -324,13 +359,7 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
       beam.rotation.y = Math.atan2(-p.dx, -p.dz)
       ghost.add(beam)
     }
-    for (const side of [-1, 1]) {
-      const pts = Array.from({ length: n + 1 }, (_, i) => {
-        const p = at(c, (c.length * i) / n, side * trackAt(model, (c.length * i) / n))
-        return new T.Vector3(p.x - o.x, 0.3, p.z - o.z)
-      })
-      ghost.add(new T.Line(new T.BufferGeometry().setFromPoints(pts), ghostLine))
-    }
+    ghostTracks(model)
     const half = model.station.length / 2
     for (const y of [1, Y + 0.3]) {
       const pts: T.Vector3[] = []
@@ -358,6 +387,7 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
   }
   const colourOf = (h: Handle, sel: Selection) => {
     const k = h.hit
+    if (k.kind === 'track-point' || k.kind === 'track-end' || k.kind === 'link') return (sel?.type === 'track' || sel?.type === 'link') && sel.id === k.id ? 0x00e5ff : k.kind === 'track-point' ? 0xff9a2e : k.kind === 'link' ? 0xff6bd0 : 0xffd23f
     if ((k.kind === 'point' && sel?.type === 'point' && sel.id === k.id) || (k.kind === 'entrance' && sel?.type === 'entrance' && sel.id === k.id)) return 0x00e5ff
     return k.kind === 'point' ? 0xffffff : k.kind === 'approach' ? 0xffd23f : k.kind === 'leg' || k.kind === 'column' ? 0xff9a2e : k.kind === 'entrance' ? 0xffe45c : k.kind === 'move' ? 0x00e5ff : 0x9ec5ff
   }
@@ -482,6 +512,8 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
     if (!hit) return env.pick(null)
     if (hit.object.parent === stationHolder) return env.pick({ type: 'station' })
     const model = env.model()
+    const extra = hit.point.y > -2.9 && trackNear(model, hit.point.x + o.x, hit.point.z + o.z, 1.2)
+    if (extra && (extra.kind === 'track' || extra.kind === 'link')) return env.pick({ type: extra.kind, id: extra.id })
     // below the girder it is the pillar that was clicked
     const pillar = hit.point.y < -2.9 && pillarAt(model, hit.point.x + o.x, hit.point.z + o.z, 3)
     env.pick(pillar ? { type: 'pillar', i: pillar.i, k: pillar.k } : { type: 'span', i: spanAt(model, hit.point.x + o.x, hit.point.z + o.z) })
@@ -586,7 +618,7 @@ export async function createMetroScene(stage: StudioStage, origin: { x: number; 
       root.removeFromParent()
       ball.dispose()
       stem.dispose()
-      for (const m of [...flat.values(), ...knobLooks.values(), ghostSolid, ghostLine]) m.dispose()
+      for (const m of [...flat.values(), ...knobLooks.values(), ghostSolid, ghostLine, edgeLine]) m.dispose()
       atlas.texture.dispose()
       station.dispose()
       viaduct.dispose()
