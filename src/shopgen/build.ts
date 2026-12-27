@@ -41,6 +41,8 @@ export class Builder {
   private colours = new Map<string, T.Color>()
   seed = 0
   unit = 0
+  /** added to x of everything emitted: where the unit stands in its row */
+  shift = 0
   /** applied to everything emitted, for props standing at an angle */
   private turn: { x: number; z: number; cos: number; sin: number } | null = null
 
@@ -81,7 +83,7 @@ export class Builder {
         ;[x, z] = [t.x + dx * t.cos + dz * t.sin, t.z - dx * t.sin + dz * t.cos]
         ;[nx, nz] = [nx * t.cos + nz * t.sin, -nx * t.sin + nz * t.cos]
       }
-      this.pos.push(x, y, z)
+      this.pos.push(x + this.shift, y, z)
       this.nrm.push(nx, ny, nz)
       this.uv.push(uvs[i][0] / this.atlas.w, uvs[i][1] / this.atlas.h)
       this.colour.push(colour.r, colour.g, colour.b)
@@ -92,8 +94,11 @@ export class Builder {
     }
   }
 
-  /** Corners as seen from the front: bottom left, bottom right, top right, top left. */
-  quad(a: V, b: V, c: V, d: V, look: Look = {}) {
+  /**
+   * Corners as seen from the front: bottom left, bottom right, top right, top left. `normals`, one a corner, for a
+   * face that is a slice of a curve.
+   */
+  quad(a: V, b: V, c: V, d: V, look: Look = {}, normals?: V[]) {
     const u = new T.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2])
     const v = new T.Vector3(d[0] - a[0], d[1] - a[1], d[2] - a[2])
     const width = u.length()
@@ -106,7 +111,7 @@ export class Builder {
     const t = look.tile ?? [0, 0, width, height]
     const tiles = [[t[0], t[1]], [t[2], t[1]], [t[2], t[3]], [t[0], t[3]]]
     const corners = [a, b, c, d]
-    for (const f of [[0, 1, 2], [0, 2, 3]]) this.tri(f.map((i) => corners[i]), [n, n, n], f.map((i) => uvs[i]), f.map((i) => local[i]), look, f.map((i) => tiles[i]))
+    for (const f of [[0, 1, 2], [0, 2, 3]]) this.tri(f.map((i) => corners[i]), f.map((i) => normals?.[i] ?? n), f.map((i) => uvs[i]), f.map((i) => local[i]), look, f.map((i) => tiles[i]))
   }
 
   /** A flat card facing the street. */

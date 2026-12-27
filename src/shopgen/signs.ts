@@ -4,6 +4,7 @@ import * as T from 'three'
 import type { Rect, ShopMeta } from './assets'
 import type { SignPlan } from './layout.ts'
 import { Rng } from '../buildinggen/rng.ts'
+import { BRANDS, type Brand } from './names.ts'
 
 const SIZE = 2048
 const BN = '"Noto Sans Bengali"'
@@ -24,6 +25,8 @@ type G = CanvasRenderingContext2D
 interface Art {
   image: CanvasImageSource | null
   meta: ShopMeta
+  /** six invented brands' goods, three by two */
+  brands?: CanvasImageSource | null
 }
 
 function text(g: G, value: string, x: number, y: number, size: number, maxW: number, colour: string, weight = 700, family = BN, align: CanvasTextAlign = 'center') {
@@ -68,6 +71,81 @@ function emblem(g: G, rng: Rng, x: number, y: number, r: number, colour: string,
   text(g, letter, x, y, r, r * 1.2, ink, 900)
 }
 
+/** A brand's mark: its two names on its own shape, the same on every board it pays for. */
+function logo(g: G, brand: Brand, x: number, y: number, w: number, h: number) {
+  g.fillStyle = brand.plate
+  g.beginPath()
+  if (brand.shape === 'oval') g.ellipse(x, y, w / 2, h / 2, 0, 0, Math.PI * 2)
+  else if (brand.shape === 'burst')
+    for (let i = 0; i < 36; i++) {
+      const a = (i / 36) * Math.PI * 2
+      const r = i % 2 ? 0.93 : 1.06
+      g.lineTo(x + (Math.cos(a) * r * w) / 2, y + (Math.sin(a) * r * h) / 2)
+    }
+  else if (brand.shape === 'slab') {
+    const lean = h * 0.22
+    g.moveTo(x - w / 2 + lean, y - h / 2)
+    g.lineTo(x + w / 2 + lean, y - h / 2)
+    g.lineTo(x + w / 2 - lean, y + h / 2)
+    g.lineTo(x - w / 2 - lean, y + h / 2)
+  } else {
+    g.moveTo(x - w / 2, y - h * 0.42)
+    g.bezierCurveTo(x - w * 0.15, y - h * 0.62, x + w * 0.15, y - h * 0.3, x + w / 2, y - h * 0.48)
+    g.lineTo(x + w / 2, y + h * 0.36)
+    g.bezierCurveTo(x + w * 0.15, y + h * 0.62, x - w * 0.15, y + h * 0.3, x - w / 2, y + h * 0.52)
+  }
+  g.fill()
+  text(g, brand.en, x, y - h * 0.12, h * 0.42, w * 0.78, brand.ink, 900, EN)
+  text(g, brand.bn, x, y + h * 0.24, h * 0.22, w * 0.7, brand.ink, 700)
+}
+
+function sponsorGoods(g: G, art: Art, index: number, x: number, bottom: number, size: number) {
+  if (!art.brands) return
+  g.drawImage(art.brands, (index % 3) * 200, Math.floor(index / 3) * 200, 200, 200, x - size / 2, bottom - size, size, size)
+}
+
+/** A board a brand paid for: its colour, mark and goods, and the shop's name in what room is left. */
+function brandBoard(g: G, s: SignPlan, W: number, H: number, art: Art, rng: Rng) {
+  const index = rng.int(0, BRANDS.length - 1)
+  const brand = BRANDS[index]
+  const variant = rng.int(0, 2)
+  const flip = rng.chance(0.5)
+  /** a span given from the brand's end of the board */
+  const at = (x: number, w = 0) => (flip ? W - x - w : x)
+  const end = Math.min(W * 0.2, H * 1.7)
+  if (variant === 0) {
+    // the brand's block at one end, the shop's own name on a pale board
+    const block = Math.min(W * 0.4, H * 2.9)
+    box(g, at(0, block), 0, block, H, brand.bg)
+    box(g, at(block, H * 0.07), 0, H * 0.07, H, brand.stripe)
+    logo(g, brand, at(block * 0.34), H * 0.5, block * 0.6, H * 0.76)
+    sponsorGoods(g, art, index, at(block * 0.82), H * 0.98, Math.min(H * 0.92, block * 0.36))
+    const x = at(block + (W - block) / 2 + H * 0.04)
+    text(g, s.bn, x, H * 0.43, H * 0.46, (W - block) * 0.9, s.fg, 900)
+    text(g, s.line, x, H * 0.8, H * 0.18, (W - block) * 0.86, s.accent, 700)
+    return
+  }
+  box(g, 0, 0, W, H, brand.bg)
+  if (variant === 1) {
+    // mark at one end, goods at the other, the name between
+    logo(g, brand, at(end / 2 + H * 0.08), H * 0.5, end * 0.92, H * 0.74)
+    sponsorGoods(g, art, index, at(W - end / 2), H * 0.98, Math.min(H * 0.94, end))
+    const room = W - end * 2 - H * 0.3
+    text(g, s.bn, W / 2, H * 0.4, H * 0.48, room, '#ffffff', 900)
+    box(g, W / 2 - room / 2, H * 0.67, room, H * 0.26, '#ffffff')
+    text(g, s.line, W / 2, H * 0.805, H * 0.17, room * 0.92, brand.ink === '#ffffff' ? '#5a1a10' : brand.ink, 700)
+    return
+  }
+  // goods and mark together, the shop's name on a white plate beside them
+  sponsorGoods(g, art, index, at(end * 0.5 + H * 0.05), H * 0.98, Math.min(H * 0.94, end))
+  logo(g, brand, at(end * 1.55), H * 0.5, end * 0.9, H * 0.72)
+  const from = end * 2.1
+  box(g, at(from, W - from - H * 0.1), H * 0.1, W - from - H * 0.1, H * 0.8, '#fbf8ee')
+  const x = at(from + (W - from - H * 0.1) / 2)
+  text(g, s.bn, x, H * 0.41, H * 0.43, (W - from) * 0.86, brand.ink === '#ffffff' ? '#b3261e' : brand.ink, 900)
+  text(g, brand.slogan, x, H * 0.74, H * 0.18, (W - from) * 0.8, '#33302c', 700)
+}
+
 function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
   const rng = new Rng(s.seed)
   const { bg, fg, accent } = s
@@ -78,6 +156,9 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
   box(g, 0, 0, W, H, bg)
 
   switch (s.layout) {
+    case 'brand':
+      brandBoard(g, s, W, H, art, rng)
+      break
     case 'plain': {
       const under = rng.chance(0.6)
       text(g, s.bn, W / 2, H * (under ? 0.4 : 0.52), H * rng.range(0.42, 0.55), W * 0.9, fg, rng.pick([700, 900]))
@@ -156,12 +237,12 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
       const left = rng.chance(0.4)
       const x = left ? W * 0.05 : W / 2
       const align = left ? 'left' : 'center'
-      text(g, rng.pick(['মেসার্স', 'বিসমিল্লাহ', '']), x, H * 0.14, H * 0.13, W * 0.5, accent, 700, BN, align)
-      text(g, s.bn, x, H * 0.38, H * 0.33, W * 0.9, fg, 900, BN, align)
-      text(g, s.lines[0], x, H * 0.63, H * 0.13, W * 0.9, accent, 700, BN, align)
-      box(g, 0, H * 0.74, W, H * 0.008, accent)
-      text(g, 'দোকান নং ১২, মাঝের গলি, উত্তর পাড়া, ঢাকা', x, H * 0.82, H * 0.095, W * 0.9, accent, 400, BN, align)
-      text(g, 'মোবাইল: ০১০০০-০০০০০০, ০১০০০-১১১১১১', x, H * 0.93, H * 0.095, W * 0.9, fg, 400, BN, align)
+      text(g, rng.pick(['মেসার্স', 'বিসমিল্লাহ', '']), x, H * 0.16, H * 0.12, W * 0.5, accent, 700, BN, align)
+      text(g, s.bn, x, H * 0.38, H * 0.3, W * 0.9, fg, 900, BN, align)
+      text(g, s.lines.find((l) => !l.startsWith('দোকান নং')) ?? '', x, H * 0.61, H * 0.13, W * 0.9, accent, 700, BN, align)
+      box(g, 0, H * 0.71, W, H * 0.008, accent)
+      text(g, 'দোকান নং ১২, মাঝের গলি, উত্তর পাড়া, ঢাকা', x, H * 0.79, H * 0.095, W * 0.9, accent, 400, BN, align)
+      text(g, 'মোবাইল: ০১০০০-০০০০০০, ০১০০০-১১১১১১', x, H * 0.89, H * 0.095, W * 0.9, fg, 400, BN, align)
       break
     }
     case 'cutout': {
@@ -218,7 +299,7 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
   }
 
   const frame = rng.pick(['none', 'thin', 'double', 'none'])
-  if (frame !== 'none' && s.layout !== 'cutout') {
+  if (frame !== 'none' && !['cutout', 'brand', 'address'].includes(s.layout)) {
     g.strokeStyle = rng.chance(0.5) ? fg : accent
     g.lineWidth = 2
     g.strokeRect(2.5, 2.5, W - 5, H - 5)
@@ -226,7 +307,7 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
   }
 }
 
-export function drawSigns(signs: SignPlan[], meta: ShopMeta, image: CanvasImageSource | null): SignAtlas {
+export function drawSigns(signs: SignPlan[], meta: ShopMeta, image: CanvasImageSource | null, brands: CanvasImageSource | null = null): SignAtlas {
   // the largest pixel density at which every board fits, shelf by shelf
   const sorted = signs.map((s, i) => ({ s, i })).sort((a, b) => b.s.h - a.s.h)
   const pack = (ppm: number) => {
@@ -249,7 +330,8 @@ export function drawSigns(signs: SignPlan[], meta: ShopMeta, image: CanvasImageS
     }
     return { at, height: y + shelf }
   }
-  let ppm = 420
+  // no sharper than the goods around it: a painted board never reads as print
+  let ppm = 240
   let packed
   while (!(packed = pack(ppm))) ppm *= 0.92
 
@@ -265,7 +347,7 @@ export function drawSigns(signs: SignPlan[], meta: ShopMeta, image: CanvasImageS
     g.clip()
     g.translate(x, y)
     g.scale(w / (s.w * 100), h / (s.h * 100))
-    draw(g, s, s.w * 100, s.h * 100, { image, meta })
+    draw(g, s, s.w * 100, s.h * 100, { image, meta, brands })
     g.restore()
     return [(x + 1) / SIZE, (y + 1) / canvas.height, (x + w - 1) / SIZE, (y + h - 1) / canvas.height]
   })

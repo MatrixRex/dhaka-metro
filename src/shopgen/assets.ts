@@ -25,6 +25,8 @@ export interface ShopArt {
   ids: T.Texture
   /** 1 in red where an item id may be tinted */
   flags: T.DataTexture
+  /** normal tilt (RG) and roughness (B) in the atlas's layout, for the near view */
+  detail?: T.Texture
   missing: boolean
   dispose(): void
 }

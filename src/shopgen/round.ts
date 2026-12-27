@@ -10,6 +10,8 @@ type V = [number, number, number]
 export interface RoundArt {
   side: Rect
   top: Rect
+  /** `side` is half a turn, starting this far round the whole wrap: it goes round twice */
+  half?: number
 }
 
 export interface RoundProp {
@@ -64,6 +66,13 @@ const noise = (a: number, b: number, seed: number) => {
 }
 
 const angle = (seg: number, segments: number, yaw: number) => -Math.PI + (seg / segments) * Math.PI * 2 + yaw
+
+/** Where segment `s` of `n` starts in the side picture, and how much of it the segment takes. */
+function span(art: RoundArt, s: number, n: number): [number, number] {
+  if (art.half === undefined) return [s / n, 1 / n]
+  const h = n / 2
+  return [((((s - Math.round(art.half * n)) % h) + h) % h) / h, 1 / h]
+}
 
 const sub = (r: Rect, u0: number, v0: number, u1: number, v1: number): Rect => ({ x: r.x + r.w * u0, y: r.y + r.h * (1 - v1), w: r.w * (u1 - u0), h: r.h * (v1 - v0) })
 
@@ -123,6 +132,7 @@ function surface(b: Builder, rings: Ring[], o: Shape) {
       const corners = [[i, s], [i, s + 1], [i + 1, s + 1], [i + 1, s]]
       const at = corners.map(([r, c]) => P[r][c % n])
       const normals = corners.map(([r, c]) => normal(r, c % n))
+      const [u0, du] = span(o.art, s, n)
       const uvs = corners.map(([r, c], k) => {
         if (band.paint) return [white.x, white.y]
         if (band.disc !== undefined) {
@@ -132,7 +142,7 @@ function surface(b: Builder, rings: Ring[], o: Shape) {
           return [top.x + top.w * (0.5 + (dx / l) * 0.49), top.y + top.h * (0.5 + (dz / l) * 0.49)]
         }
         const v = band.foot ? (r === i ? 0.01 : 0.04) : (rings[r].v ?? along[r] / total)
-        return [side.x + 0.5 + (side.w - 1) * (c / n), side.y + 0.5 + (side.h - 1) * (1 - v)]
+        return [side.x + 0.5 + (side.w - 1) * (u0 + (c - s) * du), side.y + 0.5 + (side.h - 1) * (1 - v)]
       })
       const local = corners.map(([r, c]) => [(c / n) * around, along[r], around, total])
       for (const f of [[0, 1, 2], [0, 2, 3]]) {
@@ -192,7 +202,7 @@ export function jug(b: Builder, p: RoundProp) {
     ...profile.map(([k, y], i) => ({ r: k * r, y: y * p.h, foot: i === 0 })),
     { r: 0, y: p.h, disc: profile[profile.length - 1][0] * r },
   ]
-  surface(b, rings, { ...p, segments: near ? 10 : 5, look: p.look ?? {} })
+  surface(b, rings, { ...p, segments: near ? 10 : 6, look: p.look ?? {} })
 }
 
 /** A 12 kg LPG cylinder: foot ring, body, domed shoulder, valve and open guard collar. Height is to the collar's top. */
@@ -224,7 +234,8 @@ export function gasCylinder(b: Builder, p: RoundProp) {
   for (const s of [0, 2, 7, 9]) {
     const [a0, a1] = [angle(s, n, p.yaw ?? 0), angle(s + 1, n, p.yaw ?? 0)]
     const v = (a: number, r: number, y: number): V => [p.x + Math.sin(a) * r, p.y + y * k, p.z + Math.cos(a) * r]
-    const skin: Look = { ...look, kind: KIND.art, uv: sub(side, s / n, 0.82, (s + 1) / n, 0.9) }
+    const [u0, du] = span(p.art, s, n)
+    const skin: Look = { ...look, kind: KIND.art, uv: sub(side, u0, 0.82, u0 + du, 0.9) }
     const [lo, hi] = [0.465, 0.545]
     // shaded round, like the hoop they carry
     const leg = (corners: [number, number, number][], sign: number) => {

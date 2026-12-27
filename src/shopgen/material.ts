@@ -7,16 +7,21 @@ import { acceptConfigHmr } from '../editor/store'
 import { atmosphere } from '../env/atmosphere'
 import { night } from '../nightlight'
 import type { ShopArt } from './assets'
+import type { ShopSurfaces } from './shared'
 import type { Lamp } from './layout'
 import defaults from './params.json' with { type: 'json' }
 
 /** What a vertex is (aData.x). */
-export const KIND = { paint: 0, sprite: 1, art: 2, shutter: 3, sign: 4, lamp: 5, tin: 6, jar: 7 } as const
+export const KIND = { paint: 0, sprite: 1, art: 2, shutter: 3, sign: 4, lamp: 5, tin: 6, jar: 7, surf: 8 } as const
 export const LAMPS = 4
 export const MAX_SHOPS = 16
+const ROW = LAMPS * 2 + 1
 
 const PARS = /* glsl */ `
-uniform sampler2D uIds, uFlags, uSigns, uLamps;
+uniform sampler2D uIds, uFlags, uSigns, uLamps, uDetail;
+uniform float uDetailAmount, uWear;
+uniform highp sampler2DArray uSurfColor, uSurfRelief;
+uniform sampler2D uGrunge;
 uniform vec4 uShutter;
 uniform vec2 uSlats, uAtlas;
 uniform float uWindows, uWeather, uTime;
@@ -31,6 +36,16 @@ float sNoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   f = f * f * (3.0 - 2.0 * f);
   return mix(mix(sHash(i), sHash(i + vec2(1.0, 0.0)), f.x), mix(sHash(i + vec2(0.0, 1.0)), sHash(i + 1.0), f.x), f.y);
+}
+// the picture's own axes on the surface, from how the atlas runs across the screen
+mat3 sFrame(vec3 eye, vec3 N, vec2 uv) {
+  vec3 q0 = dFdx(eye), q1 = dFdy(eye);
+  vec2 st0 = dFdx(uv), st1 = dFdy(uv);
+  vec3 q1p = cross(q1, N), q0p = cross(N, q0);
+  vec3 T = q1p * st0.x + q0p * st1.x, B = q1p * st0.y + q0p * st1.y;
+  float det = max(dot(T, T), dot(B, B));
+  float scale = det == 0.0 ? 0.0 : inversesqrt(det);
+  return mat3(T * scale, B * scale, N);
 }
 float sLum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 // turns the hue about the grey axis and puts the luminance back
@@ -67,9 +82,13 @@ const SURFACE = /* glsl */ `
 int kind = int(vData.x + 0.5);
 // flat: the tube hashes turn a last-bit difference between pixels (NVIDIA interpolation) into noise
 float seed = vSeed;
+// this shop's own age: how much more or less worn and weathered than the rest
+vec4 age = texelFetch(uLamps, ivec2(${LAMPS * 2}, int(vShop.x + 0.5)), 0);
+float wear = uWear * age.x, weather = uWeather * age.y;
 vec3 albedo = vShopColor;
 vec3 sGlow = vec3(0.0);
 float sRough = 0.85;
+vec3 sRelief = vec3(0.5, 0.5, 0.85);
 float sSlat = 0.0, sSlatFade = 0.0;
 
 vec4 art = texture2D(map, vMapUv);
@@ -92,11 +111,22 @@ if (kind == 1) {
   albedo = art.rgb * vShopColor;
   diffuseColor.a *= art.a;
   int slot = int(vData.z + 0.5);
-  if (slot > 0 && texelFetch(uFlags, ivec2(int(itemId), 0), 0).r > 0.5) {
+  if (slot > 0 && slot < 4 && texelFetch(uFlags, ivec2(int(itemId), 0), 0).r > 0.5) {
     float turn = slot == 1 ? 1.2 : slot == 2 ? 2.5 : slot == 3 ? -1.5 : -0.6;
     albedo = sHue(albedo, turn);
   }
   sRough = 0.6;
+} else if (kind == 8) {
+  // a shared tiling surface; vTile counts repeats, up the picture being up the wall
+  vec2 st = vec2(vTile.x, -vTile.y);
+  // 16 and up: the same surface on a sheet whose shape is already modelled, so without its relief
+  int layerAt = int(vData.z + 0.5);
+  vec3 at = vec3(st, float(layerAt % 16));
+  vec2 gx = dFdx(st), gy = dFdy(st);
+  albedo = textureGrad(uSurfColor, at, gx, gy).rgb * vShopColor;
+  sRelief = textureGrad(uSurfRelief, at, gx, gy).rgb;
+  if (layerAt >= 16) sRelief.rg = vec2(0.5);
+  sRough = sRelief.b;
 } else if (kind == 2 || kind == 7) {
   albedo = art.rgb * vShopColor;
   sRough = kind == 7 ? 0.22 : 0.75;
@@ -107,22 +137,51 @@ if (kind == 1) {
   albedo *= 1.0 - 0.3 * uSlatRelief * sSlatFade * (1.0 - smoothstep(0.0, 0.14, min(sSlat, 1.0 - sSlat)));
   float dirt = sNoise(vec2(vTile.x * 9.0 + seed * 31.0, vTile.y * 1.3));
   float rust = smoothstep(0.72, 0.9, sNoise(vTile * vec2(5.0, 11.0) + seed * 17.0) + 0.25 * (1.0 - smoothstep(0.0, 0.5, vTile.y)));
-  albedo *= 1.0 - uWeather * 0.3 * smoothstep(0.45, 0.85, dirt);
-  albedo = mix(albedo, vec3(0.17, 0.08, 0.03), rust * uWeather * 0.6);
+  albedo *= 1.0 - weather * 0.3 * smoothstep(0.45, 0.85, dirt);
+  albedo = mix(albedo, vec3(0.17, 0.08, 0.03), rust * weather * 0.6);
   sRough = 0.55;
 } else if (kind == 4) {
   vec2 p = vLocal.xy, size = vLocal.zw, q = p / size;
-  albedo = board.rgb;
-  float fade = uWeather * vData.y;
-  albedo = mix(albedo, vec3(sLum(albedo) * 0.6 + 0.3), fade * 0.6 * (0.55 + 0.45 * q.y));
-  float streak = smoothstep(0.55, 0.9, sNoise(vec2(p.x * 22.0 + seed * 40.0, p.y * 1.7))) * (0.35 + 0.65 * q.y);
-  albedo *= 1.0 - uWeather * 0.35 * streak;
+  // the grunge in metres of the board, each board from its own place in it
+  vec2 at = p + vec2(seed * 7.31, seed * 3.17);
+  vec4 g = texture2D(uGrunge, at / 1.6);
+  vec4 f = texture2D(uGrunge, at / 0.42 + 0.37);
+  // how far gone this board is; some age shows even on a new one
+  float old = clamp(weather / 0.35 * (0.35 + 0.75 * vData.y), 0.0, 1.0);
+  float soil = max(old, wear * 0.6 * step(0.001, weather));
+  // brushed by hand: the letters' edges wander, and the paint is read a little soft
+  vec2 wobble = (vec2(f.b, texture2D(uGrunge, at / 0.31).b) - 0.5) * 2.2 / vec2(textureSize(uSigns, 0));
+  albedo = textureGrad(uSigns, vTile + wobble, dFdx(vTile) * 1.15, dFdy(vTile) * 1.15).rgb;
+  // paint laid unevenly, then bleached chalky by the sun, most at the top
+  albedo *= 0.86 + 0.28 * g.b;
+  float bleach = old * smoothstep(0.25, 0.75, g.r * 0.6 + f.b * 0.4 + q.y * 0.25);
+  albedo = mix(albedo, vec3(sLum(albedo)) * vec3(0.55, 0.53, 0.48) + vec3(0.24, 0.22, 0.18), bleach * 0.62);
+  // rain runs and settled dust
+  float streak = (g.a * 2.0 - 1.0) * (0.35 + 0.65 * q.y);
+  albedo *= 1.0 - soil * 0.5 * streak;
   float edge = min(min(p.x, size.x - p.x), min(p.y, size.y - p.y));
-  float rust = smoothstep(0.62, 0.8, sNoise(p * 14.0 + seed * 23.0) * 0.7 + sNoise(p * 47.0) * 0.3 + max(0.0, 0.09 - edge) * 3.5);
-  albedo = mix(albedo, vec3(0.16, 0.07, 0.03), rust * uWeather * (1.0 - smoothstep(0.03, 0.1, edge)));
-  float peel = smoothstep(0.8, 0.85, sNoise(p * vec2(6.0, 9.0) + seed * 71.0) * 0.75 + sNoise(p * 31.0) * 0.25);
-  albedo = mix(albedo, vec3(0.45, 0.43, 0.39), peel * uWeather * 0.55 * fade);
-  sRough = 0.5;
+  float dust = smoothstep(0.45, 0.85, g.b) * 0.7 + (1.0 - smoothstep(0.0, 0.17, p.y + (f.b - 0.5) * 0.14)) + (1.0 - smoothstep(0.02, 0.09, edge)) * 0.5;
+  albedo = mix(albedo, albedo * vec3(0.55, 0.47, 0.36) + vec3(0.025, 0.02, 0.012), clamp(dust, 0.0, 1.0) * soil * 0.75);
+  // screws along the top and bottom, each weeping rust
+  float pitch = (size.x - 0.12) / max(1.0, floor(size.x / 0.7));
+  float col = floor((p.x - 0.06) / pitch + 0.5);
+  float dx = abs(p.x - 0.06 - col * pitch + (f.g - 0.5) * 0.012);
+  float drop = size.y - 0.045 - p.y;
+  float run = 0.05 + 0.3 * sHash(vec2(col, seed * 57.0)) * old;
+  float weep = (1.0 - smoothstep(0.004, 0.022, dx)) * step(0.0, drop) * (1.0 - smoothstep(0.0, run, drop));
+  float head = 1.0 - smoothstep(0.009, 0.014, length(vec2(dx, min(abs(drop), abs(p.y - 0.045)))));
+  float rust = smoothstep(0.74, 0.94, g.g * 0.75 + f.g * 0.25 + (1.0 - smoothstep(0.0, 0.13, edge)) * 0.2) * old;
+  rust = max(rust, weep * soil * 0.85);
+  // flakes of paint gone down to the sheet, which then browns
+  float lost = smoothstep(0.98, 1.05, f.r * 0.55 + g.r * 0.45 + (1.0 - smoothstep(0.0, 0.12, edge)) * 0.2 + old * 0.16) * old;
+  lost *= vData.z > 0.5 ? 0.0 : 1.0;
+  albedo = mix(albedo, mix(vec3(0.24, 0.22, 0.19), vec3(0.14, 0.07, 0.03), smoothstep(0.4, 0.75, g.g)), lost);
+  albedo = mix(albedo, vec3(0.15, 0.06, 0.02) * (0.7 + 0.6 * f.b), rust);
+  albedo = mix(albedo, vec3(0.05, 0.045, 0.04), head);
+  // the angle-iron frame the sheet is nailed to
+  float rim = 1.0 - smoothstep(0.022, 0.028, edge);
+  albedo = mix(albedo, mix(vec3(0.085, 0.08, 0.075), vec3(0.13, 0.055, 0.02), smoothstep(0.35, 0.75, f.g) * soil) * (0.75 + 0.5 * f.b), rim);
+  sRough = mix(0.5, 0.85, max(max(bleach, lost), rust));
   if (vData.z > 0.5) {
     // tubes behind the diffuser: some dim, some dead, the odd one flickering
     float n = max(2.0, floor(size.x / 0.4));
@@ -140,7 +199,7 @@ if (kind == 1) {
     }
     vec2 corner = min(p, size - p);
     float dark = 0.3 + 0.7 * smoothstep(0.02, 0.42, length(corner));
-    float grime = 1.0 - (0.25 + 0.3 * uWeather) * smoothstep(0.45, 0.85, sNoise(p * 5.0 + seed * 3.0));
+    float grime = 1.0 - (0.25 + 0.3 * weather) * smoothstep(0.45, 0.85, sNoise(p * 5.0 + seed * 3.0));
     sGlow = albedo * (0.1 + 0.95 * lit) * dark * grime * uWindows * uLightbox;
   }
 } else if (kind == 5) {
@@ -149,15 +208,74 @@ if (kind == 1) {
 } else {
   float n = sNoise(vec2(vLocal.x * 3.0 + seed * 13.0, vLocal.y * 3.0));
   float run = smoothstep(0.55, 0.9, sNoise(vec2(vLocal.x * 14.0 + seed * 7.0, vLocal.y * 0.9)));
-  albedo *= 1.0 - uWeather * (0.18 * run + 0.14 * n);
-  albedo = mix(albedo, vec3(0.13, 0.1, 0.07), uBakedEdge * uWeather * (1.0 - smoothstep(0.0, 0.7, vShopPos.y)) * (0.4 + 0.6 * n));
+  albedo *= 1.0 - weather * (0.18 * run + 0.14 * n);
+  albedo = mix(albedo, vec3(0.13, 0.1, 0.07), uBakedEdge * weather * (1.0 - smoothstep(0.0, 0.7, vShopPos.y)) * (0.4 + 0.6 * n));
   if (kind == 6) sRough = 0.6;
+}
+
+// the atlas's second image: tint masks (red, green) and roughness (blue)
+vec4 sDetail = texture2D(uDetail, vMapUv);
+if ((kind == 1 || kind == 2 || kind == 7) && sDetail.b > 0.01) sRough = sDetail.b;
+int tint = int(vData.z + 0.5);
+if ((kind == 1 || kind == 2) && tint >= 4) {
+  // a cooler's wrap in another maker's colour: only the masked paint turns
+  float turn = tint == 4 ? 2.53 : tint == 5 ? -1.66 : tint == 6 ? -2.2 : 2.09;
+  albedo = mix(albedo, sHue(albedo, turn) * 0.75, sDetail.r);
+}
+if (kind == 2 && tint > 0 && tint < 4) {
+  // one crate, recoloured: 1 a red case, 2 dark bottles, 3 both
+  if (tint != 2) albedo = mix(albedo, vec3(0.34, 0.03, 0.022) * min(sLum(albedo) / 0.085, 2.2), sDetail.r);
+  if (tint > 1) albedo = mix(albedo, vec3(0.075, 0.028, 0.012) * min(sLum(albedo) / 0.09, 2.5), sDetail.g);
+}
+
+// grunge laid over hard surfaces in metres, and wear along their edges (the bevel's bake knows where those are)
+if (kind == 8 || (kind == 2 && vData.y < 0.3)) {
+  vec3 gn = normalize(vShopNormal);
+  bool upright = abs(gn.y) < 0.6;
+  vec2 gp = upright ? vec2(dot(vShopPos.xz, normalize(vec2(gn.z, -gn.x))), vShopPos.y) : vShopPos.xz;
+  vec4 g = texture2D(uGrunge, gp / 2.3 + vec2(seed * 7.31, seed * 3.17));
+  int layer = kind == 8 ? tint % 16 : -1;
+  float convex = 0.0, concave = 0.0;
+  for (int j = 0; j < 4; j++) {
+    float ang = vBevelA[j];
+    if (abs(ang) < 0.1) continue;
+    float t = 1.0 - clamp(vBevelD[j] / 0.035, 0.0, 1.0);
+    if (ang > 0.0) convex = max(convex, t);
+    else concave = max(concave, t);
+  }
+  // knocked edges: flakes, from the chip mask at a finer scale, so no edge wears as a stripe
+  float flake = texture2D(uGrunge, gp / 0.45 + vec2(seed * 2.71, 0.37)).r;
+  float chip = smoothstep(0.98, 1.06, convex * 0.5 + flake * 0.75 + g.r * 0.25) * step(0.001, convex) * wear;
+  vec3 bare = layer == 0 ? vec3(0.27, 0.23, 0.18) : layer == 1 ? vec3(0.17, 0.085, 0.06) : layer == 2 ? vec3(0.1, 0.04, 0.015)
+    : layer == 3 ? vec3(0.17, 0.095, 0.05) : layer == 4 ? vec3(0.25, 0.17, 0.095) : albedo * 1.3 + 0.02;
+  albedo = mix(albedo, bare, chip * 0.85);
+  sRough = mix(sRough, 0.9, chip);
+  albedo *= 1.0 - concave * wear * (0.25 + 0.4 * g.b);
+  // splashback from the street
+  float rise = (1.0 - smoothstep(0.05, 0.45 + 0.9 * g.b, vShopPos.y)) * wear;
+  albedo = mix(albedo, albedo * vec3(0.5, 0.44, 0.35), rise * (upright ? 0.8 : 0.3));
+  if (kind == 8 && upright) albedo *= 1.0 - weather * 0.6 * (g.a * 2.0 - 1.0);
+  if (layer == 2) albedo = mix(albedo, vec3(0.11, 0.045, 0.014), smoothstep(0.62, 0.82, g.g) * weather);
+}
+
+// near the camera only
+float sNear = uDetailAmount * (1.0 - smoothstep(18.0, 24.0, length(vViewPosition)));
+// exaggerated: true to the height it barely reads from the train
+vec2 sTilt = kind == 8 ? clamp((sRelief.rg * 2.0 - 1.0) * 1.8, -0.8, 0.8) * sNear : vec2(0.0);
+// the lamps see the relief too (a shop's vertices are already in world space)
+vec3 sN = normalize(vShopNormal);
+if (kind == 8) {
+  mat3 frame = sFrame(-vViewPosition, normalize(mat3(viewMatrix) * sN), vTile);
+  sN = normalize((vec4(frame * vec3(sTilt, sqrt(max(1.0 - dot(sTilt, sTilt), 0.0))), 0.0) * viewMatrix).xyz);
 }
 
 // vShop.y: how much the lamps reach this surface; aData.y: how deep in the recess it sits
 if (kind != 4 && kind != 5) {
   vec3 shine;
-  vec3 lamp = sLamps(vShopPos, normalize(vShopNormal), kind == 7 ? 1.4 : 0.0, shine);
+  // glossy texels (crate bottles) catch the lamps, as the jars do
+  bool atlased = kind == 1 || kind == 2;
+  float gloss = kind == 7 ? 1.4 : atlased ? 1.4 * step(0.01, sDetail.b) * (1.0 - smoothstep(0.2, 0.4, sDetail.b)) : 0.0;
+  vec3 lamp = sLamps(vShopPos, sN, gloss, shine);
   float power = mix(uLampDay, uLampNight, uWindows) * vShop.y;
   sGlow = (albedo * lamp + shine * 0.35) * power;
   albedo *= 1.0 - uInteriorDark * vData.y;
@@ -168,6 +286,10 @@ diffuseColor.rgb *= albedo;
 `
 
 const NORMAL = /* glsl */ `#include <normal_fragment_maps>
+if (kind == 8) {
+  mat3 frame = sFrame(-vViewPosition, normal, vTile);
+  normal = normalize(frame * vec3(sTilt, sqrt(max(1.0 - dot(sTilt, sTilt), 0.0))));
+}
 if (kind == 3) {
   vec3 upV = normalize(mat3(viewMatrix) * vec3(0.0, 1.0, 0.0));
   normal = normalize(normal + upV * (0.5 - sSlat) * 1.8 * uSlatRelief * sSlatFade);
@@ -208,8 +330,14 @@ export interface ShopMaterials {
   surface: T.MeshStandardMaterial
   depth: T.MeshDepthMaterial
   setSigns(texture: T.Texture): void
+  /** 0 switches the surfaces' relief off */
+  setDetail(v: number): void
+  /** chipped edges, grime and splashback on hard surfaces */
+  setWear(v: number): void
   /** per shop, its lamps in the merged geometry's own space */
   setLamps(shops: Lamp[][]): void
+  /** per shop, multipliers on the edge wear and the weathering; 1 for any shop left out */
+  setAges(shops: { wear: number; weather: number }[]): void
   setWeather(v: number): void
   /** daytime light thrown up by the pavement; 0 unless set */
   setBounce(v: number): void
@@ -217,15 +345,32 @@ export interface ShopMaterials {
   dispose(): void
 }
 
-export function createShopMaterials(art: ShopArt): ShopMaterials {
+export function createShopMaterials(art: ShopArt, shared?: ShopSurfaces): ShopMaterials {
   const { sheets, atlas } = art.meta
   const s = sheets.shutter
   const blank = new T.DataTexture(new Uint8Array(4), 1, 1)
   blank.needsUpdate = true
-  const lamps = new T.DataTexture(new Float32Array(LAMPS * 2 * MAX_SHOPS * 4), LAMPS * 2, MAX_SHOPS, T.RGBAFormat, T.FloatType)
-  lamps.needsUpdate = true
+  const smoothTexel = new T.DataTexture(new Uint8Array([128, 128, 0, 255]), 1, 1)
+  smoothTexel.needsUpdate = true
+  // a shop built without the shared surfaces never samples them
+  const noLayers = new T.DataArrayTexture(new Uint8Array(4), 1, 1, 1)
+  noLayers.needsUpdate = true
+  const lamps = new T.DataTexture(new Float32Array(ROW * MAX_SHOPS * 4), ROW, MAX_SHOPS, T.RGBAFormat, T.FloatType)
+  // the last texel of a shop's row is its age
+  const ages = (list: { wear: number; weather: number }[]) => {
+    const data = lamps.image.data as Float32Array
+    for (let shop = 0; shop < MAX_SHOPS; shop++) data.set([list[shop]?.wear ?? 1, list[shop]?.weather ?? 1, 0, 0], (shop * ROW + LAMPS * 2) * 4)
+    lamps.needsUpdate = true
+  }
+  ages([])
   const uniforms = {
     uIds: { value: art.ids },
+    uDetail: { value: art.detail ?? smoothTexel },
+    uDetailAmount: { value: 1 },
+    uWear: { value: shared ? 0.6 : 0 },
+    uSurfColor: { value: shared?.colour ?? noLayers },
+    uSurfRelief: { value: shared?.relief ?? noLayers },
+    uGrunge: { value: shared?.grunge ?? (blank as T.Texture) },
     uFlags: { value: art.flags },
     uSigns: { value: blank as T.Texture },
     uLamps: { value: lamps },
@@ -256,21 +401,28 @@ export function createShopMaterials(art: ShopArt): ShopMaterials {
   return {
     surface,
     depth,
+    setDetail(v) {
+      uniforms.uDetailAmount.value = v
+    },
+    setWear(v) {
+      uniforms.uWear.value = v
+    },
     setSigns(texture) {
       uniforms.uSigns.value = texture
     },
     setLamps(shops) {
       const data = lamps.image.data as Float32Array
-      data.fill(0)
-      shops.slice(0, MAX_SHOPS).forEach((list, shop) => {
-        list.slice(0, LAMPS).forEach((l, i) => {
+      for (let shop = 0; shop < MAX_SHOPS; shop++) {
+        data.fill(0, shop * ROW * 4, (shop * ROW + LAMPS * 2) * 4)
+        shops[shop]?.slice(0, LAMPS).forEach((l, i) => {
           colour.set(l.colour)
           // a tube spreads sideways; an upright post light does not
-          data.set([l.x, l.y, l.z, l.power, colour.r, colour.g, colour.b, l.kind === 'tube' ? l.len / 2 : 0], (shop * LAMPS + i) * 8)
+          data.set([l.x, l.y, l.z, l.power, colour.r, colour.g, colour.b, l.kind === 'tube' ? l.len / 2 : 0], (shop * ROW + i * 2) * 4)
         })
-      })
+      }
       lamps.needsUpdate = true
     },
+    setAges: ages,
     setWeather(v) {
       uniforms.uWeather.value = v
     },
@@ -291,6 +443,8 @@ export function createShopMaterials(art: ShopArt): ShopMaterials {
       depth.dispose()
       blank.dispose()
       lamps.dispose()
+      smoothTexel.dispose()
+      noLayers.dispose()
     },
   }
 }

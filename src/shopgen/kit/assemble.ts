@@ -1,0 +1,141 @@
+// Builds planned shops side by side into one geometry per level of detail, from the kit's modules.
+import type * as T from 'three'
+import type { ShopArt } from '../assets'
+import { Builder } from '../build.ts'
+import { KIND } from '../material.ts'
+import type { ShopSurfaces } from '../shared'
+import { backWall, INSIDE, roomSides } from './back.ts'
+import { drinksCooler, icebox } from './coolers.ts'
+import { counterTop, shopJar } from './counter.ts'
+import { createKit, type Kit, type TargetMeta } from './ctx.ts'
+import { boxed, flourSack, lpg, riceOrLentil, waterJug, waterPack } from './front.ts'
+import { strip } from './hanging.ts'
+import { centres, COUNTER_Z, ROOM_Z, STEP_FRONT, type Good, type KitShop } from './plan.ts'
+import { awningTimber, bulbFitting, frame, frontWall, shutter, signboard, slabAwning, tinAwning, tubeFitting } from './shell.ts'
+
+export type SignRect = [number, number, number, number]
+
+const BACK = -5
+
+/** Walls, step and what closes the volume; `left` and `right` are the neighbours' heights, 0 for none. */
+function shell(k: Kit, s: KitShop, left: number, right: number) {
+  const { b, flat, block, sheet } = k
+  const [x0, x1, H] = [-s.width / 2, s.width / 2, s.height]
+  const mid = s.sign.y + s.sign.h
+  const paint = { surface: 'plaster' as const, colour: s.wall }
+  frontWall(k, { x0, x1, openL: s.openL, openR: s.openR, openTop: s.openTop, mid, top: H, left: paint, right: paint, over: paint, band: s.upper })
+  // ledge along the top; its ends show only above a lower neighbour
+  block(x0, x1, H - 0.09, H, 0, 0.08, s.upper.surface, s.upper.colour, {}, `ftb${left < H - 0.001 ? 'l' : ''}${right < H - 0.001 ? 'r' : ''}`)
+  b.box(x0, x1, 0, H, BACK, 0, flat('#8a857a'), ['back', 'top'])
+  if (H > left) sheet([x0, left, BACK], [0, 0, -BACK], [0, H - left, 0], 'plaster', s.wall)
+  if (H > right) sheet([x1, right, 0], [0, 0, BACK], [0, H - right, 0], 'plaster', s.wall)
+  block(x0, x1, 0, s.step, -0.9, STEP_FRONT, 'plaster', '#d2d0cb', {}, `ft${left ? '' : 'l'}${right ? '' : 'r'}`)
+}
+
+function front(k: Kit, s: KitShop, rect: SignRect) {
+  const { sign, openL, openR, openTop, step } = s
+  const half = s.width / 2
+  const [u0, v0, u1, v1] = rect
+  signboard(k, {
+    x0: sign.x - sign.w / 2, x1: sign.x + sign.w / 2, y0: sign.y, y1: sign.y + sign.h, z: 0.09,
+    face: { kind: KIND.sign, tile: [u0, v1, u1, v0], data: sign.fade, tint: sign.lightbox ? 1 : 0, seed: (sign.seed % 991) / 991 },
+    sides: k.flat('#4b4d50'),
+  })
+  frame(k, {
+    lintel: { x0: openL - 0.05, x1: openR + 0.05, y0: openTop, y1: openTop + 0.06 },
+    jambs: [{ x0: openL, x1: openL + 0.07 }, { x0: openR - 0.07, x1: openR }],
+    y0: step, y1: openTop, colour: s.frame.colour, jambColour: s.frame.colour, surface: s.frame.surface,
+  })
+  if (s.post !== null) k.block(s.post - 0.055, s.post + 0.055, step, openTop, -0.09, 0.02, s.frame.surface, s.frame.colour, {}, 'flr')
+  if (s.shutter) {
+    shutter(k, { x0: openL, x1: openR, y0: s.shutter.y0, y1: openTop, z: -0.05, colour: s.shutter.colour })
+    // the roll it winds onto
+    if (k.near && s.state === 'half') k.b.box(openL, openR, openTop - 0.13, openTop, -0.15, -0.055, { colour: '#6f7174', lit: 0.5 }, ['front', 'bottom'])
+  }
+
+  const a = s.awning
+  const [x0, x1] = [-half + 0.02, half - 0.02]
+  if (a.kind === 'tin') {
+    tinAwning(k, { x0, x1, wallY: a.wallY, lipY: a.lipY, out: a.out, tints: a.tints })
+    const braceAt = (a.out - 0.1) * 0.75
+    // the foot clears the signboard and the brace stays about as long as it reaches
+    const braceFoot = Math.max(sign.y + sign.h + 0.02, a.lipY - braceAt)
+    awningTimber(k, { x0, x1, wallY: a.wallY, lipY: a.lipY, out: a.out, rafters: [], braces: [x0 + 0.24, x1 - 0.24], braceFoot, braceAt })
+  } else if (a.kind === 'slab') slabAwning(k, { x0, x1, y: sign.y + sign.h + 0.1, out: a.out, colour: s.wall })
+}
+
+function room(k: Kit, s: KitShop) {
+  const { pic, sub } = k
+  const top = s.openTop + 0.04
+  backWall(k, {
+    floor: s.step, top, z: ROOM_Z,
+    bays: s.room.bays.map((bay) => ({
+      x0: bay.x0,
+      x1: bay.x1,
+      look: pic(sub('shelves', bay.crop[0], 0.09, bay.crop[0] + bay.crop[1], 0.8), { ...INSIDE, colour: bay.colour }),
+    })),
+  })
+  roomSides(k, { openL: s.openL, openR: s.openR, floor: s.step, top, room: ROOM_Z, front: -0.08, ceilingFront: -0.02 })
+}
+
+function counter(k: Kit, s: KitShop) {
+  const c = s.counter!
+  for (const p of c.panels) {
+    const [y0, y1] = [s.step, c.top - 0.035]
+    if (p.key !== 'case') {
+      k.b.card(p.x0, p.x1, y0, y1, COUNTER_Z, k.pic(k.sub(p.key, 0, 0, p.frac, 1), { colour: '#f0ebe8' }))
+      continue
+    }
+    // the stock stands back from the frame, seen through its panes
+    k.b.card(p.x0, p.x1, y0, y1, COUNTER_Z - 0.05, k.pic(k.sub(`stock${p.stock}`), { colour: '#dedbd7' }))
+    k.b.card(p.x0, p.x1, y0, y1, COUNTER_Z, k.cut(k.sub(`frame${p.frame}`), { colour: '#f0ebe8' }))
+  }
+  counterTop(k, { x0: s.openL, x1: s.openR, y0: c.top - 0.035, y1: c.top, back: -0.5, front: COUNTER_Z + 0.02, colour: c.colour, faces: 'ftb' })
+  for (const jar of s.jars) shopJar(k, jar)
+}
+
+function good(k: Kit, g: Good) {
+  const { b } = k
+  if (g.kind === 'jug') return waterJug(k, { x: g.x, y: g.y, z: g.z, w: g.w, h: g.h, yaw: g.yaw })
+  if (g.kind === 'gas') return lpg(k, { x: g.x, y: g.y, z: g.z, w: g.w, h: g.h, yaw: g.yaw })
+  if (g.kind === 'sack-rice' || g.kind === 'sack-lentil') return riceOrLentil(k, g.kind, { x: g.x, y: g.y, z: g.z, w: g.w / 1.12, h: g.h, seed: g.seed })
+  if (g.kind === 'icebox' || g.kind === 'cooler') {
+    const put = g.kind === 'icebox' ? icebox : drinksCooler
+    return b.turned(g.x, g.z, g.yaw, () => put(k, { x0: g.x - g.w / 2, x1: g.x + g.w / 2, z0: g.z - g.d / 2, z1: g.z + g.d / 2, tint: g.tint ?? 0 }))
+  }
+  const each = g.h / g.stack.length
+  g.stack.forEach((p, i) => {
+    const [x, z] = [g.x + p.dx, g.z + p.dz]
+    b.turned(x, z, p.yaw, () =>
+      boxed(k, g.kind === 'crates' ? 'crate-green' : 'carton', x - g.w / 2, x + g.w / 2, g.y + i * each, g.y + (i + 1) * each, z + g.d / 2, g.d, ['front', 'left', 'right', 'top', 'back'], 'front', p.tint),
+    )
+  })
+  const last = g.stack[g.stack.length - 1]
+  const [x, z, y] = [g.x + last.dx, g.z + last.dz, g.y + g.h]
+  if (g.top === 'waterpack') b.turned(x, z, last.yaw, () => waterPack(k, x - 0.145, x + 0.145, y, y + 0.187, z + 0.12, 0.24))
+  if (g.top === 'sack') flourSack(k, { x, y, z, w: 0.22, h: 0.24, seed: g.seed })
+}
+
+export function buildRow(meta: TargetMeta, art: ShopArt, shared: ShopSurfaces, shops: KitShop[], rects: SignRect[], lod: 0 | 1): T.BufferGeometry {
+  const b = new Builder(art.meta)
+  const kit = createKit(b, meta, shared, lod)
+  const at = centres(shops)
+  shops.forEach((s, i) => {
+    b.unit = i
+    b.seed = s.seed
+    b.shift = at[i]
+    shell(kit, s, shops[i - 1]?.height ?? 0, shops[i + 1]?.height ?? 0)
+    front(kit, s, rects[i])
+    if (s.state === 'closed') return
+    room(kit, s)
+    counter(kit, s)
+    for (const t of s.strips) strip(kit, t)
+    for (const g of s.goods) good(kit, g)
+    const bulb = s.lamps[0]
+    bulbFitting(kit, bulb)
+    // on the wall it needs an arm to hang from
+    if (kit.near && s.awning.kind !== 'tin') b.box(bulb.x - 0.012, bulb.x + 0.012, bulb.y + 0.1, bulb.y + 0.118, 0, bulb.z + 0.03, { colour: '#4a4c50', lit: 0.35 }, ['front', 'top', 'bottom', 'left', 'right'])
+    tubeFitting(kit, s.lamps[1], s.lamps[1].len / 2)
+  })
+  return b.build()
+}

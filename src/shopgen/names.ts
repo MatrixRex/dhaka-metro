@@ -1,6 +1,17 @@
 // Made-up shop names and the words and colours of the signboard layouts. No real brands.
 export const SIGN_LAYOUTS = ['plain', 'huge', 'english', 'emblem', 'split', 'product', 'address', 'cutout', 'sponsor', 'list'] as const
-export type SignLayout = (typeof SIGN_LAYOUTS)[number] | 'vertical'
+export type SignLayout = (typeof SIGN_LAYOUTS)[number] | 'vertical' | 'brand'
+
+/** Invented sponsors, in the order of their cells in sponsors.webp. */
+export const BRANDS = [
+  { en: 'CHILL', bn: 'চিল কোলা', slogan: 'এক চুমুকেই ঠান্ডা', bg: '#c4161c', stripe: '#ffd23a', shape: 'wave', plate: '#ffffff', ink: '#b3131a' },
+  { en: 'SUNNY', bn: 'সানি ম্যাঙ্গো', slogan: 'আসল আমের স্বাদ', bg: '#ee8410', stripe: '#1f7a3a', shape: 'burst', plate: '#ffe14a', ink: '#14582c' },
+  { en: 'ZING', bn: 'জিং লেমন', slogan: 'লেবুর ঝাঁঝালো স্বাদ', bg: '#178a3c', stripe: '#ffe14a', shape: 'slab', plate: '#ffe14a', ink: '#0f5a28' },
+  { en: 'CRUNCHI', bn: 'ক্রাঞ্চি বিস্কুট', slogan: 'মচমচে মজা', bg: '#f2b514', stripe: '#c4161c', shape: 'oval', plate: '#c4161c', ink: '#ffffff' },
+  { en: 'SONALI', bn: 'সোনালী চা', slogan: 'সতেজ দিনের শুরু', bg: '#14603a', stripe: '#e8b522', shape: 'oval', plate: '#f2c94c', ink: '#14482c' },
+  { en: 'FENA-X', bn: 'ফেনা-এক্স', slogan: 'ঝকঝকে পরিষ্কার', bg: '#1668b0', stripe: '#ffe25a', shape: 'burst', plate: '#ffffff', ink: '#14528c' },
+] as const
+export type Brand = (typeof BRANDS)[number]
 
 export const NAMES: [string, string][] = [
   ['রুপালি ভোর স্টোর', 'RUPALI VOR'],
@@ -34,13 +45,14 @@ export const BN_LINES = [
 export const SIGN_COLOURS: Record<SignLayout, [string, string, string][]> = {
   plain: [['#b3261e', '#fff4e0', '#ffd23a'], ['#1f6b3a', '#f7f7ee', '#f2c230'], ['#1d4e8f', '#ffffff', '#ffd23a'], ['#e8b522', '#182a5c', '#a81f1a']],
   huge: [['#c02a1f', '#ffffff', '#ffe27a'], ['#ecebe2', '#b01f1a', '#1b3f7a'], ['#145c34', '#ffe25a', '#ffffff']],
-  english: [['#111418', '#ffffff', '#e8452c'], ['#f4f2ea', '#163f8c', '#e06a12'], ['#d8481c', '#ffffff', '#20160f']],
+  english: [['#7c1f1a', '#ffffff', '#ffd23a'], ['#f4f2ea', '#163f8c', '#e06a12'], ['#d8481c', '#ffffff', '#20160f']],
   emblem: [['#eef0e8', '#17603a', '#d9401f'], ['#163a6b', '#ffffff', '#f2b51d'], ['#f3e9cf', '#8a1c14', '#1d5a3a']],
   split: [['#f1efe6', '#1d3f86', '#c4261d'], ['#f4e7c4', '#155c33', '#d8701a'], ['#ffffff', '#6a1f7a', '#1c7ea8']],
   product: [['#c8241c', '#ffffff', '#ffd23a'], ['#1668b0', '#ffffff', '#ffe25a'], ['#f2b514', '#3a1606', '#b3261e']],
   address: [['#f4f3ee', '#b01f1a', '#1c3668'], ['#f1f2ec', '#14603a', '#33302c'], ['#f6f1e2', '#1c3f8f', '#8a1c14']],
-  cutout: [['#2b2724', '#e9c25a', '#6e5320'], ['#1b2630', '#e8e8e4', '#4a5258'], ['#3a1c18', '#f1e6d0', '#7a4a30']],
+  cutout: [['#7a2018', '#ffd972', '#46120c'], ['#1d3f78', '#f4f4ee', '#0f2348'], ['#1f5c40', '#f6e7c0', '#0e3524']],
   sponsor: [['#f4f2ea', '#8c1812', '#1464a8'], ['#fdf6dc', '#163a6b', '#c8281e'], ['#ffffff', '#145c34', '#d8641a']],
   list: [['#f2f1ea', '#1b2f66', '#a81f1a'], ['#10456e', '#ffffff', '#ffd84a'], ['#fbf4d8', '#5a1a10', '#155c33']],
+  brand: [['#f6f1e2', '#1d2f66', '#b3261e']],
   vertical: [['#c4261d', '#ffffff', '#ffd23a'], ['#f4f2ea', '#1d3f86', '#c4261d'], ['#176a44', '#ffffff', '#ffe27a']],
 }

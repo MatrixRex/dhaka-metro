@@ -706,8 +706,44 @@ function fillOutsideDisc(img) {
   return img
 }
 
+/**
+ * Texels a metre of the target atlas, at each piece's real size: the closest the train gets to a shop shows about
+ * 100 screen pixels a metre.
+ */
+const PPM_GOODS = 128
+/** flat layers deep inside the shop */
+const PPM_BACK = 96
+
+// The second image, laid out like the colour atlas: red and green are tint masks, blue the roughness (0: the
+// material's own). Small goods get no normals: at their size they did not show.
+const blueCase = (d, o) => d[o + 2] > d[o] * 1.35 && d[o + 2] > 60
+const greenBottle = (d, o) => d[o + 1] > d[o] * 1.2 && d[o + 1] > d[o + 2] * 1.1
+const redWrap = (d, o) => d[o] > d[o + 1] * 2 && d[o] > d[o + 2] * 1.6 && d[o] > 70
+/** how rough each picture's surface is, by the start of its key */
+const ROUGH = {
+  sign: 0.5, shelves: 0.7, frame: 0.6, stock: 0.3, planks: 0.78, door: 0.75, pillar: 0.7, icebox: 0.35, cooler: 0.35, carton: 0.88, waterpack: 0.2,
+  jarwrap: 0.22, jar: 0.22, packet: 0.34, tied: 0.6, jug: 0.18, gas: 0.45,
+  'sack-rice': 0.96, 'sack-lentil': 0.6, 'sack-tied': 0.9,
+}
+
+function detailTile(key, colour) {
+  const out = image(colour.w, colour.h)
+  const rough = ROUGH[Object.keys(ROUGH).find((k) => key.startsWith(k))] ?? 0
+  const crate = key.startsWith('crate')
+  // the paint of a cooler that another maker would have in another colour
+  const paint = /^icebox_(front|side)/.test(key) ? blueCase : /^cooler_(front|side)/.test(key) ? redWrap : null
+  for (let o = 0; o < out.d.length; o += 4) {
+    const plastic = crate && blueCase(colour.d, o)
+    const glass = crate && greenBottle(colour.d, o)
+    out.d.set([plastic || paint?.(colour.d, o) ? 255 : 0, glass ? 255 : 0, (crate ? (plastic ? 0.45 : glass ? 0.14 : 0.5) : rough) * 255, 255], o)
+  }
+  return out
+}
+
 function packTarget() {
   const list = []
+  /** a picture that covers `w` x `h` metres */
+  const at = (key, img, w, h, ppm = PPM_GOODS) => add(key, img, Math.max(8, w * ppm), Math.max(8, h * ppm))
   const add = (key, img, w, h) => list.push({ spec: null, key, item: true, img: resize(img, Math.round(w), Math.round(h ?? (img.h * w) / img.w)) })
   const keyed = (name) => {
     const img = readJpeg(name)
@@ -715,34 +751,89 @@ function packTarget() {
     return img
   }
 
-  add('shelves', readJpeg('back-shelves'), 1536)
-  add('sign', composeSign(readJpeg('sign')), 2048, 212)
+  // the picture is about 5.3 m across
+  add('shelves', readJpeg('back-shelves'), 5.3 * PPM_BACK)
+  // the shop's name: finer than the rest, it is what gets read
+  add('sign', composeSign(readJpeg('sign')), 768, 80)
 
   const strips = keyed('strips')
-  // the packets only: the knotted ropes above them are geometry
+  // one packet of each kind: a hanging strip is that packet again and again (the knotted ropes above are left out)
+  const PACKETS = [5, 5, 5, 5, 5, 5, 5, 9, 5]
   for (let i = 0; i < 9; i++) {
     const x = 168 + i * 259.25
-    add(`strip${i}`, trim(region(strips, 2576, [x, i === 7 ? 340 : 336, x + 168, i === 7 ? 1290 : 1374])), 128)
+    const strip = trim(region(strips, 2576, [x, i === 7 ? 340 : 336, x + 168, i === 7 ? 1290 : 1374]))
+    const h = strip.h / PACKETS[i]
+    const one = trim(cut(strip, 0, Math.round(h), strip.w, Math.round(h * 2)))
+    add(`packet${i}`, one, 0.115 * PPM_GOODS)
   }
 
   const counter = readJpeg('counter-front')
-  add('case', region(counter, 2576, [40, 0, 1165, 720]), 760, 520)
-  add('planks', region(counter, 2576, [1345, 0, 2172, 1040]), 620, 520)
-  add('door', region(counter, 2576, [2178, 0, 2540, 1040]), 250, 520)
-  add('pillar', region(counter, 2576, [1242, 0, 1332, 1060]), 72, 640)
+  // the glass case is two layers, so any frame takes any stock: the frame with its panes cut out, and what stands
+  // behind it. The first of each is the photographed case taken apart along its posts.
+  const whole = region(counter, 2576, [40, 0, 1165, 720])
+  const PANES = [[0.049, 0.48], [0.527, 0.948]]
+  const [top, foot] = [Math.round(whole.h * 0.158), Math.round(whole.h * 0.977)]
+  const inside = PANES.map(([a, b]) => cut(whole, Math.round(whole.w * a), top, Math.round(whole.w * b), foot))
+  const stock0 = image(inside[0].w + inside[1].w, foot - top)
+  let across = 0
+  for (const pane of inside) {
+    for (let y = 0; y < pane.h; y++) stock0.d.set(pane.d.subarray(y * pane.w * 4, (y + 1) * pane.w * 4), (y * stock0.w + across) * 4)
+    across += pane.w
+  }
+  const frame0 = image(whole.w, whole.h)
+  frame0.d.set(whole.d)
+  for (const [a, b] of PANES)
+    for (let y = top; y < foot; y++) for (let x = Math.round(whole.w * a); x < Math.round(whole.w * b); x++) frame0.d[(y * whole.w + x) * 4 + 3] = 0
+  at('frame0', frame0, 1.75, 0.9)
+  at('frame1', keyed('counter-frame-b'), 1.75, 0.9)
+  at('stock0', stock0, 1.6, 0.75)
+  at('stock1', readJpeg('counter-stock-1'), 1.6, 0.75)
+  at('stock2', readJpeg('counter-stock-2'), 1.6, 0.75)
+  at('planks', region(counter, 2576, [1345, 0, 2172, 1040]), 1.3, 0.9)
+  at('door', region(counter, 2576, [2178, 0, 2540, 1040]), 0.5, 0.75)
+  // the coolers: faces painted flat, the drinks cooler's front with its door cut out
+  const flatArt = (name, key, w, h) => at(key, readJpeg(name), w, h)
+  at('cooler_front', trim(keyed('cooler-front')), 0.66, 1.79)
+  flatArt('cooler-inside', 'cooler_inside', 0.5, 1.05)
+  flatArt('cooler-side', 'cooler_side', 0.6, 1.79)
+  flatArt('icebox-front', 'icebox_front', 1.1, 0.61)
+  flatArt('icebox-side', 'icebox_side', 0.6, 0.61)
+  // where the two sliding panes meet is only a dark line in the picture
+  const panes = readJpeg('icebox-top')
+  const half = Math.round(panes.w * 0.011)
+  for (let y = 0; y < panes.h; y++)
+    for (let x = Math.round(panes.w / 2) - half; x < Math.round(panes.w / 2) + half; x++) panes.d.set([52, 56, 61], (y * panes.w + x) * 4)
+  at('icebox_top', panes, 1, 0.5)
+  at('pillar', region(counter, 2576, [1242, 0, 1332, 1060]), 0.16, 2.0)
 
   const goods = keyed('front-goods')
-  const item = (key, img, shown, rect, w) => add(key, trim(region(img, shown, rect)), w)
+  /** `w` is metres across */
+  const item = (key, img, shown, rect, w) => add(key, trim(region(img, shown, rect)), w * PPM_GOODS)
   // box unwraps painted by Flow over art/uv/*-template.png (scripts/shops/uv-template.py): faces cut at the template's rects
-  for (const [prop, scale] of [['freezer', 0.6], ['crate-green', 0.35], ['crate-cola', 0.35], ['carton', 0.35], ['waterpack', 0.35]]) {
+  // Only the faces that differ are kept: a box's far side and back are drawn with these (boxed(), in target.ts).
+  // [width, height, depth] in metres. The water pack is one half of its front (mirrored) and a quarter of its top
+  for (const [prop, [w, h, d]] of [['crate-green', [0.33, 0.31, 0.3]], ['carton', [0.29, 0.28, 0.34]], ['waterpack', [0.29, 0.19, 0.24]]]) {
     const unwrap = readUnwrap(prop, join(TARGET_RAW, `../uv/${prop}.jpeg`))
     // magenta seen through a crate's slots is the dark inside of it
     for (let p = 0; p < unwrap.d.length; p += 4) if (unwrap.d[p] > 150 && unwrap.d[p + 1] < 110 && unwrap.d[p + 2] > 150) unwrap.d.set([14, 17, 26, 255], p)
     const faces = JSON.parse(readFileSync(join(TARGET_RAW, `../uv/${prop}-faces.json`), 'utf8'))
     // inset past the black outline and the magenta between faces
-    for (const [face, [x0, y0, x1, y1]] of Object.entries(faces)) add(`${prop}_${face}`, cut(unwrap, x0 + 9, y0 + 9, x1 - 9, y1 - 9), (x1 - x0) * scale, (y1 - y0) * scale)
+    const face = (name) => {
+      const [x0, y0, x1, y1] = faces[name]
+      return cut(unwrap, x0 + 9, y0 + 9, x1 - 9, y1 - 9)
+    }
+    if (prop === 'waterpack') {
+      const front = face('front')
+      const top = face('top')
+      at('waterpack_front', cut(front, 0, 0, front.w >> 1, front.h), w / 2, h)
+      at('waterpack_top', cut(top, 0, 0, top.w >> 1, top.h >> 1), w / 2, d / 2)
+      continue
+    }
+    at(`${prop}_front`, face('front'), w, h)
+    at(`${prop}_left`, face('left'), d, h)
+    if (faces.top) at(`${prop}_top`, face('top'), w, d)
   }
-  item('tied', goods, 2212, [1712, 985, 2130, 1500], 250)
+  item('tied', goods, 2212, [1712, 985, 2130, 1500], 0.36)
 
   // jar walls: six wraps painted on one sheet (art/uv/jars-template.png)
   {
@@ -752,47 +843,47 @@ function packTarget() {
     for (const [n, [x0, y0, x1, y1]] of Object.entries(faces)) {
       const side = unmagenta(cut(sheet, x0 + 12, y0 + 12, x1 - 12, y1 - 12))
       closeSeam(side, Math.round(side.w * 0.03))
-      add(`jarwrap${n}`, side, 384)
+      // once round a jar 18 cm across
+      at(`jarwrap${n}`, side, 0.56, 0.3)
     }
   }
 
   // round props (src/shopgen/round.ts): the side unrolled once round and a top disc; the template until the art is painted
-  for (const [prop, wide] of [['jug', 512], ['gas', 640], ['sack-rice', 640], ['sack-lentil', 640], ['sack-tied', 448]]) {
+  // Half a turn of each side is kept and goes round twice, so print still reads the right way. `from` is where that
+  // half starts in the painted wrap (round.ts is given the same number); [across, height] is the prop in metres
+  for (const [prop, from, [across, high]] of [['jug', 0.25, [0.26, 0.47]], ['gas', 0, [0.31, 0.6]], ['sack-rice', 0, [0.32, 0.46]], ['sack-lentil', 0.5, [0.34, 0.44]], ['sack-tied', 0.25, [0.23, 0.25]]]) {
     const art = join(TARGET_RAW, `../uv/${prop}.jpeg`)
     const unwrap = readUnwrap(prop, existsSync(art) ? art : join(TARGET_RAW, `../uv/${prop}-template.png`))
     const faces = JSON.parse(readFileSync(join(TARGET_RAW, `../uv/${prop}-faces.json`), 'utf8'))
     const face = ([x0, y0, x1, y1], inset) => unmagenta(cut(unwrap, x0 + inset, y0 + inset, x1 - inset, y1 - inset))
-    const side = face(faces.side, 12)
-    closeSeam(side, Math.round(side.w * 0.03))
-    add(`${prop}_side`, side, wide)
-    add(`${prop}_top`, fillOutsideDisc(face(faces.top, 18)), 192, 192)
+    const whole = face(faces.side, 12)
+    const half = cut(whole, Math.round(whole.w * from), 0, Math.round(whole.w * (from + 0.5)), whole.h)
+    closeSeam(half, Math.round(half.w * 0.06))
+    at(`${prop}_side`, half, (Math.PI * across) / 2, high)
+    at(`${prop}_top`, fillOutsideDisc(face(faces.top, 18)), across * 0.8, across * 0.8)
     if (!existsSync(art)) console.log(`[shops]   ${prop}: no art yet, using the template`)
   }
 
   const small = keyed('counter-items')
   const jar = [[128, 108, 392, 535], [466, 108, 730, 535], [805, 108, 1070, 535], [1145, 108, 1408, 535], [1482, 108, 1748, 535], [1820, 108, 2086, 535]]
-  jar.forEach((r, i) => item(`jar${i}`, small, 2212, r, 168))
-  item('bag0', small, 2212, [268, 1115, 630, 1562], 220)
-  item('bag1', small, 2212, [702, 1118, 1062, 1562], 220)
-  item('puffed', small, 2212, [1272, 1152, 1905, 1595], 320)
+  jar.forEach((r, i) => item(`jar${i}`, small, 2212, r, 0.18))
 
-  const surfaces = readJpeg('surfaces')
-  for (const [key, x, y] of [['plaster', 0, 0], ['brick', 1, 0], ['tin', 0, 1], ['redwood', 1, 1]])
-    add(key, region(surfaces, 1932, [x * 966 + 6, y * 966 + 6, x * 966 + 960, y * 966 + 960]), 640, 640)
-
-  // the art's brick is redder and cleaner than the target's: greyed here, once
-  const brick = list.find((e) => e.key === 'brick').img
-  for (let i = 0; i < brick.d.length; i += 4) {
-    const l = 0.3 * brick.d[i] + 0.59 * brick.d[i + 1] + 0.11 * brick.d[i + 2]
-    for (let c = 0; c < 3; c++) brick.d[i + c] = Math.min(255, (brick.d[i + c] * 0.62 + l * 0.38) * 1.06)
-  }
-
-  const size = 4096
+  const size = 1024
   let k = 1, done
   while (!(done = pack(k, list, size))) k *= 0.92
   const sheet = image(size, done.height)
   const items = {}
+  const maps = image(size, done.height)
+  for (let i = 3; i < maps.d.length; i += 4) maps.d[i] = 255
   for (const e of done.list) {
+    if (e.key !== 'white') {
+      const tile = detailTile(e.key, e.img)
+      // edge-extended into the padding, as the opaque pictures are
+      for (let y = -PAD; y < tile.h + PAD; y++) for (let x = -PAD; x < tile.w + PAD; x++) {
+        const from = (Math.min(tile.h - 1, Math.max(0, y)) * tile.w + Math.min(tile.w - 1, Math.max(0, x))) * 4
+        maps.d.set(tile.d.subarray(from, from + 4), ((e.y + y) * size + e.x + x) * 4)
+      }
+    }
     if (e.key === 'white') e.img.d.fill(255)
     const cell = image(e.img.w + PAD * 2, e.img.h + PAD * 2)
     // opaque pictures are edge-extended into the padding, cutouts only bled
@@ -811,11 +902,29 @@ function packTarget() {
   }
   mkdirSync(TARGET_OUT, { recursive: true })
   const png = join(tmpdir(), `shops-target-${process.pid}.png`)
+  // the goods on sponsors' signboards: drawn onto the boards, so its own small picture and not part of the atlas
+  const CELL = 200
+  const shelf = keyed('sponsors')
+  const cells = image(CELL * 3, CELL * 2)
+  for (let i = 0; i < 6; i++) {
+    const [cx, cy] = [i % 3, Math.floor(i / 3)]
+    const one = trim(cut(shelf, Math.round((cx * shelf.w) / 3), Math.round((cy * shelf.h) / 2), Math.round(((cx + 1) * shelf.w) / 3), Math.round(((cy + 1) * shelf.h) / 2)))
+    const fit = Math.min((CELL - 4) / one.w, (CELL - 4) / one.h)
+    const small = resize(one, Math.round(one.w * fit), Math.round(one.h * fit))
+    const [x, y] = [cx * CELL + Math.floor((CELL - small.w) / 2), (cy + 1) * CELL - 2 - small.h]
+    for (let row = 0; row < small.h; row++) cells.d.set(small.d.subarray(row * small.w * 4, (row + 1) * small.w * 4), ((y + row) * cells.w + x) * 4)
+  }
+  writePng(png, cells)
+  execFileSync('python', ['scripts/shops/webp.py', png, join(TARGET_OUT, 'sponsors.webp')])
   writePng(png, sheet)
   execFileSync('python', ['scripts/shops/webp.py', png, join(TARGET_OUT, 'atlas.webp')])
+  writePng(png, maps)
+  execFileSync('python', ['scripts/shops/webp.py', png, join(TARGET_OUT, 'detail.webp'), 'lossless'])
   rmSync(png, { force: true })
   writeFileSync(join(TARGET_OUT, 'shops.json'), JSON.stringify({ atlas: { w: size, h: done.height }, items }, null, 1) + '\n')
-  console.log(`[shops] target atlas ${size}x${done.height} (scale ${k.toFixed(2)}), ${Math.round(statSync(join(TARGET_OUT, 'atlas.webp')).size / 1024)} KB`)
+  const kb = (f) => Math.round(statSync(join(TARGET_OUT, f)).size / 1024)
+  console.log(`[shops] target atlas ${size}x${done.height} (scale ${k.toFixed(2)}), ${kb('atlas.webp')} KB + detail ${kb('detail.webp')} KB`)
 }
 
 packTarget()
+execFileSync('python', ['scripts/shops/surfaces.py'], { stdio: 'inherit' })

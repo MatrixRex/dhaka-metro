@@ -113,3 +113,55 @@ Studio: Assets > "Shopfront: target copy" (`?adapter=shopfront-target`). Code `s
 - 2026-12-27: round props (src/shopgen/round.ts: 20 L jug, LPG cylinder, open sack, tied sack) are closed all round and use Flow wrap unwraps (a side strip plus a top disc; uv-template.py `wrap`). Counter jars and the old tank are full turns with capped ends too (their picture still mirrors round the back). User rule: no open holes in cylindrical props.
 - 2026-12-27: user rules: sacks, bottles, cylinders (and jars) are fully smooth shaded. Bevels go on all sides alike and are soft, not hard edged: the water pack bevels its four top edges and four corners, with face-weighted normals.
 - 2026-12-27: counter jars are round.ts jar() with six painted wall wraps (art/uv/jars*, contents with a natural heap line, clear plastic above painted dark with glints). No tinting of bands in code (it read as two sections). Lids are plain painted geometry. LOD1 jars are still the old cards. User had the weighing scale and snack rack removed from the counter. Gas cylinder repainted from the user photo (yellow-green body, red shoulder, collar, foot).
+- 2026-12-27: user: no thin wires, they are not visible from the train (cables, strings, rails, grilles, rafter ropes removed from the target). Next: modular kit, smaller textures, seeded variations, see PLAN-modular.md.
+
+## Texture diet (step 1 of PLAN-modular.md), 2026-12-27
+- Target atlas is 1024x732 (was 4096x2936): 128 texels/m at real size for goods (`PPM_GOODS` in pack.mjs), 96 for the back shelves; the sign is finer. No visible loss at 15 m.
+- Reuse: one packet picture per strip kind (a quad per packet, jittered; two packets per quad in LOD1); boxes keep front, left, top; water pack is half a front and a quarter top, mirrored; round props keep half a wrap, repeated so print reads right (`HALF` in target.ts matches `from` in pack.mjs).
+- `detail.webp` (lossless, same layout): RG normal tilt, B roughness, fades out 18-24 m, also seen by the shop lamps. Height pictures are `art/uv/<name>-height.jpeg` (Flow, painted over the unwrap).
+- Test on one crate and the lentil sack: barely visible even close up, in shade and in sun. Waiting on the user before doing more goods.
+- Still to do in step 1: tint masks (green/black bottles, blue/red crate).
+
+## Step 1 finished and step 2, 2026-12-27
+- User: no normals on small props, normals on larger surfaces, roughness everywhere.
+- `detail.webp` is now red = blue-case mask, green = green-bottle mask, blue = roughness. One crate picture (`crate-green`); `tint` on a face recolours it (1 red case, 2 cola bottles, 3 both).
+- `public/shops/shared` (scripts/shops/surfaces.py, run by shops:pack; loaded by src/shopgen/shared.ts): 256 px tiles plaster, brick, tin, redwood, timber made seamless from the shop art, normals from `art/uv/surfaces-height.jpeg` (Flow) exaggerated 1.8x in the shader, and `grunge.webp` (chips, rust, dirt, streaks, procedural).
+- Shader `KIND.surf`: aData.z = layer, aTile = repeats. Grunge, street splashback and flaked edge wear (bevel bake distances) on surfaces and hard goods; `setWear` (Studio "Edge wear + grime", 0.6).
+- The architecture textures were too plain for shops; only their method is reused.
+
+## Steps 3 and 4: the kit and the row, 2026-12-27
+- `src/shopgen/kit/`: modules taken out of `target.ts` (preset geometry unchanged at LOD0; LOD1 differs only by a jar fix), a seeded planner and a row builder. Studio adapter `shopfront-kit`.
+- Per shop about 4,000 tris LOD0 and 500 LOD1. 8 shops: 32k / 4k, one draw, built in 165-500 ms; 16 shops: 60k / 7.9k.
+- The row is one mesh per LOD, so it switches together. The game needs batching by chunk (step 5).
+- Awnings: the train looks down about 30 degrees, so the lip stands above the sign by half the awning's reach, and the reach is short. The target preset still hides its Bangla name from 15 m (unchanged, user not asked yet).
+- Left out: product, sponsor and list sign layouts; goods outside closed shops; LOD2 and LOD3.
+
+## User feedback on the row, 2026-12-27
+- The target shop's awning stays as it is: it is not meant to be read from the train.
+- Signs were too clean and sharp and took no weathering. Painted boards (`KIND.sign`) now get wobbled, softer lettering, uneven and bleached paint, streaks, dust, weeping screws, rust, flakes and an angle-iron rim; drawn at 240 px/m at most (was 420).
+- Cloth awnings removed. A sign is exactly as wide as the lintel (never past the frame). Braces end inside their rafters (`braceAt`).
+
+## Second round of feedback, 2026-12-27
+- Goods stand in groups by kind (`planGoods` in kit/plan.ts): packed from the outer edge in, against the step; the freezer first. A half-shut shop puts out one or two groups.
+- The bare bulb hangs under a tin sheet, or on an arm off the wall above the sign or ledge. No clear plastic bags (kit, target and atlas).
+- Glass case is two layers: `frame0..1` (panes cut out) in front of `stock0..2`, 5 cm back. Any frame takes any stock. Sources: `art/target/counter-front.jpeg` taken apart, plus Flow's `counter-frame-b`, `counter-stock-1/2`.
+- Random sorts are not engine-independent; the planner uses its own shuffle.
+- The packet stacks on the counter are gone too (kit, target and atlas).
+
+## Coolers, 2026-12-27
+- The chest freezer is replaced by two coolers seen in Bangladeshi shops (`kit/coolers.ts`): a curved-glass ice cream chest and an upright drinks cooler. User chose: modelled in kit code, textured in Google Flow, auto UV.
+- No glass is drawn: ice cream lies just under the lid frame; bottles stand 6 cm behind the cut door.
+- Colour variants turn only the masked paint (red channel of detail.webp): tint 4/5 chest red/green, 6/7 cooler blue/green.
+- At most one of each per open shop. Raw art: `art/target/{cooler,icebox}-*.jpeg`.
+
+## Sponsor boards and game-camera cleanup
+
+- Sign layout `brand` (about 4 boards in 10): six invented brands in `names.ts` (`BRANDS`), goods in
+  `public/shops/target/sponsors.webp` (art/target/sponsors.jpeg, Flow, 3x2 on magenta, packed by pack.mjs).
+  No black in any random sign palette. Brand boards get no painted inner frame (it crossed the text).
+- The game camera is above, so detail under a tin awning is not built: the kit has knee braces only (no rafters or
+  beams) and the underside is one flat quad. The target copy keeps its timber.
+- A surface whose shape is modelled takes no normal relief: `tint` = layer + 16 (the waved tin sheet).
+  The rolling shutter is one flat quad that gets its ribs from the normal map.
+- `bar()` in kit/ctx.ts had its faces inside out (every rafter and brace); fixed, ends capped. To find such faces,
+  draw the material double-sided and paint `!gl_FrontFacing` red.

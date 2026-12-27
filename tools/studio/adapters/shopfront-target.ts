@@ -4,6 +4,7 @@ import { registerLiveHandler } from '../../../src/editor/live'
 import { buildConfigFolder } from '../../../src/editor/panel'
 import { LodController } from '../../../src/lod/controller'
 import { createShopMaterials } from '../../../src/shopgen/material'
+import { loadShopSurfaces } from '../../../src/shopgen/shared'
 import defaults from '../../../src/shopgen/params.json' with { type: 'json' }
 import { buildTarget, loadTargetArt, TARGET_LAMPS, TARGET_VIEW } from '../../../src/shopgen/target'
 import type { CameraPreset, StudioAdapter } from './types'
@@ -19,9 +20,10 @@ export const adapter: StudioAdapter = {
 
   async mount(stage, panel) {
     // facing: turns the shop so the midday sun falls on its front
-    const state = { facing: -72, compare: 'off' as 'off' | 'overlay' | 'side', opacity: 0.5, lod: 'auto' as 'auto' | 0 | 1 }
+    const state = { facing: -72, compare: 'off' as 'off' | 'overlay' | 'side', opacity: 0.5, lod: 'auto' as 'auto' | 0 | 1, relief: true, wear: 0.6 }
     const { art, meta } = await loadTargetArt(Math.min(8, stage.renderer.capabilities.getMaxAnisotropy()))
-    const materials = createShopMaterials(art)
+    const shared = await loadShopSurfaces(Math.min(8, stage.renderer.capabilities.getMaxAnisotropy()))
+    const materials = createShopMaterials(art, shared)
     materials.surface.userData.shared = true
     // this shop is lamp-lit by night only: by day the sun and sky do the work
     const apply = (p: typeof defaults) => {
@@ -32,7 +34,7 @@ export const adapter: StudioAdapter = {
     materials.setWeather(0.25)
     const offLive = registerLiveHandler('shopgen', apply)
 
-    const geometries = [0, 1].map((lod) => buildTarget(meta, art, lod as 0 | 1))
+    const geometries = [0, 1].map((lod) => buildTarget(meta, art, shared, lod as 0 | 1))
     const tris = geometries.map((g) => g.index!.count / 3)
     const meshes = geometries.map((g, lod) => {
       const mesh = new T.Mesh(g, materials.surface)
@@ -120,6 +122,8 @@ export const adapter: StudioAdapter = {
       stage.applyPreset(presets[0])
     })
     panel.addBinding(state, 'lod', { label: 'LOD', options: { Auto: 'auto', LOD0: 0, LOD1: 1 } })
+    panel.addBinding(state, 'relief', { label: 'Surface normals' }).on('change', () => materials.setDetail(state.relief ? 1 : 0))
+    panel.addBinding(state, 'wear', { label: 'Edge wear + grime', min: 0, max: 1, step: 0.01 }).on('change', () => materials.setWear(state.wear))
     const config = buildConfigFolder(panel, 'shopgen', { expanded: false })
 
     let level = 0
@@ -129,6 +133,8 @@ export const adapter: StudioAdapter = {
       __shopTarget: {
         set(patch: Partial<typeof state>) {
           Object.assign(state, patch)
+          materials.setDetail(state.relief ? 1 : 0)
+          materials.setWear(state.wear)
           face()
           compare()
           pane.refresh()
@@ -159,6 +165,7 @@ export const adapter: StudioAdapter = {
         for (const g of geometries) g.dispose()
         materials.dispose()
         art.dispose()
+        shared.dispose()
       },
     }
   },
