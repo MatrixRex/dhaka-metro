@@ -165,6 +165,21 @@ function rod(b: Builder, a: V, c: V, t: number, look: Look) {
   b.quad(p[3], p[2], p[1], p[0], look)
 }
 
+/**
+ * A shop jar: the painted wall turned round (contents and clear plastic together) under a two-step screw lid.
+ * Height is to the top of the lid.
+ */
+export function jar(b: Builder, p: Omit<RoundProp, 'art'> & { wall: Rect; lid: string }) {
+  const near = p.lod === 0
+  const at = (r: number, y: number, extra: Partial<Ring> = {}): Ring => ({ r: r * p.w, y: y * p.h, v: y / 0.87, ...extra })
+  const lid = (r: number, y: number): Ring => at(r, y, { paint: p.lid, v: 1 })
+  const wall = near
+    ? [at(0, 0.008), at(0.45, 0, { foot: true }), at(0.5, 0.05), at(0.5, 0.64), at(0.47, 0.73), at(0.39, 0.81), at(0.33, 0.845), at(0.33, 0.87)]
+    : [at(0, 0), at(0.46, 0, { foot: true }), at(0.5, 0.06), at(0.5, 0.66), at(0.34, 0.85)]
+  const top = near ? [lid(0.39, 0.87), lid(0.39, 0.945), lid(0.3, 0.955), lid(0.29, 0.995), lid(0, 1)] : [lid(0.38, 0.87), lid(0.34, 0.99), lid(0, 1)]
+  surface(b, [...wall, ...top], { ...p, art: { side: p.wall, top: p.wall }, segments: near ? 10 : 6, look: p.look ?? {} })
+}
+
 /** A twenty-litre water jug: ribbed body, shoulder, neck and cap. */
 export function jug(b: Builder, p: RoundProp) {
   const near = p.lod === 0

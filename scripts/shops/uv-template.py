@@ -25,7 +25,7 @@ def template(out, name, w, h, d):
         json.dump(faces, f)
 
 
-def wrap(out, name, around, length):
+def wrap(out, name, around, length, bands=()):
     """A turned object: SIDE goes once round it (`around` m wide, `length` m from bottom to top), TOP is a disc."""
     s = min(1220 / length, 2050 / around)
     w, h = round(around * s), round(length * s)
@@ -37,10 +37,34 @@ def wrap(out, name, around, length):
     draw = ImageDraw.Draw(im)
     font = ImageFont.truetype('arialbd.ttf', 70)
     draw.rectangle(faces['side'], fill=COLOURS['front'], outline=(0, 0, 0), width=8)
+    # zones of the side, as heights from its bottom edge: (from, to, colour, label)
+    for lo, hi, colour, label in bands:
+        box = (x0, round(y0 + h * (1 - hi)), x0 + w, round(y0 + h * (1 - lo)))
+        draw.rectangle(box, fill=colour, outline=(0, 0, 0), width=8)
+        draw.text((x0 + w // 4, (box[1] + box[3]) // 2), label, fill=(0, 0, 0), font=font, anchor='mm')
     draw.ellipse(faces['top'], fill=COLOURS['top'], outline=(0, 0, 0), width=8)
-    for key, text in (('side', 'SIDE (wraps all round)'), ('top', 'TOP')):
+    for key, text in ((() if bands else (('side', 'SIDE (wraps all round)'),)) + (('top', 'TOP'),)):
         r = faces[key]
         draw.text(((r[0] + r[2]) // 2, (r[1] + r[3]) // 2), text, fill=(0, 0, 0), font=font, anchor='mm')
+    im.save(f'{out}/{name}-template.png')
+    with open(f'{out}/{name}-faces.json', 'w') as f:
+        json.dump(faces, f)
+
+
+def grid(out, name, labels, w=920, h=460):
+    """Several side wraps of one size on a single sheet, three to a row."""
+    rows = (len(labels) + 2) // 3
+    gx, gy = 70, 130
+    x0, y0 = (CW - 3 * w - 2 * gx) // 2, (CH - rows * h - (rows - 1) * gy) // 2
+    faces = {}
+    im = Image.new('RGB', (CW, CH), (255, 0, 255))
+    draw = ImageDraw.Draw(im)
+    font = ImageFont.truetype('arialbd.ttf', 56)
+    for i, label in enumerate(labels):
+        x, y = x0 + (i % 3) * (w + gx), y0 + (i // 3) * (h + gy)
+        faces[str(i)] = (x, y, x + w, y + h)
+        draw.rectangle(faces[str(i)], fill=COLOURS['back'], outline=(0, 0, 0), width=8)
+        draw.text((x + w // 2, y + h // 2), label, fill=(0, 0, 0), font=font, anchor='mm')
     im.save(f'{out}/{name}-template.png')
     with open(f'{out}/{name}-faces.json', 'w') as f:
         json.dump(faces, f)
@@ -52,8 +76,9 @@ if __name__ == '__main__':
     template(out, 'crate-cola', 0.327, 0.312, 0.30)
     template(out, 'carton', 0.29, 0.28, 0.34)
     template(out, 'waterpack', 0.29, 0.18, 0.24)
+    grid(out, 'jars', ['1 ROUND BISCUITS', '2 GREEN CANDY', '3 NUT MIX', '4 CRACKERS', '5 COOKIES', '6 PINK CANDY'])
     wrap(out, 'jug', 0.75, 0.52)
-    wrap(out, 'gas', 0.97, 0.50)
+    wrap(out, 'gas', 0.97, 0.50, ((0, 0.11, (214, 60, 45), 'FOOT RING'), (0.11, 0.66, (190, 214, 50), 'BODY'), (0.66, 1, (214, 60, 45), 'SHOULDER AND COLLAR')))
     wrap(out, 'sack-rice', 0.92, 0.48)
     wrap(out, 'sack-lentil', 0.92, 0.48)
     wrap(out, 'sack-tied', 0.80, 0.42)

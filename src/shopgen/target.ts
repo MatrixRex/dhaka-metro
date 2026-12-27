@@ -6,7 +6,7 @@ import type { Rect, ShopArt } from './assets'
 import { Builder } from './build.ts'
 import type { Lamp } from './layout'
 import { KIND } from './material'
-import { gasCylinder, jug, openSack, tiedSack, type RoundArt } from './round.ts'
+import { jar, gasCylinder, jug, openSack, tiedSack, type RoundArt } from './round.ts'
 
 /** Camera of the picture: level, at this height and distance from the wall. */
 export const TARGET_VIEW = { height: 1.62, distance: 5.5, fov: 44.3, aspect: 4 / 3 }
@@ -220,11 +220,6 @@ export function buildTarget(meta: TargetMeta, art: ShopArt, lod: 0 | 1): T.Buffe
       }
     }
   }
-  /** A plain cylinder standing on a turned shape: a jar's lid, a jug's cap. */
-  const lid = (cx: number, y0: number, z: number, r: number, h: number, colour: string, segments: number) => {
-    b.lathe(cx, y0, z, [[r, 0], [r, h * 0.75], [r * 0.86, h]], segments, flat(colour, { deep: 0.05 }), { soft: true })
-  }
-
   // ---------------------------------------------------------------- the building
 
   const openL = X(392)
@@ -355,7 +350,6 @@ export function buildTarget(meta: TargetMeta, art: ShopArt, lod: 0 | 1): T.Buffe
 
   // ---------------------------------------------------------------- on the counter
 
-  const jarProfile: [number, number][] = [[0.42, 0], [0.5, 0.06], [0.5, 0.64], [0.36, 0.85], [0.36, 0.88]]
   const red = '#b0201a'
   const yellow = '#d8ae18'
   const white = '#d8d6cc'
@@ -367,22 +361,15 @@ export function buildTarget(meta: TargetMeta, art: ShopArt, lod: 0 | 1): T.Buffe
     [1261, 1079, 46, 90, 5, -0.26, blue], [1307, 1079, 44, 80, 2, -0.3, white], [1354, 1079, 46, 76, 4, -0.27, red], [1400, 1079, 46, 88, 3, -0.3, red],
     [1246, 1066, 42, 84, 1, -0.45, blue], [1292, 1066, 42, 84, 2, -0.46, yellow], [1344, 1066, 44, 90, 0, -0.45, '#c07a8c'], [1160, 998, 43, 68, 4, -0.45, red],
   ]
-  // the empty shoulder of a clear jar shows the dark behind it
-  const glass = (band: number) => (band >= 2 ? '#77726a' : undefined)
   jars.forEach(([px, py, w, h, pick, z, cover], i) => {
     const s = (TARGET_VIEW.distance - z) / TARGET_VIEW.distance / PPM
     const y0 = py > 1060 && z > -0.4 ? counterTop : Y(py, z)
-    const back = i > 13
     if (!near) return card(px - w / 2, py - h, px + w / 2, py, z, cut(sub(`jar${pick}`)))
-    turned(X(px, z), y0, z, w * s, h * s, `jar${pick}`, back ? [[0.45, 0], [0.5, 0.64], [0.36, 0.88]] : jarProfile, back ? 6 : 8, { deep: 0.12, colour: '#dcd6cc' }, 1, back ? undefined : glass)
-    lid(X(px, z), y0 + h * s * 0.875, z, w * s * 0.385, h * s * 0.125, cover, back ? 6 : 8)
+    // each turned a little its own way, the label still toward the street
+    jar(b, { x: X(px, z), y: y0, z, w: w * s, h: h * s, yaw: (((i * 0.618) % 1) - 0.5) * 1.2, wall: sub(`jarwrap${pick}`), lid: cover, lod, look: { lit: 0.35, deep: 0.12 } })
   })
   // the raised jar stands on a tin
   if (near) block(X(1138, -0.46), X(1184, -0.46), counterTop, Y(998, -0.45), -0.5, -0.42, 'redwood', 0.8, '#b7b0ac', { deep: 0.3 }, 'flr')
-  card(748, 962, 900, 1079, -0.34, cut(sub('scale'), { deep: 0.1 }))
-  const rackZ = -0.27
-  card(912, 903, 1043, 1079, rackZ, cut(sub('rack')))
-  if (near) b.box(X(914, rackZ), X(1040, rackZ), counterTop, Y(945, rackZ), rackZ - 0.14, rackZ - 0.005, flat('#8a4a2a'), ['left', 'right'])
   card(1420, 1022, 1494, 1080, -0.25, cut(sub('puffed')))
 
   // ---------------------------------------------------------------- hanging
@@ -548,7 +535,7 @@ export function buildTarget(meta: TargetMeta, art: ShopArt, lod: 0 | 1): T.Buffe
   water(984, 0.82, 0.47, 0.35)
   water(1086, 0.81, 0.475, -0.3)
   // the gas cylinder at the right end, before the counter
-  gasCylinder(b, { x: X(1600, 0.45), y: 0, z: 0.45, w: 0.31, h: 0.6, art: round('gas'), lod, look: front })
+  gasCylinder(b, { x: X(1600, 0.45), y: 0, z: 0.45, w: 0.31, h: 0.6, yaw: Math.PI / 2, art: round('gas'), lod, look: front })
 
   // ---------------------------------------------------------------- tin awning
 

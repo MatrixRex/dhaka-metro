@@ -744,6 +744,18 @@ function packTarget() {
   }
   item('tied', goods, 2212, [1712, 985, 2130, 1500], 250)
 
+  // jar walls: six wraps painted on one sheet (art/uv/jars-template.png)
+  {
+    const art = join(TARGET_RAW, '../uv/jars.jpeg')
+    const sheet = readUnwrap('jars', existsSync(art) ? art : join(TARGET_RAW, '../uv/jars-template.png'))
+    const faces = JSON.parse(readFileSync(join(TARGET_RAW, '../uv/jars-faces.json'), 'utf8'))
+    for (const [n, [x0, y0, x1, y1]] of Object.entries(faces)) {
+      const side = unmagenta(cut(sheet, x0 + 12, y0 + 12, x1 - 12, y1 - 12))
+      closeSeam(side, Math.round(side.w * 0.03))
+      add(`jarwrap${n}`, side, 384)
+    }
+  }
+
   // round props (src/shopgen/round.ts): the side unrolled once round and a top disc; the template until the art is painted
   for (const [prop, wide] of [['jug', 512], ['gas', 640], ['sack-rice', 640], ['sack-lentil', 640], ['sack-tied', 448]]) {
     const art = join(TARGET_RAW, `../uv/${prop}.jpeg`)
@@ -760,8 +772,6 @@ function packTarget() {
   const small = keyed('counter-items')
   const jar = [[128, 108, 392, 535], [466, 108, 730, 535], [805, 108, 1070, 535], [1145, 108, 1408, 535], [1482, 108, 1748, 535], [1820, 108, 2086, 535]]
   jar.forEach((r, i) => item(`jar${i}`, small, 2212, r, 168))
-  item('scale', small, 2212, [335, 650, 1025, 1065], 420)
-  item('rack', small, 2212, [1345, 578, 1752, 1118], 300)
   item('bag0', small, 2212, [268, 1115, 630, 1562], 220)
   item('bag1', small, 2212, [702, 1118, 1062, 1562], 220)
   item('puffed', small, 2212, [1272, 1152, 1905, 1595], 320)
