@@ -99,6 +99,14 @@ export function setKind(m: DemoModel, kind: Station['kind']): DemoModel {
 
 const clampTo = (v: number, r: { min: number; max: number }) => Math.min(r.max, Math.max(r.min, v))
 
+/** Whether the tracks rejoin on that side of an island station or stay apart to the line's end. */
+export function setRejoin(m: DemoModel, side: 'north' | 'south', rejoin: boolean): DemoModel {
+  const { kind, north, south } = m.station
+  if (kind !== 'island' || rejoin === !!m.station[side]) return m
+  const apart = (north ?? south)?.apart ?? PRESETS.agargaon.north.apart
+  return setPlatform(m, { kind, north, south, [side]: rejoin ? { length: PRESETS.agargaon.north.length, apart } : undefined })
+}
+
 /** Changes one approach; the frames under it follow at `frameApproaches`. */
 export function setApproach(m: DemoModel, side: 'north' | 'south', patch: Partial<Split>): DemoModel {
   const old = m.station[side]

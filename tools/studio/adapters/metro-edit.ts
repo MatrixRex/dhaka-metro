@@ -18,6 +18,7 @@ import {
   PRESETS,
   setApproach,
   setKind,
+  setRejoin,
   setPlatform,
   type PresetId,
   layerTexts,
@@ -375,7 +376,8 @@ export const adapter: StudioAdapter = {
     function choice<V extends string | number>(folder: FolderApi, label: string, value: V, options: Record<string, V>, edit: (v: V) => DemoModel) {
       const box = { v: value }
       folder.addBinding(box, 'v', { label, options }).on('change', (ev: { value: unknown }) => {
-        if (!filling && ev.value !== value) commit(edit(ev.value as V))
+        // After the event: the commit rebuilds the panel this list is in.
+        if (!filling && ev.value !== value) queueMicrotask(() => commit(edit(ev.value as V)))
       })
     }
 
@@ -488,8 +490,10 @@ export const adapter: StudioAdapter = {
           for (const [side, name] of [
             ['north', 'North approach m'],
             ['south', 'South approach m'],
-          ] as const)
+          ] as const) {
+            choice(f, side === 'north' ? 'North end' : 'South end', st[side] ? 'rejoin' : 'apart', { 'Tracks rejoin': 'rejoin', 'Tracks stay apart': 'apart' }, (v) => setRejoin(model, side, v === 'rejoin'))
             if (st[side]) slider(f, name, st[side]!.length, { ...APPROACH, step: 1 }, (length) => setApproach(model, side, { length }), frameApproaches)
+          }
           slider(f, 'Single girders m', st.north?.apart ?? st.south?.apart ?? 0, { ...APART, step: 1 }, (apart) => setApproach(setApproach(model, 'north', { apart }), 'south', { apart }), frameApproaches)
           approachRead = f.addBinding(info, 'approach', { label: 'Approaches', readonly: true, multiline: true, rows: 2 })
         }
