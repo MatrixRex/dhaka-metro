@@ -311,6 +311,77 @@ export function placeTracks(input: TrackInput): TrackLayout {
   return { tracks: [...tracks, ...links], switches, joins, zones, warnings }
 }
 
+/** A branch this far from the line's centre is clear of the line's deck. */
+export const CLEAR = 8
+
+/** A track leaving running line `main` on the viaduct: places [s, u] from its toe outward along
+ *  `dir`, and the arc length its deck ends at. */
+export type Branch = { id: string; main: 0 | 1; dir: 1 | -1; pts: [number, number][]; end: number }
+
+/** A branch's place across the line: straight between its places, and on as it goes past the last. */
+export function branchCurve(pts: readonly (readonly [number, number])[], dir: 1 | -1) {
+  const toe = pts[0][0],
+    last = pts[pts.length - 1]
+  const x = (s: number) => (s - toe) * dir
+  // the heading past the end, over a couple of metres at least
+  let back = pts.length - 2
+  while (back > 0 && x(last[0]) - x(pts[back][0]) < 2) back--
+  const slope = (last[1] - pts[back][1]) / (x(last[0]) - x(pts[back][0]) || 1)
+  return (s: number) => {
+    const at = x(s)
+    if (at <= 0) return pts[0][1]
+    if (at >= x(last[0])) return last[1] + slope * (at - x(last[0]))
+    let lo = 0,
+      hi = pts.length - 1
+    while (hi - lo > 1) {
+      const m = (lo + hi) >> 1
+      if (x(pts[m][0]) <= at) lo = m
+      else hi = m
+    }
+    const a = x(pts[lo][0])
+    return pts[lo][1] + ((pts[hi][1] - pts[lo][1]) * (at - a)) / (x(pts[hi][0]) - a || 1)
+  }
+}
+
+/** The track layout of a stretch `length` long with branches off its running lines; turnout zones
+ *  are kept within `clip`. */
+export function branchLayout(branches: readonly Branch[], length: number, clip: readonly [number, number] = [0, length]): TrackLayout {
+  const running = ([0, 1] as const).map((k): LaidTrack => ({ id: k, s0: 0, s1: length, u: (s) => (k ? 1 : -1) * halfAt([], s) }))
+  const tracks: LaidTrack[] = [...running]
+  const switches: Switch[] = []
+  const joins: Join[] = []
+  const warnings: string[] = []
+  const spans: [number, number][] = []
+  for (const b of branches) {
+    const toe = b.pts[0][0],
+      main = running[b.main],
+      own = branchCurve(b.pts, b.dir)
+    const s0 = Math.min(toe, b.end),
+      s1 = Math.max(toe, b.end),
+      run = s1 - s0
+    const u = (s: number) => own(Math.min(s1, Math.max(s0, s)))
+    tracks.push({ id: b.id, s0, s1, u })
+    const sigma: 1 | -1 = u(b.end) < main.u(b.end) ? -1 : 1
+    const apart = (len: number) => sigma * (u(toe + b.dir * len) - main.u(toe + b.dir * len))
+    let len = 1
+    while (len < run && apart(len) < MIN_CENTRES) len++
+    if (apart(len) < MIN_CENTRES) warnings.push(`${nameOf(b.id)}: never clear of ${nameOf(b.main)}`)
+    const a = Math.min(toe, toe + b.dir * len),
+      z = Math.max(toe, toe + b.dir * len)
+    switches.push({ main: b.main, branch: b.id, toe, dir: b.dir, sigma, length: len })
+    joins.push({ a: b.main, b: b.id, s0: a, s1: z })
+    spans.push([Math.max(clip[0], a - PAD), Math.min(clip[1], z + PAD)])
+  }
+  spans.sort((p, q) => p[0] - q[0])
+  const zones: [number, number][] = []
+  for (const [a, b] of spans) {
+    const last = zones.at(-1)
+    if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b)
+    else zones.push([a, b])
+  }
+  return { tracks, switches, joins, zones, warnings }
+}
+
 /** Left and right deck edge of the girder that carries these tracks, at s. */
 export function groupEdges(layout: TrackLayout, ids: readonly TrackRef[], s: number): [number, number] {
   const us = ids.map((id) => layout.tracks.find((t) => t.id === id)!.u(s))

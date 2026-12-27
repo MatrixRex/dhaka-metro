@@ -15,6 +15,7 @@ import type { MetroPlanInput } from '../metro/plan-input'
 import { metroPlanData } from '../metro/pillars.data'
 import { chainageAt } from '../worldmap/viaduct'
 import { crossover } from './crossover'
+import type { TrackLayout } from '../metro/tracks'
 import { girders } from './girder'
 import { LineLod, VCtx, buildChunks, chunkBounds, chunksFrom, partsOf, rayDistance, replaceGroup, type ChunkParts, type Detail, type LineChunk } from './lod'
 import { createViaductMaterials, type ViaductMaterials } from './materials'
@@ -24,6 +25,8 @@ import { support } from './piers'
 import { planLine6, remark as remarkPlan, segmentKey, type Line6ViaductPlan, type ViaductSegmentPlan } from './plan'
 import { loadViaductTextures } from './textures'
 import { trackway } from './track'
+import { trackPlans, trackwork, type TrackPlans } from './trackwork'
+import type { Placed } from './layout'
 import type { Support } from './types'
 import { LOD_CONFIG, getActiveProfile, scaleStreamWindow } from '../lod/index.ts'
 
@@ -62,8 +65,91 @@ const stands = (sup: Support) => sup.kind !== 'none' && sup.bearings.length > 0
 const deckShape = (seg: ViaductSegmentPlan) => ({ length: seg.end - seg.start, pieces: seg.pieces.length, specs: JSON.parse(deckOf(seg)) })
 /** Whether two plans of a segment can differ in what holds it up only. */
 const SUPPORT_KEYS = new Set(['support', 'legsAt', 'column', 'x', 'width', 'endSupport'])
-const deckOf = (seg: ViaductSegmentPlan) => JSON.stringify(seg.specs, (key, value) => (SUPPORT_KEYS.has(key) ? undefined : value))
+const deckOf = (seg: ViaductSegmentPlan) => JSON.stringify(seg.branches ? [seg.specs, seg.branches] : seg.specs, (key, value) => (SUPPORT_KEYS.has(key) ? undefined : value))
 const sameDeck = (a: ViaductSegmentPlan, b: ViaductSegmentPlan) => a.start === b.start && a.end === b.end && a.pieces.length === b.pieces.length && deckOf(a) === deckOf(b)
+
+function drawSupport(ctx: VCtx, path: Path, seg: ViaductSegmentPlan, sup: Support, sections: RoadSections | undefined) {
+  const road = sections?.roadSectionAt(seg.start + sup.s) ?? null
+  ctx.anchor = sup.s
+  support(ctx, path, sup, road, sup.choice)
+}
+
+type DeckRun = { pieces: Placed[]; layout: TrackLayout; plans: TrackPlans; outline: Placed[] }
+
+/**
+ * Each run of deck bays, by its last piece, with what `trackwork` draws there: the running lines cut to
+ * the run, and the segment's two ends so that rails are capped at those only.
+ */
+function deckRuns(pieces: Placed[]) {
+  const out = new Map<Placed, DeckRun>()
+  const end = (of: Placed, s: number): Placed => ({ ...of, spec: { type: 'station', kind: 'side', length: 0 }, deck: 'none', s0: s, s1: s })
+  let run: Placed[] = []
+  for (const [i, p] of pieces.entries()) {
+    if (p.spec.type !== 'deck') continue
+    run.push(p)
+    if (pieces[i + 1]?.spec.type === 'deck') continue
+    const whole = p.layout!,
+      a = run[0].trackFrom,
+      b = p.trackTo
+    const within = (s: number) => s > a - 0.01 && s < b + 0.01
+    const layout: TrackLayout = {
+      ...whole,
+      tracks: whole.tracks.flatMap((t) => (typeof t.id === 'number' ? [{ ...t, s0: a, s1: b }] : t.s0 < b && t.s1 > a ? [t] : [])),
+      switches: whole.switches.filter((w) => within(w.toe)),
+      zones: whole.zones.filter(([z0, z1]) => within((z0 + z1) / 2)),
+    }
+    const first = pieces[0],
+      last = pieces[pieces.length - 1]
+    out.set(p, { pieces: run, layout, plans: trackPlans(layout), outline: [...(run[0] === first ? [] : [end(first, first.s0)]), ...run, ...(p === last ? [] : [end(last, last.s1)])] })
+    run = []
+  }
+  return out
+}
+
+/** A segment's geometry at every level, not yet cut into chunks. */
+export function* segmentContexts(seg: ViaductSegmentPlan, sections?: RoadSections): Generator<void, { ctxs: VCtx[]; bounds: number[] }> {
+  const path = segmentPath(seg)
+  const drawnPieces = seg.pieces.filter((p) => p.spec.type !== 'station')
+  const bounds = chunkBounds(drawnPieces, CHUNK_METRES)
+  const masts = mastPoints(path, seg.pieces)
+  const n = seg.pieces.length
+  const runs = deckRuns(seg.pieces)
+
+  const ctxs: VCtx[] = []
+  for (const lod of LEVELS) {
+    const ctx = new VCtx(lod, bounds.slice(1, -1))
+    for (const p of seg.pieces) {
+      if (p.spec.type === 'station') continue
+      ctx.anchor = (p.s0 + p.s1) / 2
+      girders(ctx, path, p)
+      if (p.spec.type === 'crossover') crossover(ctx, path, p, p.i === 0, p.i === n - 1)
+      else if (p.spec.type !== 'deck') trackway(ctx, path, p, p.i === 0, p.i === n - 1)
+      const run = runs.get(p)
+      if (run) {
+        ctx.anchor = (run.pieces[0].s0 + p.s1) / 2
+        trackwork(ctx, path, run.outline, run.layout, run.plans)
+      }
+      yield
+      for (const m of masts) {
+        if (m.piece === p) {
+          ctx.anchor = m.s
+          mast(ctx, path, m)
+        }
+      }
+      for (const sup of p.supports) if (stands(sup)) drawSupport(ctx, path, seg, sup, sections)
+      yield
+    }
+    if (lod < 2) {
+      ctx.shadow = false
+      wires(ctx, path, seg.pieces, masts)
+      crossoverWires(ctx, path, seg.pieces, masts)
+      ctx.shadow = true
+      yield
+    }
+    ctxs.push(ctx)
+  }
+  return { ctxs, bounds }
+}
 
 export type GameViaduct = {
   mode: ViaductMode
@@ -138,12 +224,6 @@ export async function createGameViaduct(
     if (left.get(seg.plan.id)) left.delete(seg.plan.id)
   }
 
-  function drawSupport(ctx: VCtx, path: Path, seg: ViaductSegmentPlan, sup: Support) {
-    const road = sections?.roadSectionAt(seg.start + sup.s) ?? null
-    ctx.anchor = sup.s
-    support(ctx, path, sup, road, sup.choice)
-  }
-
   /** Turns a built segment into another plan of the same deck: the supports of the chunks where one changed are drawn again. */
   function refit(b: BuiltSegment, next: ViaductSegmentPlan, tol = 0) {
     const was = b.plan
@@ -161,7 +241,7 @@ export async function createGameViaduct(
       const path = (b.path ??= segmentPath(next))
       const ctxs = LEVELS.map((lod) => {
         const ctx = new VCtx(lod)
-        for (const sup of supports) if (chunkOf(sup) === c) drawSupport(ctx, path, next, sup)
+        for (const sup of supports) if (chunkOf(sup) === c) drawSupport(ctx, path, next, sup, sections)
         return ctx
       })
       replaceGroup(c, ctxs, 'piers')
@@ -225,41 +305,7 @@ export async function createGameViaduct(
   }
 
   function* drawSegment(seg: ViaductSegmentPlan): Generator<void, LineChunk[]> {
-    const path = segmentPath(seg)
-    const drawnPieces = seg.pieces.filter((p) => p.spec.type !== 'station')
-    const bounds = chunkBounds(drawnPieces, CHUNK_METRES)
-    const masts = mastPoints(path, seg.pieces)
-    const n = seg.pieces.length
-
-    const ctxs: VCtx[] = []
-    for (const lod of LEVELS) {
-      const ctx = new VCtx(lod, bounds.slice(1, -1))
-      for (const p of seg.pieces) {
-        if (p.spec.type === 'station') continue
-        ctx.anchor = (p.s0 + p.s1) / 2
-        girders(ctx, path, p)
-        if (p.spec.type === 'crossover') crossover(ctx, path, p, p.i === 0, p.i === n - 1)
-        else trackway(ctx, path, p, p.i === 0, p.i === n - 1)
-        yield
-        for (const m of masts) {
-          if (m.piece === p) {
-            ctx.anchor = m.s
-            mast(ctx, path, m)
-          }
-        }
-        for (const sup of p.supports) if (stands(sup)) drawSupport(ctx, path, seg, sup)
-        yield
-      }
-      if (lod < 2) {
-        ctx.shadow = false
-        wires(ctx, path, seg.pieces, masts)
-        crossoverWires(ctx, path, seg.pieces, masts)
-        ctx.shadow = true
-        yield
-      }
-      ctxs.push(ctx)
-    }
-
+    const { ctxs, bounds } = yield* segmentContexts(seg, sections)
     return buildChunks(ctxs, bounds, materials, GROUPS)
   }
 

@@ -290,6 +290,21 @@ export function layoutLine(specs: PieceSpec[], start = 0, tracks?: TrackLayout):
         break
     }
   }
+  // a low stretch cut without a pillar (plan.ts): no joint there, unless the girders differ
+  for (const p of out.slice(1)) {
+    const prev = out[p.i - 1]
+    if (p.spec.type !== 'deck' || prev.spec.type !== 'deck' || !p.spec.noStart) continue
+    for (const g of p.girders) {
+      g.from = g.a
+      const bp = g.params(g.a)
+      const same = prev.girders.find((h) => {
+        const q = h.params(h.b)
+        return Math.abs(q.c - bp.c) < 0.01 && Math.abs(q.e - bp.e) < 0.01 && Math.abs(q.b - bp.b) < 0.01
+      })
+      if (same) g.capA = same.capB = false
+    }
+    for (const h of prev.girders) h.to = h.b
+  }
   // the seal at a joint would show where the girders before it end elsewhere
   if (tracks)
     for (const p of out.slice(1)) {

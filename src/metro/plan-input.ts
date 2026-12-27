@@ -8,7 +8,14 @@ export type PlanPillar = Omit<MetroPillar, 'span' | 'along'> & { s: number }
 export type PlanSpan = { id: string; s0: number; s1: number; pierStyle?: 'plain'; ohe?: 'portal' | 'none'; oheSpacing?: number }
 /** A scissors crossover: the chainage it starts at and its 30 m spans. */
 export type PlanCrossover = { s: number; spans: number }
-export type MetroPlanInput = { pillars: PlanPillar[]; spans: PlanSpan[]; crossovers: PlanCrossover[] }
+/**
+ * A track that leaves running line `to` (0 southbound, 1 northbound) on the viaduct, going `dir` along
+ * the line: its places from the toe outward, `s` the chainage (as a pillar's) and `u` metres right of
+ * the line's centre. At the toe it lies on the running track and along it. Give it until it is
+ * CLEAR of the line (tracks.ts) and about a bay further; past its last place it runs on straight.
+ */
+export type PlanTrack = { id: string; to: 0 | 1; dir: 1 | -1; s: number[]; u: number[] }
+export type MetroPlanInput = { pillars: PlanPillar[]; spans: PlanSpan[]; crossovers: PlanCrossover[]; /** omitted when there are none */ tracks?: PlanTrack[] }
 
 export const CROSSOVER_SPAN = 30
 
