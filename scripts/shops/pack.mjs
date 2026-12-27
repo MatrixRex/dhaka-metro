@@ -785,7 +785,6 @@ function packTarget() {
   for (const [a, b] of PANES)
     for (let y = top; y < foot; y++) for (let x = Math.round(whole.w * a); x < Math.round(whole.w * b); x++) frame0.d[(y * whole.w + x) * 4 + 3] = 0
   at('frame0', frame0, 1.75, 0.9)
-  at('frame1', keyed('counter-frame-b'), 1.75, 0.9)
   at('stock0', stock0, 1.6, 0.75)
   at('stock1', readJpeg('counter-stock-1'), 1.6, 0.75)
   at('stock2', readJpeg('counter-stock-2'), 1.6, 0.75)

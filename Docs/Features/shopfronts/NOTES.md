@@ -165,3 +165,14 @@ Studio: Assets > "Shopfront: target copy" (`?adapter=shopfront-target`). Code `s
   The rolling shutter is one flat quad that gets its ribs from the normal map.
 - `bar()` in kit/ctx.ts had its faces inside out (every rafter and brace); fixed, ends capped. To find such faces,
   draw the material double-sided and paint `!gl_FrontFacing` red.
+
+## Counters
+
+- Per shop (plan.ts): open in the middle, open at one side, only part of the front, or no counter. `gap` is the way
+  in and `counter.runs` the stretches covered.
+- The front is built from the frame's own surface and colour (`counterFront`): glass case (rails over a stock
+  picture), horizontal boards, or a sunk panel. The kit no longer uses the `planks` and `door` pictures, which had
+  bright poster scraps and painted sunlight; the target copy still does.
+- Boards are the shared `planks` layer (art/target/planks.jpeg, Flow: five boards in pale paint), one card per panel,
+  tinted by `frame.boards` to the frame's colour. Do not make boards out of a wall or frame surface: it read wrong.
+- Hanging packets are shaded by how far in they hang and dusted (kit/hanging.ts); at full brightness they read as a layer pasted over the shop.

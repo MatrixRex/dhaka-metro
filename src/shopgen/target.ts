@@ -303,7 +303,7 @@ export function buildTarget(meta: TargetMeta, art: ShopArt, shared: ShopSurfaces
 
   // 0 chanachur, 1 peas, 2 rings, 3 chips, 4 mixture, 5 spicy, 6 nuts, 7 biscuit, 8 peanuts
   /** A strip by its place in the picture: middle px, top and bottom py, width in px. */
-  const hung = (px: number, py0: number, py1: number, w: number, kind: number, z: number, lean: number, colour = '#ffffff') =>
+  const hung = (px: number, py0: number, py1: number, w: number, kind: number, z: number, lean: number, colour?: string) =>
     strip(kit, { x: X(px, z), top: Y(py0, z), z, width: X(px + w / 2, z) - X(px - w / 2, z), height: Y(py0, z) - Y(py1, z), kind, lean, colour, key: px })
   const inner: [number, number, number, number, number][] = [
     [515, 618, 762, 3, 0], [550, 620, 766, 3, 1], [583, 622, 842, 0, 2], [616, 620, 776, 8, 0], [651, 624, 830, 8, 1], [688, 632, 742, 1, 2], [727, 634, 790, 6, 0], [762, 634, 726, 2, 1],

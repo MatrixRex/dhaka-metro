@@ -88,6 +88,8 @@ LAYERS = [
     # old paint is smoother than the wood showing through it
     ('redwood', quad(sheet, 1, 1), None if high is None else quad(high, 1, 1), (0.9, 0.9), 0.006, lambda c: np.where(c[..., 0] > c[..., 1] * 1.6, 0.58, 0.85)),
     ('timber', timber, None, (1.0, 0.85), 0.006, lambda c: np.full(c.shape[:2], 0.8)),
+    # five boards in pale paint, for tinting to a shop's own colour
+    ('planks', load(f'{ART}/target/planks.jpeg'), None, (0.7, 0.7), 0.006, lambda c: np.full(c.shape[:2], 0.72)),
 ]
 
 colours, reliefs, meta = [], [], {}
@@ -96,10 +98,16 @@ for index, (name, colour, height, metres, depth, rough) in enumerate(LAYERS):
         height = np.dstack([lum(colour)] * 3)
     over_x, over_y = colour.shape[1] // 12, colour.shape[0] // 12
     wide = loop_cut(colour, 1, over_x)
-    tall = loop_cut(colour, 0, over_y)
+    # the boards already repeat up the picture; a fade across them would double their seams
+    tall = colour.shape[0] if name == 'planks' else loop_cut(colour, 0, over_y)
     size = (metres[0] * wide / colour.shape[1], metres[1] * tall / colour.shape[0])
-    colour = fit(loop(loop(colour, 1, wide, over_x), 0, tall, over_y))
-    height = lum(fit(loop(loop(height, 1, wide, over_x), 0, tall, over_y)))
+
+    def repeat(a):
+        a = loop(a, 1, wide, over_x)
+        return a if name == 'planks' else loop(a, 0, tall, over_y)
+
+    colour = fit(repeat(colour))
+    height = lum(fit(repeat(height)))
     n = normals(height, size, depth)
     colours.append(colour)
     reliefs.append(np.dstack([n[..., 0] * 0.5 + 0.5, n[..., 1] * 0.5 + 0.5, rough(colour)]))

@@ -34,6 +34,21 @@ test('front goods leave the customer a way to the counter and do not stand in ea
   }
 })
 
+test('counters differ: open in the middle or at a side, part of the front, or none, and clear of the way in', () => {
+  const seen = new Set<string>()
+  for (const seed of seeds) {
+    const s = planShop(seed)
+    if (s.state === 'closed') continue
+    const runs = s.counter?.runs ?? []
+    const whole = runs.reduce((t, [a, b]) => t + b - a, 0) / (s.openR - s.openL)
+    seen.add(!runs.length ? 'none' : runs.length === 2 ? 'middle' : whole < 0.56 ? 'part' : 'side')
+    for (const [a, b] of runs) assert.ok(b <= s.gap[0] + 1e-6 || a >= s.gap[1] - 1e-6, `seed ${seed} counter across the way in`)
+    for (const p of s.counter?.panels ?? []) assert.ok(runs.some(([a, b]) => p.x0 >= a - 1e-6 && p.x1 <= b + 1e-6), `seed ${seed} panel off its run`)
+    for (const j of s.jars) assert.ok(runs.some(([a, b]) => j.x - j.w / 2 >= a - 1e-6 && j.x + j.w / 2 <= b + 1e-6), `seed ${seed} jar off the counter`)
+  }
+  assert.deepEqual([...seen].sort(), ['middle', 'none', 'part', 'side'])
+})
+
 test('the row stands side by side', () => {
   const shops = planShops(3, 8)
   const at = centres(shops)

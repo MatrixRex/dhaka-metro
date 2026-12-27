@@ -43,11 +43,9 @@ export interface Bay {
 export interface Panel {
   x0: number
   x1: number
-  key: 'case' | 'planks' | 'door'
-  /** share of the picture shown */
-  frac: number
-  /** a glass case's two layers, picked apart: its frame and what stands in it */
-  frame: number
+  /** a glass case, horizontal boards, or one framed panel; all painted as the shop's frame is */
+  key: 'case' | 'boards' | 'panel'
+  /** what stands in a case */
   stock: number
 }
 
@@ -66,15 +64,17 @@ export interface KitShop {
   step: number
   wall: string
   upper: { surface: Surface; colour: string }
-  frame: { surface: Surface; colour: string }
+  /** `boards` is the tint that brings the pale plank picture to the frame's colour */
+  frame: { surface: Surface; colour: string; boards: string }
   post: number | null
-  /** the middle of the counter left open for the customer */
+  /** the customer's way in: neither the counter nor the goods stand across it */
   gap: [number, number]
   sign: SignPlan
   awning: { kind: KitAwning; wallY: number; lipY: number; out: number; tints: string[] }
   shutter: { colour: string; y0: number } | null
   room: { bays: Bay[] }
-  counter: { top: number; panels: Panel[]; colour: string } | null
+  /** none where the shop is left open to walk into; `runs` are the stretches it covers */
+  counter: { top: number; runs: [number, number][]; panels: Panel[] } | null
   jars: JarSpec[]
   strips: StripSpec[]
   goods: Good[]
@@ -269,8 +269,12 @@ function planGoods(rng: Rng, s: Pick<KitShop, 'openL' | 'openR' | 'post' | 'step
   let side = rng.int(0, 1) as 0 | 1
   // the coolers are the heaviest: first, at the outer edges. A shop half shut has taken them in
   if (s.state === 'open') {
-    if (rng.chance(0.45) && put(side, GROUPS.icebox())) side = side ? 0 : 1
-    if (rng.chance(0.45) && put(side, GROUPS.cooler())) side = side ? 0 : 1
+    // where the way in takes one edge, it goes to the other
+    for (const kind of ['icebox', 'cooler'] as const) {
+      if (!rng.chance(0.45)) continue
+      const group = GROUPS[kind]()
+      if (put(side, group) || put(side ? 0 : 1, group)) side = side ? 0 : 1
+    }
   }
   const chosen = kinds.slice(0, count)
   for (const kind of chosen) {
@@ -330,18 +334,32 @@ export function planShop(seed: number): KitShop {
   const wall = rng.pick(WALLS)
   const upper = rng.chance(0.35) ? { surface: 'brick' as const, colour: '#e8ddd7' } : { surface: 'plaster' as const, colour: rng.pick(WALLS) }
   const frame = rng.pick([
-    { surface: 'redwood' as const, colour: '#dcc3bf' },
-    { surface: 'redwood' as const, colour: '#dcc3bf' },
-    { surface: 'timber' as const, colour: '#e1dad4' },
-    { surface: 'plaster' as const, colour: '#5f86a3' },
-    { surface: 'plaster' as const, colour: '#5e8f70' },
+    { surface: 'redwood' as const, colour: '#dcc3bf', boards: '#a45145' },
+    { surface: 'redwood' as const, colour: '#dcc3bf', boards: '#a45145' },
+    { surface: 'timber' as const, colour: '#e1dad4', boards: '#8b715e' },
+    { surface: 'plaster' as const, colour: '#5f86a3', boards: '#5f7e8e' },
+    { surface: 'plaster' as const, colour: '#5e8f70', boards: '#5e8661' },
   ])
 
-  // the gap for the customer, somewhere about the middle
+  // the way in, and the counter beside it: open in the middle or at one side, only part of the front, or none
   const gapW = clamp(width * rng.range(0.24, 0.32), 0.62, 1.05)
+  const layout = rng.pick(['middle', 'middle', 'middle', 'side', 'side', 'side', 'part', 'part', 'none'] as const)
+  const atLeft = rng.chance(0.5)
   const gapAt = rng.jitter(Math.min(0.3, width * 0.08))
-  const gap: [number, number] = [gapAt - gapW / 2, gapAt + gapW / 2]
-  const post = state === 'open' && width >= 2.9 && rng.chance(0.4) ? (rng.chance(0.5) ? gap[0] - 0.02 : gap[1] + 0.02) : null
+  let gap: [number, number] = [gapAt - gapW / 2, gapAt + gapW / 2]
+  let runs: [number, number][] = [[openL, gap[0]], [gap[1], openR]]
+  if (layout === 'side') {
+    gap = atLeft ? [openL, openL + gapW] : [openR - gapW, openR]
+    runs = [atLeft ? [gap[1], openR] : [openL, gap[0]]]
+  } else if (layout === 'part') {
+    const long = clamp(ow * rng.range(0.38, 0.55), 0.6, ow - gapW)
+    gap = atLeft ? [openL + long, openL + long + gapW] : [openR - long - gapW, openR - long]
+    runs = [atLeft ? [openL, gap[0]] : [gap[1], openR]]
+  } else if (layout === 'none') runs = []
+  runs = runs.filter(([a, b]) => b - a > 0.35)
+  // a post stands where the way in ends, never against a jamb
+  const edges = [gap[0] - 0.02, gap[1] + 0.02].filter((x) => x > openL + 0.25 && x < openR - 0.25)
+  const post = state === 'open' && width >= 2.9 && edges.length && rng.chance(0.4) ? rng.pick(edges) : null
 
   const s: KitShop = {
     seed: (seed % 9973) / 9973,
@@ -380,30 +398,37 @@ export function planShop(seed: number): KitShop {
     s.room.bays.push({ x0: cuts[i], x1: cuts[i + 1], crop: [rng.range(0.02, 0.97 - frac), frac], colour: i === dim ? '#6e675e' : rng.pick(['#efece8', '#ece9e6', '#d9d3c6', '#cfd6da']) })
   }
 
-  // counter fronts, each at about its picture's own shape
-  const NATURAL = { case: 1.4, planks: 1.05, door: 0.5 }
-  const panels: Panel[] = []
-  for (let x = openL; x < openR - 1e-6; ) {
-    let key = rng.pick(['case', 'case', 'planks', 'planks', 'door'] as const)
-    let w = NATURAL[key] * rng.range(0.85, 1.1)
-    // no slivers: the last panel takes what is left
-    if (openR - x - w < 0.3) w = openR - x
-    // a case needs both its posts: it is narrowed to fit, never cropped, and too narrow a space is boarded
-    if (key === 'case' && w < NATURAL.case * 0.6) key = 'planks'
-    panels.push({ x0: x, x1: x + w, key, frac: key === 'case' ? 1 : Math.min(1, w / NATURAL[key]), frame: rng.int(0, 1), stock: rng.int(0, 2) })
-    x += w
+  const counterRuns = runs
+  if (counterRuns.length) {
+    const NATURAL = { case: 1.4, boards: 1.05, panel: 0.7 }
+    const panels: Panel[] = []
+    for (const [from, to] of counterRuns) {
+      for (let x = from; x < to - 1e-6; ) {
+        let key = rng.pick(['case', 'case', 'boards', 'boards', 'panel'] as const)
+        let w = NATURAL[key] * rng.range(0.85, 1.1)
+        // no slivers: the last panel takes what is left
+        if (to - x - w < 0.3) w = to - x
+        // a case narrower than its goods would read is boarded
+        if (key === 'case' && w < 0.6) key = 'boards'
+        panels.push({ x0: x, x1: Math.min(to, x + w), key, stock: rng.int(0, 2) })
+        x += w
+      }
+    }
+    s.counter = { top: counterTop, runs: counterRuns, panels }
   }
-  panels[panels.length - 1].x1 = openR
-  s.counter = { top: counterTop, panels, colour: rng.pick(['#c3bbb6', '#beb7b2', '#b7aaa0']) }
 
-  // jars in clusters at the sides
+  // jars in clusters at the counter's ends
   const picks = [rng.int(0, 5), rng.int(0, 5), rng.int(0, 5), rng.int(0, 5)]
   const both = rng.chance(0.7)
-  const first = rng.chance(0.5) ? -1 : 1
-  const clusters = both ? [-1, 1] : [first]
-  for (const side of clusters) {
-    const lo = side < 0 ? openL + 0.02 : gap[1]
-    const hi = side < 0 ? gap[0] : openR - 0.02
+  const first = rng.int(0, 1)
+  // one stretch of counter has two ends of its own
+  const mid = counterRuns.length === 1 ? (counterRuns[0][0] + counterRuns[0][1]) / 2 : 0
+  const ends = counterRuns.length === 1 ? [[counterRuns[0][0], mid], [mid, counterRuns[0][1]]] : counterRuns
+  for (let e = 0; e < ends.length; e++) {
+    if (!both && ends.length > 1 && e !== first) continue
+    const side = e === 0 ? -1 : 1
+    const lo = ends[e][0] + 0.02
+    const hi = ends[e][1] - 0.02
     const run = (z: number, small: boolean, keep: number) => {
       let edge = rng.range(0, small ? 0.2 : 0.06)
       for (let n = 0; n < 12; n++) {

@@ -1,7 +1,7 @@
 // What every shop type shares (scripts/shops/surfaces.py): tiling surfaces as texture arrays, and the grunge masks.
 import * as T from 'three'
 
-export type SurfaceName = 'plaster' | 'brick' | 'tin' | 'redwood' | 'timber'
+export type SurfaceName = 'plaster' | 'brick' | 'tin' | 'redwood' | 'timber' | 'planks'
 
 export interface ShopSurfaces {
   colour: T.DataArrayTexture

@@ -6,7 +6,7 @@ import { KIND } from '../material.ts'
 import type { ShopSurfaces } from '../shared'
 import { backWall, INSIDE, roomSides } from './back.ts'
 import { drinksCooler, icebox } from './coolers.ts'
-import { counterTop, shopJar } from './counter.ts'
+import { counterFront, counterTop, shopJar } from './counter.ts'
 import { createKit, type Kit, type TargetMeta } from './ctx.ts'
 import { boxed, flourSack, lpg, riceOrLentil, waterJug, waterPack } from './front.ts'
 import { strip } from './hanging.ts'
@@ -79,18 +79,18 @@ function room(k: Kit, s: KitShop) {
 }
 
 function counter(k: Kit, s: KitShop) {
-  const c = s.counter!
-  for (const p of c.panels) {
-    const [y0, y1] = [s.step, c.top - 0.035]
-    if (p.key !== 'case') {
-      k.b.card(p.x0, p.x1, y0, y1, COUNTER_Z, k.pic(k.sub(p.key, 0, 0, p.frac, 1), { colour: '#f0ebe8' }))
-      continue
-    }
-    // the stock stands back from the frame, seen through its panes
-    k.b.card(p.x0, p.x1, y0, y1, COUNTER_Z - 0.05, k.pic(k.sub(`stock${p.stock}`), { colour: '#dedbd7' }))
-    k.b.card(p.x0, p.x1, y0, y1, COUNTER_Z, k.cut(k.sub(`frame${p.frame}`), { colour: '#f0ebe8' }))
+  const c = s.counter
+  if (!c) return
+  const { surface, colour } = s.frame
+  const [y0, y1] = [s.step, c.top - 0.035]
+  for (const p of c.panels) counterFront(k, { x0: p.x0, x1: p.x1, y0, y1, z: COUNTER_Z, key: p.key, stock: p.stock, surface, colour, boards: s.frame.boards })
+  for (const [a, b] of c.runs) {
+    // an end standing free of the jambs shows its side
+    const [left, right] = [a > s.openL + 0.01, b < s.openR - 0.01]
+    counterTop(k, { x0: a, x1: b, y0: y1, y1: c.top, back: -0.5, front: COUNTER_Z + 0.02, surface, colour, faces: `ftb${left ? 'l' : ''}${right ? 'r' : ''}` })
+    if (left) k.block(a, a + 0.03, y0, y1, -0.5, COUNTER_Z, surface, colour, { deep: 0.15 }, 'fl')
+    if (right) k.block(b - 0.03, b, y0, y1, -0.5, COUNTER_Z, surface, colour, { deep: 0.15 }, 'fr')
   }
-  counterTop(k, { x0: s.openL, x1: s.openR, y0: c.top - 0.035, y1: c.top, back: -0.5, front: COUNTER_Z + 0.02, colour: c.colour, faces: 'ftb' })
   for (const jar of s.jars) shopJar(k, jar)
 }
 
