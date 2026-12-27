@@ -1,6 +1,7 @@
 // Piece descriptions for the modular line. A line is a list of pieces laid end to end along a
 // Path; each piece covers [s0, s1] in chainage and joins its neighbours with the same section,
 // track positions, rail level and wires, so there is no gap or overlap at a join.
+import type { TrackRef } from '../metro/tracks'
 
 export type PierStyle = 'street' | 'plain'
 /** OHE mast type: one pole with a curved boom over both tracks, a rounded portal, or none. */
@@ -168,7 +169,19 @@ export interface CrossoverPiece extends Base {
   points?: Partial<Record<SwitchId, PointState>>
 }
 
-export type PieceSpec = CommonPiece | TransitionPiece | BridgePiece | SplitPiece | PortalPiece | CrossoverPiece | StationPiece
+/**
+ * One bay of a line with hand-set extra tracks (../metro/tracks.ts): a girder under each group of
+ * tracks, as wide as its outermost ones. Needs the track layout given to layoutLine.
+ */
+export interface DeckPiece extends Base {
+  type: 'deck'
+  length: number
+  /** the track groups, left to right (girdersOf) */
+  girders: TrackRef[][]
+  pier?: PierStyle
+}
+
+export type PieceSpec = CommonPiece | TransitionPiece | BridgePiece | SplitPiece | PortalPiece | CrossoverPiece | DeckPiece | StationPiece
 
 export type SupportKind = 'common' | 'heavy' | 'portal' | 'none'
 

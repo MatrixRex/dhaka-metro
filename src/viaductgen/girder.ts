@@ -73,7 +73,7 @@ export function girders(ctx: Ctx, path: Path, p: Placed) {
     // so the joint reads as a dark line (and the sky does not show through it)
     // (not where a merge's wide box starts behind two single girders: there it would show between them)
     const mergeStart = p.spec.type === 'split' && p.spec.dir === 'merge' && Math.abs(g.a - p.s0) < 1e-6
-    if (g.capA && g.from > g.a + 1e-6 && !mergeStart && lodOf(ctx) < 2) {
+    if (g.capA && g.from > g.a + 1e-6 && !mergeStart && !g.noSeal && lodOf(ctx) < 2) {
       const bp = g.params(g.a)
       const seal = { ...bp, e: bp.e - 0.05, b: bp.b - 0.05, w: bp.w - 0.05, D: bp.D - 0.08, top: bp.top - 0.05, yT: bp.yT - 0.015 }
       sweep(ctx, pathMapper(path), () => boxProfile(seal, lodOf(ctx)), [g.a - (g.from - g.a) - 0.002, g.from + 0.002], { style: V.pad, caps: [true, true] })

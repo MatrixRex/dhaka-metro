@@ -1,6 +1,8 @@
 // Lays pieces end to end: chainage ranges, track positions, supports (piers and frames, with the
 // bearings the girders put on them), girder runs and OHE mast positions. Pure data, no geometry.
 import { ease } from '../metro/spread'
+import { groupEdges, type TrackLayout, type TrackRef } from '../metro/tracks'
+import { dimsFor } from '../stationgen/types'
 import { DIM } from './kit'
 import { boxProfile, commonBox, singleBox, wideBox, type BoxParams } from './sections'
 import { smooth, type Profile } from './sweep'
@@ -20,6 +22,10 @@ export interface GirderRun {
   breaks?: number[]
   /** track index for single-track girders (their section is centred on the track) */
   track?: number
+  /** a deck piece's girder: the tracks it carries */
+  tracks?: TrackRef[]
+  /** the girders before it end elsewhere: no joint seal to lay across */
+  noSeal?: boolean
 }
 
 export interface Placed {
@@ -42,6 +48,8 @@ export interface Placed {
   trackTo: number
   prevStation: boolean
   nextStation: boolean
+  /** the track layout a deck piece reads */
+  layout?: TrackLayout
 }
 
 export function pieceLength(p: PieceSpec) {
@@ -58,6 +66,7 @@ export function pieceLength(p: PieceSpec) {
       return p.spans * (p.span ?? DIM.span)
     case 'crossover':
       return (p.spans ?? 3) * (p.span ?? DIM.span)
+    case 'deck':
     case 'station':
       return p.length
   }
@@ -95,6 +104,7 @@ function startKind(p: PieceSpec, T: number): SupportKind {
     case 'split':
       return asked(p) && T > 3.4 ? 'portal' : 'common'
     case 'portal':
+    case 'deck':
       return asked(p) ? 'portal' : 'common'
     case 'station':
       return 'none'
@@ -105,7 +115,7 @@ function endKind(p: PieceSpec, T: number): SupportKind {
   return startKind(p, T)
 }
 
-export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
+export function layoutLine(specs: PieceSpec[], start = 0, tracks?: TrackLayout): Placed[] {
   const out: Placed[] = []
   let s = start
   specs.forEach((spec, i) => {
@@ -130,6 +140,11 @@ export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
         T = () => t
         break
       }
+      case 'deck': {
+        const right = tracks!.tracks.find((t) => t.id === 1)!
+        T = (q) => right.u(q)
+        break
+      }
       default:
         T = () => DIM.track
     }
@@ -151,6 +166,7 @@ export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
       trackTo: s1,
       prevStation: false,
       nextStation: false,
+      ...(spec.type === 'deck' && { layout: tracks }),
     })
   })
   const n = out.length
@@ -164,7 +180,7 @@ export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
   // ---- supports
   for (const p of out) {
     const sp = p.spec
-    const pier: PierStyle = sp.type === 'common' || sp.type === 'transition' ? sp.pier ?? 'street' : 'street'
+    const pier: PierStyle = sp.type === 'common' || sp.type === 'transition' || sp.type === 'deck' ? sp.pier ?? 'street' : 'street'
     const legs = sp.type === 'portal' ? sp.legs ?? 2 : 2
     const choice = sp.type === 'station' ? 'auto' : sp.support ?? 'auto'
     const flush = (sp.type === 'transition' || sp.type === 'bridge') && sp.flush
@@ -261,8 +277,29 @@ export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
             run(lines[k], lines[k + 1], true, true, (q) => singleBox((t ? 1 : -1) * p.T(q), D), t)
           }
         break
+      case 'deck':
+        for (const ids of sp.girders) {
+          run(p.s0, p.s1, true, true, (q) => {
+            const [l, r] = groupEdges(tracks!, ids, q)
+            const c = (l + r) / 2,
+              e = (r - l) / 2
+            return ids.length === 1 ? singleBox(c) : { ...commonBox(), c, e, b: e - 2.485, w: e - 1.485 }
+          })
+          p.girders.at(-1)!.tracks = ids
+        }
+        break
     }
   }
+  // the seal at a joint would show where the girders before it end elsewhere
+  if (tracks)
+    for (const p of out.slice(1)) {
+      const prev = out[p.i - 1]
+      if (p.spec.type !== 'deck' && prev.spec.type !== 'deck') continue
+      for (const g of p.girders) {
+        const bp = g.params(g.a)
+        g.noSeal = !prev.girders.some((h) => Math.abs(h.b - g.a) < 0.05 && Math.abs(h.params(h.b).c - bp.c) < 0.05 && Math.abs(h.params(h.b).e - bp.e) < 0.05)
+      }
+    }
 
   // ---- bearings: every capped girder end on its support, continuous girders over heavy piers
   const all = out.flatMap((p) => p.supports)
@@ -274,8 +311,10 @@ export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
         if (!sup || sup.kind === 'none') return
         const bp = g.params(sAt)
         const half = bp.b > 1.5 ? bp.b - 0.9 : bp.b - 0.55
-        for (const sg of [-1, 1]) {
-          const u = bp.c + sg * half
+        // a wide deck's box stands on more than two, at most 6 m apart
+        const n = g.tracks ? Math.max(1, Math.ceil((2 * half) / 6 - 1e-6)) : 1
+        for (let k = 0; k <= n; k++) {
+          const u = bp.c - half + (2 * half * k) / n
           // a continuous girder over a heavy pier is seen by both pieces that meet there
           if (sup.bearings.some((x) => Math.abs(x.s - sAt) < 0.05 && Math.abs(x.u - u) < 0.05)) continue
           sup.bearings.push({ s: sAt, u, y: bp.yT - bp.D, w: 0.8 })
@@ -286,6 +325,38 @@ export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
       // (heavy piers, and a crossover's interior supports: both have no joint)
       for (const sup of all) if (!sup.joint && sup.s > g.a - 1e-6 && sup.s < g.b + 1e-6) put(sup.s, sup.s)
     }
+
+  // a deck girder outside the station box has no station to sit on: a pier of its own by the face
+  for (const p of out) {
+    if (p.spec.type !== 'deck' || !(p.prevStation || p.nextStation)) continue
+    const sp = p.spec
+    for (const [near, q, face] of [
+      [p.prevStation, p.s0 + 1.2, p.s0],
+      [p.nextStation, p.s1 - 1.2, p.s1],
+    ] as const) {
+      if (!near) continue
+      const station = out[p.i + (face === p.s0 ? -1 : 1)].spec
+      const half = dimsFor(station.type === 'station' ? station.kind : 'side').half
+      for (const g of p.girders) {
+        const bp = g.params(face)
+        if (Math.abs(bp.c) + bp.e <= half + 0.01) continue
+        const at = g.params(q)
+        const reach = at.b > 1.5 ? at.b - 0.9 : at.b - 0.55
+        const n = Math.max(1, Math.ceil((2 * reach) / 6 - 1e-6))
+        p.supports.push({
+          s: q,
+          kind: 'common',
+          pier: sp.pier ?? 'street',
+          legs: 2,
+          joint: false,
+          piece: p.i,
+          choice: 'auto',
+          exact: true,
+          bearings: Array.from({ length: n + 1 }, (_, k) => ({ s: q, u: at.c - reach + (2 * reach * k) / n, y: at.yT - at.D, w: 0.8 })),
+        })
+      }
+    }
+  }
 
   // ---- OHE masts: on each support (just past a joint), more on long spans
   // a chosen mast spacing runs on through the pieces that share it: the next place and its spacing
@@ -336,6 +407,10 @@ export function layoutLine(specs: PieceSpec[], start = 0): Placed[] {
  * reaches from and to. The 3D masts (ohe.ts) and the World Map's plan of them both use this.
  */
 export function mastReach(p: Placed, s: number): { poles: number[]; arms: [number, number][] } {
+  if (p.layout) {
+    const reaches = deckMasts(p, s)
+    return { poles: reaches.flatMap((r) => r.poles), arms: reaches.flatMap((r) => r.arms) }
+  }
   const t1 = p.T(s),
     t0 = -t1,
     off = DIM.mastOffset
@@ -353,6 +428,40 @@ export function mastReach(p: Placed, s: number): { poles: number[]; arms: [numbe
   const near = side > 0 ? t1 : t0,
     far = side > 0 ? t0 : t1
   return { poles: [near + side * off], arms: [[near + side * off, far - side * 0.9]] }
+}
+
+/** What stands at s for each of a deck piece's girders. */
+export type DeckMast = {
+  /** a portal over a group with extra tracks, a pole beside a lone track, or the plain running pair */
+  kind: 'portal' | 'pole' | 'pair'
+  /** the tracks there, left to right */
+  tracks: { id: TrackRef; u: number }[]
+  poles: number[]
+  arms: [number, number][]
+}
+
+export function deckMasts(p: Placed, s: number): DeckMast[] {
+  const off = DIM.mastOffset
+  return (p.spec as Extract<PieceSpec, { type: 'deck' }>).girders.flatMap((ids): DeckMast[] => {
+    const tracks = ids
+      .map((id) => p.layout!.tracks.find((t) => t.id === id)!)
+      .filter((t) => s >= t.s0 - 0.01 && s <= t.s1 + 0.01)
+      .map((t) => ({ id: t.id, u: t.u(s) }))
+      .sort((a, b) => a.u - b.u)
+    if (!tracks.length) return []
+    const t0 = tracks[0].u,
+      t1 = tracks[tracks.length - 1].u
+    if (tracks.length === 1) {
+      const o = t0 < 0 ? -1 : 1
+      return [{ kind: 'pole', tracks, poles: [t0 + o * off], arms: [[t0 + o * off, t0 - o * 0.75]] }]
+    }
+    const pair = tracks.length === 2 && tracks.every((t) => typeof t.id === 'number')
+    if (!pair || p.ohe === 'portal') return [{ kind: pair ? 'pair' : 'portal', tracks, poles: [t0 - off, t1 + off], arms: [[t0 - off, t1 + off]] }]
+    const side = p.oheSide
+    const near = side > 0 ? t1 : t0,
+      far = side > 0 ? t0 : t1
+    return [{ kind: 'pair', tracks, poles: [near + side * off], arms: [[near + side * off, far - side * 0.9]] }]
+  })
 }
 
 /** Support lines a piece draws: its start and interior pier lines. */
@@ -380,6 +489,7 @@ export function supportLines(p: Placed): number[] {
       return Array.from({ length: k }, (_, j) => p.s0 + (L * j) / k)
     }
     case 'transition':
+    case 'deck':
     case 'station':
       return [p.s0]
   }
