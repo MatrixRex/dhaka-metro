@@ -96,3 +96,11 @@ User: the line comes down to the ground at the Diabari depot; the map did not lo
 - Imagery is served over the depot (`EXTRA_AREAS`, `src/worldmap/tiles.ts`). The vector map data there is not there to fetch (frozen); it is drawn by hand.
 - Height is per control point (`h`), cubic B-spline; under 7 m a solid ramp, no pillars. Stations stay at 14 m and the game's train stays level (not built).
 - The real line's turn into the depot is not in the data: the user draws it (Extend the line).
+
+## Putting the station work into the game (2026-12-27, not done)
+User: "studio is about edit time performance. and game is about runtime performance. so both optimization should be different target."
+- Do not carry Studio's `copies: true` instancing into the game as it is: about 57 draw calls a station (17 merged) and each set of copies spans the whole station, so culling is lost. It was done for edit time and memory.
+- Game: keep merged meshes, bend once at load, split long stations into sections for culling. Use instancing only if measured faster.
+- Measure frame time, draw calls, triangles and load time before and after on the user's machine.
+- Station detail levels today: the game has LOD0/1/2 for entrances only; the station body is always full detail (surfaces are split into slabs, small things hidden far off). No HLOD. In Studio only Uttara North has LOD0/1/2 for the body. AGENTS.md asks for LODs: the body needs them, and an HLOD per station (one merged far mesh), when this goes into the game.
+- Uttara North (`src/stationgen/uttara.ts`) is not used by the game, demo editor or World Map yet.
