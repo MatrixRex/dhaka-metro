@@ -97,6 +97,10 @@ survive on the copied vertices; `getComponent()` would have zeroed them.
   shared `width`. It is baked once per master piece (below), so it costs no more than about 0.3 s of
   extra build time when nothing is cached and the geometry is smaller than before the bevel.
 
+The station material adds two things of its own (`compileBevelled` in `materials.ts`): the baked face
+shade follows the bevelled normal, and where the bevel turns the normal sideways (vertical edges) the
+surroundings are reflected rougher (0.55), or everything round the horizon shows as stripes in the band.
+
 ## Station masters and copies
 
 The station kit marks every closed piece it writes (`Ctx.solid` in `src/stationgen/geom.ts`; the

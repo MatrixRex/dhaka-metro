@@ -363,18 +363,30 @@ export function createStationMaterials(
     // The kit bakes a shade by the way each face looks (geom.ts shadeFor: top 1, sides 0.94,
     // underside 0.78). Left in the vertex colour it steps at every edge and keeps a bevelled edge
     // looking sharp, so across the bevel band it follows the bevelled normal instead.
+    // A bevelled edge turns the normal through 90 degrees in 3 cm. On a vertical edge that sweeps
+    // the reflection half way round the horizon, and everything standing there (buildings, lamps)
+    // lands in the band as a row of thin stripes. So where the bevel turns the normal sideways the
+    // surroundings are reflected rougher, which leaves one soft band. A horizontal edge sweeps
+    // from sky to ground, reads well as it is and is left alone, as is the sun's own highlight.
     const compileBevelled = (shader: T.WebGLProgramParametersWithUniforms, renderer: T.WebGLRenderer) => {
       withBevel(compile)(shader, renderer)
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\n' + FACE_SHADE)
+        .replace('#include <common>', '#include <common>\nfloat sEdge = 0.0;\n' + FACE_SHADE)
+        .replace('#include <lights_fragment_maps>', T.ShaderChunk.lights_fragment_maps.replace('geometryNormal, material.roughness );', 'geometryNormal, mix( material.roughness, max( material.roughness, 0.55 ), sEdge ) );'))
         .replace(
           'normal = bevelNormal(normal, -vViewPosition);',
           /* glsl */ `vec3 sFlat = normal;
 normal = bevelNormal(normal, -vViewPosition);
-diffuseColor.rgb *= sFaceShade(inverseTransformDirection(normal, viewMatrix).y) / sFaceShade(inverseTransformDirection(sFlat, viewMatrix).y);`,
+vec3 sRound = inverseTransformDirection(normal, viewMatrix),
+  sWas = inverseTransformDirection(sFlat, viewMatrix),
+  sBy = sRound - sWas;
+float sLen = length(sBy);
+// how far the bevel turned the normal (chord of the angle), and whether it went sideways
+sEdge = smoothstep(0.015, 0.12, sLen) * (1.0 - smoothstep(0.3, 0.6, abs(sBy.y) / max(sLen, 1e-4)));
+diffuseColor.rgb *= sFaceShade(sRound.y) / sFaceShade(sWas.y);`,
         )
     }
-    if (bevel) attachHotCompile('station-bevel', surface, 'station-surface-bevel-v3', compileBevelled)
+    if (bevel) attachHotCompile('station-bevel', surface, 'station-surface-bevel-v4', compileBevelled)
     else attachHotCompile('architecture', surface, moving ? 'station-move-v6' : 'station-surface-v6', compile)
     surface.userData.archUniforms = archUniforms
     registerLiveObject('architecture', surface, (_m, p: ArchitectureParams) => {
