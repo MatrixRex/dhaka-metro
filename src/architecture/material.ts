@@ -458,8 +458,12 @@ ArchWeather archEvalWeather(
   vec2 tanXZ = vec2(N.z, -N.x);
   float tLen = max(length(tanXZ), 1e-4);
   tanXZ /= tLen;
-  vec2 localP = mix(vec2(dot(localPos.xz, tanXZ), localPos.y), localPos.xz, abs(N.y));
-  vec2 origP = mix(vec2(dot(orig.xz, tanXZ), orig.y), orig.xz, abs(N.y));
+  // One projection or the other, never a blend: part-way between the two, the coordinates are
+  // neither, and on a slope whose normal turns across the face they sweep tens of metres (warped,
+  // diagonal stains).
+  float lying = step(0.7, abs(N.y));
+  vec2 localP = mix(vec2(dot(localPos.xz, tanXZ), localPos.y), localPos.xz, lying);
+  vec2 origP = mix(vec2(dot(orig.xz, tanXZ), orig.y), orig.xz, lying);
   vec2 seedOff = h.xy * vec2(0.73, 0.41);
 
   float ps = max(uArchPanelScale, 6.0);
