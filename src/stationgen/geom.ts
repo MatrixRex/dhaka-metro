@@ -38,6 +38,10 @@ export const PART = {
   sheet: 21,
   /** underside of a roof vent seen from below: lit by the daylight through the gap, bright by day, dark at night (vault ridge cap, shell crown vents) */
   skylight: 22,
+  /** smooth coated tube steel (the Uttara North roof): no texture, floor bounce light */
+  coated: 23,
+  /** underside of the Uttara North roof sheet: ribs drawn in the shader, floor bounce light */
+  soffit: 24,
 } as const
 
 export interface Style {

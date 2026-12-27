@@ -17,7 +17,7 @@ import { C } from './kit'
 import { DIMS, type StationNames, type StationSpec } from './types.ts'
 import { stationSpec } from './layout.ts'
 import type { SignAtlas } from './signs'
-import { arc, hangTop, lightingTruss, overheadLine } from './roof'
+import { arc, overheadLine } from './roof'
 import { frameLines } from './structure'
 import { platformLevel, trackway } from './platform'
 import { concourse } from './concourse'
@@ -53,20 +53,25 @@ const MERGE = 60
 const MID_HALF = 5.6
 const SLOT = 9.5
 const PIERS = [12, 34, 56, 78, 97]
-/** Platform columns with the V struts. */
+/** Platform columns, one on every frame line: centre, shaft radius, height of the strut head. */
 const VX = 10.05
-const NODE = 5.3
+const COL_R = 0.3
+const NODE = 5.0
+/** Depth under the sheet of the cantilever arms and the tie tubes. */
+const ARM = 0.42
 /** The wall between a boarding platform and its service strip: centre line, half thickness. */
 const WALL = { x: 9.45, half: 0.08, base: 1.25, top: 2.55 }
 /** Doorways through that wall, clear of the columns, lifts and stair wells (z of the middle). */
-const DOORWAYS = [-45.75, -4.6, 4.6, 45.75]
+const DOORWAYS = [-49.56, -3.81, 3.81, 49.56]
 const DOORWAY_HALF = 1
 
 const S = {
   roof: style('#3fe288', PART.sheet),
   roofDark: style('#1f6e42', PART.paint),
-  under: style('#3f4447', PART.deck, 1),
-  steel: style('#aab1b4', PART.paint),
+  under: style('#6c665a', PART.soffit, 1),
+  steel: style('#bebdb3', PART.coated, 1),
+  rafter: style('#48453e', PART.coated, 1),
+  bolt: style('#6f716c', PART.coated, 1),
   gantry: style('#c3c9cc', PART.paint),
   orange: style('#c9793a', PART.paint),
   stripe: style('#e6a562', PART.paint),
@@ -383,6 +388,136 @@ function facades(ctx: Ctx, spec: StationSpec, atlas: SignAtlas, lod: EntranceLod
   }
 }
 
+// ------------------------------------------------------------------ roof steel
+
+/**
+ * A smooth round member from a to b, radius r to r2. Vertex colour carries only a soft occlusion
+ * toward the ends (`ao`, 1 = none), where it runs into what it joins.
+ */
+function rod(ctx: Ctx, a: T.Vector3, b: T.Vector3, r: number, s: ReturnType<typeof style>, sides: number, ao = 1, r2 = r, caps = false) {
+  const axis = b.clone().sub(a)
+  const len = axis.length()
+  if (len < 1e-3) return
+  axis.divideScalar(len)
+  const u = new T.Vector3().crossVectors(Math.abs(axis.y) > 0.9 ? new T.Vector3(1, 0, 0) : new T.Vector3(0, 1, 0), axis).normalize()
+  const v = new T.Vector3().crossVectors(axis, u)
+  const e = Math.min(0.3, len * 0.3)
+  const rings: [number, number][] = ao < 1 ? [[0, ao], [e, 1], [len - e, 1], [len, ao]] : [[0, 1], [len, 1]]
+  const buf = ctx.buf('surface')
+  const base = buf.count
+  const dir = (i: number) => u.clone().multiplyScalar(Math.cos((i / sides) * Math.PI * 2)).addScaledVector(v, Math.sin((i / sides) * Math.PI * 2))
+  for (const [t, shade] of rings) {
+    const rt = r + ((r2 - r) * t) / len
+    for (let i = 0; i <= sides; i++) {
+      const n = dir(i)
+      const p = a.clone().addScaledVector(axis, t).addScaledVector(n, rt)
+      const nn = n.addScaledVector(axis, (r - r2) / len).normalize()
+      buf.vert(ctx.world(p.x, p.y, p.z), ctx.worldDir(nn), (i / sides) * Math.PI * 2 * r, t, s, shade)
+    }
+  }
+  const row = sides + 1
+  for (let j = 0; j < rings.length - 1; j++)
+    for (let i = 0; i < sides; i++) {
+      const k = base + j * row + i
+      buf.idx.push(k, k + 1, k + row, k + row, k + 1, k + row + 1)
+    }
+  if (!caps) return
+  for (const [c, rc, sign] of [
+    [a, r, -1],
+    [b, r2, 1],
+  ] as const) {
+    const pts = Array.from({ length: sides }, (_, i) => c.clone().addScaledVector(dir(i), rc))
+    ctx.poly(sign > 0 ? pts : pts.reverse(), s, 'surface', undefined, ao)
+  }
+}
+
+/** A tubular strut off a column head: a sleeve where it leaves the head, a flange where it lands. */
+function strut(ctx: Ctx, a: T.Vector3, b: T.Vector3, r: number, lod: EntranceLod) {
+  rod(ctx, a, b, r, S.steel, lod ? 5 : 12, lod ? 1 : 0.66)
+  if (lod) return
+  const d = b.clone().sub(a).normalize()
+  const at = (t: number) => a.clone().addScaledVector(d, t)
+  rod(ctx, at(0.24), at(0.62), r * 1.2, S.steel, 12, 0.8, r * 1.2, true)
+  const end = (t: number) => b.clone().addScaledVector(d, -t)
+  rod(ctx, end(0.3), end(0.22), r * 1.35, S.steel, 12, 1, r * 1.35, true)
+}
+
+/**
+ * A platform column on its tiled plinth: bolted base plate, gussets and a tapered shoe, the shaft,
+ * a collar under the head, the struts that carry the roof, and the rain-water pipe.
+ */
+function roofColumn(ctx: Ctx, spec: StationSpec, y: (x: number) => number, s: number, z: number, lod: EntranceLod) {
+  const d = spec.dims
+  const L2 = d.length / 2
+  const x = s * VX
+  const yp = d.yPlatform
+  const P = (px: number, py: number, pz = z) => v3(px, py, pz)
+  // the end columns stand past the platform slab, so their plinths go down to the deck
+  const foot = Math.abs(z) > L2 - 0.8 ? d.yDeck : yp
+  const top = y(VX) - ARM
+  ctx.box(x - 0.5, x + 0.5, foot, yp + 0.5, z - 0.5, z + 0.5, C.tile, 'ny py')
+  ctx.box(x - 0.52, x + 0.52, yp + 0.5, yp + 0.55, z - 0.52, z + 0.52, C.tile)
+  // struts: out to the cantilever arm, in to the middle truss, up, and both ways along the line
+  const head = P(x, NODE - 0.12)
+  strut(ctx, head, P(s * 15.5, y(15.5) - ARM), 0.16, lod)
+  strut(ctx, head, P(s * 5.8, y(5.8) - TRUSS.bot), 0.14, lod)
+  if (lod) return void rod(ctx, P(x, yp + 0.55), P(x, top), COL_R * 0.95, S.steel, 8)
+  strut(ctx, head, P(x, top), 0.13, lod)
+  for (const e of [-1, 1]) if (Math.abs(z + e * 2.6) < L2) strut(ctx, head, P(x, top, z + e * 2.6), 0.095, lod)
+  // base plate, bolts, gussets, shoe
+  rod(ctx, P(x, yp + 0.55), P(x, yp + 0.59), 0.34, S.steel, 36, 1, 0.34, true)
+  for (let k = 0; k < 8; k++) {
+    const a = ((k + 0.5) / 8) * Math.PI * 2
+    const bx = x + Math.cos(a) * 0.28,
+      bz = z + Math.sin(a) * 0.28
+    rod(ctx, P(bx, yp + 0.59, bz), P(bx, yp + 0.66, bz), 0.028, S.bolt, 6, 1, 0.028, true)
+  }
+  for (const [dx, dz] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ])
+    ctx.box(x + dx * 0.14 - (dx ? 0.15 : 0.014), x + dx * 0.14 + (dx ? 0.15 : 0.014), yp + 0.59, yp + 0.84, z + dz * 0.14 - (dz ? 0.15 : 0.014), z + dz * 0.14 + (dz ? 0.15 : 0.014), S.steel, 'ny')
+  rod(ctx, P(x, yp + 0.59), P(x, yp + 0.98), 0.17, S.steel, 36, 0.7, COL_R)
+  // shaft, head cap, collar
+  rod(ctx, P(x, yp + 0.98), P(x, NODE + 0.22), COL_R, S.steel, 36, 0.74)
+  rod(ctx, P(x, NODE + 0.22), P(x, NODE + 0.3), COL_R + 0.025, S.steel, 36, 1, COL_R - 0.06, true)
+  rod(ctx, P(x, NODE - 0.6), P(x, NODE - 0.5), COL_R + 0.028, S.steel, 36, 1, COL_R + 0.028, true)
+  // rain-water pipe down the column and a cable up to the arm
+  const zs = z > 0 ? -1 : 1
+  const pz = z + zs * (COL_R + 0.09)
+  ctx.pipe([v3(s * 12.4, NODE + 2.2, pz), v3(x, NODE - 0.25, pz), v3(x, yp + 0.95, pz), v3(x, yp + 0.56, pz + zs * 0.16)], 0.065, S.steel, 8, false)
+  ctx.pipe([v3(x - s * (COL_R + 0.02), NODE - 0.9, z), v3(x - s * (COL_R + 0.1), NODE - 0.1, z + 0.1), v3(x - s * 0.14, top - 0.05, z + 0.12)], 0.018, S.dim, 5, false)
+}
+
+/** The lit lattice over the walkway strip: a ladder of two chords, a top chord, lamp boxes. */
+function lampGantry(ctx: Ctx, y: (x: number) => number, s: number, frames: number[], lod: EntranceLod) {
+  const x = s * (VX + 0.75)
+  const lo = 6.05,
+    hi = 6.5,
+    w = 0.24
+  const z0 = frames[0] + 0.4,
+    z1 = frames[frames.length - 1] - 0.4
+  if (lod) return void ctx.box(x - w, x + w, lo, lo + 0.14, z0, z1, S.steel)
+  for (const dx of [-w, w]) rod(ctx, v3(x + dx, lo, z0), v3(x + dx, lo, z1), 0.045, S.steel, 8, 1, 0.045, true)
+  rod(ctx, v3(x, hi, z0), v3(x, hi, z1), 0.05, S.steel, 8, 1, 0.05, true)
+  let k = 0
+  for (let z = z0; z < z1 - 0.1; z += 0.76, k++) {
+    const zb = Math.min(z1, z + 0.76)
+    rod(ctx, v3(x - w, lo, z), v3(x + w, lo, z), 0.02, S.steel, 4)
+    for (const dx of [-w, w]) rod(ctx, v3(x + dx, lo, k % 2 ? zb : z), v3(x, hi, k % 2 ? z : zb), 0.02, S.steel, 4)
+    if (k % 3 === 1) {
+      ctx.box(x - 0.19, x + 0.19, lo - 0.13, lo - 0.02, z + 0.1, z + 0.62, S.steel)
+      ctx.box(x - 0.14, x + 0.14, lo - 0.136, lo - 0.13, z + 0.16, z + 0.56, C.lamp, 'py')
+    }
+  }
+  for (const z of frames) {
+    const zc = Math.min(z1, Math.max(z0, z))
+    rod(ctx, v3(x, hi, zc), v3(x, y(VX + 0.75) - ARM, zc), 0.025, S.steel, 5)
+  }
+}
+
 // ------------------------------------------------------------------ roof
 
 function roof(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
@@ -410,7 +545,11 @@ function roof(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
       for (let z = -LR + 0.1; z <= LR; z += step) ctx.box(s * 0.98, s * 1.08, y(1.03) - 0.05, crown + 0.5, z - 0.05, z + 0.05, S.steel, 'ny py')
     }
   if (lod === 2) {
-    for (const s of [-1, 1]) for (let z = -L2; z <= L2 + 0.1; z += d.bay * 4) ctx.box(s * 17.05, s * 17.3, 2.35, y(17.15) - 0.1, z - 0.12, z + 0.12, S.steel, 'ny py')
+    for (const z of frameLines(spec))
+      for (const s of [-1, 1]) {
+        ctx.box(s * VX - 0.27, s * VX + 0.27, d.yPlatform, y(VX) - ARM, z - 0.27, z + 0.27, S.steel, 'ny py')
+        ctx.beam(v3(s * VX, NODE, z), v3(s * 15.5, y(15.5) - ARM, z), 0.26, 0.26, S.steel)
+      }
     for (const e of [-1, 1]) ctx.prism([...arcPts(y, 17.5, -17.5, -0.8, n), ...arcPts(y, -17.5, 17.5, -1.2, n)], e * L2 - 0.08, e * L2 + 0.08, S.steel)
     return
   }
@@ -418,57 +557,51 @@ function roof(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
   const frames = frameLines(spec)
   const sides = lod ? 3 : 6
   const post = 17.15
-  const yb = (x: number) => y(x) - TRUSS.bot
   const yt = (x: number) => y(x) - TRUSS.top
-  // a curved lattice truss on every frame, cantilevered past the posts to the eaves
+  // on every frame: the lattice truss over the middle, and a round cantilever arm out to each eave
+  // (the end frames' gable trusses run the full width)
   frames.forEach((z, i) => {
     const end = i === 0 || i === frames.length - 1
-    if (lod === 1 && i % 2 && !end) return
-    const m = lod ? 8 : 12
+    const half = end ? post : VX
+    const m = lod ? 6 : 14
     const deep = end ? 2.2 : TRUSS.bot
-    const top = arcPts(y, -post, post, -TRUSS.top, m).map(([x, yy]) => v3(x, yy, z))
-    const bot = arcPts(y, -post, post, -deep, m).map(([x, yy]) => v3(x, yy, z))
-    const r = end ? 0.2 : 0.1
-    ctx.pipe([v3(-E + 0.3, y(E - 0.3) - 0.3, z), ...top, v3(E - 0.3, y(E - 0.3) - 0.3, z)], r, S.steel, sides)
-    ctx.pipe(bot, r, S.steel, sides)
-    if (!lod || end)
-      for (let k = 0; k <= m; k++) {
-        ctx.tube(bot[k], top[k], end ? 0.09 : 0.05, S.steel, lod ? 3 : 4, false)
-        if (k < m) ctx.tube(k % 2 ? top[k] : bot[k], k % 2 ? bot[k + 1] : top[k + 1], end ? 0.08 : 0.045, S.steel, lod ? 3 : 4, false)
-      }
-    for (const s of [-1, 1]) ctx.tube(v3(s * post, yb(post), z), v3(s * (E - 0.3), y(E - 0.3) - 0.36, z), 0.09, S.steel, sides, false)
-  })
-  // slender posts on the girder walls every half bay, under an eave beam
-  for (const s of [-1, 1]) {
-    ctx.tube(v3(s * post, yb(post), -L2), v3(s * post, yb(post), L2), 0.14, S.steel, sides)
-    const step = lod ? d.bay : d.bay / 2
-    for (let z = -L2; z <= L2 + 0.1; z += step) ctx.tube(v3(s * post, 2.3, z), v3(s * post, yb(post), z), 0.13, S.steel, lod ? 3 : 8, false)
-  }
-  // purlins under the sheet
-  for (const x of lod ? [7, 13] : [2, 4.6, 7.2, 9.8, 12.4, 15, 17.2]) for (const s of [-1, 1]) ctx.box(s * x - 0.07, s * x + 0.07, y(x) - 0.34, y(x) - 0.13, -LR + 0.1, LR - 0.1, S.dim)
-  // platform columns with a V of struts up to the truss: both ends and every fourth frame
-  frames.forEach((z, i) => {
-    if (i % 4) return
+    const top = arcPts(y, -half, half, -ARM, m).map(([x, yy]) => v3(x, yy, z))
+    const bot = arcPts(y, -half, half, -deep, m).map(([x, yy]) => v3(x, yy, z))
+    if (lod !== 1 || i % 2 === 0 || end) {
+      ctx.pipe(top, end ? 0.18 : 0.11, S.steel, sides)
+      ctx.pipe(bot, end ? 0.18 : 0.1, S.steel, sides)
+      if (!lod || end)
+        for (let k = 0; k <= m; k++) {
+          rod(ctx, bot[k], top[k], end ? 0.09 : 0.05, S.steel, lod ? 3 : 6)
+          if (k < m) rod(ctx, k % 2 ? top[k] : bot[k], k % 2 ? bot[k + 1] : top[k + 1], end ? 0.08 : 0.045, S.steel, lod ? 3 : 6)
+        }
+    }
     for (const s of [-1, 1]) {
-      const end = i === 0 || i === frames.length - 1
-      ctx.tube(v3(s * VX, d.yPlatform, z), v3(s * VX, NODE, z), end ? 0.36 : 0.33, S.steel, lod ? 5 : 16, false)
-      for (const dx of [-5.6, 5.6]) {
-        const x = VX + dx
-        ctx.tube(v3(s * VX, NODE - 0.1, z), v3(s * x, y(x) - (end ? 2.2 : TRUSS.bot), z), end ? 0.24 : 0.14, S.steel, end ? 8 : sides, false)
+      const arm = arcPts(y, s * (end ? post - 0.4 : VX), s * (E - 1.25), -ARM, lod ? 3 : 8).map(([x, yy]) => v3(x, yy, z))
+      ctx.pipe(arm, end ? 0.17 : 0.14, S.steel, lod ? 5 : 12)
+      if (!lod) {
+        const [a, b] = [arm[arm.length - 2], arm[arm.length - 1]]
+        const dir = b.clone().sub(a).normalize()
+        rod(ctx, b.clone().addScaledVector(dir, -0.04), b.clone().addScaledVector(dir, 0.04), 0.18, S.steel, 12, 1, 0.18, true)
       }
+      roofColumn(ctx, spec, y, s, z, lod)
     }
   })
+  // round tie tubes along the line; the overhead line hangs from the ones over the tracks
+  for (const x of lod ? [VX, 17.4] : [RUN, 6, VX, spec.uttara!.outer, 17.4]) for (const s of [-1, 1]) rod(ctx, v3(s * x, y(x) - ARM, -LR + 0.3), v3(s * x, y(x) - ARM, LR - 0.3), x === VX ? 0.12 : 0.085, S.steel, lod ? 4 : 10, 1, x === VX ? 0.12 : 0.085, true)
+  // dark purlins the sheet lies on
+  for (const x of lod ? [7, 14] : [1.6, 3.6, 5.6, 7.6, 9.4, 11.4, 13, 14.9, 16.6, 18.4]) for (const s of [-1, 1]) ctx.box(s * x - 0.055, s * x + 0.055, y(x) - 0.32, y(x) - 0.13, -LR + 0.1, LR - 0.1, S.rafter)
+  for (const s of [-1, 1]) lampGantry(ctx, y, s, frames, lod)
   if (lod) return
-  // wind bracing in the roof plane: the end bays and every fourth
-  for (let i = 0; i < frames.length - 1; i++) {
-    if (i > 0 && i < frames.length - 2) continue
+  // wind bracing in the roof plane: the end bays
+  for (const i of [0, frames.length - 2]) {
     for (let x = -post; x < post - 0.1; x += post / 4) {
       const x1 = x + post / 4
-      ctx.tube(v3(x, yt(x), frames[i]), v3(x1, yt(x1), frames[i + 1]), 0.04, S.steel, 4, false)
-      ctx.tube(v3(x, yt(x), frames[i + 1]), v3(x1, yt(x1), frames[i]), 0.04, S.steel, 4, false)
+      rod(ctx, v3(x, yt(x), frames[i]), v3(x1, yt(x1), frames[i + 1]), 0.04, S.steel, 6)
+      rod(ctx, v3(x, yt(x), frames[i + 1]), v3(x1, yt(x1), frames[i]), 0.04, S.steel, 6)
     }
   }
-  overheadLine(ctx, spec, (x) => hangTop(spec, x, 0))
+  overheadLine(ctx, spec, (x) => y(x) - ARM)
 }
 
 // ------------------------------------------------------------------ service sides
@@ -535,21 +668,7 @@ function serviceSides(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
     // pipe rail on brackets along the parapet
     for (const h of [0.75, 1.0]) ctx.tube(v3(s * 16.96, h, -d.length / 2), v3(s * 16.96, h, d.length / 2), 0.03, C.steelGrey, 5, false)
     for (let z = -d.length / 2 + 1; z < d.length / 2; z += 3) box(16.94, 17.05, 0.7, 1.05, z - 0.02, z + 0.02, C.steelGrey)
-    lightingTruss(ctx, spec, s * (edge - 1.3), -L2 + 1, L2 - 1)
   }
-  if (lod === 2) return
-  // the roof columns' tiled plinths and downpipes
-  frameLines(spec).forEach((z, i) => {
-    if (i % 4) return
-    // (the end columns stand past the platform slab, so their plinths go down to the deck)
-    const foot = Math.abs(z) > L2 - 0.5 ? d.yDeck : y
-    const k = z > 0 ? -1 : 1
-    for (const s of [-1, 1]) {
-      ctx.box(s * VX - 0.45, s * VX + 0.45, foot, y + 0.5, z - 0.45, z + 0.45, C.tile, 'ny py')
-      ctx.box(s * VX - 0.47, s * VX + 0.47, y + 0.5, y + 0.55, z - 0.47, z + 0.47, C.floor)
-      if (!lod) ctx.pipe([v3(s * VX, NODE, z + k * 0.42), v3(s * VX, y + 0.75, z + k * 0.42), v3(s * VX, y + 0.55, z + k * 0.5)], 0.06, S.gantry, 6, false)
-    }
-  })
 }
 
 // ------------------------------------------------------------------ approaches
