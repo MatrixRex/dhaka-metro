@@ -17,11 +17,13 @@ export const CHUNK = 200,
 const CELL = 64
 
 export const STEP = 5
-export const START = line6.start
+/** The chainage of the first sample: further back once the line is taken on past its head. */
+export let START = line6.start
 /** The track every 5 m: x, z. */
 export const samples: [number, number][] = []
 function sample() {
   samples.length = 0
+  START = line6.start
   for (let s = line6.start; s <= line6.length; s += STEP) {
     const f = line6.frame(s)
     samples.push([f.x, f.z])
@@ -138,7 +140,7 @@ export function nearTrack(x: number, z: number, reach = REACH + 20): Near {
   return found ?? { d: Infinity, s: 0, u: Infinity }
 }
 
-export type ChunkLayout = { count: number; origins: [number, number][] }
+export type ChunkLayout = { start: number; count: number; origins: [number, number][] }
 let layout: ChunkLayout | undefined
 let held = false
 line6.onChange(() => {
@@ -163,10 +165,12 @@ export function chunkLayout(): ChunkLayout {
     const k = Math.min(samples.length - 1, Math.round(((j + 0.5) * CHUNK) / STEP))
     return [Math.round(samples[k][0]), Math.round(samples[k][1])] as [number, number]
   })
-  return (layout = { count, origins })
+  return (layout = { start: START, count, origins })
 }
-export const chunkOf = (s: number) =>
-  Math.max(0, Math.min(chunkLayout().count - 1, Math.floor((s - START) / CHUNK)))
+export const chunkOf = (s: number) => {
+  const { start, count } = chunkLayout()
+  return Math.max(0, Math.min(count - 1, Math.floor((s - start) / CHUNK)))
+}
 
 /** Chunk of a building: the chainage of its outer ring's centroid. */
 export function chunkOfBuilding(rings: Ring[]): number {

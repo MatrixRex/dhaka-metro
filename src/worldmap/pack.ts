@@ -3,7 +3,7 @@
 // even number of bytes, then Int16 words. Each chunk is 200 m of chainage and holds features
 // [kind, param, height, rings, (points, x, z ...)...] in decimetres from the chunk origin. A building with a
 // look of its own has it as one more ring of one point, and says so in its param (OWN_LOOK).
-import { CHUNK, START, chunkLayout, chunkOfStreet, chunkOfTree, nearTrack } from './layout.ts'
+import { CHUNK, chunkLayout, chunkOfStreet, chunkOfTree, nearTrack } from './layout.ts'
 import { OWN_LOOK, buildingFeature, lookWords } from './houses.ts'
 import { areaFeature, scatterParam, treeParam } from './land.ts'
 import { scatterTrees } from './scatter.ts'
@@ -140,7 +140,7 @@ export function packCorridor(layers: CorridorLayers): { raw: Uint8Array; stats: 
     }
     index.push([ox, oz, from, words.length - from])
   })
-  let header = JSON.stringify({ chunk: CHUNK, start: START, chunks: index })
+  let header = JSON.stringify({ chunk: CHUNK, start: chunkLayout().start, chunks: index })
   if (header.length % 2) header += ' '
   const head = new TextEncoder().encode(header)
   const raw = new Uint8Array(4 + head.length + words.length * 2)

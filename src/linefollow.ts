@@ -15,11 +15,12 @@ export function alike(a: unknown, b: unknown, tol = SAME): boolean {
   return keys(x).length === keys(y).length && keys(x).every((k) => alike(x[k], y[k], tol))
 }
 
-/** Where the line lies between two chainages: x, z about every 10 m. */
+/** Where the line lies between two chainages: x, z and rail level about every 10 m. */
 export function lineStretch(from: number, to: number): number[] {
   const n = Math.max(1, Math.round((to - from) / 10))
   return Array.from({ length: n + 1 }, (_, i) => {
-    const f = line6.frame(from + ((to - from) * i) / n)
-    return [f.x, f.z]
+    const s = from + ((to - from) * i) / n
+    const f = line6.frame(s)
+    return [f.x, f.z, line6.grade(s)]
   }).flat()
 }

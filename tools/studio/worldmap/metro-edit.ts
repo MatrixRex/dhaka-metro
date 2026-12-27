@@ -1,11 +1,12 @@
 // The World Map's side of editing pillars and spans (src/metro/edit.ts): the metro layers as they are
 // stored or as a drag shows them, what a point of the map picks, the outlines of a selection, and the
 // steps that are committed.
-import { arcOf, geometryOf, movePart, movePillar, newPillar, pillarParts, placeOf, relaySpan, retype, type Frame, type MetroData, type NewPillar, type PillarPart, type PillarType } from '../../../src/metro/edit.ts'
+import { arcOf, geometryOf, movePart, movePillar, newPillar, pillarParts, placeOf, relaySpan, retype, SPACING, type Frame, type MetroData, type NewPillar, type PillarPart, type PillarType } from '../../../src/metro/edit.ts'
 import { metroPlanInput, type MetroGeometry, type MetroPlanInput } from '../../../src/metro/plan-input.ts'
-import { cut, followLine, removed, type Line } from '../../../src/metro/line-edit.ts'
+import { cut, extended, followLine, heightOf, removed, setHeights, slope, type Line } from '../../../src/metro/line-edit.ts'
 import { chainPoints } from '../../../src/metro/line.ts'
 import { frameAt, nearest } from '../../../src/metro/spline.ts'
+import { PILLAR_FROM } from '../../../src/metro/height.ts'
 import { editStation, stationArc, type StationEdit } from '../../../src/metro/station-edit.ts'
 import { STATION_HALF } from '../../../src/stationsite.ts'
 import { EXIT_LETTERS, LANDING, STAIR_X, footprint, kitEntrances, snapAlong } from '../../../src/stationgen/entrance-shape.ts'
@@ -297,8 +298,9 @@ export const cutEdits = (store: MapStore, span: string, at: Point, ids: { point:
 /** The line without these points, or why it cannot be. */
 export function removePoints(store: MapStore, ids: readonly string[]): Line | string {
   let line: Line = metroData(store)
+  const held = new Set(metroData(store).pillars.map((p) => p.span))
   for (const id of ids) {
-    const next = removed(line, id)
+    const next = removed(line, id, held)
     if (typeof next === 'string') return next
     line = next
   }
@@ -366,6 +368,32 @@ export function createMetroActions(store: MapStore, network: () => RoadNetwork) 
   const get = (id: string) => store.get('metroPillars', id) as MetroPillar | undefined
 
   return {
+    /** The control points at one height above the ground. */
+    height(ids: readonly string[], h: number) {
+      store.commit(`Set the height of ${ids.length === 1 ? ids[0] : `${ids.length} metro points`} to ${h} m`, lineEdits(store, setHeights(metroData(store), ids, h)))
+    },
+    /** The points from one to the other on an even slope. */
+    slope(a: string, b: string) {
+      const edits = lineEdits(store, slope(metroData(store), a, b))
+      if (edits.length) store.commit(`Slope the line evenly from ${a} to ${b}`, edits)
+    },
+    /** A new point past an end of the line; its id, or null. */
+    extend(endId: string): string | null {
+      const ids = { point: store.newId('metroPoints'), span: store.newId('metroSpans') }
+      const d = metroData(store)
+      const next = extended(d, endId, ids)
+      if (!next) return null
+      const edits = lineEdits(store, next)
+      // Where the line goes on at pillar height, the new piece gets its pillars.
+      const added = next.points.find((p) => p.id === ids.point)!
+      if (heightOf(added) >= PILLAR_FROM) {
+        const follow = followLine(d, next)
+        const moved = new Map(follow.pillars.map((p) => [p.id, p]))
+        const after = { ...next, stations: d.stations.map((s) => follow.stations.find((v) => v.id === s.id) ?? s), pillars: d.pillars.map((p) => moved.get(p.id) ?? p) }
+        edits.push(...relaySpan(after, ids.span, next.spans.find((s) => s.id === ids.span)!.spacing ?? SPACING, frameAtArc).added.map((p) => put(add(p))))
+      }
+      return store.commit(`Extend the line past ${endId}`, edits) ? ids.point : null
+    },
     /** The station slid along the line or made another length, with the pillars beside it fitted again. */
     station(id: string, label: string, to: { arc?: number; length?: number }) {
       const plan = planStation(store, id, to)

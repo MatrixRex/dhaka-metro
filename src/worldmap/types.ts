@@ -242,10 +242,16 @@ export type Wall = {
 export const JUNCTION_LIMITS = { arms: [2, 8], length: [8, 80], footpath: [1, 8], island: [0, 20], width: [2.4, 3.8] } as const
 
 /** A control point of the metro line: the viaduct centre (cubic B-spline, src/metro/spline.ts). */
-export type MetroPoint = { id: Id; x: number; z: number }
+export type MetroPoint = {
+  id: Id
+  x: number
+  z: number
+  /** Rail height above the ground here, metres (src/metro/height.ts); absent: the usual 14. */
+  h?: number
+}
 export const PILLAR_TYPES = ['pier', 'portal', 'heavy', 'L'] as const
 export const METRO_PIERS = [...PILLAR_TYPES, 'bridge'] as const
-export const METRO_LIMITS = { spacing: [18, 56], oheSpacing: [15, 60], limit: [20, 80], offset: [0, 80], length: [150, 220], out: [13.5, 40] } as const
+export const METRO_LIMITS = { spacing: [18, 56], oheSpacing: [15, 60], limit: [20, 80], height: [0.7, 20], offset: [0, 80], length: [150, 220], out: [13.5, 40] } as const
 /**
  * The piece of the line from point a to point b, in the direction of travel. Every optional field
  * is automatic when absent. `spacing` is used exactly, to lay out pillars; `pier` is the type new ones get.

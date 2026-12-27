@@ -7,7 +7,7 @@ import type { Circle, RoadNetwork } from '../../../src/roads/types.ts'
 import { widthsAlong } from '../../../src/roads/types.ts'
 import { line6 } from '../../../src/route'
 import { cornerLine, roundRing } from '../../../src/worldmap/corner.ts'
-import { CHUNK, START, chunkLayout } from '../../../src/worldmap/layout.ts'
+import { CHUNK, chunkLayout } from '../../../src/worldmap/layout.ts'
 import type { Retouched } from '../../../src/worldmap/trial.ts'
 import { extent, simplify } from '../../../src/worldmap/outline.ts'
 import { boxOf, key, ringsOf } from '../../../src/worldmap/spatial.ts'
@@ -991,7 +991,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
 
   // Chunk boundaries as the bake lays them out (src/worldmap/layout.ts).
   const chunkLine = (j: number) => {
-    const f = line6.frame(START + j * CHUNK)
+    const f = line6.frame(chunkLayout().start + j * CHUNK)
     return { f, rx: -f.dirZ * REACH, rz: f.dirX * REACH }
   }
 
@@ -1048,7 +1048,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
           ctx.moveTo(f.x - rx, f.z - rz)
           ctx.lineTo(f.x + rx, f.z + rz)
           ctx.stroke()
-          if (j % labelEvery === 0 && g.cam.scale > 0.03) g.label(`${Math.round(START + j * CHUNK)} m`, f.x + rx, f.z + rz, { fill: PALETTE.chunk.label, size: 10 })
+          if (j % labelEvery === 0 && g.cam.scale > 0.03) g.label(`${Math.round(chunkLayout().start + j * CHUNK)} m`, f.x + rx, f.z + rz, { fill: PALETTE.chunk.label, size: 10 })
         }
       },
     },

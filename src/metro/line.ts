@@ -3,7 +3,8 @@
 // station's stop mark. Pure.
 import type { Station } from '../route.ts'
 import type { MetroPillar, MetroPoint, MetroSpan, MetroStation } from '../worldmap/types.ts'
-import { frameAt, nearest, sampleSpline, type Pt, type Sampled } from './spline.ts'
+import { heightAt, RAIL_HEIGHT } from './height.ts'
+import { evalSpline, frameAt, nearest, sampleSpline, type Pt, type Sampled } from './spline.ts'
 
 /** The viaduct centre, metres right of the southbound track. */
 export const OFFSET = 2.15
@@ -37,8 +38,14 @@ export function chainPoints(points: readonly MetroPoint[], spans: readonly Metro
 }
 
 /** The viaduct centre curve through the control points, every FINE metres. */
-export const centreCurve = (chain: readonly MetroPoint[]): Sampled =>
-  sampleSpline(chain.map((p) => [p.x, p.z] as Pt), 3, FINE)
+export function centreCurve(chain: readonly MetroPoint[]): Sampled {
+  const curve = sampleSpline(chain.map((p) => [p.x, p.z] as Pt), 3, FINE)
+  if (chain.some((p) => p.h !== undefined && p.h !== RAIL_HEIGHT)) {
+    const heights = chain.map((p) => [p.h ?? RAIL_HEIGHT, 0] as Pt)
+    curve.h = curve.us!.map((u) => evalSpline(heights, 3, u)[0])
+  }
+  return curve
+}
 
 /** Where each pillar stands: the centre line's frame there (right of travel is (-dz, dx)). */
 export function pillarPlaces(chain: readonly MetroPoint[], spans: readonly MetroSpan[], centre: Sampled, pillars: readonly MetroPillar[]) {
@@ -61,14 +68,17 @@ export function trackCurve(centre: Sampled): Sampled {
   const length = at[n - 1],
     count = Math.round(length / FINE),
     step = length / count
-  const xz: number[] = []
+  const xz: number[] = [],
+    h: number[] = []
   for (let i = 0, j = 1; i <= count; i++) {
     const s = Math.min(length, i * step)
     while (j < n - 1 && at[j] < s) j++
     const f = (s - at[j - 1]) / (at[j] - at[j - 1] || 1)
     xz.push(pts[j - 1][0] + (pts[j][0] - pts[j - 1][0]) * f, pts[j - 1][1] + (pts[j][1] - pts[j - 1][1]) * f)
+    // The track's points are beside the centre's, one for one.
+    if (centre.h) h.push(centre.h[j - 1] + (centre.h[j] - centre.h[j - 1]) * f)
   }
-  return { xz, step, length, sAt: [] }
+  return { xz, step, length, sAt: [], ...(centre.h && { h }) }
 }
 
 /** The limit at every sample from the curvature (scripts/osm/build.mjs), km/h. */
@@ -104,8 +114,12 @@ function curveLimits(samples: readonly Pt[]): number[] {
 }
 
 export type LineData = {
-  /** x, z of the track every STEP metres from chainage -RUN_IN. */
+  /** x, z of the track every STEP metres from chainage `start`. */
   samples: Pt[]
+  /** -RUN_IN, or further back where the line goes on past that before the first station. */
+  start: number
+  /** Rail level at each sample, metres from the usual one (negative: lower); absent: level throughout. */
+  y?: number[]
   stations: Station[]
   limits: [number, number, number][]
 }
@@ -117,9 +131,10 @@ export function lineData(points: readonly MetroPoint[], spans: readonly MetroSpa
   const placed = stations.map((st) => ({ st, arc: nearest(track, st.x, st.z).s })).sort((a, b) => a.arc - b.arc)
   /** The arc length of chainage 0. */
   const zero = placed[0].arc + STOP
-  const count = Math.round((track.length - zero + RUN_IN) / STEP) + 1
+  const run = Math.max(RUN_IN, Math.floor((zero + 0.1) / STEP) * STEP)
+  const count = Math.round((track.length - zero + run) / STEP) + 1
   const samples: Pt[] = Array.from({ length: count }, (_, i) => {
-    const f = frameAt(track, zero - RUN_IN + i * STEP)
+    const f = frameAt(track, zero - run + i * STEP)
     return [f.x, f.z]
   })
   const limit = curveLimits(samples)
@@ -134,25 +149,28 @@ export function lineData(points: readonly MetroPoint[], spans: readonly MetroSpa
     if (v === undefined) return
     const a = chainageOf(i),
       b = chainageOf(i + 1)
-    for (let k = 0; k < count; k++) if (-RUN_IN + k * STEP >= a && -RUN_IN + k * STEP < b) limit[k] = v
+    for (let k = 0; k < count; k++) if (-run + k * STEP >= a && -run + k * STEP < b) limit[k] = v
   })
-  const end = -RUN_IN + (count - 1) * STEP
+  const end = -run + (count - 1) * STEP
   const limits: [number, number, number][] = []
   for (let i = 0; i < count; i++)
     if (!i || limit[i] !== limit[i - 1]) {
-      const from = -RUN_IN + i * STEP
+      const from = -run + i * STEP
       if (limits.length) limits[limits.length - 1][1] = from
       limits.push([from, end, limit[i]])
     }
+  const y = track.h && samples.map((_, i) => Math.round((heightAt(track, zero - run + i * STEP) - RAIL_HEIGHT) * 1000) / 1000)
   return {
     samples,
+    start: -run,
+    ...(y?.some((v) => v !== 0) && { y }),
     stations: placed.map(({ st, arc }) => ({ en: st.en, bn: st.bn, at: Math.round((arc + STOP - zero) * 10) / 10, side: -1, length: st.length, roof: st.roof, edge: st.edge, lifts: st.lifts, entrances: st.entrances })),
     limits,
   }
 }
 
 /** The samples as line6.data.ts stores them. */
-export function packSamples(samples: readonly Pt[]): string {
+export function packSamples(samples: readonly Pt[] | readonly number[]): string {
   const bytes = new Uint8Array(Float32Array.from(samples.flat()).buffer)
   let binary = ''
   for (const b of bytes) binary += String.fromCharCode(b)
@@ -162,19 +180,20 @@ export function packSamples(samples: readonly Pt[]): string {
 /** The line as line6.set takes it (src/route.ts). */
 export function routeData(points: readonly MetroPoint[], spans: readonly MetroSpan[], stations: readonly MetroStation[]) {
   const d = lineData(points, spans, stations)
-  return { step: STEP, start: -RUN_IN, xz: packSamples(d.samples), stations: d.stations, limits: d.limits }
+  return { step: STEP, start: d.start, xz: packSamples(d.samples), ...(d.y && { y: packSamples(d.y) }), stations: d.stations, limits: d.limits }
 }
 
 /** The text of src/route/line6.data.ts. */
-export function lineModule({ samples, stations, limits }: LineData): string {
+export function lineModule({ samples, start, y, stations, limits }: LineData): string {
   return [
     '// Generated by scripts/map/bake-line.mjs from mapdata/metro-*.json. Do not edit.',
     '// Map data (c) OpenStreetMap contributors, ODbL.',
     'export const data = {',
     '  origin: [' + ORIGIN.join(', ') + '],',
     '  step: ' + STEP + ',',
-    '  start: ' + -RUN_IN + ',',
+    '  start: ' + start + ',',
     "  xz: '" + packSamples(samples) + "',",
+    ...(y ? ["  y: '" + packSamples(y) + "',"] : []),
     '  stations: [',
     ...stations.map((s) => '    ' + JSON.stringify(s) + ','),
     '  ],',

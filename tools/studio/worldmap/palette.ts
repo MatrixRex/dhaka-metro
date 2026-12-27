@@ -49,6 +49,9 @@ export const PALETTE = {
     tick: '#78c8ff',
     mast: '#ff8fd6',
     control: '#ffd60a',
+    /** The deck where the line is low: on a solid ramp, and lying on the ground. */
+    ramp: 'rgba(255,149,0,0.55)',
+    ground: 'rgba(170,120,80,0.75)',
     station: { fill: 'rgba(61,139,253,0.14)', stroke: '#9ec5ff' } as FillStroke,
     pillar: { pier: '#e8eaed', portal: '#ff9f0a', heavy: '#ff453a', L: '#bf5af2' },
     entrance: { stroke: '#7dffc0', fill: 'rgba(63,180,135,0.55)', bridge: 'rgba(63,180,135,0.3)', lift: 'rgba(127,208,255,0.8)' },

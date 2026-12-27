@@ -3,10 +3,12 @@
 // of its type, with its distances. Nothing is chosen, moved or swapped here; what is odd is only
 // reported. Splits the line into inter-station segments (plus run-in/run-out) and exports the exact
 // SupportPlan footprints for the road system (pillarIslands).
+import { PILLAR_FROM, RAIL_HEIGHT } from '../metro/height.ts'
 import type { MetroPlanInput, PlanPillar, PlanSpan } from '../metro/plan-input'
 import { CROSSOVER_SPAN } from '../metro/plan-input'
 import type { PillarFootprint } from '../roads/islands'
 import type { RoadSections } from '../roads/section'
+import { line6 } from '../route'
 import { stations } from '../sim'
 import { centreS } from '../stationsite'
 import { DIM } from './kit'
@@ -97,6 +99,21 @@ type Layout = Pick<ViaductSegmentPlan, 'id' | 'label' | 'start' | 'end' | 'specs
 
 const spanAt = (spans: readonly PlanSpan[], s: number) => spans.find((v) => s >= v.s0 && s < v.s1) ?? (s < (spans[0]?.s0 ?? 0) ? spans[0] : spans.at(-1))
 
+/** Whether the line at s is high enough for pillars; lower, it lies on a ramp or the ground (girder.ts). */
+const high = (s: number) => RAIL_HEIGHT + line6.grade(s) >= PILLAR_FROM
+
+/** The longest stretch from a to b that needs pillars and has none. */
+function unheld(a: number, b: number) {
+  if (!line6.graded) return b - a
+  let best = 0,
+    run = 0
+  for (let s = a; s < b; s += 1) {
+    run = high(s) ? run + Math.min(1, b - s) : 0
+    best = Math.max(best, run)
+  }
+  return best
+}
+
 /** The pieces between the pillars of one segment, from `start` to `end`. */
 function layPieces(input: MetroPlanInput, marks: PlanPillar[], start: number, end: number, stStart: boolean, stEnd: boolean, issues: PillarIssue[]): PieceSpec[] {
   const near = (s: number) => marks.reduce<PlanPillar | undefined>((best, p) => (Math.abs(p.s - s) <= XOVER_REACH && (!best || Math.abs(p.s - s) < Math.abs(best.s - s)) ? p : best), undefined)
@@ -118,7 +135,7 @@ function layPieces(input: MetroPlanInput, marks: PlanPillar[], start: number, en
     const span = spanAt(input.spans, (a + b) / 2)
     const crossover = crossovers.some(([x]) => Math.abs(x - a) < 1e-6)
     const inner = crossover ? marks.filter((p) => p.s > a + 1e-6 && p.s < b - 1e-6) : []
-    const longest = Math.max(...[a, ...inner.map((p) => p.s), b].slice(1).map((s, k) => s - [a, ...inner.map((p) => p.s)][k]))
+    const longest = Math.max(...[a, ...inner.map((p) => p.s), b].slice(1).map((s, k) => unheld([a, ...inner.map((p) => p.s)][k], s)))
     if (longest > MAX_SPAN) issues.push({ id: A?.id ?? B?.id ?? '-', s: a + length / 2, msg: `${longest.toFixed(1)} m of girder without a pillar (over ${MAX_SPAN} m)` })
     const base = {
       ...(span?.oheSpacing !== undefined && { mastGap: span.oheSpacing }),
@@ -171,12 +188,17 @@ function layLine(input: MetroPlanInput): Layout[] {
     const marks = input.pillars.filter((p) => p.s > a + 0.5 && p.s < b - 0.5)
     for (const p of marks) loose.delete(p)
     const single = marks.filter((p, i) => {
+      // Under a ramp a pillar is kept in the data, not built: raising the line brings it back.
+      if (!high(p.s)) return false
       const twin = i > 0 && p.s - marks[i - 1].s < 1
       if (twin) issues.push({ id: p.id, s: p.s, msg: `stands within 1 m of ${marks[i - 1].id}: not built` })
       return !twin
     })
-    const start = stStart ? a : (single[0]?.s ?? -RUN_IN)
-    const end = stEnd ? b : (single.at(-1)?.s ?? a + RUN_OUT)
+    let start = stStart ? a : (single[0]?.s ?? -RUN_IN)
+    let end = stEnd ? b : (single.at(-1)?.s ?? a + RUN_OUT)
+    // A line taken further back, or down to the ground at an end, has its deck to that end without pillars.
+    if (!stStart && (line6.start < -RUN_IN || !high(line6.start))) start = Math.min(start, line6.start)
+    if (!stEnd && !high(line6.length)) end = Math.max(end, line6.length)
     const specs = layPieces(input, single, start, end, stStart, stEnd, issues)
     // Zero-drawn station markers at the ends next to a station, so that layoutLine insets the
     // trackway 0.2 m and draws no support of its own at the station end.
@@ -212,7 +234,7 @@ function planSegment(layout: Layout, sections: RoadSections | undefined): Viaduc
       if (sup.kind === 'none' || !sup.bearings.length) continue
       const s = start + sup.s
       const road = sections?.roadSectionAt(s) ?? null
-      const plan = planSupport(sup, road, DIM.ground, supportTop(sup), sup.choice)
+      const plan = planSupport(sup, road, DIM.ground - line6.grade(s), supportTop(sup), sup.choice)
       const pillar = marks.find((m) => Math.abs(m.s - s) < 0.05)?.id ?? '-'
       // (what stands on a carriageway is checked over the footprints: src/worldmap/pillars.ts)
       for (const w of plan.warnings) if (!w.includes('on the carriageway')) issues.push({ id: pillar, s, msg: w.replace(/^support at s [-\d.]+: /, '') })

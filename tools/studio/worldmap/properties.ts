@@ -2,6 +2,8 @@
 // An edit is one undoable step on every selected feature of the layer; with several features selected
 // only fields they all have are shown, and a field they differ in says "mixed". With nothing selected the folder edits the defaults of the
 // "New" feature type instead.
+import { PILLAR_FROM, RAIL_HEIGHT } from '../../../src/metro/height.ts'
+import { heightOf, isEnd } from '../../../src/metro/line-edit.ts'
 import type { FolderApi } from 'tweakpane'
 import { builtAt } from '../../../src/worldmap/kerb.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
@@ -963,7 +965,16 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     if (sel.length > 1) {
       folder.title = `Properties: ${sel.length} ${KIND[t.layer]}s`
       if (t.layer === 'metroPillars') addAction('Delete', () => select.deleteSelected())
-      if (t.layer === 'metroPoints') folder.addButton({ title: 'Remove points' }).on('click', () => select.deleteSelected())
+      if (t.layer === 'metroPoints') {
+        addHeight(sel.map((v) => v.id))
+        if (sel.length === 2)
+          folder.addButton({ title: 'Slope evenly between them' }).on('click', () => {
+            if (refused(['metroPoints'])) return
+            metro.slope(sel[0].id, sel[1].id)
+            later()
+          })
+        folder.addButton({ title: 'Remove points' }).on('click', () => select.deleteSelected())
+      }
       return
     }
     folder.title = `Properties: ${t.id}`
@@ -977,8 +988,33 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     const p = store.get('metroPoints', t.id) as MetroPoint | undefined
     if (!p) return
     folder.addBinding({ at: `x ${p.x.toFixed(2)}, z ${p.z.toFixed(2)}` }, 'at', { label: 'at', readonly: true })
+    addHeight([p.id])
+    if (isEnd(metroData(store), p.id))
+      folder.addButton({ title: 'Extend the line from here' }).on('click', () => {
+        if (refused(['metroPoints', 'metroSpans'])) return
+        const id = metro.extend(p.id)
+        if (id) select.select({ layer: 'metroPoints', id })
+      })
     folder.addButton({ title: 'Remove point' }).on('click', () => select.deleteSelected())
     addChecks(t)
+  }
+  /** The rail's height above the ground at control points. */
+  function addHeight(ids: string[]) {
+    const all = ids.map((id) => heightOf(store.get('metroPoints', id) as MetroPoint))
+    const set = (h: number) => {
+      if (refused(['metroPoints'])) return
+      metro.height(ids, h)
+      later()
+    }
+    const [lo, hi] = METRO_LIMITS.height
+    const mixed = all.some((h) => h !== all[0])
+    const row = folder.addBinding({ h: all[0] }, 'h', { label: mixed ? 'height m (mixed)' : 'height m', min: lo, max: hi, step: 0.1, format: (v: number) => v.toFixed(1) })
+    row.element.title = `Rail above the ground here. Under ${PILLAR_FROM} m the deck stands on a solid ramp without pillars; ${lo} m is on the ground. The curve eases between points. Page Up / Page Down raise and lower by 0.5 m (Shift 0.1).`
+    row.on('change', (ev: { value: number; last?: boolean }) => {
+      if (!applying && ev.last !== false) set(Math.round(ev.value * 10) / 10)
+    })
+    folder.addButton({ title: 'On the ground' }).on('click', () => set(lo))
+    folder.addButton({ title: `Viaduct height (${RAIL_HEIGHT} m)` }).on('click', () => set(RAIL_HEIGHT))
   }
   function addChecks(t: Target) {
     infoFor = t

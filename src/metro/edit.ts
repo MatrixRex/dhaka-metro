@@ -156,6 +156,19 @@ export function relaySpan(d: MetroData, spanId: string, spacing: number, frame?:
     const a = before ?? mine[0]?.arc,
       b = after ?? mine.at(-1)?.arc
     own.push(...mine.map((e) => e.p))
+    // A span without pillars at an end of the line (one it was just taken on by) gets them out to that end.
+    const head = !mine.length && before === undefined && !Number.isFinite(from),
+      tail = !mine.length && after === undefined && !Number.isFinite(to)
+    if (head || tail) {
+      const lo = head ? s0 : Math.max(s0, before ?? s0),
+        hi = tail ? s1 : Math.min(s1, after ?? s1)
+      let s = lo
+      if (head) places.push(lo)
+      for (const bay of baysOf(hi - lo, spacing).slice(0, -1)) places.push((s += bay))
+      // What stands at the far end already stays.
+      if (tail || (hi === s1 && after !== s1 && (after === undefined || after - s1 > NEAR))) places.push(hi)
+      continue
+    }
     if (a === undefined || b === undefined || b - a < 1e-6) {
       places.push(...mine.map((e) => e.arc))
       continue

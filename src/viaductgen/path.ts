@@ -131,7 +131,7 @@ export function composedPath(runs: PathRun[], x0 = 2.15, z0 = 0, grade: (s: numb
  * src/roads/section.ts lineToWorld. Frames are interpolated across each 5 m sample so direction
  * turns smoothly.
  */
-export function routePath(route: Route, from: number, grade: (s: number) => number = () => 0, x0 = 2.15, z0 = 0): Path {
+export function routePath(route: Route, from: number, grade: (s: number) => number = (s) => route.grade(from + s), x0 = 2.15, z0 = 0): Path {
   const h = route.step / 2
   const a = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 },
     b = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 }
@@ -176,7 +176,7 @@ export function routePath(route: Route, from: number, grade: (s: number) => numb
 }
 
 /** Surveyed-world path along `route` starting at chainage `from`, matching lineToWorld exactly. */
-export function worldRoutePath(route: Route, from = 0, grade: (s: number) => number = () => 0, offset = 2.15): Path {
+export function worldRoutePath(route: Route, from = 0, grade: (s: number) => number = (s) => route.grade(from + s), offset = 2.15): Path {
   const h = route.step / 2
   const a = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 },
     b = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 }

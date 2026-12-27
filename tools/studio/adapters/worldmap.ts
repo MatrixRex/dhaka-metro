@@ -592,6 +592,11 @@ export const adapter: StudioAdapter = {
         return
       }
       const k = e.key.toLowerCase()
+      // The height of the selected control points of the metro line.
+      if ((k === 'pageup' || k === 'pagedown') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (select.raisePoints((k === 'pageup' ? 1 : -1) * (e.shiftKey ? 0.1 : 0.5))) e.preventDefault()
+        return
+      }
       if (e.ctrlKey || e.metaKey) {
         if (e.altKey) return
         if (e.shiftKey && k === 'c') select.copyProperties()

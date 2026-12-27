@@ -55,7 +55,7 @@ type BuiltSegment = {
   shape: number[]
 }
 
-const segmentPath = (seg: ViaductSegmentPlan) => routePath(line6, seg.start, () => 0, 0, 0)
+const segmentPath = (seg: ViaductSegmentPlan) => routePath(line6, seg.start, undefined, 0, 0)
 /** Whether a support is drawn: those of a segment's pieces that are, in order, go with its `plans`. */
 const stands = (sup: Support) => sup.kind !== 'none' && sup.bearings.length > 0
 /** What a segment's girder and track are made of, wherever on the line it is. */

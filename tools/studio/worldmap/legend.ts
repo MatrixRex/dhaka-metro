@@ -64,6 +64,8 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
       { mark: circle({ fill: PALETTE.station.fill, stroke: PALETTE.station.stroke }), name: 'Stations', text: 'a blue dot per station' },
       { mark: line(PALETTE.metro.curve, 1.5), name: 'Viaduct centre', text: 'the curve of the metro line in the map data; while a point is dragged the old stretch is dashed white' },
       { mark: poly({ fill: PALETTE.metro.deck.fill, stroke: PALETTE.metro.deck.edge }), name: 'Viaduct deck', text: 'at its true width, with a line across it at each end of a span' },
+      { mark: poly({ fill: PALETTE.metro.ramp, stroke: PALETTE.metro.deck.edge }), name: 'Ramp', text: 'the line is under 7 m high: a solid ramp, without pillars' },
+      { mark: poly({ fill: PALETTE.metro.ground, stroke: PALETTE.metro.deck.edge }), name: 'On the ground', text: 'the track lies on the ground (under 1.5 m); a point with a height of its own is labelled with it' },
       { mark: line(PALETTE.metro.track, 1.5), name: 'Tracks', text: 'the two tracks on the deck' },
       { mark: poly(PALETTE.metro.platform), name: 'Platforms', text: 'at their true width; brighter over the public 126 m, fainter where the floor runs on to the ends of the box' },
       { mark: line(PALETTE.metro.mast, 1.6) + `<circle cx="4" cy="8" r="3" fill="${PALETTE.metro.mast}"/>`, name: 'Catenary masts', text: 'a dot for each pole, a line for its cantilever arm or portal beam' },

@@ -277,6 +277,15 @@ Every pillar of the viaduct is one feature (`metroPillars`) with its own type (p
 
 The code is `src/metro/edit.ts` (moving, re-laying, types; tested in `edit.test.ts`), `src/metro/plan-input.ts` (what the planner takes), and `tools/studio/worldmap/metro-edit.ts`, `metro-handles.ts`, `metro-draw.ts`. In the browser: `node tools/studio/verify-viaduct3d.mjs`.
 
+### Height of the line
+
+Each control point can have a height `h`: the rail above the ground there, 0.7 (on the ground) to 20 m, absent 14. The profile is the same cubic B-spline as the plan (`src/metro/height.ts`).
+
+- **Set:** select points (Metro group) and use **height m**, **On the ground** or **Viaduct height** in Properties, or **Page Up / Page Down** (0.5 m, with Shift 0.1 m). With two points selected, **Slope evenly between them** grades the points between by distance.
+- **Go on past an end:** select the first or last point, **Extend the line from here** adds a point 80 m ahead; drag it where it belongs. Where it is at pillar height the new piece gets pillars. An end point can be removed again when its span has no pillars.
+- **What it does:** from 7 m up the viaduct stands on its pillars. Lower, the deck stands on a solid ramp with retaining walls and no pillar is built (they stay in the data and come back when the line is raised); near the ground the ramp is buried. Track and catenary follow. Gradients over 4% and stations not at 14 m are warned about; station boxes are always built at 14 m, and the game's train does not climb.
+- **On the map:** the ramp is orange, the line on the ground brown, and each point with a height of its own is labelled.
+
 ### Walls
 
 A wall is an open line with a type, height, thickness, seed and overlay density (see `mapdata/README.md` and [walls.md](walls.md)).

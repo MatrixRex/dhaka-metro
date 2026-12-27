@@ -3,6 +3,7 @@
 // corner) to reshape it. Dragging only changes previews; letting go commits one undoable step.
 // Coordinates are rounded to 0.1 m; corners snap to other features unless Alt is held.
 // Dragging a road's line adds a point there; a point moves alone, its roads following (src/worldmap/roadedit.ts).
+import { heightOf as pointHeight, setHeights, type Line } from '../../../src/metro/line-edit.ts'
 import { cornerLine, roundRing } from '../../../src/worldmap/corner.ts'
 import { arcMiddle, cornerEnds, radiusAt } from '../../../src/worldmap/kerb.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
@@ -20,7 +21,7 @@ import { alongAt, dropGate, endsAt, reshapeWall, slideGate } from '../../../src/
 import { lineLength, pointAt } from '../../../src/worldmap/walls.ts'
 import type { Hit, Target } from '../../../src/worldmap/spatial.ts'
 import type { Corner, JunctionFootbridge, LayerName, Ring, Road, StraightFootbridge, TreeSpecies, Wall } from '../../../src/worldmap/types.ts'
-import { WALL_LIMITS } from '../../../src/worldmap/types.ts'
+import { METRO_LIMITS, WALL_LIMITS } from '../../../src/worldmap/types.ts'
 import { EDITABLE, translate } from './clipboard'
 import { kerbEnd, radiusText, tracePath } from './corner-tools'
 import type { End } from './corner-tools'
@@ -370,6 +371,24 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     select([])
     if (!store.commit(label, lineEdits(store, next))) return false
     env.say?.(`${label}.`)
+    return true
+  }
+
+  /** Raises or lowers the selected control points of the metro line; false when none are selected. */
+  function raisePoints(by: number): boolean {
+    const ids = selection.filter((t) => t.layer === 'metroPoints' && editable(t)).map((t) => t.id)
+    if (!ids.length) return false
+    const [lo, hi] = METRO_LIMITS.height
+    let line: Line = metroData(store)
+    for (const id of ids) {
+      const h = pointHeight(line.points.find((p) => p.id === id)!)
+      line = setHeights(line, [id], Math.max(lo, Math.min(hi, Math.round((h + by) * 10) / 10)))
+    }
+    const edits = lineEdits(store, line)
+    const at = ids.map((id) => pointHeight(line.points.find((p) => p.id === id)!))
+    const text = `${ids.length === 1 ? ids[0] : `${ids.length} metro points`}: ${[...new Set(at)].join(', ')} m high`
+    if (edits.length) store.commit(`Set the height of ${text}`, edits)
+    env.say?.(text)
     return true
   }
 
@@ -1680,6 +1699,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     pressStation,
     pressEntrance,
     pressLinePoint,
+    raisePoints,
     pressCut,
     pillarHandles,
     pressHeight,

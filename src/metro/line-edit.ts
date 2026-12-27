@@ -1,8 +1,9 @@
 // Editing the metro line's control points: moving one, cutting a control piece and removing one, what
 // then goes with the line (stations and pillars stay on it), and the local stretch of the curve a
 // change makes different, cheap enough to draw while dragging. Pure.
-import type { MetroPillar, MetroPoint, MetroSpan, MetroStation } from '../worldmap/types.ts'
+import { METRO_LIMITS, type MetroPillar, type MetroPoint, type MetroSpan, type MetroStation } from '../worldmap/types.ts'
 import { geometryOf, placeOf, type MetroData } from './edit.ts'
+import { RAIL_HEIGHT } from './height.ts'
 import { centreCurve, chainPoints } from './line.ts'
 import { evalSpline, frameAt, nearest, type Pt, type Sampled } from './spline.ts'
 
@@ -11,26 +12,91 @@ export const MIN_POINTS = 4
 
 const r2 = (v: number) => Math.round(v * 100) / 100 || 0
 
+/** A point at a height; the usual one is not written. */
+const withHeight = ({ h: _, ...p }: MetroPoint, h: number): MetroPoint => {
+  const [lo, hi] = METRO_LIMITS.height
+  const v = r2(Math.max(lo, Math.min(hi, h)))
+  return v === RAIL_HEIGHT ? p : { ...p, h: v }
+}
+export const heightOf = (p: MetroPoint) => p.h ?? RAIL_HEIGHT
+
+/** These points at one height. */
+export const setHeights = (line: Line, ids: readonly string[], h: number): Line => ({
+  points: line.points.map((p) => (ids.includes(p.id) ? withHeight(p, h) : p)),
+  spans: line.spans,
+})
+
+/** An even slope from one point to another: the points between them by their distance along the control line. */
+export function slope(line: Line, one: string, two: string): Line {
+  const chain = chainPoints(line.points, line.spans)
+  const [i, j] = [one, two].map((id) => chain.findIndex((p) => p.id === id)).sort((a, b) => a - b)
+  if (i < 0) return line
+  const run = chain.slice(i, j + 1)
+  const at = [0]
+  for (let k = 1; k < run.length; k++) at.push(at[k - 1] + Math.hypot(run[k].x - run[k - 1].x, run[k].z - run[k - 1].z))
+  const h0 = heightOf(run[0]),
+    h1 = heightOf(run[run.length - 1])
+  const made = new Map(run.map((p, k) => [p.id, withHeight(p, h0 + ((h1 - h0) * at[k]) / (at[at.length - 1] || 1))]))
+  return { points: line.points.map((p) => made.get(p.id) ?? p), spans: line.spans }
+}
+
+/** Whether a point is the first or last of the line. */
+export const isEnd = (line: Line, id: string) => !line.spans.some((s) => s.a === id) || !line.spans.some((s) => s.b === id)
+
+/** How far a new end point is put from the old one. */
+export const EXTEND = 80
+
+/** The line taken on past an end, straight ahead and level, with the attributes of its end span. */
+export function extended(line: Line, endId: string, ids: { point: string; span: string }, length = EXTEND): Line | null {
+  const after = line.spans.find((s) => s.a === endId),
+    before = line.spans.find((s) => s.b === endId)
+  if (after && before) return null
+  const span = (after ?? before)!
+  const end = line.points.find((p) => p.id === endId)!,
+    next = line.points.find((p) => p.id === (after ? span.b : span.a))!
+  const dx = end.x - next.x,
+    dz = end.z - next.z,
+    d = Math.hypot(dx, dz) || 1
+  const point = withHeight({ id: ids.point, x: r2(end.x + (dx / d) * length), z: r2(end.z + (dz / d) * length) }, heightOf(end))
+  return {
+    points: [...line.points, point],
+    spans: [...line.spans, { ...span, id: ids.span, a: after ? ids.point : endId, b: after ? endId : ids.point }],
+  }
+}
+
 export const moved = (line: Line, id: string, x: number, z: number): Line => ({
-  points: line.points.map((p) => (p.id === id ? { id, x: r2(x), z: r2(z) } : p)),
+  points: line.points.map((p) => (p.id === id ? { ...p, x: r2(x), z: r2(z) } : p)),
   spans: line.spans,
 })
 
 /** A control piece cut at a new point: both halves have the attributes of the span. */
 export function cut(line: Line, spanId: string, at: { x: number; z: number }, ids: { point: string; span: string }): Line {
   const span = line.spans.find((s) => s.id === spanId)!
+  // The new point has the height between those of the two it is put between.
+  const [a, b] = [span.a, span.b].map((id) => line.points.find((p) => p.id === id)!)
+  const dx = b.x - a.x,
+    dz = b.z - a.z
+  const f = Math.max(0, Math.min(1, ((at.x - a.x) * dx + (at.z - a.z) * dz) / (dx * dx + dz * dz || 1)))
   return {
-    points: [...line.points, { id: ids.point, x: r2(at.x), z: r2(at.z) }],
+    points: [...line.points, withHeight({ id: ids.point, x: r2(at.x), z: r2(at.z) }, heightOf(a) + (heightOf(b) - heightOf(a)) * f)],
     spans: [...line.spans.map((s) => (s === span ? { ...s, b: ids.point } : s)), { ...span, id: ids.span, a: ids.point }],
   }
 }
 
-/** A point taken out: the span before it, with its attributes, takes over the one after it. Or why not. */
-export function removed(line: Line, id: string): Line | string {
+/**
+ * A point taken out: the span before it, with its attributes, takes over the one after it. An end point
+ * goes with its span, when no pillar stands in that (`held`: the spans that have pillars). Or why not.
+ */
+export function removed(line: Line, id: string, held?: ReadonlySet<string>): Line | string {
   if (line.points.length <= MIN_POINTS) return `The line needs at least ${MIN_POINTS} points.`
   const before = line.spans.find((s) => s.b === id),
     after = line.spans.find((s) => s.a === id)
-  if (!before || !after) return `${id} is an end of the line: it can be moved, not removed.`
+  if (!before || !after) {
+    const span = before ?? after
+    if (!span || !held) return `${id} is an end of the line: it can be moved, not removed.`
+    if (held.has(span.id)) return `${id} is an end of the line with pillars beside it: delete those first.`
+    return { points: line.points.filter((p) => p.id !== id), spans: line.spans.filter((s) => s !== span) }
+  }
   return {
     points: line.points.filter((p) => p.id !== id),
     spans: line.spans.filter((s) => s !== after).map((s) => (s === before ? { ...s, b: after.b } : s)),

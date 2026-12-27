@@ -3,6 +3,7 @@ import { dimsFor } from '../stationgen/types.ts'
 import { EXIT_LETTERS, footprint, kitEntrances } from '../stationgen/entrance-shape.ts'
 import { ENTRANCE_TYPES, METRO_LIMITS, METRO_PIERS, PILLAR_TYPES } from '../worldmap/types.ts'
 import type { MetroPillar, MetroPoint, MetroSpan, MetroStation } from '../worldmap/types.ts'
+import { heightAt, MAX_GRADE, RAIL_HEIGHT } from './height.ts'
 import { centreCurve, chainPoints } from './line.ts'
 import { frameAt, nearest, type Sampled } from './spline.ts'
 
@@ -62,7 +63,10 @@ export function checkMetro(
 ): MetroIssue[] {
   const issues: MetroIssue[] = []
   const add = (level: MetroIssue['level'], layer: MetroIssue['layer'], id: string, msg: string, x = NaN, z = NaN) => issues.push({ level, layer, id, msg, x, z })
-  for (const p of points) if (!finite(p.x) || !finite(p.z)) add('error', 'metroPoints', p.id, 'x or z is not a finite number')
+  for (const p of points) {
+    if (!finite(p.x) || !finite(p.z)) add('error', 'metroPoints', p.id, 'x or z is not a finite number')
+    if (p.h !== undefined && !within(p.h, METRO_LIMITS.height)) add('error', 'metroPoints', p.id, `height ${p.h} is outside ${METRO_LIMITS.height.join('-')} m`)
+  }
   for (const s of spans) {
     const bad = (msg: string) => add('error', 'metroSpans', s.id, msg)
     if (s.pier !== undefined && !METRO_PIERS.includes(s.pier)) bad(`unknown pier ${JSON.stringify(s.pier)}`)
@@ -135,6 +139,21 @@ export function checkMetro(
       worst = null
     }
   }
+  // Too steep: the steepest place of each stretch, at the control point beside it.
+  if (curve.h) {
+    let steep: { g: number; s: number } | null = null
+    for (let s = CHORD; s <= curve.length - CHORD + 5; s += 5) {
+      const g = s <= curve.length - CHORD ? Math.abs(heightAt(curve, s + CHORD) - heightAt(curve, s - CHORD)) / (2 * CHORD) : 0
+      if (g > MAX_GRADE) {
+        if (!steep || g > steep.g) steep = { g, s }
+      } else if (steep) {
+        const near = chain.reduce((best, p, i) => (Math.abs(curve.sAt[i] - steep!.s) < Math.abs(curve.sAt[best] - steep!.s) ? i : best), 0)
+        const f = frameAt(curve, steep.s)
+        add('warning', 'metroPoints', chain[near].id, `the line climbs ${(steep.g * 100).toFixed(1)}% here, over ${MAX_GRADE * 100}%`, f.x, f.z)
+        steep = null
+      }
+    }
+  }
   const at =stations.map((st) => ({ st, ...nearest(curve, st.x, st.z) })).sort((p, q) => p.s - q.s)
   at.forEach(({ st, s, d }, i) => {
     if (d > 5) add('error', 'metroStations', st.id, `${d.toFixed(1)} m off the line`, st.x, st.z)
@@ -142,6 +161,8 @@ export function checkMetro(
     const next = at[i + 1]
     if (next && next.s - s < (st.length + next.st.length) / 2) add('error', 'metroStations', st.id, `overlaps ${next.st.id}`, st.x, st.z)
     const warn = (msg: string) => add('warning', 'metroStations', st.id, msg, st.x, st.z)
+    if ([-0.5, -0.25, 0, 0.25, 0.5].some((k) => Math.abs(heightAt(curve, s + k * st.length) - RAIL_HEIGHT) > 0.2))
+      warn(`the line is not ${RAIL_HEIGHT} m high here: stations are built at that height only`)
     if (s - st.length / 2 < -0.5 || s + st.length / 2 > curve.length + 0.5) warn('reaches past the end of the line')
     const platform = 2 * dimsFor('side', st.length).platformHalf
     if (platform < TRAIN) warn(`its platforms are ${Math.round(platform)} m, shorter than the ${TRAIN} m train`)

@@ -5,7 +5,16 @@ export type Pt = [number, number]
 export type Degree = 2 | 3
 
 /** The curve sampled every `step` metres; `sAt[i]` is the arc length at point i's Greville place. */
-export type Sampled = { xz: number[]; step: number; length: number; sAt: number[] }
+export type Sampled = {
+  xz: number[]
+  step: number
+  length: number
+  sAt: number[]
+  /** The curve's parameter at each sample. */
+  us?: number[]
+  /** Rail height above ground at each sample (./height.ts); absent: the usual one everywhere. */
+  h?: number[]
+}
 
 function knots(n: number, p: number) {
   const t: number[] = []
@@ -92,11 +101,13 @@ export function sampleSpline(pts: readonly Pt[], degree: Degree, step = 1): Samp
   const length = d.s[d.s.length - 1]
   const count = Math.max(1, Math.round(length / step))
   const even = length / count
-  const xz: number[] = []
+  const xz: number[] = [],
+    us: number[] = []
   for (let i = 0; i <= count; i++) {
     const q = i === count ? length : i * even,
       j = after(d.s, q),
       f = (q - d.s[j - 1]) / (d.s[j] - d.s[j - 1] || 1)
+    us.push(d.us[j - 1] + (d.us[j] - d.us[j - 1]) * f)
     xz.push(d.xz[j - 1][0] + (d.xz[j][0] - d.xz[j - 1][0]) * f, d.xz[j - 1][1] + (d.xz[j][1] - d.xz[j - 1][1]) * f)
   }
   const sAt = greville(pts.length, degree).map((u) => {
@@ -104,7 +115,7 @@ export function sampleSpline(pts: readonly Pt[], degree: Degree, step = 1): Samp
       f = (u - d.us[j - 1]) / (d.us[j] - d.us[j - 1] || 1)
     return d.s[j - 1] + (d.s[j] - d.s[j - 1]) * f
   })
-  return { xz, step: even, length, sAt }
+  return { xz, step: even, length, sAt, us }
 }
 
 /** Arc length at parameter u of the curve. */

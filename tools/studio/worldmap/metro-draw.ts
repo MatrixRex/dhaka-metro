@@ -1,5 +1,6 @@
 // The metro line of the map data: its control line, the curve, the stations and the pillars. Built
 // from the layers when first drawn, the pillars again when they are edited or dragged.
+import { PILLAR_FROM } from '../../../src/metro/height.ts'
 import { centreCurve, chainPoints } from '../../../src/metro/line.ts'
 import { curveChange } from '../../../src/metro/line-edit.ts'
 import { frameAt, nearest } from '../../../src/metro/spline.ts'
@@ -31,6 +32,9 @@ function pathOf(xz: readonly number[], skip?: [number, number]) {
   }
   return path
 }
+
+/** Under this the track is drawn as lying on the ground. */
+const GROUND_UNDER = 1.5
 
 /** The deck is drawn and culled in pieces of about this length. */
 const DECK_PIECE = 200
@@ -90,7 +94,20 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       const f = frameAt(centre, s)
       return [beside(f, -DIM.parapetOuter - 3), beside(f, DIM.parapetOuter + 3)] as const
     })
-    return { chain, centre, curve, control, pieces, ticks }
+    // Where the line is low: on a ramp, and on the ground.
+    const low = (from: number, to: number) => {
+      const path = new Path2D()
+      let pen = false
+      centre.h?.forEach((h, i) => {
+        if (h < from || h >= to) pen = false
+        else {
+          path[pen ? 'lineTo' : 'moveTo'](centre.xz[2 * i], centre.xz[2 * i + 1])
+          pen = true
+        }
+      })
+      return path
+    }
+    return { chain, centre, curve, control, pieces, ticks, ramp: low(GROUND_UNDER, PILLAR_FROM), ground: low(0, GROUND_UNDER) }
   }
   /** The platforms of the stations as shown, as the station kit lays them out. */
   function buildPlatforms() {
@@ -293,6 +310,12 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       ctx.strokeStyle = colour.fill
       ctx.lineWidth = 2 * DIM.parapetOuter - 2 * Math.min(DIM.parapetOuter - DIM.parapetInner, 1.5 * g.px)
       for (const p of decks) ctx.stroke(p)
+      if (!d) {
+        ctx.strokeStyle = PALETTE.metro.ramp
+        ctx.stroke(b.ramp)
+        ctx.strokeStyle = PALETTE.metro.ground
+        ctx.stroke(b.ground)
+      }
       if (stale(platformsRev)) platforms = undefined
       if (!store.previewCount) platformsRev = store.previewRev
       if (g.cam.scale >= 0.15)
@@ -446,6 +469,9 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
         ctx.arc(p.x, p.z, r, 0, Math.PI * 2)
       }
       ctx.fill()
+      if (g.cam.scale >= 0.3)
+        for (const p of chain as typeof b.chain)
+          if (p.h !== undefined && inView(g, p.x, p.z, 0)) g.label(`${p.h} m high`, p.x, p.z, { dy: -12, fill: '#ffb340', size: 11 })
       if (g.cam.scale >= 1.5) for (const p of chain as typeof b.chain) if (inView(g, p.x, p.z, 0)) g.label(p.id, p.x, p.z, { dy: 12, fill: PALETTE.metro.control, size: 10 })
     }),
   ]

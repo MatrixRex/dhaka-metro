@@ -2,11 +2,12 @@
 // joint line between them (the segment joints read on the parapets and webs in every photo),
 // a thin open gap and end faces at the simply supported span ends, a separate deck-top tone.
 import type { Ctx } from '../stationgen/geom'
+import { PILLAR_FROM, RAIL_HEIGHT } from '../metro/height.ts'
 import { DIM, V } from './kit'
 import type { GirderRun, Placed } from './layout'
 import type { Path } from './path'
 import { DECK_RUNS, PARAPET_RUNS, boxProfile } from './sections'
-import { pathMapper, sweep, tint } from './sweep'
+import { pathMapper, sweep, tint, type Profile } from './sweep'
 import { lodOf } from './lod'
 
 function hash(i: number, k: number) {
@@ -65,10 +66,68 @@ export function girderRun(ctx: Ctx, path: Path, g: GirderRun, seed: number) {
   })
 }
 
+/** Rail level under which the girder stands on a solid ramp. */
+const RAMP_UNDER = PILLAR_FROM - RAIL_HEIGHT
+
+/** The parts of from..to where the line is low, their ends found to a few centimetres. */
+function lowParts(path: Path, from: number, to: number): [number, number][] {
+  const low = (s: number) => path.frame(s).y < RAMP_UNDER
+  const n = Math.max(1, Math.ceil((to - from) / 2))
+  const out: [number, number][] = []
+  let start: number | null = low(from) ? from : null
+  for (let i = 1, a = from; i <= n; i++) {
+    const b = from + ((to - from) * i) / n
+    if (low(b) !== (start !== null)) {
+      let lo = a,
+        hi = b
+      for (let k = 0; k < 6; k++) {
+        const mid = (lo + hi) / 2
+        if (low(mid) === (start !== null)) lo = mid
+        else hi = mid
+      }
+      if (start === null) start = hi
+      else {
+        out.push([start, lo])
+        start = null
+      }
+    }
+    a = b
+  }
+  if (start !== null) out.push([start, to])
+  return out
+}
+
+/**
+ * The solid ramp under a girder where the line is too low for pillars: retaining walls just inside the
+ * parapets' faces, from under the ground up into the deck. Near the ground it is all buried.
+ */
+function ramp(ctx: Ctx, path: Path, g: GirderRun) {
+  for (const [a, b] of lowParts(path, g.from, g.to)) {
+    if (b - a < 0.1) continue
+    const n = Math.max(1, Math.ceil((b - a) / (lodOf(ctx) === 0 ? DIM.segment : 3 * DIM.segment)))
+    const stations = Array.from({ length: n + 1 }, (_, i) => a + ((b - a) * i) / n)
+    const profile = (s: number): Profile => {
+      const { c, e, yT } = g.params(s)
+      const x0 = c - e + 0.06,
+        x1 = c + e - 0.06,
+        y0 = DIM.ground - path.frame(s).y - 0.3,
+        y1 = yT - 0.2
+      return [
+        [[x0, y0], [x1, y0]],
+        [[x1, y0], [x1, y1]],
+        [[x1, y1], [x0, y1]],
+        [[x0, y1], [x0, y0]],
+      ]
+    }
+    sweep(ctx, pathMapper(path), profile, stations, { style: V.pier, caps: [true, true] })
+  }
+}
+
 export function girders(ctx: Ctx, path: Path, p: Placed) {
   ctx.group = 'girder'
   p.girders.forEach((g, j) => {
     girderRun(ctx, path, g, p.i * 31 + j)
+    ramp(ctx, path, g)
     // expansion joint at the start of a simply supported span: a dark seal recessed in the gap,
     // so the joint reads as a dark line (and the sky does not show through it)
     // (not where a merge's wide box starts behind two single girders: there it would show between them)

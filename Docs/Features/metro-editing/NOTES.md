@@ -87,3 +87,9 @@ Studio, Stations adapter: pick the station "Uttara North". Code: `src/stationgen
 - C, concourse close up: `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-9113d7f3-867e-4f01-810b-8d5d659c6180.jpg`
 - Assumed, not seen: two island platforms, each between a running line and its outer single track, outer tracks at ±13.5 m (`UTTARA.outer`; slider in the panel). The demo's track preset has ±11.3 m.
 - Studio only: the game, map data and the other stations are unchanged.
+
+## Line height and the Diabari depot (2026-12-27)
+User: the line comes down to the ground at the Diabari depot; the map did not load there. Screenshot shows the descent between the viaduct north of Uttara North and the depot entrance.
+- Imagery is served over the depot (`EXTRA_AREAS`, `src/worldmap/tiles.ts`). The vector map data there is not there to fetch (frozen); it is drawn by hand.
+- Height is per control point (`h`), cubic B-spline; under 7 m a solid ramp, no pillars. Stations stay at 14 m and the game's train stays level (not built).
+- The real line's turn into the depot is not in the data: the user draws it (Extend the line).

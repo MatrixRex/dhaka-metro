@@ -21,7 +21,9 @@ test('the track is left of the centre, with chainage 0 at the first stop mark', 
   const [x, z] = line.samples[0]
   // Southbound, left is east.
   assert.ok(Math.abs(x - OFFSET) < 1e-6, 'x ' + x)
-  assert.ok(Math.abs(z - (400 + 60 - 400)) < 1e-3, 'z ' + z)
+  // The line goes on 460 m back from the first stop mark: it is sampled from its head.
+  assert.equal(line.start, -460)
+  assert.ok(Math.abs(z) < 1e-3, 'z ' + z)
   assert.deepEqual(line.limits.map((l) => l[2]), [80])
 })
 
