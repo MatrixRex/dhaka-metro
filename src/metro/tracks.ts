@@ -125,15 +125,16 @@ export function placeTracks(input: TrackInput): TrackLayout {
   const inLine = (s: number) => Math.min(length, Math.max(0, s))
   const where = (s: number) => `${(s - centre).toFixed(0)} m`
 
-  /** Checks a turnout's lead against its parent and the line's curve. */
-  function checkLead(name: string, parent: LaidTrack, s0: number, s1: number) {
+  /** Checks a turnout's lead: `drift` is what should hold still along it, `steep` how fast it may
+   *  change before it is worth a warning; the line's own curve too. */
+  function checkLead(name: string, what: string, drift: (s: number) => number, steep: number, s0: number, s1: number) {
     let slope = 0,
       radius = Infinity
     for (let s = s0; s <= s1 + 1e-6; s += 2) {
-      slope = Math.max(slope, Math.abs(parent.u(s + 0.5) - parent.u(s - 0.5)))
+      slope = Math.max(slope, Math.abs(drift(s + 0.5) - drift(s - 0.5)))
       if (input.radius) radius = Math.min(radius, input.radius(inLine(s)))
     }
-    if (slope > 0.01) warnings.push(`${name}: ${nameOf(parent.id)} is not parallel along the lead at ${where(s0)}`)
+    if (slope > steep) warnings.push(`${name}: ${what} not parallel along the lead at ${where(s0)}`)
     if (radius < MIN_CURVE) warnings.push(`${name}: turnout on a curve of radius ${radius.toFixed(0)} m at ${where(s0)} (needs ${MIN_CURVE} m)`)
   }
 
@@ -200,7 +201,7 @@ export function placeTracks(input: TrackInput): TrackLayout {
           b = Math.max(toe, toe + dir * len)
         switches.push({ main: parent.id, branch: t.id, toe, dir, sigma, length: len })
         joins.push({ a: parent.id, b: t.id, s0: a, s1: b })
-        checkLead(name, parent, a, b)
+        checkLead(name, `${nameOf(parent.id)} is`, parent.u, 0.01, a, b)
       }
       const radius = bendRadius(u, s0, s1)
       if (radius < TURN.radius) warnings.push(`${name}: bends to a radius of ${radius.toFixed(0)} m (a turnout is ${TURN.radius} m)`)
@@ -264,8 +265,10 @@ export function placeTracks(input: TrackInput): TrackLayout {
     switches.push({ main: l.from, branch: l.id, toe, dir: 1, sigma, length: ld.length })
     switches.push({ main: l.to, branch: l.id, toe: far, dir: -1, sigma: sigma > 0 ? -1 : 1, length: ld.length })
     joins.push({ a: l.from, b: l.to, s0: toe, s1: far })
-    checkLead(name, from, toe, toe + ld.arc)
-    checkLead(name, to, far - ld.arc, far)
+    // a crossover rides on the track it leaves, so it can only kink where it meets the far one
+    const pair = `${nameOf(l.from)} and ${nameOf(l.to)} are`
+    checkLead(name, pair, () => 0, 0.02, toe, toe + ld.arc)
+    checkLead(name, pair, apart, 0.02, far - ld.arc, far)
   }
 
   // zones: each turnout and a little past it, clear of the station
