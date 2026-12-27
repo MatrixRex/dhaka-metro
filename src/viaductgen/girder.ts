@@ -101,7 +101,7 @@ function lowParts(path: Path, from: number, to: number): [number, number][] {
  * The solid ramp under a girder where the line is too low for pillars: retaining walls just inside the
  * parapets' faces, from under the ground up into the deck. Near the ground it is all buried.
  */
-function ramp(ctx: Ctx, path: Path, g: GirderRun) {
+export function ramp(ctx: Ctx, path: Path, g: GirderRun, caps: [boolean, boolean] = [true, true]) {
   for (const [a, b] of lowParts(path, g.from, g.to)) {
     if (b - a < 0.1) continue
     const n = Math.max(1, Math.ceil((b - a) / (lodOf(ctx) === 0 ? DIM.segment : 3 * DIM.segment)))
@@ -119,7 +119,7 @@ function ramp(ctx: Ctx, path: Path, g: GirderRun) {
         [[x0, y1], [x0, y0]],
       ]
     }
-    sweep(ctx, pathMapper(path), profile, stations, { style: V.pier, caps: [true, true] })
+    sweep(ctx, pathMapper(path), profile, stations, { style: V.pier, caps: [a > g.from + 1e-6 || caps[0], b < g.to - 1e-6 || caps[1]] })
   }
 }
 
@@ -128,14 +128,18 @@ export function girders(ctx: Ctx, path: Path, p: Placed) {
   p.girders.forEach((g, j) => {
     girderRun(ctx, path, g, p.i * 31 + j)
     ramp(ctx, path, g)
-    // expansion joint at the start of a simply supported span: a dark seal recessed in the gap,
-    // so the joint reads as a dark line (and the sky does not show through it)
     // (not where a merge's wide box starts behind two single girders: there it would show between them)
     const mergeStart = p.spec.type === 'split' && p.spec.dir === 'merge' && Math.abs(g.a - p.s0) < 1e-6
-    if (g.capA && g.from > g.a + 1e-6 && !mergeStart && !g.noSeal && lodOf(ctx) < 2) {
-      const bp = g.params(g.a)
-      const seal = { ...bp, e: bp.e - 0.05, b: bp.b - 0.05, w: bp.w - 0.05, D: bp.D - 0.08, top: bp.top - 0.05, yT: bp.yT - 0.015 }
-      sweep(ctx, pathMapper(path), () => boxProfile(seal, lodOf(ctx)), [g.a - (g.from - g.a) - 0.002, g.from + 0.002], { style: V.pad, caps: [true, true] })
-    }
+    if (g.capA && g.from > g.a + 1e-6 && !mergeStart && !g.noSeal && lodOf(ctx) < 2) seal(ctx, path, g)
   })
+}
+
+/**
+ * The expansion joint at the start of a simply supported span: a dark seal recessed in the gap,
+ * so the joint reads as a dark line (and the sky does not show through it).
+ */
+export function seal(ctx: Ctx, path: Path, g: GirderRun) {
+  const bp = g.params(g.a)
+  const section = { ...bp, e: bp.e - 0.05, b: bp.b - 0.05, w: bp.w - 0.05, D: bp.D - 0.08, top: bp.top - 0.05, yT: bp.yT - 0.015 }
+  sweep(ctx, pathMapper(path), () => boxProfile(section, lodOf(ctx)), [g.a - (g.from - g.a) - 0.002, g.from + 0.002], { style: V.pad, caps: [true, true] })
 }

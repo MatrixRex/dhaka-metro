@@ -37,7 +37,9 @@ import { moved as movedPoint, type Line as MetroLine } from '../../../src/metro/
 import { dragged as draggedPillar, metroData, metroOutlines, partsOnMap, pillarAt, pillarText, spanAt, beside as besideLine, controlAt, controlPointAt, cutEdits, lineEdits, removePoints, planStation, shownStation, stationAt, stationHandles, stationPreviews, stationText, type StationHandle, type StationPlan, draggedEntrance, entranceAt, entranceRings, entranceSpot, entranceText, yardOf } from './metro-edit'
 import { stationArc } from '../../../src/metro/station-edit.ts'
 import { nearest } from '../../../src/metro/spline.ts'
-import type { MetroPillar, MetroStation } from '../../../src/worldmap/types.ts'
+import type { MetroPillar, MetroStation, MetroTrack } from '../../../src/worldmap/types.ts'
+import { withHeights } from '../../../src/viaductgen/yard-bays.ts'
+import { fillHeights } from '../../../src/metro/yard.ts'
 import type { DrawContext, MapLayer, Point, WorldMapView } from './view'
 
 export { EDITABLE }
@@ -242,6 +244,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
   let inHand = true
   let drag: Drag | null = null
   const listeners = new Set<(t: readonly Target[]) => void>()
+  /** Told when another point of the selected shape is held, or none. */
+  const held = new Set<() => void>()
   const points = createRoadPoints({ store, roads: env.roads, network: env.network })
 
   const sameList = (a: readonly Target[], b: readonly Target[]) => a.length === b.length && a.every((t, i) => same(t, b[i]))
@@ -257,8 +261,10 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     })
     if (sameList(clean, selection)) {
       // A click on it again lets go of its corner.
-      if (activeVertex) view.redraw()
+      if (!activeVertex) return
+      view.redraw()
       activeVertex = null
+      for (const fn of held) fn()
       return
     }
     selection = clean.map((t) => ({ layer: t.layer, id: t.id, ...(t.arm && { arm: t.arm }) }))
@@ -388,10 +394,38 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     return true
   }
 
-  /** Raises or lowers the selected control points of the metro line; false when none are selected. */
+  /**
+   * The same for drawn tracks: the point held, or every point of the selected tracks. `h` gives the
+   * new height from the old one; null leaves a point to take its height from its neighbours.
+   */
+  function trackHeights(h: (was: number) => number | null, say = true): boolean {
+    const [lo, hi] = METRO_LIMITS.height
+    const tracks = selection.filter((t) => t.layer === 'metroTracks' && editable(t))
+    if (!tracks.length) return false
+    const at = tracks.length === 1 ? activeVertex?.vertex : undefined
+    const to = (was: number) => {
+      const next = h(was)
+      return next === null ? null : Math.max(lo, Math.min(hi, Math.round(next * 10) / 10))
+    }
+    const made: number[] = []
+    const edits = tracks.flatMap((t): Edit[] => {
+      const f = store.get('metroTracks', t.id) as unknown as MetroTrack
+      const points = at === undefined ? Array.from({ length: f.line.length / 2 }, (_, i) => i) : [at]
+      const next = withHeights(f, points, to)
+      made.push(...fillHeights(next.line, next.h).filter((_, i) => points.includes(i)))
+      return JSON.stringify(next) === JSON.stringify(f) ? [] : [{ layer: 'metroTracks', id: t.id, after: next as unknown as Edit['after'] }]
+    })
+    const who = tracks.length > 1 ? `${tracks.length} tracks` : at === undefined ? tracks[0].id : `point ${at + 1} of ${tracks[0].id}`
+    const text = `${who}: ${[...new Set(made.map((v) => Math.round(v * 10) / 10))].join(', ')} m high`
+    if (edits.length) store.commit(`Set the height of ${text}`, edits)
+    if (say) env.say?.(text)
+    return true
+  }
+
+  /** Raises or lowers the selected control points of the metro line, or of drawn tracks; false when none are selected. */
   function raisePoints(by: number): boolean {
     const ids = selection.filter((t) => t.layer === 'metroPoints' && editable(t)).map((t) => t.id)
-    if (!ids.length) return false
+    if (!ids.length) return trackHeights((was) => was + by)
     const [lo, hi] = METRO_LIMITS.height
     let line: Line = metroData(store)
     for (const id of ids) {
@@ -696,6 +730,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     if (ev.ctrlKey && !handle.mid) return void removeVertex(target, handle)
     const orig = store.get(target.layer, target.id) as Feature
     activeVertex = handle.mid ? null : { ring: handle.ring, vertex: handle.vertex, shape: ringText(orig, handle.ring) }
+    for (const fn of held) fn()
     const { line } = orig
     const end = target.layer === 'walls' && !handle.mid && (handle.vertex === 0 || handle.vertex === line.length / 2 - 1)
     const mates = end ? endsAt(wallsNear(line[2 * handle.vertex], line[2 * handle.vertex + 1]), line[2 * handle.vertex], line[2 * handle.vertex + 1]).filter((m) => m.id !== target.id || m.vertex !== handle.vertex) : []
@@ -1714,6 +1749,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     pressEntrance,
     pressLinePoint,
     raisePoints,
+    trackHeights,
     pressCut,
     pillarHandles,
     pressHeight,
@@ -1736,6 +1772,10 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       return said
     },
     describe: () => describeAll(store, selection),
+    onVertex(fn: () => void) {
+      held.add(fn)
+      return () => void held.delete(fn)
+    },
     onSelect(fn: (t: readonly Target[]) => void) {
       listeners.add(fn)
       return () => void listeners.delete(fn)

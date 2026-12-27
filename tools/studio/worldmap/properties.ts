@@ -4,11 +4,13 @@
 // "New" feature type instead.
 import { PILLAR_FROM, RAIL_HEIGHT } from '../../../src/metro/height.ts'
 import { heightOf, isEnd } from '../../../src/metro/line-edit.ts'
+import { fillHeights } from '../../../src/metro/yard.ts'
+import { BANK_UNDER, planDecks, structureWarnings } from '../../../src/viaductgen/yard-bays.ts'
 import type { FolderApi } from 'tweakpane'
 import { builtAt } from '../../../src/worldmap/kerb.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import { AREA_KINDS, CORNER_RADIUS_RANGE, ISLAND_ROUND_RANGE, BEND_RADIUS_RANGE, ROAD_FOOT_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, METRO_LIMITS, METRO_PIERS, PILLAR_TYPES, WALL_LIMITS, WALL_TYPES } from '../../../src/worldmap/types.ts'
-import type { Corner, JunctionArm, LayerName, MetroEntrance, MetroPillar, MetroPoint, MetroSpan, MetroStation, Road, Wall, RoadNode } from '../../../src/worldmap/types.ts'
+import type { Corner, JunctionArm, LayerName, MetroEntrance, MetroPillar, MetroPoint, MetroSpan, MetroStation, MetroTrack, Road, Wall, RoadNode } from '../../../src/worldmap/types.ts'
 import { addGate } from '../../../src/worldmap/wall-edit.ts'
 import { largestRadius } from '../../../src/worldmap/corner.ts'
 import { clockwise, convexHull, rowFromPolygon } from '../../../src/worldmap/convert.ts'
@@ -369,7 +371,47 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     const t = yard.tracks.get(id)
     if (!t) return 'no track: it needs two points apart'
     const radius = t.radius > 5000 ? 'straight' : `least radius ${Math.round(t.radius)} m`
-    return [`${t.curve.length.toFixed(1)} m · ${radius}`, ...yard.warnings.filter((w) => w.id === id).map((w) => w.text)].join('\n')
+    const warnings = [...yard.warnings.filter((w) => w.id === id), ...structureWarnings(yard, decksOf(yard), onRoad, id)]
+    return [`${t.curve.length.toFixed(1)} m · ${radius}`, ...new Set(warnings.map((w) => w.text))].join('\n')
+  }
+
+  const decks = new WeakMap<object, ReturnType<typeof planDecks>>()
+  function decksOf(yard: ReturnType<typeof yardOf>) {
+    let d = decks.get(yard)
+    if (!d) decks.set(yard, (d = planDecks(yard)))
+    return d
+  }
+
+  /** Is a carriageway within r of the place? The median is free. */
+  function onRoad(x: number, z: number, r: number) {
+    const net = ctx.network()
+    const road = builtAt(net, x, z, 40)
+    if (!road || !builtAt(net, x, z, road.width / 2 + r)) return false
+    return !(road.median / 2 > r && builtAt(net, x, z, road.median / 2 - r))
+  }
+
+  /** The rail's height above the ground at the held point of a track, or at all of them. */
+  function addTrackHeight(id: string) {
+    const f = store.get('metroTracks', id) as unknown as MetroTrack | undefined
+    if (!f) return
+    const n = f.line.length / 2
+    const i = select.activeVertex?.vertex
+    const points = i === undefined || i >= n ? Array.from({ length: n }, (_, k) => k) : [i]
+    const all = fillHeights(f.line, f.h)
+    const mixed = points.some((k) => all[k] !== all[points[0]])
+    const own = points.some((k) => typeof f.h?.[k] === 'number')
+    const set = (h: number | null) => {
+      select.trackHeights(() => h)
+      later()
+    }
+    const [lo, hi] = METRO_LIMITS.height
+    const what = points.length === 1 ? `point ${points[0] + 1} of ${n}` : 'all points'
+    const row = folder.addBinding({ h: all[points[0]] }, 'h', { label: `height m, ${what}${mixed ? ' (mixed)' : own ? '' : ' (inherited)'}`, min: lo, max: hi, step: 0.1, format: (v: number) => v.toFixed(1) })
+    row.element.title = `Rail above the ground. Under ${BANK_UNDER} m a ballast bank, up to ${PILLAR_FROM} m a girder on a solid ramp, above that on piers. Click a point of the track to set it alone. Page Up / Page Down raise and lower by 0.5 m (Shift 0.1).`
+    row.on('change', (ev: { value: number; last?: boolean }) => {
+      if (!applying && ev.last !== false) set(Math.round(ev.value * 10) / 10)
+    })
+    if (own) folder.addButton({ title: points.length === 1 ? 'Inherit from its neighbours' : 'Back on the ground' }).on('click', () => set(null))
   }
 
   function infoText() {
@@ -914,7 +956,10 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
       folder.addButton({ title: 'Convert to buildings' }).on('click', () => convertZone(t))
     } else if (t.layer === 'areas' && info.preview) folder.addBinding(info, 'preview', { label: 'preview', readonly: true })
-    else if (t.layer === 'metroTracks') folder.addBinding(info, 'preview', { label: 'track', readonly: true, multiline: true, rows: 3 })
+    else if (t.layer === 'metroTracks') {
+      folder.addBinding(info, 'preview', { label: 'track', readonly: true, multiline: true, rows: 3 })
+      addTrackHeight(t.id)
+    }
     else if (t.layer === 'walls') {
       folder.addBinding(info, 'preview', { label: 'wall', readonly: true })
       folder.addButton({ title: 'Add a gate' }).on('click', () => {
@@ -1187,6 +1232,9 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
   }
 
   const unsubSelect = select.onSelect(() => build())
+  const unsubVertex = select.onVertex(() => {
+    if (select.selection.length === 1 && select.selection[0].layer === 'metroTracks') later()
+  })
   const unsubFactory = factory.onChange(() => {
     if (!select.selection.length) build()
   })
@@ -1199,7 +1247,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     if (only && (only.layer === 'metroStations' || only.layer === 'metroPillars' || only.layer === 'metroSpans' || only.layer === 'metroPoints') && (reset || spanPillars || touched.some((t) => t.layer === only.layer && t.id === only.id))) return later()
     if (reset || roadHere || touched.some((t) => select.selection.some((s) => s.layer === t.layer && s.id === t.id))) {
       // The gap of the median comes and goes with its setting, and the arms of a junction are fields of their own.
-      if (only?.layer === 'roadNodes' || (only && junctionOf(only))) return later()
+      if (only?.layer === 'roadNodes' || only?.layer === 'metroTracks' || (only && junctionOf(only))) return later()
       refresh()
       // A new preview line may be needed (trees set on an area): rebuild when its presence changed.
       if (infoFor?.layer === 'areas' && !!info.preview !== ((store.get('areas', infoFor.id) as Feature | undefined)?.trees ?? 0) > 0) later()
@@ -1216,6 +1264,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     dispose() {
       alive = false
       unsubSelect()
+      unsubVertex()
       unsubFactory()
       unsubStore()
       unsubPreviews()
