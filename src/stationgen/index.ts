@@ -22,9 +22,11 @@ import { concourse } from './concourse'
 import { circulationSet } from './vertical'
 import { entrances, type EntranceLod } from './entrance'
 import { ground, approach } from './ground'
+import { uttaraSteps } from './uttara'
 
 export * from './types'
 export { stationSpec } from './layout'
+export { uttaraSpec, UTTARA, type UttaraParams } from './uttara'
 export * from './entrance-shape'
 export { createStationMaterials, STEP_PITCH, ESC_SPEED } from './materials'
 export type { StationMaterials, StationLook } from './materials'
@@ -60,6 +62,8 @@ export interface BuildOptions {
   lods?: boolean
   /** Which level of detail the part 'entrances' is built at, without `lods`. */
   entranceLod?: EntranceLod
+  /** The level of detail of a whole 'uttara' variant station. */
+  lod?: EntranceLod
 }
 
 /** The game's centre line between the tracks (src/scenery.ts, src/guideway.ts). */
@@ -80,31 +84,34 @@ export function* buildStationSteps(
   opts: BuildOptions = {},
 ): Generator<void, BuiltStation> {
   const ctx = new Ctx()
-  structure(ctx, spec)
-  yield
-  facades(ctx, spec, atlas)
-  yield
-  roof(ctx, spec)
-  yield
-  platformLevel(ctx, spec, atlas)
-  yield
-  for (const c of spec.circulation) {
-    ctx.group = 'circulation'
-    circulationSet(ctx, spec, c)
+  if (spec.variant === 'uttara') yield* uttaraSteps(ctx, spec, atlas, opts.lod ?? 0, opts)
+  else {
+    structure(ctx, spec)
     yield
-  }
-  if (opts.concourse !== false) concourse(ctx, spec)
-  if (opts.entrances !== false) {
-    entrances(ctx, spec, atlas, opts.entranceLod)
+    facades(ctx, spec, atlas)
     yield
-    if (opts.lods)
-      for (const lod of [1, 2] as const) {
-        entrances(ctx, spec, atlas, lod, 'entrances_LOD' + lod)
-        yield
-      }
+    roof(ctx, spec)
+    yield
+    platformLevel(ctx, spec, atlas)
+    yield
+    for (const c of spec.circulation) {
+      ctx.group = 'circulation'
+      circulationSet(ctx, spec, c)
+      yield
+    }
+    if (opts.concourse !== false) concourse(ctx, spec)
+    if (opts.entrances !== false) {
+      entrances(ctx, spec, atlas, opts.entranceLod)
+      yield
+      if (opts.lods)
+        for (const lod of [1, 2] as const) {
+          entrances(ctx, spec, atlas, lod, 'entrances_LOD' + lod)
+          yield
+        }
+    }
+    if (opts.ground !== false) ground(ctx, spec)
+    if (opts.approach !== false) approach(ctx, spec)
   }
-  if (opts.ground !== false) ground(ctx, spec)
-  if (opts.approach !== false) approach(ctx, spec)
   const parts = ctx.finish(materials)
   const group = new T.Group()
   group.name = 'station:' + spec.names.en
@@ -114,6 +121,7 @@ export function* buildStationSteps(
   const perGroup: Record<string, number> = {}
   for (const [name, g] of parts) {
     group.add(g)
+    if (spec.variant === 'uttara') for (const m of g.children) m.name = 'uttara_LOD' + (opts.lod ?? 0) + ':' + m.name
     let t = 0
     g.traverse((o) => {
       const m = o as T.Mesh

@@ -159,4 +159,7 @@ export interface StationSpec {
   trainTrack: number
   /** x' of the inner column rows under the concourse (default INNER_COLUMNS; moved off a road) */
   columns?: number[]
+  /** a station with its own structure and roof (uttara.ts) */
+  variant?: 'uttara'
+  uttara?: { outer: number }
 }

@@ -11,7 +11,7 @@ import { pier } from './structure'
 
 const ROAD_HALF = 230
 
-function kerb(ctx: Ctx, x0: number, x1: number, z0: number, z1: number, y: number) {
+export function kerb(ctx: Ctx, x0: number, x1: number, z0: number, z1: number, y: number) {
   // alternating black and white blocks, 0.6 m
   const along = z1 - z0 > x1 - x0
   const len = along ? z1 - z0 : x1 - x0
@@ -25,7 +25,7 @@ function kerb(ctx: Ctx, x0: number, x1: number, z0: number, z1: number, y: numbe
   }
 }
 
-function planter(ctx: Ctx, x0: number, x1: number, z0: number, z1: number, y: number) {
+export function planter(ctx: Ctx, x0: number, x1: number, z0: number, z1: number, y: number) {
   ctx.box(x0 + 0.15, x1 - 0.15, y, y + 0.12, z0 + 0.15, z1 - 0.15, C.grass, 'ny')
   kerb(ctx, x0, x0 + 0.15, z0, z1, y)
   kerb(ctx, x1 - 0.15, x1, z0, z1, y)

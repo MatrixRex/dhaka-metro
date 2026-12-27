@@ -909,6 +909,8 @@ reloadDismissBtn.addEventListener('click', () => {
   syncReloadPill()
 })
 
+window.addEventListener('studio:presets-changed', () => renderPresets())
+
 // Start stage loop and mount initial adapter.
 stage.start(() => activeAdapter)
 const ready = switchAdapter(initialAdapterId)

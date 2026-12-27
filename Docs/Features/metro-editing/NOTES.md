@@ -76,3 +76,11 @@ User: "next we need to make this, a 2-3 split rail ... for now just make the tra
 - Uttara North's south fan is joined again by 280 m, on the curve, as the satellite shows; the demo warns about turnouts on a curve there.
 - The surveyed line runs about 25 to 35 m east of the real tracks and roof at Uttara North. The line data was not changed.
 - Not done: station boxes do not widen for extra tracks; there is no control for a portal's middle legs.
+
+## Uttara North station in the kit (2026-12-27)
+Studio, Stations adapter: pick the station "Uttara North". Code: `src/stationgen/uttara.ts`. Reference photos:
+- A, station end from above: `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-be7a0db1-a1cc-49d4-9b69-edadd8a676c2.jpg`
+- B, road side: `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-758760f8-102d-4021-8fdb-f2b7e91aa017.jpg`
+- C, concourse close up: `C:\Users\matra\.t3\userdata\attachments\6ad82928-6048-4d0d-944b-442d693cc6c8-9113d7f3-867e-4f01-810b-8d5d659c6180.jpg`
+- Assumed, not seen: two island platforms, each between a running line and its outer single track, outer tracks at ±13.5 m (`UTTARA.outer`; slider in the panel). The demo's track preset has ±11.3 m.
+- Studio only: the game, map data and the other stations are unchanged.

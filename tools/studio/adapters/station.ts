@@ -18,7 +18,10 @@ import {
   type SignAtlas,
   type StationGroup,
   type StationSpec,
+  uttaraSpec,
+  UTTARA,
 } from '../../../src/stationgen/index'
+import { LodController } from '../../../src/lod/controller'
 import { stations } from '../../../src/sim'
 import { createTrain } from '../../../src/train'
 import { createSaloon } from '../../../src/saloon'
@@ -126,6 +129,24 @@ function buildPresets(spec: StationSpec): CameraPreset[] {
   ]
 }
 
+/** Views of the Uttara North variant; A, B and C are the reference photos' viewpoints. */
+function uttaraPresets(spec: StationSpec): CameraPreset[] {
+  const d = spec.dims
+  const L2 = d.length / 2
+  return [
+    { label: 'Uttara North', eye: L(-120, 55, 190), target: L(0, -4, 20), fov: 40 },
+    { label: 'Photo A: station end', eye: L(-48, 19, L2 + 128), target: L(2, 0, L2 + 10), fov: 25 },
+    { label: 'Photo B: road side', eye: L(30, -3.2, 80), target: L(15, -4.6, 25), fov: 66 },
+    { label: 'Photo C: concourse close', eye: L(-27, -5.4, 30), target: L(-17, -5.2, 6), fov: 68 },
+    { label: 'Top', eye: L(0, 390, 1), target: L(0, 0, 0), fov: 36 },
+    { label: 'Front', eye: L(0, 4, L2 + 150), target: L(0, -3, L2), fov: 27 },
+    { label: 'Far', eye: L(-520, 60, 380), target: L(0, -4, 0), fov: 28 },
+    { label: 'Side elevation', eye: L(-95, -5, 0), target: L(0, -3, 0), fov: 50 },
+    { label: 'Under the station', eye: L(-8, -12.3, 70), target: L(3, -9.5, 0), fov: 62 },
+    { label: 'Platform', eye: L(-4.6, 2.75, 60), target: L(-6.5, 2.6, 0), fov: 62 },
+  ]
+}
+
 function clockText(t: number): string {
   const s = Math.floor(((t % 86400) + 86400) % 86400)
   return [s / 3600, (s / 60) % 60, s % 60].map((v) => String(Math.floor(v)).padStart(2, '0')).join(':')
@@ -192,7 +213,9 @@ export const adapter: StudioAdapter = {
       entrance: EntranceType | 'kit' | 'stair-lift'
       entranceLod: 0 | 1 | 2
       station: number
-      kind: PlatformKind
+      kind: PlatformKind | 'uttara'
+      outer: number
+      lod: 'auto' | 0 | 1 | 2
       lifts: number
       roof: RoofType
       edge: 'auto' | RoofEdge
@@ -202,6 +225,8 @@ export const adapter: StudioAdapter = {
       entranceLod: 0,
       station: initialStation,
       kind: stations[initialStation]?.en === 'Agargaon' ? 'island' : 'side',
+      outer: UTTARA.outer,
+      lod: 'auto',
       lifts: 1,
       roof: 'vault',
       edge: 'auto',
@@ -211,7 +236,10 @@ export const adapter: StudioAdapter = {
     const materials = createStationMaterials()
     let atlas: SignAtlas | null = null
     let built: BuiltStation | null = null
-    let spec: StationSpec = stationSpec(state.kind, stationNames(state.station), undefined, state.lifts)
+    let spec: StationSpec = stationSpec('side', stationNames(state.station), undefined, state.lifts)
+    // The Uttara North variant: all three levels, switched by the shared LOD system.
+    let far: BuiltStation[] = []
+    const lod = new LodController()
     let lastElapsed = 0
     const presets: CameraPreset[] = []
 
@@ -225,7 +253,18 @@ export const adapter: StudioAdapter = {
     function placePeople() {
       const d = spec.dims
       const spots: [number, number, number][] = []
-      if (spec.kind === 'island') {
+      if (spec.variant === 'uttara') {
+        for (const [x, z] of [
+          [5.2, -14.4],
+          [9.5, 30.6],
+          [-5.4, -40],
+          [-8.8, 3.5],
+          [-5.0, 47],
+          [6.0, 50],
+        ]) {
+          spots.push([x, d.yPlatform, z])
+        }
+      } else if (spec.kind === 'island') {
         for (const [x, z] of [
           [3.9, -14.2],
           [-3.9, 18.2],
@@ -251,12 +290,19 @@ export const adapter: StudioAdapter = {
           }
         }
       }
-      for (const [x, z] of [
-        [-22.5, 66],
-        [-24.5, 40],
-        [-19.5, -78],
-        [20.0, 80],
-      ]) {
+      for (const [x, z] of spec.variant === 'uttara'
+        ? [
+            [-26, 66],
+            [-33, 20],
+            [27, 40],
+            [33, -10],
+          ]
+        : [
+            [-22.5, 66],
+            [-24.5, 40],
+            [-19.5, -78],
+            [20.0, 80],
+          ]) {
         spots.push([x, d.yGround + 0.18, z])
       }
       spots.forEach(([x, y, z], i) => {
@@ -276,6 +322,7 @@ export const adapter: StudioAdapter = {
       for (const [name, g] of built.parts) {
         g.visible = state.show[name as StationGroup] !== false
       }
+      // the far levels have no toggles of their own
       train.group.visible = state.show.train
       people.visible = state.show.people
     }
@@ -293,23 +340,35 @@ export const adapter: StudioAdapter = {
     }
 
     function refreshPresets() {
-      const next = buildPresets(spec)
+      const next = spec.variant === 'uttara' ? uttaraPresets(spec) : buildPresets(spec)
       presets.length = 0
       presets.push(...next)
+      // the bar was drawn from the old list
+      window.dispatchEvent(new CustomEvent('studio:presets-changed'))
+    }
+
+    function clearBuilt() {
+      lod.unregister('uttara')
+      for (const b of built ? [built, ...far] : []) {
+        stage.adapterRoot.remove(b.group)
+        b.dispose()
+      }
+      built = null
+      far = []
     }
 
     function rebuild() {
-      if (built) {
-        stage.adapterRoot.remove(built.group)
-        built.dispose()
-      }
+      clearBuilt()
       if (atlas) {
         atlas.texture.dispose()
       }
       const nm = stationNames(state.station)
-      spec = stationSpec(state.kind, nm, undefined, state.lifts)
-      if (state.edge !== 'auto') spec.roofEdge = state.edge
-      spec.roofType = state.roof
+      if (state.kind === 'uttara') spec = uttaraSpec(nm, { outer: state.outer }, stations[0].length)
+      else {
+        spec = stationSpec(state.kind, nm, undefined, state.lifts)
+        if (state.edge !== 'auto') spec.roofEdge = state.edge
+        spec.roofType = state.roof
+      }
 
       // One type at all four entrances, to look at it.
       if (state.entrance !== 'kit') {
@@ -322,10 +381,33 @@ export const adapter: StudioAdapter = {
       materials.setAtlas(atlas.texture)
       built = buildStation(spec, materials, atlas, { entranceLod: state.entranceLod })
       stage.adapterRoot.add(built.group)
+      if (spec.variant === 'uttara') {
+        far = ([1, 2] as const).map((l) => buildStation(spec, materials, atlas!, { lod: l }))
+        for (const b of far) stage.adapterRoot.add(b.group)
+        const all = [built, ...far]
+        built.group.updateMatrixWorld(true)
+        const d = spec.dims
+        lod.register({
+          id: 'uttara',
+          lodClass: 'large',
+          levels: all.map((b) => b.group),
+          // the station itself, not its approaches and the street
+          bounds: new T.Box3(new T.Vector3(CENTRE_X - d.half, d.yGround, -d.length / 2), new T.Vector3(CENTRE_X + d.half, d.yCrest, d.length / 2)),
+          triangles: all.map((b) => b.stats.triangles),
+          manageShadows: true,
+        })
+        lod.forceLod = state.lod === 'auto' ? null : state.lod
+      }
 
       // Front of the train at z = -60 (chainage 60 past the platform centre), matching the game.
-      const x = CENTRE_X + spec.tracks[spec.trainTrack]
-      train.place((s) => ({ x, z: -s }), 60, { x: 0, z: 0 })
+      if (spec.variant === 'uttara') {
+        // as in the station-end photo: heading north on the +x running line, its nose just out of the roof
+        const x = CENTRE_X + spec.tracks[2]
+        train.place((s) => ({ x, z: s }), spec.dims.length / 2 + 6, { x: 0, z: 0 })
+      } else {
+        const x = CENTRE_X + spec.tracks[spec.trainTrack]
+        train.place((s) => ({ x, z: -s }), 60, { x: 0, z: 0 })
+      }
 
       placePeople()
       applyShow()
@@ -346,7 +428,7 @@ export const adapter: StudioAdapter = {
     })
     const layoutBinding = panel.addBinding(state, 'kind', {
       label: 'Layout',
-      options: { Island: 'island', Side: 'side' },
+      options: { Island: 'island', Side: 'side', 'Uttara North (4 tracks)': 'uttara' },
     })
     const liftsBinding = panel.addBinding(state, 'lifts', {
       label: 'Lifts / side',
@@ -367,8 +449,14 @@ export const adapter: StudioAdapter = {
       .on('change', () => rebuildBusy())
     panel.addBinding(state, 'entranceLod', { label: 'Entrance LOD', options: { LOD0: 0, LOD1: 1, LOD2: 2 } }).on('change', () => rebuildBusy())
 
+    panel.addBinding(state, 'outer', { label: 'Outer tracks ±', min: 11, max: 14.5, step: 0.1 }).on('change', (e: { last?: boolean }) => e.last && state.kind === 'uttara' && rebuildBusy())
+    panel
+      .addBinding(state, 'lod', { label: 'Uttara LOD', options: { Auto: 'auto', LOD0: 0, LOD1: 1, LOD2: 2 } })
+      .on('change', () => (lod.forceLod = state.lod === 'auto' ? null : state.lod))
+
     stationBinding.on('change', () => {
-      state.kind = stations[state.station]?.en === 'Agargaon' ? 'island' : 'side'
+      const en = stations[state.station]?.en
+      state.kind = en === 'Uttara North' ? 'uttara' : en === 'Agargaon' ? 'island' : 'side'
       layoutBinding.refresh()
       rebuildBusy()
     })
@@ -390,6 +478,7 @@ export const adapter: StudioAdapter = {
       presets,
       update(_dt, elapsed) {
         train.updateLod(stage.camera)
+        lod.update(stage.camera, undefined, _dt)
         lastElapsed = elapsed
         aimSun()
         syncNight()
@@ -405,14 +494,16 @@ export const adapter: StudioAdapter = {
         const tris = (built.stats.triangles / 1000).toFixed(0)
         const clk = clockText(stage.getHour() * 3600 + lastElapsed)
         const exits = built.stats.perGroup.entrances ?? 0
+        if (spec.variant === 'uttara') {
+          const levels = [built, ...far].map((b, i) => `LOD${i} ${b.stats.triangles} tris/${b.stats.meshes} draws`).join(' · ')
+          const shown = [built, ...far].findIndex((b) => b.group.visible)
+          return `${nm}: showing LOD${shown} · ${levels} · clock ${clk}`
+        }
         return `${nm} (${state.kind}): ${built.stats.meshes} meshes, ${tris}k tris · entrances ${exits} tris · clock ${clk}`
       },
       dispose() {
-        if (built) {
-          stage.adapterRoot.remove(built.group)
-          built.dispose()
-          built = null
-        }
+        clearBuilt()
+        lod.dispose()
         if (atlas) {
           atlas.texture.dispose()
           atlas = null
