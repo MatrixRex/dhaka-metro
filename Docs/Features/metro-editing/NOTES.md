@@ -104,3 +104,12 @@ User: "studio is about edit time performance. and game is about runtime performa
 - Measure frame time, draw calls, triangles and load time before and after on the user's machine.
 - Station detail levels today: the game has LOD0/1/2 for entrances only; the station body is always full detail (surfaces are split into slabs, small things hidden far off). No HLOD. In Studio only Uttara North has LOD0/1/2 for the body. AGENTS.md asks for LODs: the body needs them, and an HLOD per station (one merged far mesh), when this goes into the game.
 - Uttara North (`src/stationgen/uttara.ts`) is not used by the game, demo editor or World Map yet.
+
+## Station LOD and HLOD (later; user, 2026-12-27: "we build the LOD later")
+Today: see the levels line above. A station body is about 280-290k triangles at any distance (Uttara North 417k, with 21k and 6k far levels in Studio only).
+To build, for every station layout, through the shared LOD system (`src/lod`, AGENTS.md rules):
+- LOD0: full detail, as now.
+- LOD1: mid distance; drop small parts (bolts, fittings, railing posts, truss webs), simple columns and struts, no bevel. Uttara North's LOD1 is the model.
+- HLOD: one very light mesh per station for far away (roof, concourse box, deck, piers), a draw or two.
+- No visible jump or flicker at the switch; report triangles and draws per level; measure frame time in the game before and after.
+- Entrances already have their own levels; keep them working alongside.
