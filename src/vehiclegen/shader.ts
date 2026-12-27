@@ -61,6 +61,7 @@ const fragmentShader = /* glsl */ `
 uniform bool receiveShadow;
 #include <shadowmask_pars_fragment>
 #include <fog_pars_fragment>
+#include <dithering_pars_fragment>
 uniform vec3 sun, sunColour, skyColour, groundColour;
 uniform float reflections, lamps, lampBoost, amber;
 uniform sampler2D baseMap, segmentMap, filmMap, wearMap, impactMap, letters;
@@ -171,6 +172,12 @@ void main(){
  #include <tonemapping_fragment>
  #include <colorspace_fragment>
  #include <fog_fragment>
+ // For the Studio's roughness and normal views (tools/studio/view-modes.ts); no effect in the game.
+ // This shader has a gloss strength rather than a roughness, so it is shown inverted.
+ #define STUDIO_SURFACE
+ float studioRoughness=1.-spec;
+ vec3 studioNormal=N;
+ #include <dithering_fragment>
 }
 `
 /** Light on the vehicles. A host shares these objects and updates their values. */

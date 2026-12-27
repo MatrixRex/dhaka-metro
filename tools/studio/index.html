@@ -63,15 +63,38 @@
 
             <span class="pill-divider" aria-hidden="true"></span>
 
+            <div class="view-tools" role="toolbar" aria-label="View">
+              <select class="tool-select" id="draw-mode" title="Draw mode" aria-label="Draw mode">
+                <option value="shaded">Shaded</option>
+                <option value="solid">Solid</option>
+                <option value="roughness">Roughness</option>
+                <option value="normals">Normals</option>
+              </select>
+              <button type="button" class="tool-btn" id="wire-toggle" aria-pressed="false" title="Wireframe overlay">Wireframe</button>
+              <span class="tool-split">
+                <button type="button" class="tool-btn" id="hdri-toggle" aria-pressed="false" title="Test HDRI lighting">HDRI</button>
+                <button type="button" class="tool-btn" id="hdri-more" popovertarget="hdri-panel" title="HDRI settings" aria-label="HDRI settings">▾</button>
+              </span>
+            </div>
+
+            <span class="pill-divider" aria-hidden="true"></span>
+
             <div class="nav-hint" aria-label="Viewport controls" title="LMB: Orbit around center hit · RMB+WASD/QE: Fly (+Shift fast, Wheel speed) · MMB/Shift+LMB: Pan · Wheel: Zoom">
               <span><b>LMB</b> Orbit</span>
               <span><b>RMB+WASD</b> Fly</span>
               <span><b>MMB</b> Pan</span>
             </div>
-
-            <span class="pill-divider" id="preset-divider" hidden aria-hidden="true"></span>
-            <div class="preset-bar" id="preset-bar" role="group" aria-label="Camera presets"></div>
           </div>
+        </div>
+
+        <div class="tool-panel" id="hdri-panel" popover>
+          <label>Intensity <input type="range" id="hdri-intensity" min="0" max="3" step="0.05" /><output></output></label>
+          <label>Rotation <input type="range" id="hdri-rotation" min="-180" max="180" step="1" /><output></output></label>
+          <label>Show behind <input type="checkbox" id="hdri-background" /></label>
+        </div>
+
+        <div class="preset-corner" id="preset-corner" hidden>
+          <select class="tool-select" id="preset-select" title="Camera presets (keys 1-9)" aria-label="Camera presets"></select>
         </div>
 
         <div class="pivot-dot" id="pivot-dot" hidden aria-hidden="true"></div>

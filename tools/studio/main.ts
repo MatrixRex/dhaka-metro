@@ -16,6 +16,7 @@ import type {
   StudioAdapter,
 } from './adapters/types'
 import { createStudioStage } from './stage'
+import type { ViewMode } from './view-modes'
 import { requestHomeView } from './world3d/home'
 
 interface AdapterEntry {
@@ -275,8 +276,16 @@ const syncWsEl = requireEl<HTMLSpanElement>('sync-ws')
 const canvas = requireEl<HTMLCanvasElement>('studio-canvas')
 const activeNameEl = requireEl<HTMLSpanElement>('active-adapter-name')
 const activeSummaryEl = requireEl<HTMLSpanElement>('active-adapter-summary')
-const presetDividerEl = requireEl<HTMLSpanElement>('preset-divider')
-const presetBarEl = requireEl<HTMLDivElement>('preset-bar')
+const presetCornerEl = requireEl<HTMLDivElement>('preset-corner')
+const presetSelectEl = requireEl<HTMLSelectElement>('preset-select')
+const drawModeEl = requireEl<HTMLSelectElement>('draw-mode')
+const wireToggleEl = requireEl<HTMLButtonElement>('wire-toggle')
+const hdriToggleEl = requireEl<HTMLButtonElement>('hdri-toggle')
+const hdriMoreEl = requireEl<HTMLButtonElement>('hdri-more')
+const hdriPanelEl = requireEl<HTMLDivElement>('hdri-panel')
+const hdriIntensityEl = requireEl<HTMLInputElement>('hdri-intensity')
+const hdriRotationEl = requireEl<HTMLInputElement>('hdri-rotation')
+const hdriBackgroundEl = requireEl<HTMLInputElement>('hdri-background')
 const pivotDotEl = requireEl<HTMLDivElement>('pivot-dot')
 const busyPillEl = requireEl<HTMLDivElement>('busy-pill')
 const busyLabelEl = requireEl<HTMLSpanElement>('busy-label')
@@ -379,8 +388,6 @@ buildEnvControls(stageFolder, {
 
 const stageControlsState = {
   ground: true,
-  wireframe: false,
-  solid: false,
   gamePost: true,
   quality: 'Balanced' as 'Low' | 'Balanced' | 'High',
 }
@@ -405,28 +412,52 @@ groundBinding.on('change', (ev: { value: boolean }) => {
   stage.setGroundVisible(ev.value)
 })
 
-const wireframeBinding = stageFolder.addBinding(stageControlsState, 'wireframe', {
-  label: 'Wireframe',
-})
-wireframeBinding.on('change', (ev: { value: boolean }) => {
-  stage.setWireframe(ev.value)
-})
-
-const solidBinding = stageFolder.addBinding(stageControlsState, 'solid', { label: 'Solid' })
-solidBinding.on('change', (ev: { value: boolean }) => {
-  stage.setSolid(ev.value)
-})
-
 stageFolder.addButton({ title: 'Reset View' }).on('click', () => {
   resetActiveView()
 })
 
-// A made-up HDR surrounding to test reflections against (tools/studio/hdri.ts). Starts off.
-const hdriFolder = stageFolder.addFolder({ title: 'Test HDRI', expanded: true })
-hdriFolder.addBinding(stage.hdri, 'enabled', { label: 'Enabled' })
-hdriFolder.addBinding(stage.hdri, 'intensity', { label: 'Intensity', min: 0, max: 3, step: 0.05 })
-hdriFolder.addBinding(stage.hdri, 'background', { label: 'Show behind' })
-hdriFolder.addBinding(stage.hdri, 'rotation', { label: 'Rotation', min: -180, max: 180, step: 1 })
+// Header toolbar: draw mode, wireframe and the test HDRI (tools/studio/hdri.ts). They apply to every adapter.
+drawModeEl.value = stage.getViewMode()
+drawModeEl.addEventListener('change', () => {
+  stage.setViewMode(drawModeEl.value as ViewMode)
+  // Gives the keyboard back to the viewport.
+  drawModeEl.blur()
+})
+
+/** A button or slider used with the mouse must not keep the keys: Space and the digits belong to the viewport. */
+const releaseFocus = (el: HTMLElement) => el.addEventListener('pointerup', () => el.blur())
+for (const el of [wireToggleEl, hdriToggleEl, hdriIntensityEl, hdriRotationEl, hdriBackgroundEl]) releaseFocus(el)
+
+wireToggleEl.addEventListener('click', () => {
+  stage.setWireframe(!stage.getWireframe())
+  wireToggleEl.setAttribute('aria-pressed', String(stage.getWireframe()))
+})
+hdriToggleEl.addEventListener('click', () => {
+  stage.hdri.enabled = !stage.hdri.enabled
+  hdriToggleEl.setAttribute('aria-pressed', String(stage.hdri.enabled))
+})
+
+function bindHdriSlider(el: HTMLInputElement, key: 'intensity' | 'rotation') {
+  const out = el.parentElement!.querySelector('output')!
+  el.value = out.value = String(stage.hdri[key])
+  el.addEventListener('input', () => {
+    stage.hdri[key] = Number(el.value)
+    out.value = el.value
+  })
+}
+bindHdriSlider(hdriIntensityEl, 'intensity')
+bindHdriSlider(hdriRotationEl, 'rotation')
+hdriBackgroundEl.checked = stage.hdri.background
+hdriBackgroundEl.addEventListener('change', () => {
+  stage.hdri.background = hdriBackgroundEl.checked
+})
+
+// The popover lives in the top layer, so it is placed under its button by hand.
+hdriPanelEl.addEventListener('beforetoggle', () => {
+  const at = hdriMoreEl.getBoundingClientRect()
+  hdriPanelEl.style.left = `${Math.max(8, at.right - 236)}px`
+  hdriPanelEl.style.top = `${at.bottom + 8}px`
+})
 
 buildConfigFolder(stageFolder, 'env', { expanded: false })
 
@@ -552,35 +583,20 @@ function updateModeButtons(_mode: CameraMode) {
 }
 
 function renderPresets() {
-  presetBarEl.replaceChildren()
-  if (activePresets.length === 0) {
-    presetDividerEl.hidden = true
-    return
-  }
-  presetDividerEl.hidden = false
-  activePresets.forEach((preset, idx) => {
-    const btn = document.createElement('button')
-    btn.type = 'button'
-    btn.className = 'preset-btn'
-    if (idx === activePresetIndex) btn.classList.add('is-active')
-
-    if (idx < 9) {
-      const key = document.createElement('span')
-      key.className = 'preset-key'
-      key.textContent = String(idx + 1)
-      btn.appendChild(key)
-    }
-
-    const label = document.createElement('span')
-    label.textContent = preset.label
-    btn.appendChild(label)
-
-    btn.addEventListener('click', () => {
-      applyPresetIndex(idx)
-    })
-    presetBarEl.appendChild(btn)
-  })
+  presetCornerEl.hidden = activePresets.length === 0
+  const title = new Option('Camera presets', '-1')
+  title.disabled = true
+  presetSelectEl.replaceChildren(
+    title,
+    ...activePresets.map((preset, idx) => new Option(idx < 9 ? `${idx + 1}  ${preset.label}` : preset.label, String(idx))),
+  )
+  presetSelectEl.value = String(activePresetIndex)
 }
+
+presetSelectEl.addEventListener('change', () => {
+  applyPresetIndex(Number(presetSelectEl.value))
+  presetSelectEl.blur()
+})
 
 function applyPresetIndex(idx: number) {
   const preset = activePresets[idx]
@@ -742,7 +758,7 @@ async function switchAdapter(id: string): Promise<void> {
       activePresetIndex = -1
     }
 
-    if (stageControlsState.wireframe || stageControlsState.solid) {
+    if (stage.getWireframe() || stage.getSolid()) {
       stage.refreshViewModes()
     }
 
@@ -794,6 +810,7 @@ window.addEventListener('keydown', (ev) => {
   const key = ev.key.toLowerCase()
   if (key === 'h') {
     rootEl.classList.toggle('is-chrome-hidden')
+    hdriPanelEl.hidePopover()
     requestAnimationFrame(() => stage.resize())
     return
   }

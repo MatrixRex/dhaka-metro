@@ -22,7 +22,11 @@ Unified workbench (`npm run studio`, served at `/tools/studio/index.html`) plus 
 | In-game overlay | `src/editor/overlay.ts` | Collapsible drawer imported dynamically behind `import.meta.env.DEV` |
 | Dev navigation | `src/editor/nav.ts` | 16 stations + 6 landmarks + chainage teleport, `window.__dev`, backed by `world.focus(chainage)` |
 
-**Test HDRI** (Stage folder, `tools/studio/hdri.ts`): a made-up HDR surrounding (sun disc, sky, skyline blocks, dark ground) to check reflections in any adapter. **Enabled** puts it in `scene.environment`, **Intensity** scales it, **Show behind** draws it in place of the sky, **Rotation** turns it. Off on every page load. It adds diffuse light as well as reflections, is not blocked by roofs or walls, and does not reach materials with their own `envMap` (`nightlight.reflect`: parts of the train, cab, saloon, landmarks) or ones that are not Standard or Physical.
+**Header toolbar** (every adapter, new ones included, with nothing to wire up): **Draw mode** (Shaded, Solid, Roughness, Normals), **Wireframe** overlay and **HDRI**. Camera presets are in the dropdown at the bottom right.
+
+Roughness and Normals (`tools/studio/view-modes.ts`) show each built-in lit material's own shaded value (roughness as grey, world normal as RGB), with no post-processing. Unlit materials, and Lambert or Phong in the roughness view, are dark violet. The vehicle shader shows its own normal, and its gloss inverted as roughness; other `ShaderMaterial`s (water, tree cards, glare) draw as usual. A new one joins in as described at the top of `view-modes.ts`.
+
+**Test HDRI** (header **HDRI** button, settings under its ▾, `tools/studio/hdri.ts`): a made-up HDR surrounding (sun disc, sky, skyline blocks, dark ground) to check reflections in any adapter. **HDRI** puts it in `scene.environment`, **Intensity** scales it, **Show behind** draws it in place of the sky, **Rotation** turns it. Off on every page load. It adds diffuse light as well as reflections, is not blocked by roofs or walls, and does not reach materials with their own `envMap` (`nightlight.reflect`: parts of the train, cab, saloon, landmarks) or ones that are not Standard or Physical.
 
 ---
 

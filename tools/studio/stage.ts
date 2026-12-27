@@ -8,6 +8,7 @@ import { createShadows } from '../../src/shadows'
 import { createSky } from '../../src/sky'
 import type { CameraMode, CameraPose, CameraPreset, EnvTuning, MountedAdapter } from './adapters/types'
 import { createHdri } from './hdri'
+import { drawDataView, isDataView, type ViewMode } from './view-modes'
 
 export type StudioQuality = 'Low' | 'Balanced' | 'High'
 
@@ -517,11 +518,11 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     pivot.copy(camera.position).addScaledVector(forward, Math.max(8, orbitDist))
   }
 
-  // View modes: "wireframe" draws a single-colour wire overlay on top of the
+  // Draw modes: "roughness" and "normals" are data views (view-modes.ts). "wireframe" draws a single-colour wire overlay on top of the
   // geometry (materials untouched); "solid" swaps every mesh to one plain
   // untextured, opaque material. Both are re-applied idempotently via refreshViewModes().
   let wireframeOn = false
-  let solidOn = false
+  let viewMode: ViewMode = 'shaded'
   const originalMaterials = new WeakMap<T.Mesh, T.Material | T.Material[]>()
   const wireOverlays = new Set<T.Mesh>()
   let wireMaterial: T.MeshBasicMaterial | null = null
@@ -541,6 +542,8 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
         polygonOffsetUnits: -1,
       })
       wireMaterial.userData.shared = true
+      // Stays a wire overlay in the data views.
+      ;(wireMaterial as T.Material & { defines?: Record<string, string> }).defines = { STUDIO_KEEP: '' }
     }
     return wireMaterial
   }
@@ -595,7 +598,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     adapterRoot.traverse((obj) => {
       if (isOverlay(obj) || !(obj instanceof T.Mesh)) return
       const original = originalMaterials.get(obj)
-      if (solidOn) {
+      if (viewMode === 'solid') {
         if (!original) originalMaterials.set(obj, obj.material)
         obj.material = Array.isArray(obj.material)
           ? obj.material.map(() => getSolidMaterial())
@@ -614,8 +617,8 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     applyViewModes()
   }
 
-  function setSolid(on: boolean) {
-    solidOn = on
+  function setViewMode(mode: ViewMode) {
+    viewMode = mode
     applyViewModes()
   }
 
@@ -878,8 +881,9 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     getDayState,
     setWireframe,
     getWireframe: () => wireframeOn,
-    setSolid,
-    getSolid: () => solidOn,
+    setViewMode,
+    getViewMode: () => viewMode,
+    getSolid: () => viewMode === 'solid',
     refreshViewModes: applyViewModes,
     runBusy,
     clearAdapter,
@@ -938,9 +942,10 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
         fogSky[18] = worldOrigin.x
         fogSky[19] = worldOrigin.z
         if (!renderPaused) shadows.update(camera, worldOrigin, false)
-        hdri.around(() => {
-          if (renderPaused) {
-            // Nothing is drawn: an adapter's 2D view covers the canvas.
+        const dataView = isDataView(viewMode)
+        const drawFrame = () => {
+          if (dataView) {
+            drawDataView(renderer, scene, sky.mesh, viewMode, () => renderer.render(scene, camera))
           } else if (gamePost) {
             forward.set(0, 0, -1).applyQuaternion(camera.quaternion)
             post.render(
@@ -959,7 +964,9 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
           } else {
             renderer.render(scene, camera)
           }
-        })
+        }
+        // Nothing is drawn while paused: an adapter's 2D view covers the canvas.
+        if (!renderPaused) hdri.around(drawFrame)
 
         statsFrames++
         statsAccumTime += dt
@@ -967,7 +974,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
           const fps = Math.round(statsFrames / statsAccumTime)
           const extra = adapter?.stats?.()
           const speedNote = dragKind === 'fly' ? ` · fly ${Math.round(flySpeed)} m/s` : ''
-          const drawNote = gamePost
+          const drawNote = gamePost && !dataView
             ? ''
             : ` · ${renderer.info.render.triangles.toLocaleString()} tris · ${renderer.info.render.calls} draws`
           const line = `${fps} fps${drawNote}${extra ? ` · ${extra}` : ''}${speedNote}`
