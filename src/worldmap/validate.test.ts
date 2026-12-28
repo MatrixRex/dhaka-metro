@@ -23,6 +23,7 @@ const empty = (): Layers => ({
   metroStations: file('metro-stations', []),
   metroPillars: file('metro-pillars', []),
   metroTracks: file('metro-tracks', []),
+  metroLinks: file('metro-links', []),
 })
 
 /** A point this many metres right of the viaduct centre at chainage s. */

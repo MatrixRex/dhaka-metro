@@ -1,8 +1,8 @@
 // The drawn tracks that leave the line, as the viaduct planner takes them (plan-input.ts): each from
 // its toe until it is clear of the line's deck and about two bays further. Pure.
-import type { MetroGeometry, PlanTrack } from './plan-input.ts'
+import type { MetroGeometry, PlanLink, PlanTrack } from './plan-input.ts'
 import { CLEAR } from './tracks.ts'
-import { joinGeometry, type Yard } from './yard.ts'
+import { footOn, joinGeometry, type Yard } from './yard.ts'
 
 const EVERY = 2
 const PAST = 60
@@ -32,4 +32,16 @@ export function branchTracks(yard: Yard, g: MetroGeometry): PlanTrack[] {
     out.push({ id, to: j.to, dir: j.dir, s, u })
   }
   return out
+}
+
+/** The links with an end on a running line, each by the chainages of its two ends. */
+export function planLinks(yard: Yard, g: MetroGeometry): PlanLink[] {
+  return [...yard.links.values()].flatMap((l): PlanLink[] => {
+    const curve = l.routes[0]?.curve
+    if (!curve || (typeof l.from !== 'number' && typeof l.to !== 'number')) return []
+    const at = (i: number) => Math.round(g.chainage(footOn(g.centre, curve.xz[2 * i], curve.xz[2 * i + 1]).s) * 50) / 50
+    const s0 = at(0),
+      s1 = at(curve.xz.length / 2 - 1)
+    return [s0 < s1 ? { id: l.id, kind: l.kind, from: l.from, to: l.to, s0, s1 } : { id: l.id, kind: l.kind, from: l.to, to: l.from, s0: s1, s1: s0 }]
+  })
 }

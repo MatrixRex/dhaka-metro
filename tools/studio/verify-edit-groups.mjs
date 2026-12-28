@@ -109,7 +109,7 @@ try {
   const clickMap = async (q) => { const p = await onMap(q); await page.mouse.click(p.x, p.y) }
 
   // --- All, as before ---
-  check((await group()) === 'all' && (await shown('.worldmap-toolbox [data-tool]')).length === 13, `everything is edited at first, with every tool (${(await shown('.worldmap-toolbox [data-tool]')).length})`)
+  check((await group()) === 'all' && (await shown('.worldmap-toolbox [data-tool]')).length === 15, `everything is edited at first, with every tool (${(await shown('.worldmap-toolbox [data-tool]')).length})`)
   await clickMap(spot.at)
   check((await sel()) === 'buildings:' + spot.building, `a click selects the building (${await sel()})`)
   await page.waitForTimeout(300)

@@ -951,7 +951,7 @@ export function crossover(ctx: Ctx, path: Path, p: Placed, lineStart: boolean, l
   troughs(ctx, path, p, x0, x1, lineStart, lineEnd)
 
   // ---- lineside: signals before the facing switches, speed board, warning board, cabinet
-  equipment(ctx, path, p, plan)
+  equipment(ctx, path, plan, p.s0)
   setAnchor(ctx, (p.s0 + p.s1) / 2)
   return plan
 }
@@ -1117,15 +1117,17 @@ function digits(ctx: Ctx, text: string, cx: number, cy: number, z: number, h: nu
   })
 }
 
-function equipment(ctx: Ctx, path: Path, p: Placed, plan: CrossoverPlan) {
+/** The signals, speed board and cabinet of a crossover between the running lines; `s0` is the
+ *  chainage the plan's x is measured from. */
+export function equipment(ctx: Ctx, path: Path, plan: Pick<CrossoverPlan, 'xa' | 'xb' | 'x0' | 'x1'> & { switches: readonly Pick<SwitchInfo, 'track' | 'dir' | 'toe'>[] }, s0: number) {
   const deck = DIM.deckTop
   // far: no lens hoods or board figures
   const fine = lodOf(ctx) < 2
   const v = (x: number, y: number, z: number) => new T.Vector3(x, y, z)
   const at = (x: number, u: number, back: boolean, f: () => void) => {
     if (x < plan.x0 + 0.5 || x > plan.x1 - 0.5) return
-    setAnchor(ctx, p.s0 + x)
-    atFrame(ctx, path, p.s0 + x, u, 0, f, back ? Math.PI : 0)
+    setAnchor(ctx, s0 + x)
+    atFrame(ctx, path, s0 + x, u, 0, f, back ? Math.PI : 0)
   }
   // a colour-light signal on a post, facing trains that approach the facing switches (local +z)
   const signal = (x: number, u: number, back: boolean, aspect: 'green' | 'red') => {

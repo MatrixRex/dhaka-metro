@@ -25,7 +25,7 @@ import type { StudioStage } from '../adapters/types'
 import type { Corridor } from '../../../src/corridor'
 import { planKey, type Line6ViaductPlan } from '../../../src/viaductgen/plan'
 import type { Yard } from '../../../src/metro/yard'
-import { yardData } from '../../../src/metro/yard.data'
+import { yardData, yardLine } from '../../../src/metro/yard.data'
 import type { MetroPlanInput } from '../../../src/metro/plan-input.ts'
 import { CHUNK as ROAD_CHUNK } from '../../../src/roads/chunks'
 import { leaseKit, markShared } from './kit'
@@ -105,9 +105,11 @@ async function rereadBaked() {
   footbridgeSites.splice(0, footbridgeSites.length, ...footbridges.footbridgeSites)
   landmarkSites.splice(0, landmarkSites.length, ...landmarks.landmarkSites)
   delete metroPlanData.tracks
+  delete metroPlanData.links
   Object.assign(metroPlanData, metro.metroPlanData)
   wallSites.splice(0, wallSites.length, ...walls.wallSites)
   yardData.splice(0, yardData.length, ...yard.yardData)
+  yardLine.links = yard.yardLine.links
 }
 
 /** Two worlds are never built at the same time: scenery() has state of its own. */

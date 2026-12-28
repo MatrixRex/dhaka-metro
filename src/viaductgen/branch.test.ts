@@ -56,7 +56,7 @@ function branch(toe: number, over: Partial<PlanTrack> = {}, reach = 14): PlanTra
 }
 const plan = (...tracks: PlanTrack[]) => m.planLine6(undefined, { ...m.metroPlanData, tracks })
 /** A gap between stations with room for a branch and no scissors, and its middle. */
-const gap = () => base.segments.find((g) => g.id > 0 && g.id < 16 && g.end - g.start > 500 && g.pieces.every((p) => p.spec.type !== 'crossover'))!
+const gap = () => base.segments.find((g) => g.id > 0 && g.id < 16 && g.end - g.start > 500 && !g.links)!
 const middle = () => (gap().start + gap().end) / 2
 const counts = (p: Plan, i: number) => {
   const work = m.segmentContexts(p.segments[i])
@@ -113,12 +113,10 @@ test('keys: a branch moved under 2 cm builds nothing again, moved more its segme
   assert.equal(m.planKey(m.remark(a, undefined, marks())), m.planKey(base))
 })
 
-test('a branch in a station or a scissors is reported and not built', () => {
-  const cross = m.metroPlanData.crossovers[0]
+test('a branch in a station is reported and not built', () => {
   for (const [toe, msg] of [
     [gap().end - 20, /station/],
     [gap().end + 40, /station/],
-    [cross.s - 30, /scissors/],
   ] as const) {
     const p = plan(branch(toe))
     assert.ok(p.issues.some((x) => x.id === 'mt1' && msg.test(x.msg)), `${toe}: ${JSON.stringify(p.issues.filter((x) => x.id === 'mt1'))}`)
@@ -172,4 +170,30 @@ test('masts register the branch', () => {
   const t = branch(middle())
   const reach = (input: MetroPlanInput) => Math.max(...m.lineMasts(input).filter((x) => Math.abs(x.s - t.s.at(-1)!) < 80).flatMap((x) => x.poles.map(Math.abs)))
   assert.ok(reach({ ...m.metroPlanData, tracks: [t] }) > reach(m.metroPlanData) + 3)
+})
+
+test('the two scissors are links where they were, on gantries at most 15 m apart', () => {
+  const links = m.metroPlanData.links!
+  assert.deepEqual(links.map((l) => l.id), ['ml1', 'ml2'])
+  for (const [k, toe] of [715.14, 13445.07].entries()) assert.ok(Math.abs(links[k].s0 - toe) < 0.05, `${links[k].s0}`)
+  for (const l of links) {
+    const seg = base.segments.find((g) => g.links?.some((v) => v.id === l.id))!
+    const [a, b] = [l.s0 - seg.start, l.s1 - seg.start]
+    const gantries = seg.pieces.filter((p) => p.spec.type === 'deck' && p.spec.gantry)
+    assert.ok(gantries.length && gantries[0].s0 <= a && gantries.at(-1)!.s1 >= b)
+    assert.ok(gantries.every((p) => p.ohe === 'portal'))
+    const masts = seg.pieces.flatMap((p) => p.masts).filter((s) => s > a - 20 && s < b + 20).sort((x, y) => x - y)
+    for (let i = 1; i < masts.length; i++) if (masts[i] > a && masts[i - 1] < b) assert.ok(masts[i] - masts[i - 1] <= 15.01, `${masts[i - 1]}..${masts[i]}`)
+  }
+})
+
+test('a link changes its own segment only, and one in a station is reported and not built', () => {
+  const link = { id: 'ml9', kind: 'crossover' as const, from: 0 as const, to: 1 as const, s0: middle() - 30, s1: middle() + 30 }
+  const withLink = (l: typeof link) => m.planLine6(undefined, { ...m.metroPlanData, links: [...m.metroPlanData.links!, l] })
+  const a = withLink(link)
+  a.segments.forEach((g, k) => assert.equal(m.segmentKey(g) === m.segmentKey(base.segments[k]), k !== gap().id))
+  assert.ok(counts(a, gap().id)[0] > counts(base, gap().id)[0])
+  const refused = withLink({ ...link, s0: gap().end - 20, s1: gap().end + 40 })
+  assert.ok(refused.issues.some((x) => x.id === 'ml9' && /station/.test(x.msg)))
+  assert.equal(m.planKey(refused), m.planKey(base))
 })

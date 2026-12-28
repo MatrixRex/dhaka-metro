@@ -108,7 +108,7 @@ function branch(toe: number): PlanTrack {
 
 test('a segment built from what a worker is sent is the segment built directly, byte for byte', () => {
   const plain = m.planLine6(undefined, m.metroPlanData)
-  const gap = plain.segments.find((g) => g.id > 0 && g.id < 16 && g.end - g.start > 500 && g.pieces.every((p) => p.spec.type !== 'crossover'))!
+  const gap = plain.segments.find((g) => g.id > 0 && g.id < 16 && g.end - g.start > 500 && !g.links)!
   const branched = m.planLine6(undefined, { ...m.metroPlanData, tracks: [branch((gap.start + gap.end) / 2)] })
   assert.ok(branched.segments[gap.id].branches)
   for (const seg of [plain.segments[gap.id], branched.segments[gap.id]]) {

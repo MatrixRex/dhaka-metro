@@ -74,7 +74,7 @@ test('every pillar stands where it is and as it is', () => {
     if (sup.plan.type === 'pier') assert.ok(Math.abs(sup.plan.x - (p.x ?? 0)) < 1e-9, p.id)
     if (sup.plan.type === 'portal') assert.equal(sup.plan.legs.length, 2 + (p.mid?.length ?? 0), p.id)
   }
-  assert.equal(pieces(base).filter((x) => x.spec.type === 'crossover').length, real.crossovers.length)
+  assert.equal(base.segments.reduce((n, g) => n + (g.links?.length ?? 0), 0), real.links!.length)
   // without any road under the line the same stands
   assert.deepEqual(supports(planLine6(undefined, real)).map((x) => [x.id, x.plan.type]), built.map((x) => [x.id, x.plan.type]))
 })

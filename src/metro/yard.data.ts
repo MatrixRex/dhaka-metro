@@ -2,7 +2,7 @@
 import type { MetroPoint, MetroSpan, MetroTrack } from '../worldmap/types'
 export const yardData: MetroTrack[] = [
 ]
-export const yardLine: { points: MetroPoint[]; spans: MetroSpan[] } = {
+export const yardLine: { points: MetroPoint[]; spans: MetroSpan[]; links?: never } = {
   points: [
   ],
   spans: [

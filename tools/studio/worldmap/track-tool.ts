@@ -53,6 +53,13 @@ export function createTrackTool(env: { view: WorldMapView; store: MapStore; sele
     if (why) env.say(why, true)
     return !!why
   }
+  /** Whether the track being drawn only goes from one track to another beside it. */
+  const crossing = () => {
+    if (pts.length !== 1 || !hover) return false
+    const a = snapOf(pts[0]),
+      b = snapOf(hover)
+    return !!a && !!b && a.to !== b.to && Math.abs(a.tx * b.tx + a.tz * b.tz) > 0.98 && Math.abs((b.x - a.x) * a.tz - (b.z - a.z) * a.tx) < 40
+  }
   const reset = () => {
     pts = []
     hover = null
@@ -161,7 +168,7 @@ export function createTrackTool(env: { view: WorldMapView; store: MapStore; sele
       } else return false
       return true
     },
-    hint: () => (pts.length ? `${pts.length} points. Click adds, Enter finishes, Backspace or Ctrl-click removes a point, Esc cancels. Alt: no joining` : 'Click to start a track, on a track or the line to leave it with a turnout.'),
+    hint: () => (crossing() ? 'Two tracks side by side: use Crossover (J) for this' : pts.length ? `${pts.length} points. Click adds, Enter finishes, Backspace or Ctrl-click removes a point, Esc cancels. Alt: no joining` : 'Click to start a track, on a track or the line to leave it with a turnout.'),
     help: [
       'Click the control points of a track; the track is the smooth curve through them. Enter or double-click finishes.',
       'Backspace removes the last point, Ctrl-click removes the one clicked, Esc cancels.',

@@ -416,6 +416,28 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
         ctx.stroke()
       }
     }),
+    // Crossovers and scissors, over the deck and its tracks.
+    {
+      id: 'metroTracks',
+      draw(g) {
+        if (!shown('metroTracks') || g.cam.scale < 0.15) return
+        const { ctx } = g
+        ctx.lineCap = 'butt'
+        ctx.lineJoin = 'round'
+        for (const link of yardOf(store, true).links.values()) {
+          const curve = link.routes[0]?.curve
+          if (!curve) continue
+          const mid = (curve.xz.length / 4) | 0
+          if (!inView(g, curve.xz[2 * mid], curve.xz[2 * mid + 1], 180)) continue
+          ctx.beginPath()
+          for (const { curve: c } of link.routes) for (let i = 0; i < c.xz.length; i += 2) (i ? ctx.lineTo(c.xz[i], c.xz[i + 1]) : ctx.moveTo(c.xz[i], c.xz[i + 1]))
+          ctx.strokeStyle = PALETTE.metro.link
+          ctx.lineWidth = Math.max(0.35, 1.6 * g.px)
+          ctx.stroke()
+          if (g.cam.scale >= 0.8) g.label(`${link.kind} ${link.id}`, curve.xz[2 * mid], curve.xz[2 * mid + 1], { fill: PALETTE.metro.link, size: 10, dy: -10 })
+        }
+      },
+    },
     layer('metroStations', (g, b) => {
       const { ctx } = g
       ctx.lineWidth = 1.5 * g.px

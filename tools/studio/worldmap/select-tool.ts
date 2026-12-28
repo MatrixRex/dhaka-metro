@@ -37,9 +37,11 @@ import { moved as movedPoint, type Line as MetroLine } from '../../../src/metro/
 import { dragged as draggedPillar, metroData, metroOutlines, partsOnMap, pillarAt, pillarText, spanAt, beside as besideLine, controlAt, controlPointAt, cutEdits, lineEdits, removePoints, planStation, shownStation, stationAt, stationHandles, stationPreviews, stationText, type StationHandle, type StationPlan, draggedEntrance, entranceAt, entranceRings, entranceSpot, entranceText, yardOf } from './metro-edit'
 import { stationArc } from '../../../src/metro/station-edit.ts'
 import { nearest } from '../../../src/metro/spline.ts'
-import type { MetroPillar, MetroStation, MetroTrack } from '../../../src/worldmap/types.ts'
+import type { MetroPillar, MetroLink, MetroStation, MetroTrack } from '../../../src/worldmap/types.ts'
 import { withHeights } from '../../../src/viaductgen/yard-bays.ts'
 import { fillHeights } from '../../../src/metro/yard.ts'
+import { linkTrack, resizeLink, slideLink } from '../../../src/metro/link-edit.ts'
+import { linkHandles, linkLines, linkName, type LinkPart } from './link-tool'
 import type { DrawContext, MapLayer, Point, WorldMapView } from './view'
 
 export { EDITABLE }
@@ -104,6 +106,8 @@ type Drag =
   | { kind: 'landing'; at: Point; client: Client; active: boolean; target: Target; orig: Feature; arm?: number; stair?: number; preview: Feature | null }
   /** A pillar along the line, or without `part` a leg or the column of it across. `off`: from the pointer to what is held. */
   | { kind: 'pillar'; at: Point; client: Client; active: boolean; target: Target; orig: MetroPillar; part?: PillarPart; off: Point; preview: MetroPillar | null }
+  /** A crossover or scissors along its track (`move`), or one of its ends for its length. `length`: as it was laid. */
+  | { kind: 'link'; at: Point; client: Client; active: boolean; target: Target; part: LinkPart; orig: MetroLink; length: number; next: MetroLink | null }
   /** A station along the line (`move`), or one of its ends for its length. `from`: where on the line it was taken hold of. */
   | { kind: 'station'; at: Point; client: Client; active: boolean; target: Target; part: StationHandle; from: number; arc: number; length: number; ids: string[]; plan: StationPlan | null }
   | { kind: 'entrance'; at: Point; client: Client; active: boolean; target: Target; off: Point; next: MetroStation | null }
@@ -152,6 +156,7 @@ const KIND: Record<LayerName, string> = {
   metroStations: 'metro station',
   metroPillars: 'metro pillar',
   metroTracks: 'metro track',
+  metroLinks: 'crossover',
 }
 
 /** The feature with these point lists; the gates of a wall stay where they are. */
@@ -191,6 +196,8 @@ export function describe(store: MapStore, t: Target | null): string {
       return `${t.id} · viaduct pillar · ${pillarText(metroData(store), f as unknown as MetroPillar)}`
     case 'metroStations':
       return `${t.id} · station · ${f.en} · ${f.length} m`
+    case 'metroLinks':
+      return `${t.id} · ${f.kind} · ${linkName(f.from)} and ${linkName(f.to)}`
     case 'metroSpans':
       return `${t.id} · viaduct span · ${f.a} to ${f.b}`
     case 'metroPoints':
@@ -474,7 +481,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
   }
   function startMove(clicked: Target, at: Point, client: Client): Drag {
     const items = selection
-      .filter((t) => !t.arm && editable(t) && t.layer !== 'metroPillars' && t.layer !== 'metroPoints' && t.layer !== 'metroStations' && t.layer !== 'corners')
+      .filter((t) => !t.arm && editable(t) && t.layer !== 'metroLinks' && t.layer !== 'metroPillars' && t.layer !== 'metroPoints' && t.layer !== 'metroStations' && t.layer !== 'corners')
       .map((target) => ({ target, orig: store.get(target.layer, target.id) as Feature }))
       .filter((i) => i.orig)
       .map((i) => ({ ...i, from: withLook(i.target, i.orig) }))
@@ -763,6 +770,15 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     if (env.usable('metroPoints')) drag = { kind: 'cut', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, next: null }
     view.redraw()
   }
+  /** The left button goes down on a handle of a link, on the map or in the 3D view. */
+  function pressLink(target: Target, part: LinkPart, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
+    const orig = store.get('metroLinks', target.id) as unknown as MetroLink | undefined
+    if (!orig) return
+    activeVertex = null
+    const length = yardOf(store).links.get(target.id)?.length || orig.length || 60
+    drag = { kind: 'link', at, client: { x: ev.clientX, y: ev.clientY }, active: false, target, part, orig, length, next: null }
+    view.redraw()
+  }
   /** The left button goes down on a station, or on a handle of it, on the map or in the 3D view. */
   function pressStation(target: Target, part: StationHandle, at: Point, ev: Pick<PointerEvent, 'clientX' | 'clientY'>) {
     const st = store.get('metroStations', target.id) as unknown as MetroStation | undefined
@@ -890,7 +906,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       // A value typed in the panel but not entered is set now, before a drag takes a copy of the feature.
       ;(document.activeElement as HTMLElement | null)?.blur()
       const sel = single()
-      const hit: Hit | null = pick(store.state, store.hash, at.x, at.z, PICK_PX / view.cam.scale, { selected: sel, visible: env.pickable, get: (l, id) => store.get(l, id), trackLine: (id) => yardOf(store).tracks.get(id)?.curve.xz })
+      const hit: Hit | null = pick(store.state, store.hash, at.x, at.z, PICK_PX / view.cam.scale, { selected: sel, visible: env.pickable, get: (l, id) => store.get(l, id), trackLine: (id) => yardOf(store).tracks.get(id)?.curve.xz, linkLines: (id) => linkLines(store, id) })
       const client = { x: ev.clientX, y: ev.clientY }
       // The handles of a selected pillar or station go before any road point under them.
       // A selected pillar has a handle on each leg or column, and one on the line.
@@ -900,6 +916,14 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           .filter((h) => h.d <= (HANDLE_PX * 1.6) / view.cam.scale)
           .sort((a, b) => a.d - b.d)[0]
         if (near && !ev.shiftKey) return pressPillar(sel, near.part, at, ev)
+      }
+      // So has a selected crossover or scissors.
+      if (sel?.layer === 'metroLinks' && editable(sel) && !ev.shiftKey) {
+        const near = linkHandles(store, sel.id)
+          .map((h) => ({ ...h, d: Math.hypot(h.x - at.x, h.z - at.z) }))
+          .filter((h) => h.d <= (HANDLE_PX * 1.6) / view.cam.scale)
+          .sort((a, b) => a.d - b.d)[0]
+        if (near) return pressLink(sel, near.part, at, ev)
       }
       // A selected station has a handle in the middle and one at each end.
       if (sel?.layer === 'metroStations' && editable(sel) && !ev.shiftKey) {
@@ -987,7 +1011,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         }
         if (isRoad(target)) return pressRoad(target, at, ev, PICK_PX / view.cam.scale)
         // A corner is not moved as a whole.
-        if (target.layer !== 'corners' && selection.some((t) => same(t, target)) && editable(target)) {
+        if (target.layer !== 'corners' && target.layer !== 'metroLinks' && selection.some((t) => same(t, target)) && editable(target)) {
           drag = startMove(target, at, client)
           return
         }
@@ -1046,6 +1070,14 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
         const old = metroData(store)
         const changed = <T extends { id: string }>(layer: LayerName, was: readonly T[], now: readonly T[]) => now.filter((f) => !was.includes(f)).map((f) => ({ target: { layer, id: f.id }, feature: f as unknown as Feature }))
         store.setPreviews([...changed('metroPoints', old.points, d.next.points), ...changed('metroSpans', old.spans, d.next.spans)])
+        view.redraw()
+        return
+      }
+      if (drag.kind === 'link') {
+        const d = drag
+        const on = linkTrack(yardOf(store), store.trackLine(), d.orig.from)
+        d.next = on ? (d.part === 'move' ? slideLink(d.orig, on, [at.x, at.z], d.length) : resizeLink(d.orig, on, d.part, [at.x, at.z], d.length)) : null
+        store.setPreviews(d.next ? [{ target: d.target, feature: d.next as unknown as Feature }] : null)
         view.redraw()
         return
       }
@@ -1235,6 +1267,12 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       if (d.kind === 'entrance') {
         const was = store.get('metroStations', d.target.id)
         if (d.next && JSON.stringify(d.next) !== JSON.stringify(was)) store.commit(`Move entrance ${d.target.arm} of ${d.next.en}`, [{ layer: 'metroStations', id: d.target.id, after: d.next as unknown as Edit['after'] }])
+        view.redraw()
+        return
+      }
+      if (d.kind === 'link') {
+        if (d.next && JSON.stringify(d.next) !== JSON.stringify(d.orig))
+          store.commit(d.part === 'move' ? `Move ${d.target.id}` : `Set the length of ${d.target.id} to ${d.next.length} m`, [{ layer: 'metroLinks', id: d.target.id, after: d.next as unknown as Edit['after'] }])
         view.redraw()
         return
       }
@@ -1523,6 +1561,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
               }
               shapes.closePath()
             }
+          } else if (t.layer === 'metroLinks') {
+            for (const line of linkLines(store, t.id, true)) tracePath(lines, line as number[])
           } else if (t.layer === 'corners') {
             tracePath(lines, cornerLine(f as unknown as Corner))
           } else if (t.layer === 'metroPillars' || t.layer === 'metroSpans' || t.layer === 'metroStations') {
@@ -1647,6 +1687,8 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
           }
         if (s && s.layer === 'metroStations')
           for (const h of entranceHandles(s.id)) dot(ctx, h.x, h.z, 5 * g.px, s.arm === h.arm ? accent : PALETTE.handle.vertex, PALETTE.handle.outline, 2 * g.px)
+        if (s && s.layer === 'metroLinks')
+          for (const h of linkHandles(store, s.id, true)) dot(ctx, h.x, h.z, (h.part === 'move' ? 6 : 5) * g.px, drag?.kind === 'link' && drag.part === h.part ? accent : PALETTE.handle.vertex, PALETTE.handle.outline, 2 * g.px)
         if (s && s.layer === 'metroStations' && !s.arm)
           for (const h of stationHandles(store, s.id)) dot(ctx, h.x, h.z, (h.part === 'move' ? 6 : 5) * g.px, drag?.kind === 'station' && drag.part === h.part ? accent : PALETTE.handle.vertex, PALETTE.handle.outline, 2 * g.px)
         if (s && s.layer === 'metroPillars')
@@ -1746,6 +1788,7 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
     pressVertex,
     pressPillar,
     pressStation,
+    pressLink,
     pressEntrance,
     pressLinePoint,
     raisePoints,

@@ -399,7 +399,7 @@ export function layoutLine(specs: PieceSpec[], start = 0, tracks?: TrackLayout):
     }
     run = null
     // gantries over a crossover stand close (Tejgaon photo), every 15 m at most
-    const maxGap = p.spec.type === 'split' ? 16 : p.spec.type === 'crossover' ? 15 : 32
+    const maxGap = p.spec.type === 'split' ? 16 : p.spec.type === 'crossover' || (p.spec.type === 'deck' && p.spec.gantry) ? 15 : 32
     const lines = [...supportLines(p), p.s1]
     for (let k = 0; k < lines.length - 1; k++) {
       const a = lines[k],
@@ -407,7 +407,8 @@ export function layoutLine(specs: PieceSpec[], start = 0, tracks?: TrackLayout):
       const m = Math.max(1, Math.ceil((b - a) / maxGap - 1e-6))
       for (let j = 0; j < m; j++) {
         let q = a + ((b - a) * j) / m
-        if (j === 0) q += 1.5 // clear of the girder joint over the pier
+        // over a crossover all of a bay's are moved along, so that none are further apart
+        if (j === 0 || (p.spec.type === 'deck' && p.spec.gantry)) q += 1.5 // clear of the girder joint over the pier
         if (p.prevStation && q < p.s0 + 6) continue
         p.masts.push(q)
       }

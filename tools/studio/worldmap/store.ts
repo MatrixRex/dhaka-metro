@@ -4,6 +4,8 @@
 import { affectedRoads, roadPath } from '../../../src/worldmap/bend.ts'
 import { routeData } from '../../../src/metro/line.ts'
 import { followTracks, lineCurve, rejoin, SNAP, type TrackEdit } from '../../../src/metro/yard-edit.ts'
+import { followLinks } from '../../../src/metro/link-edit.ts'
+import { layYard, type Yard } from '../../../src/metro/yard.ts'
 import { line6 } from '../../../src/route.ts'
 import { History, applyDraft, applyEdits, applyOps, diffSinceSave, invertOps, mendRoads } from '../../../src/worldmap/edits.ts'
 import type { Draft, Op } from '../../../src/worldmap/edits.ts'
@@ -13,7 +15,7 @@ import type { Box as NetBox, RoadEdit, RoadNet } from '../../../src/worldmap/roa
 import { SpatialHash, boxOf, fillHash, key } from '../../../src/worldmap/spatial.ts'
 import type { Box, Target } from '../../../src/worldmap/spatial.ts'
 import { LAYERS, LAYER_NAMES } from '../../../src/worldmap/types.ts'
-import type { Footbridge, Layers, LayerName, MetroPoint, MetroSpan, MetroTrack, Ring, Road, RoadNode, Roundabout, Wall } from '../../../src/worldmap/types.ts'
+import type { Footbridge, Layers, LayerName, MetroLink, MetroPoint, MetroSpan, MetroTrack, Ring, Road, RoadNode, Roundabout, Wall } from '../../../src/worldmap/types.ts'
 import { makeSite } from '../../../src/worldmap/site.ts'
 import type { Site } from '../../../src/worldmap/site.ts'
 import { validateAll, validateSteps } from '../../../src/worldmap/validate.ts'
@@ -230,11 +232,27 @@ export async function createMapStore() {
     const put = new Map(rejoin(state.metroTracks.features, mine, lineWith(edits), trackReach()).map((e) => [e.id, e.after]))
     return edits.map((e) => (isTrack(e) ? { ...e, after: put.get(e.id) as unknown as AnyFeature | null } : e))
   }
-  /** The tracks that go along with these edits of tracks or of the line. */
+  /** The tracks that go along with these edits of tracks or of the line, and the links with those. */
   function followOfTracks(edits: readonly Edit[]): Edit[] {
-    if (!state.metroTracks.features.length || !edits.some((e) => isTrack(e) || LINE_LAYERS.has(e.layer))) return []
+    if (!edits.some((e) => isTrack(e) || LINE_LAYERS.has(e.layer))) return []
+    if (!state.metroTracks.features.length && !state.metroLinks.features.length) return []
     const moved = followTracks(state.metroTracks.features, asTracks(edits), lineWith(), lineWith(edits))
-    return moved.map((e): Edit => ({ layer: 'metroTracks', id: e.id, after: e.after as unknown as AnyFeature }))
+    return [...moved.map((e): Edit => ({ layer: 'metroTracks', id: e.id, after: e.after as unknown as AnyFeature })), ...followOfLinks(edits, moved)]
+  }
+  /** The tracks laid as saved and as edited, to take the links along. */
+  const forLinks: (Yard | undefined)[] = []
+  function followOfLinks(edits: readonly Edit[], moved: readonly TrackEdit[]): Edit[] {
+    const own = new Set(edits.filter((e) => e.layer === 'metroLinks').map((e) => e.id))
+    const links = state.metroLinks.features.filter((l) => !own.has(l.id))
+    if (!links.length) return []
+    const tracks = [...asTracks(edits), ...moved]
+    const after = new Map(state.metroTracks.features.map((t) => [t.id, t]))
+    for (const e of tracks)
+      if (e.after) after.set(e.id, e.after)
+      else after.delete(e.id)
+    const lay = (slot: number, list: MetroTrack[], line: ReturnType<typeof lineWith>) => ({ yard: (forLinks[slot] = layYard(list, forLinks[slot], line, true)), line })
+    const by = followLinks(links, tracks, lay(0, state.metroTracks.features, lineWith()), lay(1, [...after.values()], lineWith(edits)))
+    return by.map((e): Edit => ({ layer: 'metroLinks', id: e.id, after: e.after as unknown as AnyFeature | null }))
   }
   /** Counts the edits of tracks and of the line. */
   let trackRev = 0
@@ -376,7 +394,7 @@ export async function createMapStore() {
       touched.push({ layer: 'roads', id, before, after })
     }
     const lineMoved = ops.some((op) => LINE_LAYERS.has(op.layer)) && applyLine()
-    if (ops.some((op) => op.layer === 'metroTracks' || LINE_LAYERS.has(op.layer))) {
+    if (ops.some((op) => op.layer === 'metroTracks' || op.layer === 'metroLinks' || LINE_LAYERS.has(op.layer))) {
       trackRev++
       // A track's join is checked against the others.
       for (const t of state.metroTracks.features) ids.add(t.id)
@@ -502,15 +520,21 @@ export async function createMapStore() {
     },
     setPreviews,
     follow,
-    /** The drawn tracks and the line as a drag shows them: what is dragged, with its joins and what goes along. */
+    /** The drawn tracks, links and line as a drag shows them: what is dragged, with its joins and what goes along. */
     shownTracks() {
       const edits: Edit[] = [...previews.values()]
-        .filter((p) => p.target.layer === 'metroTracks' || LINE_LAYERS.has(p.target.layer))
+        .filter((p) => p.target.layer === 'metroTracks' || p.target.layer === 'metroLinks' || LINE_LAYERS.has(p.target.layer))
         .map((p) => ({ layer: p.target.layer, id: p.target.id, after: p.feature }))
       const put = joinTracks(edits)
       const map = new Map(state.metroTracks.features.map((t) => [t.id, t]))
-      for (const e of [...put.filter(isTrack), ...followOfTracks(put)]) if (e.after) map.set(e.id, e.after as unknown as MetroTrack)
-      return { features: [...map.values()], line: lineWith(put) }
+      const along = followOfTracks(put)
+      for (const e of [...put, ...along].filter(isTrack)) if (e.after) map.set(e.id, e.after as unknown as MetroTrack)
+      const links = new Map(state.metroLinks.features.map((l) => [l.id, l]))
+      for (const e of [...put, ...along])
+        if (e.layer !== 'metroLinks') continue
+        else if (e.after) links.set(e.id, e.after as unknown as MetroLink)
+        else links.delete(e.id)
+      return { features: [...map.values()], line: lineWith(put), links: [...links.values()] }
     },
     /** The line's centre curve as saved edits have it, for joins to the line. */
     trackLine: () => lineWith(),

@@ -4,9 +4,9 @@
 // reported. Splits the line into inter-station segments (plus run-in/run-out) and exports the exact
 // SupportPlan footprints for the road system (pillarIslands).
 import { PILLAR_FROM, RAIL_HEIGHT } from '../metro/height.ts'
-import type { MetroPlanInput, PlanPillar, PlanSpan, PlanTrack } from '../metro/plan-input'
-import { CROSSOVER_SPAN } from '../metro/plan-input'
-import { branchCurve, branchLayout, CLEAR, girdersOf, type Branch } from '../metro/tracks'
+import type { MetroPlanInput, PlanLink, PlanPillar, PlanSpan, PlanTrack } from '../metro/plan-input'
+import { branchCurve, branchLayout, CLEAR, girdersOf, MIN_JOIN, type Branch } from '../metro/tracks'
+import { OFFSET } from '../metro/line'
 import type { PillarFootprint } from '../roads/islands'
 import type { RoadSections } from '../roads/section'
 import { line6 } from '../route'
@@ -32,11 +32,13 @@ export type ViaductSegmentPlan = {
   plans: { id: string; s: number; localS: number; kind: string; road: RoadSection | null; plan: SupportPlan }[]
   /** Tracks leaving the line here (local chainage); each one's deck ends at the pillar at `end`. */
   branches?: Branch[]
+  /** Crossovers and scissors here (local chainage). */
+  links?: PlanLink[]
 }
 
 /** The same for two plans of a segment when the same thing is built from them. */
 export const segmentKey = (seg: ViaductSegmentPlan) =>
-  JSON.stringify([seg.start, seg.end, seg.specs, seg.plans, seg.pieces.map((p) => p.supports.map((sup) => [sup.s, sup.kind, sup.choice])), ...(seg.branches ? [seg.branches] : [])])
+  JSON.stringify([seg.start, seg.end, seg.specs, seg.plans, seg.pieces.map((p) => p.supports.map((sup) => [sup.s, sup.kind, sup.choice])), ...(seg.branches ? [seg.branches] : []), ...(seg.links ? [seg.links] : [])])
 /** The same for two plans of the line when the same viaduct is built from them. */
 export const planKey = (plan: Pick<Line6ViaductPlan, 'segments'>) => plan.segments.map(segmentKey).join()
 
@@ -60,14 +62,12 @@ export type Line6ViaductPlan = {
 
 /** A girder longer than this between two supports is reported. */
 const MAX_SPAN = 56
-/** A crossover starts and ends at the pillars within this of where it is meant to. */
-const XOVER_REACH = 10
 const RUN_IN = 420
 const RUN_OUT = 270
 /** A deck bay over a low stretch is cut about this far apart. */
 const CUT = 30
 
-const EMPTY: MetroPlanInput = { pillars: [], spans: [], crossovers: [] }
+const EMPTY: MetroPlanInput = { pillars: [], spans: [] }
 
 /** Converts a SupportPlan at surveyed chainage `s` into road-system PillarFootprints. */
 function footprintsOf(s: number, plan: SupportPlan): PillarFootprint[] {
@@ -95,7 +95,7 @@ const supportAt = (p: PlanPillar): SupportAt => ({
 })
 
 /** A segment before its supports are planned: its pieces and the pillar at each of its places. */
-type Layout = Pick<ViaductSegmentPlan, 'id' | 'label' | 'start' | 'end' | 'specs' | 'branches'> & {
+type Layout = Pick<ViaductSegmentPlan, 'id' | 'label' | 'start' | 'end' | 'specs' | 'branches' | 'links'> & {
   /** Where the pieces start, in the segment's own chainage. */
   from: number
   marks: PlanPillar[]
@@ -125,9 +125,9 @@ const zoneClip = (length: number): [number, number] => [0.2, length - 0.2]
 
 /**
  * The branches of one segment, in its own chainage, with their decks ended at a pillar, from the bays
- * between `edges`. One that reaches a station, the line's end or a scissors is reported and left out.
+ * between `edges`. One that reaches a station or the line's end is reported and left out.
  */
-function placeBranches(tracks: readonly PlanTrack[], edges: number[], scissors: (readonly [number, number])[], start: number, stStart: boolean, stEnd: boolean, issues: PillarIssue[]): Branch[] {
+function placeBranches(tracks: readonly PlanTrack[], edges: number[], start: number, stStart: boolean, stEnd: boolean, issues: PillarIssue[]): Branch[] {
   const end = edges[edges.length - 1],
     length = end - start
   return tracks.flatMap((t): Branch[] => {
@@ -150,12 +150,42 @@ function placeBranches(tracks: readonly PlanTrack[], edges: number[], scissors: 
     const early = toe < 1 || clear < 0.5,
       late = toe > length - 1 || clear > length - 0.5
     if (early || late) return refuse((early ? stStart : stEnd) ? 'runs into a station' : 'runs past the end of the viaduct')
-    if (scissors.some(([a, b]) => a - start < hi - 0.5 && b - start > lo + 0.5)) return refuse('runs into a scissors crossover')
     const touched = edges.slice(1).flatMap((b, i) => (edges[i] - start < hi - 0.5 && b - start > lo + 0.5 ? [[edges[i] - start, b - start]] : []))
     const to = t.dir > 0 ? touched[touched.length - 1][1] : touched[0][0]
     // only the places up to the deck's end, and one past it: what lies beyond is not the line's
     const past = pts.findIndex((p) => (p[0] - to) * t.dir >= 0)
     return [{ id: t.id, main: t.to, dir: t.dir, pts: past < 0 ? pts : pts.slice(0, past + 1), end: to }]
+  })
+}
+
+/**
+ * The links of one segment, in its own chainage. One in a station, past the line's end or past what
+ * a track's deck carries is reported and left out.
+ */
+function placeLinks(links: readonly PlanLink[], branches: readonly Branch[], start: number, end: number, stStart: boolean, stEnd: boolean, issues: PillarIssue[]): PlanLink[] {
+  const length = end - start
+  return links.flatMap((l): PlanLink[] => {
+    const refuse = (msg: string) => {
+      issues.push({ id: l.id, s: l.s0, msg: `${msg}: not built` })
+      return []
+    }
+    const s0 = round(l.s0 - start),
+      s1 = round(l.s1 - start)
+    const early = s0 < 1,
+      late = s1 > length - 1
+    if (early || late) return refuse((early ? stStart : stEnd) ? 'runs into a station' : 'runs past the end of the viaduct')
+    const across = (id: PlanLink['from']): ((s: number) => number) | null => {
+      if (typeof id === 'number') return () => (id ? OFFSET : -OFFSET)
+      const b = branches.find((v) => v.id === id)
+      if (!b) return null
+      const toe = b.pts[0][0]
+      return s0 < Math.min(toe, b.end) - 0.5 || s1 > Math.max(toe, b.end) + 0.5 ? null : branchCurve(b.pts, b.dir)
+    }
+    const a = across(l.from),
+      b = across(l.to)
+    if (!a || !b) return refuse('its track does not reach so far on the viaduct')
+    if (Math.min(Math.abs(a(s0) - b(s0)), Math.abs(a(s1) - b(s1))) < MIN_JOIN) return refuse('its tracks are too near each other there')
+    return [{ ...l, s0, s1 }]
   })
 }
 
@@ -166,33 +196,27 @@ function cutsOf(a: number, b: number) {
 }
 
 /** The pieces between the pillars of one segment, from `start` to `end`. */
-function layPieces(input: MetroPlanInput, marks: PlanPillar[], start: number, end: number, stStart: boolean, stEnd: boolean, issues: PillarIssue[]): Pick<Layout, 'specs' | 'branches'> {
-  const near = (s: number) => marks.reduce<PlanPillar | undefined>((best, p) => (Math.abs(p.s - s) <= XOVER_REACH && (!best || Math.abs(p.s - s) < Math.abs(best.s - s)) ? p : best), undefined)
-  const crossovers = input.crossovers.flatMap((c) => {
-    if (c.s <= start || c.s >= end) return []
-    const a = near(c.s),
-      b = near(c.s + c.spans * CROSSOVER_SPAN)
-    if (a && b && b.s > a.s) return [[a.s, b.s] as const]
-    issues.push({ id: a?.id ?? '-', s: c.s, msg: 'crossover not built: it needs a pillar at its start and at its end' })
-    return []
-  })
+function layPieces(input: MetroPlanInput, marks: PlanPillar[], start: number, end: number, stStart: boolean, stEnd: boolean, issues: PillarIssue[]): Pick<Layout, 'specs' | 'branches' | 'links'> {
   const at = (s: number) => marks.find((p) => Math.abs(p.s - s) < 1e-6)
-  const edges = [start, ...marks.map((p) => p.s).filter((s) => s > start + 1e-6 && s < end - 1e-6 && !crossovers.some(([a, b]) => s > a + 1e-6 && s < b - 1e-6)), end]
-  const branches = placeBranches(input.tracks?.filter((t) => t.s[0] >= start && t.s[0] < end) ?? [], edges.flatMap((b, i) => (i ? cutsOf(edges[i - 1], b).slice(1) : [b])), crossovers, start, stStart, stEnd, issues)
-  const layout = branches.length ? branchLayout(branches, end - start, zoneClip(end - start)) : undefined
-  /** Whether a branch or its turnout lies on the bay from a to b. */
+  const edges = [start, ...marks.map((p) => p.s).filter((s) => s > start + 1e-6 && s < end - 1e-6), end]
+  const branches = placeBranches(input.tracks?.filter((t) => t.s[0] >= start && t.s[0] < end) ?? [], edges.flatMap((b, i) => (i ? cutsOf(edges[i - 1], b).slice(1) : [b])), start, stStart, stEnd, issues)
+  const links = placeLinks(input.links?.filter((l) => l.s0 >= start && l.s0 < end) ?? [], branches, start, end, stStart, stEnd, issues)
+  const layout = branches.length || links.length ? branchLayout(branches, end - start, zoneClip(end - start), links) : undefined
+  for (const l of links)
+    for (const p of marks) if (p.type === 'heavy' && p.s - start > l.s0 && p.s - start < l.s1) issues.push({ id: p.id, s: p.s, msg: 'no haunched girder inside a crossover' })
+  /** Whether a branch, a link or its turnout lies on the bay from a to b. */
   const branched = (a: number, b: number) =>
     !!layout &&
     [...layout.zones, ...layout.tracks.filter((t) => typeof t.id !== 'number').map((t) => [t.s0, t.s1])].some(([x0, x1]) => a - start < x1 - 0.5 && b - start > x0 + 0.5)
+  /** Whether a link between the running lines lies on the bay: its masts are gantries. */
+  const crossed = (a: number, b: number) => links.some((l) => typeof l.from === 'number' && typeof l.to === 'number' && a - start < l.s1 - 0.5 && b - start > l.s0 + 0.5)
   const specs = edges.slice(1).flatMap((b, i): PieceSpec | PieceSpec[] => {
     const a = edges[i],
       length = b - a
     const A = at(a),
       B = at(b)
     const span = spanAt(input.spans, (a + b) / 2)
-    const crossover = crossovers.some(([x]) => Math.abs(x - a) < 1e-6)
-    const inner = crossover ? marks.filter((p) => p.s > a + 1e-6 && p.s < b - 1e-6) : []
-    const longest = Math.max(...[a, ...inner.map((p) => p.s), b].slice(1).map((s, k) => unheld([a, ...inner.map((p) => p.s)][k], s)))
+    const longest = unheld(a, b)
     if (longest > MAX_SPAN) issues.push({ id: A?.id ?? B?.id ?? '-', s: a + length / 2, msg: `${longest.toFixed(1)} m of girder without a pillar (over ${MAX_SPAN} m)` })
     const base = {
       ...(span?.oheSpacing !== undefined && { mastGap: span.oheSpacing }),
@@ -201,18 +225,6 @@ function layPieces(input: MetroPlanInput, marks: PlanPillar[], start: number, en
       ...(!A && i === 0 && !stStart && { noStart: true }),
       // the line's last support is drawn by the last piece
       ...(!stEnd && i === edges.length - 2 && { endSupport: B ? supportAt(B) : { none: true } }),
-    }
-    if (crossover) {
-      for (const p of [A, ...inner]) if (p?.type === 'heavy') issues.push({ id: p.id, s: p.s, msg: 'no haunched girder inside a crossover' })
-      return {
-        type: 'crossover',
-        kind: 'scissors',
-        spans: inner.length + 1,
-        span: length / (inner.length + 1),
-        inner: inner.map((p) => ({ at: p.s - a, ...supportAt(p) })),
-        ...(span?.ohe && { ohe: span.ohe }),
-        ...base,
-      }
     }
     // the girder follows the heavy pillars: haunched down into each, rising between two
     const pier = span?.pierStyle ?? 'street',
@@ -223,13 +235,15 @@ function layPieces(input: MetroPlanInput, marks: PlanPillar[], start: number, en
       const cuts = cutsOf(a, b)
       const { endSupport, ...first } = base
       return cuts.slice(1).map((x1, k): PieceSpec => {
-        const x0 = cuts[k]
+        const x0 = cuts[k],
+          gantry = crossed(x0, x1)
         return {
           type: 'deck',
           length: x1 - x0,
           girders: girdersOf(layout!, x0 - start, x1 - start, []),
           pier,
-          ohe,
+          ohe: gantry ? (span?.ohe ?? 'portal') : ohe,
+          ...(gantry && { gantry }),
           ...(k ? { ...(span?.oheSpacing !== undefined && { mastGap: span.oheSpacing }), exact: true, noStart: true } : first),
           ...(x1 === b && endSupport && { endSupport }),
         }
@@ -239,7 +253,7 @@ function layPieces(input: MetroPlanInput, marks: PlanPillar[], start: number, en
     if (deepA || deepB) return { type: 'transition', dir: deepB ? 'deepen' : 'shallow', length, pier, flush: true, ohe, ...base }
     return { type: 'common', spans: 1, span: length, pier, ohe, ...base }
   })
-  return { specs, ...(branches.length && { branches }) }
+  return { specs, ...(branches.length && { branches }), ...(links.length && { links }) }
 }
 
 /** The segments of the line: run-in, the gaps between the stations and run-out, each with its pillars. */
@@ -255,6 +269,7 @@ function layLine(input: MetroPlanInput): Layout[] {
   ]
   const loose = new Set(input.pillars)
   const adrift = new Set(input.tracks)
+  const unlaid = new Set(input.links)
   return gaps.map(({ label, a, b, before, after }, id) => {
     const stStart = a > -Infinity,
       stEnd = b < Infinity
@@ -275,7 +290,8 @@ function layLine(input: MetroPlanInput): Layout[] {
     if (!stStart && (line6.start < -RUN_IN || !high(line6.start))) start = Math.min(start, line6.start)
     if (!stEnd && !high(line6.length)) end = Math.max(end, line6.length)
     for (const t of adrift) if (t.s[0] >= start && t.s[0] < end) adrift.delete(t)
-    const { specs, branches } = layPieces(input, single, start, end, stStart, stEnd, issues)
+    for (const l of unlaid) if (l.s0 >= start && l.s0 < end) unlaid.delete(l)
+    const { specs, branches, links } = layPieces(input, single, start, end, stStart, stEnd, issues)
     // Zero-drawn station markers at the ends next to a station, so that layoutLine insets the
     // trackway 0.2 m and draws no support of its own at the station end.
     const marker = (length: number): PieceSpec => ({ type: 'station', kind: 'side', length })
@@ -288,25 +304,26 @@ function layLine(input: MetroPlanInput): Layout[] {
         issues.push({ id: p.id, s: p.s, msg: `stands inside ${st?.en ?? 'a'} station: not built` })
       }
     if (id === gaps.length - 1) for (const t of adrift) issues.push({ id: t.id, s: t.s[0], msg: 'leaves the line in a station or off the viaduct: not built' })
-    return { id, label, start, end, specs, ...(branches && { branches }), from: stStart ? -before : 0, marks: single, issues }
+    if (id === gaps.length - 1) for (const l of unlaid) issues.push({ id: l.id, s: l.s0, msg: 'lies in a station or off the viaduct: not built' })
+    return { id, label, start, end, specs, ...(branches && { branches }), ...(links && { links }), from: stStart ? -before : 0, marks: single, issues }
   })
 }
 
 /** What planning a segment found besides the plan itself, and what it was made from. */
 type SegmentNotes = { key: string; issues: PillarIssue[] }
 const notesOf = new WeakMap<ViaductSegmentPlan, SegmentNotes>()
-const layoutKey = (l: Layout) => JSON.stringify([l.start, l.end, l.specs, l.marks.map((p) => p.id), l.issues, ...(l.branches ? [l.branches] : [])])
-const piecesOf = (l: Layout) => layoutLine(l.specs, l.from, l.branches && branchLayout(l.branches, l.end - l.start, zoneClip(l.end - l.start)))
+const layoutKey = (l: Layout) => JSON.stringify([l.start, l.end, l.specs, l.marks.map((p) => p.id), l.issues, ...(l.branches ? [l.branches] : []), ...(l.links ? [l.links] : [])])
+const piecesOf = (l: Layout) => layoutLine(l.specs, l.from, l.branches || l.links ? branchLayout(l.branches ?? [], l.end - l.start, zoneClip(l.end - l.start), l.links) : undefined)
 
 /** The pieces of a planned segment laid again from its specs: a station's marker at its start stands before 0. */
-export function piecesFor({ specs, start, end, branches }: Pick<ViaductSegmentPlan, 'specs' | 'start' | 'end' | 'branches'>): Placed[] {
+export function piecesFor({ specs, start, end, branches, links }: Pick<ViaductSegmentPlan, 'specs' | 'start' | 'end' | 'branches' | 'links'>): Placed[] {
   const first = specs[0]
-  return piecesOf({ specs, start, end, branches, from: first?.type === 'station' ? -first.length! : 0 } as Layout)
+  return piecesOf({ specs, start, end, branches, links, from: first?.type === 'station' ? -first.length! : 0 } as Layout)
 }
 
 /** Lays out the pieces of one segment and plans its supports. */
 function planSegment(layout: Layout, sections: RoadSections | undefined): ViaductSegmentPlan {
-  const { id, label, start, end, specs, marks, branches } = layout
+  const { id, label, start, end, specs, marks, branches, links } = layout
   const pieces = piecesOf(layout)
   const plans: ViaductSegmentPlan['plans'] = []
   const issues = [...layout.issues]
@@ -325,7 +342,7 @@ function planSegment(layout: Layout, sections: RoadSections | undefined): Viaduc
     }
   }
 
-  const seg = { id, label, start, end, specs, pieces, plans, ...(branches && { branches }) }
+  const seg = { id, label, start, end, specs, pieces, plans, ...(branches && { branches }), ...(links && { links }) }
   notesOf.set(seg, { key: layoutKey(layout), issues })
   return seg
 }

@@ -13,7 +13,7 @@ import { decodeCorridor } from '../../src/corridor.ts'
 import { decodeRoads } from '../../src/roads/network.ts'
 import { buildTrafficGraph, nearestJunction, onRoad } from '../../src/traffic/graph.ts'
 import { formatLayer, parseLayer } from '../../src/worldmap/format.ts'
-import { branchTracks } from '../../src/metro/branch-input.ts'
+import { branchTracks, planLinks } from '../../src/metro/branch-input.ts'
 import { layYard } from '../../src/metro/yard.ts'
 import { lineCurve } from '../../src/metro/yard-edit.ts'
 import { footbridgesModule, landmarksModule, packCorridor, metroPlanModule, wallsModule, yardModule } from '../../src/worldmap/pack.ts'
@@ -146,13 +146,14 @@ say('footbridges:', state.footbridges.features.length, 'sites,', report.footbrid
 
 // ---- viaduct --------------------------------------------------------------------------------------
 const plan = metroPlanInput(state.metroPoints.features, state.metroSpans.features, state.metroStations.features, state.metroPillars.features)
-const branches = state.metroPoints.features.length && state.metroStations.features.length
-  ? branchTracks(
-      layYard(state.metroTracks.features, undefined, lineCurve(state.metroPoints.features, state.metroSpans.features), true),
-      metroGeometry(state.metroPoints.features, state.metroSpans.features, state.metroStations.features),
-    )
-  : []
-if (branches.length) plan.tracks = branches
+if (state.metroPoints.features.length && state.metroStations.features.length) {
+  const yard = layYard(state.metroTracks.features, undefined, lineCurve(state.metroPoints.features, state.metroSpans.features), true, state.metroLinks.features)
+  const g = metroGeometry(state.metroPoints.features, state.metroSpans.features, state.metroStations.features)
+  const branches = branchTracks(yard, g),
+    links = planLinks(yard, g)
+  if (branches.length) plan.tracks = branches
+  if (links.length) plan.links = links
+}
 const viaductText = metroPlanModule(plan)
 report.viaduct.changed = !existsSync(METRO_PILLARS) || readFileSync(METRO_PILLARS, 'utf8') !== viaductText
 say('viaduct:', plan.pillars.length, 'pillars,', plan.spans.length, 'spans,', report.viaduct.changed ? 'CHANGED' : 'unchanged')
@@ -163,7 +164,7 @@ report.walls.changed = !existsSync(WALLS) || readFileSync(WALLS, 'utf8') !== wal
 say('walls:', state.walls.features.length, 'walls,', report.walls.changed ? 'CHANGED' : 'unchanged')
 
 // ---- drawn tracks ---------------------------------------------------------------------------------
-const yardText = yardModule(state.metroTracks.features, state.metroPoints.features, state.metroSpans.features)
+const yardText = yardModule(state.metroTracks.features, state.metroPoints.features, state.metroSpans.features, state.metroLinks.features)
 report.yard.changed = !existsSync(YARD) || readFileSync(YARD, 'utf8') !== yardText
 say('tracks:', state.metroTracks.features.length, 'drawn,', report.yard.changed ? 'CHANGED' : 'unchanged')
 

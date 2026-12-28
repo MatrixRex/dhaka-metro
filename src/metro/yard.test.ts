@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import type { MetroLink } from '../worldmap/types.ts'
 import { heightAt } from './height.ts'
 import { nearest, sampleSpline } from './spline.ts'
 import { fillHeights, joinGeometry, layTrack, layYard, YARD_GROUND } from './yard.ts'
@@ -109,4 +110,50 @@ test('a track that never clears the line’s deck has a height at its every samp
       const t = layYard([{ id: 'mt1', line: [100, a, 100 + L, b], ...(dir > 0 ? { start: join } : { end: { ...join, dir } }) }], undefined, line).tracks.get('mt1')!
       assert.ok(t.curve.h!.every(Number.isFinite), `${L} ${dir}: ${t.curve.h!.findIndex((v) => !Number.isFinite(v))}`)
     }
+})
+
+const pair = [
+  { id: 'mt1', line: [0, 0, 400, 0] },
+  { id: 'mt2', line: [0, 4.3, 400, 4.3] },
+]
+const linked = (over: Partial<MetroLink> = {}): MetroLink => ({ id: 'ml1', kind: 'crossover', from: 'mt1', to: 'mt2', x: 100, z: 0, dir: 1, ...over })
+
+test('a link runs from its toe to the other track, at the standard length or the one set', () => {
+  for (const [length, L, sharp] of [
+    [undefined, 59.75, false],
+    [45, 45, true],
+    [60, 60, false],
+    [120, 120, false],
+  ] as const) {
+    const yard = layYard(pair, undefined, undefined, false, [linked({ length })])
+    const link = yard.links.get('ml1')!
+    near(link.length, L)
+    const [route] = link.routes
+    near(nearest(route.curve, 100, 0).d, 0)
+    near(nearest(route.curve, 100 + L, 4.3).d, 0)
+    near(route.curve.length, Math.hypot(L, 4.3), 0.3)
+    assert.equal(link.faults.length > 0, sharp, `${length}: ${link.faults}`)
+    assert.ok(!yard.tracks.has('ml1'))
+  }
+})
+
+test('a scissors has the crossover and its mirror, and an unchanged link is kept', () => {
+  const yard = layYard(pair, undefined, undefined, false, [linked({ kind: 'scissors' })])
+  const [a, b] = yard.links.get('ml1')!.routes
+  assert.equal(b.id, 'ml1:b')
+  near(nearest(b.curve, 100, 4.3).d, 0)
+  near(nearest(b.curve, 100 + 59.75, 0).d, 0)
+  near(nearest(a.curve, 100 + 59.75 / 2, 2.15).d, 0)
+  near(nearest(b.curve, 100 + 59.75 / 2, 2.15).d, 0)
+  assert.equal(layYard(pair, yard, undefined, false, [linked({ kind: 'scissors' })]), yard)
+  assert.notEqual(layYard(pair, yard, undefined, false, [linked()]), yard)
+})
+
+test('a link that cannot be laid says why, and one over another turnout is warned about', () => {
+  const faults = (links: MetroLink[], tracks = pair) => layYard(tracks, undefined, undefined, false, links).warnings.map((w) => w.text).join()
+  assert.match(faults([linked({ to: 'mt9' })]), /gone/)
+  assert.match(faults([linked({ x: 380 })]), /end/)
+  assert.match(faults([linked()], [pair[0], { id: 'mt2', line: [0, 60, 400, 60] }]), /side by side/)
+  assert.match(faults([linked(), linked({ id: 'ml2', x: 130 })]), /overlaps the turnout of ml1/)
+  assert.equal(faults([linked(), linked({ id: 'ml2', x: 200 })]), '')
 })

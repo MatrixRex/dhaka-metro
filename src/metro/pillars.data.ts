@@ -774,8 +774,8 @@ export const metroPlanData: MetroPlanInput = {
     {"id":"ms248","s0":19384.41,"s1":19438.03},
     {"id":"ms249","s0":19438.03,"s1":19464.83},
   ],
-  crossovers: [
-    {"s":700.5,"spans":3},
-    {"s":13429.96,"spans":3},
+  links: [
+    {"id":"ml1","kind":"scissors","from":0,"to":1,"s0":715.14,"s1":774.88},
+    {"id":"ml2","kind":"scissors","from":0,"to":1,"s0":13445.06,"s1":13504.82},
   ],
 }

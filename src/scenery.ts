@@ -443,7 +443,7 @@ export async function scenery(
   // The drawn tracks beside the line, in the viaduct's own material.
   const yard = viaduct && createYard(world, viaduct.materials)
   yard?.setPlan(viaduct!.plan.segments)
-  yard?.set(layYard(yardData, undefined, lineCurve(yardLine.points, yardLine.spans)))
+  yard?.set(layYard(yardData, undefined, lineCurve(yardLine.points, yardLine.spans), false, yardLine.links))
   yard?.update()
   await stage(45, 'Building city scenery…', 'Map data © OpenStreetMap contributors')
   const skipRoad = roads ? (roads.mode === 'new' ? 'all' : roads.covers) : undefined

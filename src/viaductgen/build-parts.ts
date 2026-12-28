@@ -5,11 +5,12 @@ import type { MatKey } from '../stationgen/geom'
 import type { RoadSections } from '../roads/section'
 import { line6 } from '../route.ts'
 import type { TrackLayout } from '../metro/tracks'
-import { crossover } from './crossover'
+import type { PlanLink } from '../metro/plan-input'
+import { crossover, equipment } from './crossover'
 import { girders } from './girder'
 import type { Placed } from './layout'
 import { VCtx, buildChunks, chunkBounds, partsOf, type ChunkParts, type Detail } from './lod'
-import { crossoverWires, mast, mastPoints, wires } from './ohe'
+import { crossoverWires, mast, mastPoints, trackWires, wires } from './ohe'
 import { routePath, type Path } from './path'
 import { support } from './piers'
 import { piecesFor, type ViaductSegmentPlan } from './plan'
@@ -64,6 +65,20 @@ function deckRuns(pieces: Placed[]) {
   return out
 }
 
+/** The signals, board and cabinet of a link between the running lines. */
+function linkEquipment(ctx: VCtx, path: Path, l: PlanLink, length: number) {
+  const L = l.s1 - l.s0
+  const ends = (from: 0 | 1, to: 0 | 1) => [
+    { track: from, dir: 1 as const, toe: 0 },
+    { track: to, dir: -1 as const, toe: L },
+  ]
+  const from = l.from as 0 | 1,
+    to = l.to as 0 | 1
+  ctx.group = 'track'
+  ctx.anchor = (l.s0 + l.s1) / 2
+  equipment(ctx, path, { switches: [...ends(from, to), ...(l.kind === 'scissors' ? ends(to, from) : [])], xa: 0, xb: L, x0: Math.max(-15, -l.s0), x1: Math.min(L + 15, length - l.s0) }, l.s0)
+}
+
 /** A segment's geometry at every level, not yet cut into chunks. */
 export function* segmentContexts(seg: ViaductSegmentPlan, sections?: RoadSections): Generator<void, { ctxs: VCtx[]; bounds: number[] }> {
   const path = segmentPath(seg)
@@ -72,6 +87,7 @@ export function* segmentContexts(seg: ViaductSegmentPlan, sections?: RoadSection
   const masts = mastPoints(path, seg.pieces)
   const n = seg.pieces.length
   const runs = deckRuns(seg.pieces)
+  const layout = seg.links && seg.pieces.find((p) => p.layout)?.layout
 
   const ctxs: VCtx[] = []
   for (const lod of LEVELS) {
@@ -97,10 +113,13 @@ export function* segmentContexts(seg: ViaductSegmentPlan, sections?: RoadSection
       for (const sup of p.supports) if (stands(sup)) drawSupport(ctx, path, seg, sup, sections)
       yield
     }
+    for (const l of seg.links ?? []) if (typeof l.from === 'number' && typeof l.to === 'number') linkEquipment(ctx, path, l, seg.end - seg.start)
     if (lod < 2) {
       ctx.shadow = false
       wires(ctx, path, seg.pieces, masts)
       crossoverWires(ctx, path, seg.pieces, masts)
+      // the links' own wires; a branch has none
+      if (layout) trackWires(ctx, path, { ...layout, tracks: layout.tracks.filter((t) => t.link) }, masts)
       ctx.shadow = true
       yield
     }
@@ -116,8 +135,8 @@ export function* segmentContexts(seg: ViaductSegmentPlan, sections?: RoadSection
 export type SegmentSource = (seg: ViaductSegmentPlan, sections: RoadSections | undefined, slot: string, key: string, done: (parts: ChunkParts[] | null) => void) => boolean
 
 /** A segment without what only the planner reads: plain data, from which its pieces are laid again. */
-export type SegmentWire = Pick<ViaductSegmentPlan, 'id' | 'label' | 'start' | 'end' | 'specs' | 'branches'>
-export const wireOf = ({ id, label, start, end, specs, branches }: ViaductSegmentPlan): SegmentWire => ({ id, label, start, end, specs, ...(branches && { branches }) })
+export type SegmentWire = Pick<ViaductSegmentPlan, 'id' | 'label' | 'start' | 'end' | 'specs' | 'branches' | 'links'>
+export const wireOf = ({ id, label, start, end, specs, branches, links }: ViaductSegmentPlan): SegmentWire => ({ id, label, start, end, specs, ...(branches && { branches }), ...(links && { links }) })
 
 /** The meshes only stand for their material: what they wear is put on where they are shown. */
 const standIns = Object.fromEntries((['surface', 'glass', 'sign', 'glow', 'move'] as const).map((k) => [k, new T.MeshBasicMaterial({ name: k })])) as unknown as Record<MatKey, T.Material>

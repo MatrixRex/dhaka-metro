@@ -247,8 +247,9 @@ export function planDecks(yard: Yard, zones: readonly YardZone[] = [], gone: Rea
       for (const [p, q] of subtract([a, b], taken.get(owner.id) ?? [])) lay(owner, p, q, r.band, zone)
     }
   }
+  // A link's way is on its tracks' decks only.
   for (const t of tracks)
-    for (const r of raised(t))
+    for (const r of t.link ? [] : raised(t))
       for (const [a, b] of subtract([r.a, r.b], taken.get(t.id) ?? []))
         if (b - a >= 0.6) lay(t, a, b, r.band)
         else took(t.id, a, b)

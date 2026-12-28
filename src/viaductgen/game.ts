@@ -53,7 +53,7 @@ type BuiltSegment = {
 const deckShape = (seg: ViaductSegmentPlan) => ({ length: seg.end - seg.start, pieces: seg.pieces.length, specs: JSON.parse(deckOf(seg)) })
 /** Whether two plans of a segment can differ in what holds it up only. */
 const SUPPORT_KEYS = new Set(['support', 'legsAt', 'column', 'x', 'width', 'endSupport'])
-const deckOf = (seg: ViaductSegmentPlan) => JSON.stringify(seg.branches ? [seg.specs, seg.branches] : seg.specs, (key, value) => (SUPPORT_KEYS.has(key) ? undefined : value))
+const deckOf = (seg: ViaductSegmentPlan) => JSON.stringify(seg.branches || seg.links ? [seg.specs, seg.branches ?? null, seg.links ?? null] : seg.specs, (key, value) => (SUPPORT_KEYS.has(key) ? undefined : value))
 const sameDeck = (a: ViaductSegmentPlan, b: ViaductSegmentPlan) => a.start === b.start && a.end === b.end && a.pieces.length === b.pieces.length && deckOf(a) === deckOf(b)
 
 export type GameViaduct = {

@@ -289,7 +289,7 @@ export type MetroPillar = {
   dist?: number
 }
 /** An approach piece, from a station end outward. */
-export type MetroApproach = { type: 'split'; length: number } | { type: 'crossover'; kind: 'scissors'; gap: number; spans: number }
+export type MetroApproach = { type: 'split'; length: number }
 export const ENTRANCE_TYPES = ['stair', 'double-stair', 'lift', 'escalator'] as const
 /** `along`: metres from the station centre in the direction of travel; `out`: metres from its centre line. */
 export type MetroEntrance = { id: string; side: -1 | 1; along: number; out: number; dir: 1 | -1; type: (typeof ENTRANCE_TYPES)[number]; lifts: number }
@@ -319,6 +319,13 @@ export type TrackJoin = { to: 0 | 1 | Id; dir: 1 | -1 }
  * `start` / `end` join the first / last point to a track; an end without one is a buffer.
  */
 export type MetroTrack = { id: Id; line: Ring; h?: (number | null)[]; start?: TrackJoin; end?: TrackJoin }
+/**
+ * A crossover from one track to another beside it, or a scissors: the crossover and its mirror between
+ * the same two places. x, z is the toe on `from`, `dir` the way it runs along `from`; `length` toe to
+ * toe, without one the standard 1:9. Tracks are 0 southbound, 1 northbound or a drawn track's id.
+ */
+export type MetroLink = { id: Id; kind: 'crossover' | 'scissors'; from: 0 | 1 | Id; to: 0 | 1 | Id; x: number; z: number; dir: 1 | -1; length?: number }
+export const LINK_LIMITS: { length: [number, number] } = { length: [20, 300] }
 
 export type LayerFile<T> = { layer: string; version: 1; nextId: number; features: T[] }
 
@@ -340,6 +347,7 @@ export type Layers = {
   metroStations: LayerFile<MetroStation>
   metroPillars: LayerFile<MetroPillar>
   metroTracks: LayerFile<MetroTrack>
+  metroLinks: LayerFile<MetroLink>
 }
 export type LayerName = keyof Layers
 
@@ -362,5 +370,6 @@ export const LAYERS: { [K in LayerName]: { file: string; layer: string; prefix: 
   metroStations: { file: 'metro-stations.json', layer: 'metro-stations', prefix: 'st' },
   metroPillars: { file: 'metro-pillars.json', layer: 'metro-pillars', prefix: 'pl' },
   metroTracks: { file: 'metro-tracks.json', layer: 'metro-tracks', prefix: 'mt' },
+  metroLinks: { file: 'metro-links.json', layer: 'metro-links', prefix: 'ml' },
 }
 export const LAYER_NAMES = Object.keys(LAYERS) as LayerName[]

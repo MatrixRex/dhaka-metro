@@ -125,7 +125,7 @@ export function withShapes<T>(layer: LayerName, f: T, rings: Ring[]): T {
 export const SHAPE_LAYERS: LayerName[] = ['buildings', 'areas', 'zones', 'islands', 'walls', 'metroTracks']
 
 /** Layers that can be picked, drawn from the state. */
-const PICKABLE: LayerName[] = ['buildings', 'areas', 'trees', 'roadNodes', 'roads', 'streets', 'zones', 'footbridges', 'corners', 'islands', 'walls', 'metroTracks']
+const PICKABLE: LayerName[] = ['buildings', 'areas', 'trees', 'roadNodes', 'roads', 'streets', 'zones', 'footbridges', 'corners', 'islands', 'walls', 'metroTracks', 'metroLinks']
 
 /** The two ends of a footbridge's span: from the far side of its left footpath to the far side of its right. */
 export function footbridgeSpan(f: { x: number; z: number; dir: number; left: number; right: number; median: number; footLeft: number; footRight: number }): [[number, number], [number, number]] {
@@ -199,6 +199,11 @@ export function boxOf(layer: LayerName, f: any, nodes?: Map<string, { x: number;
       const b = ringBox([f.line])
       return { x0: b.x0 - 4, z0: b.z0 - 4, x1: b.x1 + 4, z1: b.z1 + 4 }
     }
+    case 'metroLinks': {
+      // A link has no line of its own: its toe, and as far either way as it runs and reaches across.
+      const pad = (f.length ?? 60) + 40
+      return { x0: f.x - pad, z0: f.z - pad, x1: f.x + pad, z1: f.z + pad }
+    }
     case 'roads': {
       const a = nodes?.get(f.a),
         b = nodes?.get(f.b)
@@ -264,6 +269,8 @@ export type PickOptions = {
   net?: BendNet
   /** The laid curve of a metro track; without it its control line is picked. */
   trackLine?: (id: string) => ArrayLike<number> | null | undefined
+  /** The laid routes of a link; without it it is picked at its toe. */
+  linkLines?: (id: string) => ArrayLike<number>[] | null | undefined
 }
 
 /**
@@ -412,6 +419,22 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
     }
     return found(best, bestD)
   }
+  const nearestLink = (): Hit | null => {
+    let best: Hit | null = null
+    let bestD = tol
+    for (const id of byLayer.get('metroLinks') ?? []) {
+      const f = feature('metroLinks', id)
+      if (!f) continue
+      const lines = opts.linkLines?.(id)
+      let d = lines?.length ? Infinity : Math.hypot(f.x - x, f.z - z)
+      for (const line of lines ?? []) d = Math.min(d, Math.max(0, lineDistance(x, z, line, false) - 0.8))
+      if (d <= bestD) {
+        bestD = d
+        best = { layer: 'metroLinks', id }
+      }
+    }
+    return found(best, bestD)
+  }
   let bends = opts.net
   const nearestLine = (layer: 'roads' | 'streets'): Hit | null => {
     let best: Hit | null = null
@@ -437,6 +460,9 @@ export function pick(state: Layers, hash: SpatialHash, x: number, z: number, tol
   // Walls run along the roads, a few pixels off when the map is small: the nearer of the two is meant.
   const wall = nearestWall()
   if (wall && [corner, node, road].every((h) => !h || away.get(wall)! < away.get(h)!)) return wall
+  // A link lies on two tracks: where it runs, it is meant rather than the track under it.
+  const link = nearestLink()
+  if (link && [corner, node, road, wall].every((h) => !h || away.get(link)! < away.get(h)!)) return link
   // A drawn track likewise.
   const track = nearestTrack()
   if (track && [corner, node, road, wall].every((h) => !h || away.get(track)! < away.get(h)!)) return track

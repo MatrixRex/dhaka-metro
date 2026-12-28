@@ -7,12 +7,14 @@
 //    a wing, a nose or a check rail never stands in the flange's way);
 //  - the crossover is built as a whole line too, with finite geometry, over a road;
 //  - the same for every turnout zone of the metro demo's two track layouts, straight and set for
-//    each turnout in turn, and their lines are built at all three levels of detail.
+//    each turnout in turn, and their lines are built at all three levels of detail;
+//  - the same for a crossover and a scissors link between the running lines.
 import * as T from 'three'
 import { MAT_KEYS, type MatKey } from '../../src/stationgen/geom'
 import { buildLine, crossoverPlan, routeRails, routeThrough, straightPath, trackPlans, TURNOUT, type CrossoverPlan, type Path, type PieceSpec } from '../../src/viaductgen/index'
 import { frameAt } from '../../src/metro/spline'
-import type { TrackRef } from '../../src/metro/tracks'
+import { branchLayout, type TrackLayout, type TrackRef } from '../../src/metro/tracks'
+import { linkLead } from '../../src/metro/turnout'
 import { derive } from '../studio/metro-demo/edit'
 import { LAYOUTS, sample, setLayout, type LayoutId } from '../studio/metro-demo/model'
 import type { CrossoverKind, PointState, SwitchId } from '../../src/viaductgen/types'
@@ -89,10 +91,8 @@ function routeCheck(plan: Checked, rails: { at(x: number): number }[], id: strin
   return { unsupported, intrusion }
 }
 
-/** The turnout zones of one of the demo's layouts, and its whole line. */
-function layoutCheck(id: LayoutId, dummy: Record<MatKey, T.Material>, cases: Record<string, unknown>[], fails: Fail[]) {
-  const d = derive(setLayout(sample(3, id), id))
-  const { layout } = d
+/** The turnout zones of a layout, and its whole line. */
+function layoutCheck(id: string, { layout, specs, path }: { layout: TrackLayout; specs: PieceSpec[]; path: Path }, dummy: Record<MatKey, T.Material>, cases: Record<string, unknown>[], fails: Fail[]) {
   const track = (ref: TrackRef) => layout.tracks.find((t) => t.id === ref)!
   const linkOf = (i: number) => track(layout.switches[i].branch).link
   // every track run straight through, then every turnout set (a crossover's two together)
@@ -133,13 +133,7 @@ function layoutCheck(id: LayoutId, dummy: Record<MatKey, T.Material>, cases: Rec
       cases.push({ tag, crossings: plan.crossings.length, skippedChecks: plan.skippedChecks, worstOverlapMm: +(worst * 1000).toFixed(2), unsupportedM: +unsupported.toFixed(2), routes })
     }
   }
-  const path: Path = {
-    frame(s, out = { x: 0, y: 0, z: 0, dx: 0, dz: -1 }) {
-      const f = frameAt(d.curve, s)
-      return Object.assign(out, { x: f.x, y: 0, z: f.z, dx: f.dx, dz: f.dz })
-    },
-  }
-  const line = buildLine(d.specs, path, dummy, { road: { width: 24, median: 6 }, tracks: layout })
+  const line = buildLine(specs, path, dummy, { road: { width: 24, median: 6 }, tracks: layout })
   let bad = 0
   line.group.traverse((o) => {
     const mesh = o as T.Mesh
@@ -151,6 +145,28 @@ function layoutCheck(id: LayoutId, dummy: Record<MatKey, T.Material>, cases: Rec
   const out = { label: `${id} layout`, levels: line.stats.levels.map((l) => ({ triangles: l.triangles, meshes: l.meshes })), perGroup: line.stats.perGroup, warnings: line.warnings }
   line.dispose()
   return out
+}
+
+/** One of the metro demo's layouts. */
+function demo(id: LayoutId) {
+  const d = derive(setLayout(sample(3, id), id))
+  const path: Path = {
+    frame(s, out = { x: 0, y: 0, z: 0, dx: 0, dz: -1 }) {
+      const f = frameAt(d.curve, s)
+      return Object.assign(out, { x: f.x, y: 0, z: f.z, dx: f.dx, dz: f.dz })
+    },
+  }
+  return { layout: d.layout, specs: d.specs, path }
+}
+
+/** A standard link between the running lines of a straight stretch. */
+function linked(kind: 'crossover' | 'scissors') {
+  const length = 200,
+    s0 = 70
+  const [a, b] = branchLayout([], length).tracks
+  const s1 = s0 + linkLead(b.u(s0) - a.u(s0)).length
+  const layout = branchLayout([], length, [0, length], [{ id: 'ml1', kind, from: 0, to: 1, s0, s1 }])
+  return { layout, specs: [{ type: 'common', spans: 8 }] as PieceSpec[], path: straightPath() }
 }
 
 export function run() {
@@ -211,6 +227,7 @@ export function run() {
     lines.push({ label, triangles: line.stats.triangles, perPiece: line.stats.perPiece.map((p) => `${p.label}: ${(p.triangles / 1000).toFixed(1)}k`), warnings: line.warnings })
     line.dispose()
   }
-  for (const id of Object.keys(LAYOUTS) as LayoutId[]) lines.push(layoutCheck(id, dummy, cases, fails))
+  for (const id of Object.keys(LAYOUTS) as LayoutId[]) lines.push(layoutCheck(id, demo(id), dummy, cases, fails))
+  for (const kind of ['crossover', 'scissors'] as const) lines.push(layoutCheck(`${kind} link`, linked(kind), dummy, cases, fails))
   return { cases: cases.length, failures: fails.length, firstFailures: fails.slice(0, 30), summary: cases, lines }
 }

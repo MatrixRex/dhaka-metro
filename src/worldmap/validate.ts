@@ -19,7 +19,7 @@ import {
   nearTrack,
 } from './layout.ts'
 import { clearance, crosses, inRange, siteSteps, treeOnLine, type makeSite } from './site.ts'
-import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, CORNER_RADIUS_RANGE, GATE_KINDS, ISLAND_ROUND_RANGE, JUNCTION_LIMITS, ROAD_FOOT_RANGE, ROAD_MEDIAN_RANGE, BEND_RADIUS_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, TREE_SPECIES, WALL_LIMITS, WALL_TYPES } from './types.ts'
+import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, CORNER_RADIUS_RANGE, GATE_KINDS, ISLAND_ROUND_RANGE, JUNCTION_LIMITS, LINK_LIMITS, ROAD_FOOT_RANGE, ROAD_MEDIAN_RANGE, BEND_RADIUS_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, TREE_SPECIES, WALL_LIMITS, WALL_TYPES } from './types.ts'
 import type { Layers, LayerFile, LayerName, Ring } from './types.ts'
 import { lineCrosses, lineLength, turnsDeg, vertexS } from './walls.ts'
 import { zoneLots } from './zones.ts'
@@ -246,6 +246,9 @@ export function validateLayer(name: LayerName, file: LayerFile<any>, changedIds?
       case 'metroTracks':
         trackChecks(f, r)
         break
+      case 'metroLinks':
+        linkChecks(f, r)
+        break
     }
   }
   return r.issues
@@ -361,6 +364,21 @@ function trackChecks(f: any, r: Report) {
     if (j === undefined) continue
     if (!(j && (j.to === 0 || j.to === 1 || (typeof j.to === 'string' && j.to !== id)) && (j.dir === 1 || j.dir === -1))) r.error(id, `${key}: not a track and a direction`, x, z)
   }
+}
+
+/** A crossover or scissors: only what is malformed; what does not fit is warned about where it is laid. */
+function linkChecks(f: any, r: Report) {
+  const id = f.id
+  if (!finite(f.x) || !finite(f.z)) {
+    r.error(id, 'x or z is not a finite number')
+    return
+  }
+  if (f.kind !== 'crossover' && f.kind !== 'scissors') r.error(id, `unknown kind ${JSON.stringify(f.kind)}`, f.x, f.z)
+  const track = (v: unknown) => v === 0 || v === 1 || (typeof v === 'string' && v !== '')
+  if (!track(f.from) || !track(f.to) || f.from === f.to) r.error(id, 'from and to are not two tracks', f.x, f.z)
+  if (f.dir !== 1 && f.dir !== -1) r.error(id, 'dir is not 1 or -1', f.x, f.z)
+  const [lo, hi] = LINK_LIMITS.length
+  if (f.length !== undefined && !(finite(f.length) && f.length >= lo && f.length <= hi)) r.error(id, `length ${f.length} is outside ${lo}-${hi} m`, f.x, f.z)
 }
 
 /** The checks of one junction footbridge. */

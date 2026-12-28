@@ -3,7 +3,7 @@ import { layYard, type Yard } from '../../../src/metro/yard.ts'
 // stored or as a drag shows them, what a point of the map picks, the outlines of a selection, and the
 // steps that are committed.
 import { arcOf, geometryOf, movePart, movePillar, newPillar, pillarParts, placeOf, relaySpan, retype, SPACING, type Frame, type MetroData, type NewPillar, type PillarPart, type PillarType } from '../../../src/metro/edit.ts'
-import { branchTracks } from '../../../src/metro/branch-input.ts'
+import { branchTracks, planLinks } from '../../../src/metro/branch-input.ts'
 import { metroGeometry, metroPlanInput, type MetroGeometry, type MetroPlanInput } from '../../../src/metro/plan-input.ts'
 import { cut, extended, followLine, heightOf, removed, setHeights, slope, type Line } from '../../../src/metro/line-edit.ts'
 import { chainPoints } from '../../../src/metro/line.ts'
@@ -41,11 +41,11 @@ export function yardOf(store: MapStore, shown = false): Yard {
   let held = yards.get(store)
   if (!held) yards.set(store, (held = {}))
   // Only a dragged track is laid anew: a drag of the line would work its whole curve out at every step.
-  const which = shown && [...store.previews.values()].some((p) => p.target.layer === 'metroTracks') ? 'shown' : 'saved'
+  const which = shown && [...store.previews.values()].some((p) => p.target.layer === 'metroTracks' || p.target.layer === 'metroLinks') ? 'shown' : 'saved'
   const of = which === 'shown' ? `${store.trackRev} ${store.previewRev}` : `${store.trackRev}`
   if (held[which]?.of === of) return held[which].yard
-  const { features, line } = which === 'shown' ? store.shownTracks() : { features: store.state.metroTracks.features, line: store.trackLine() }
-  const yard = layYard(features, held[which]?.yard ?? held.saved?.yard, line, which === 'shown')
+  const { features, line, links } = which === 'shown' ? store.shownTracks() : { features: store.state.metroTracks.features, line: store.trackLine(), links: store.state.metroLinks.features }
+  const yard = layYard(features, held[which]?.yard ?? held.saved?.yard, line, which === 'shown', links)
   held[which] = { of, yard }
   return yard
 }
@@ -76,9 +76,13 @@ export function planInput(store: MapStore, shown = false): MetroPlanInput {
 function workedOut(store: MapStore, shown: boolean): MetroPlanInput {
   const d = metroData(store, shown)
   const input = metroPlanInput(d.points, d.spans, d.stations, d.pillars)
-  if (!d.points.length || !d.stations.length || !store.state.metroTracks.features.length) return input
-  const tracks = branchTracks(yardOf(store, shown), metroGeometry(d.points, d.spans, d.stations))
-  return tracks.length ? { ...input, tracks } : input
+  const drawn = store.state.metroTracks.features.length || store.state.metroLinks.features.length || (shown && store.previewCount)
+  if (!d.points.length || !d.stations.length || !drawn) return input
+  const yard = yardOf(store, shown),
+    g = metroGeometry(d.points, d.spans, d.stations)
+  const tracks = branchTracks(yard, g),
+    links = planLinks(yard, g)
+  return { ...input, ...(tracks.length && { tracks }), ...(links.length && { links }) }
 }
 
 /** A place u metres right of the centre line at a frame of it. */
@@ -384,7 +388,7 @@ export function createMetroActions(store: MapStore, network: () => RoadNetwork) 
     const s = geometryOf(d).chainage(arc)
     const of = network()
     if (sections?.of !== of || sections.line !== line6.sign()) sections = { of, line: line6.sign(), made: createRoadSections(of) }
-    const plan = planLine6(sections.made, { pillars: [{ id: 'new', s, type: 'portal' }], spans: [], crossovers: [] })
+    const plan = planLine6(sections.made, { pillars: [{ id: 'new', s, type: 'portal' }], spans: [] })
     const found = plan.segments.flatMap((seg) => seg.plans).find((p) => p.id === 'new')?.plan
     if (found?.type !== 'portal') return { left: 8, right: 8 }
     const legs = found.legs.map((x) => Math.round(x * 10) / 10)

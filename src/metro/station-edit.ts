@@ -44,10 +44,6 @@ export function editStation(d: MetroData, id: string, to: { arc?: number; length
   const moved = Math.abs(arc - was) >= 0.05
   const now = moved ? arc : was
 
-  // The start and end of its box, as they moved along the line.
-  const startBy = now - length / 2 - (was - st.length / 2),
-    endBy = now + length / 2 - (was + st.length / 2)
-  const gapped = (list: MetroApproach[], by: number) => list.map((p) => (p.type === 'crossover' ? { ...p, gap: Math.max(0, Math.round((p.gap + by) * 10) / 10) } : p))
   const f = moved ? frameAt(g.centre, now) : null
   const station: MetroStation = {
     ...st,
@@ -55,8 +51,6 @@ export function editStation(d: MetroData, id: string, to: { arc?: number; length
     length,
     // The entrances move out or in with the ends, each still in the middle of a bay.
     ...(length !== st.length && { entrances: st.entrances.map((e) => ({ ...e, along: snapAlong((e.along * length) / st.length, length) })) }),
-    north: gapped(st.north, startBy),
-    south: gapped(st.south, -endBy),
   }
   const out: StationEdit = { station, changed: [], added: [], removed: [] }
 

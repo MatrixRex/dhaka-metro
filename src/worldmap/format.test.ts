@@ -48,7 +48,7 @@ test('every layer writes one feature per line and reads back to the same text', 
       { id: 'ms2', a: 'mp2', b: 'mp3', pier: 'L', pierStyle: 'plain', spacing: 27.5, ohe: 'none', oheSpacing: 40, limit: 45 },
     ]),
     'metro-stations': file('metro-stations', [
-      { id: 'st1', en: 'A', bn: 'B', x: 1, z: 2, length: 183, kind: 'side', roof: 'vault', edge: 'red', lifts: 1, north: [{ type: 'split', length: 40 }], south: [{ type: 'crossover', kind: 'scissors', gap: 470, spans: 3 }], entrances: [{ id: 'A', side: -1, along: -10.5, out: 19.6, dir: 1, type: 'stair', lifts: 0 }] },
+      { id: 'st1', en: 'A', bn: 'B', x: 1, z: 2, length: 183, kind: 'side', roof: 'vault', edge: 'red', lifts: 1, north: [{ type: 'split', length: 40 }], south: [], entrances: [{ id: 'A', side: -1, along: -10.5, out: 19.6, dir: 1, type: 'stair', lifts: 0 }] },
     ]),
     'metro-pillars': file('metro-pillars', [
       { id: 'pl1', span: 'ms1', along: -20, type: 'pier', x: 0.5 },

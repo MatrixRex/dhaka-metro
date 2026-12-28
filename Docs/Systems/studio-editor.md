@@ -136,7 +136,7 @@ The **Edit** bar under the 2D / Split / 3D switch says what is being worked on; 
 | All | everything | all |
 | Roads | roads, crossings, corners, islands | Draw road, Split, Corner, Round, Island |
 | Structures | footbridges | Footbridge |
-| Metro | the line's control points, stations and entrances, viaduct spans and pillars, drawn tracks | Draw track |
+| Metro | the line's control points, stations and entrances, viaduct spans and pillars, drawn tracks, crossovers and scissors | Draw track, Crossover, Scissors |
 | Buildings & walls | buildings, building zones, walls | Polygon, Rectangle, Line |
 | Land & trees | land cover, water, trees | Polygon, Rectangle, Tree, Line |
 
@@ -159,6 +159,7 @@ The palette is a vertical toolbar on the left edge of the map, under the title: 
 | `W` | Wall around selection (Select tool, with buildings, areas or zones selected): a closed wall round each, see Walls below |
 | `D` | Draw road: click points, Enter or double-click finishes, Backspace removes the last point, Esc cancels. The ends snap to a crossing, else to a road (which is split there); every road crossed gets a node and both are split. Alt (or snapping off) leaves a click where it is |
 | `Y` | Draw track: hand-drawn metro tracks, see Drawn tracks below |
+| `J` / `U` | Crossover / Scissors between two tracks side by side, see Crossovers and scissors below |
 | `X` | Split road: click a road to cut it in two at a new node, so each part can have its own type and width |
 | `C` | Corner: drag from one road's kerb to another's to set the kerb of a crossing by hand (see Corners and islands) |
 | `I` | Island: draw a raised traffic island like a polygon (see Corners and islands) |
@@ -329,6 +330,18 @@ Depot and siding tracks are free-drawn splines in world coordinates (`mapdata/me
 
 The model is `src/metro/yard.ts` and `yard-edit.ts`, the meshes `src/viaductgen/yard*.ts`. Bake writes `src/metro/yard.data.ts`. Check with `node tools/studio/verify-map-tracks.mjs`.
 
+### Crossovers and scissors
+
+Links between two tracks side by side (`mapdata/metro-links.json`, layer `metroLinks`, ids `ml`), between the line's running tracks or drawn tracks, edited in the Metro group.
+
+- **Add (`J` crossover, `U` scissors):** hover between two tracks for a preview, click for the standard 1:9 length (about 60 m at 4.3 m centres), or press and drag to set the length; dragging back runs it the other way.
+- **Edit:** a selected link has a handle over its middle (slide) and one over each end (length), on the map and in 3D. Properties has **type**, **length m**, **Standard length (1:9)** and **Flip direction**. `Delete` removes it.
+- **With the tracks:** links follow their tracks when those are edited. Deleting a track deletes its links in the same undo step.
+- **On the line:** the deck under a link is one girder per track with mast gantries over it, automatic signals, the 40 board and the cabinet. Scissors between drawn tracks have no wires.
+- **Warnings only:** turnouts tighter than 190 m, tracks too close or too far apart, overlapping turnouts, a heavy pillar under a link.
+
+The model is `layLink` in `src/metro/yard.ts` and `src/metro/link-edit.ts`; the planner takes links on the line from `planLinks` (`src/metro/branch-input.ts`). Check with `node tools/studio/verify-map-links.mjs`.
+
 ### Save and bake
 
 An edit made while a save is under way stays unsaved and in the draft. `Ctrl+S` or Save writes the changed layers to `mapdata/` (the dev server refuses if the files changed on disk or the checks find errors). Unsaved edits are kept in `localStorage` as a draft. **Bake** (or `npm run map:bake`) writes the metro track (`src/route/line6.data.ts`, from the `metro-*.json` layers) and packs the data into `public/route/corridor.bin.gz`, `public/route/roads.bin.gz`, `src/landmarks.data.ts`, `src/footbridges.data.ts`, `src/metro/pillars.data.ts`, `src/metro/yard.data.ts` and `src/walls.data.ts`; the report names which changed. Commit the data and the baked files together. A bake that rewrites `src/landmarks.data.ts`, `src/footbridges.data.ts`, `src/metro/pillars.data.ts` or `src/walls.data.ts` does not reload the Studio (the dev plugin tells the page with `editor:asset-changed` instead); World 3D marks itself as updated on disk and **Reload baked world** (or the Reload button of the notice) re-reads them.
@@ -360,7 +373,7 @@ The **World 3D** adapter (`tools/studio/adapters/world3d.ts`, glue in `tools/stu
 | `trees.json` | points, `park`, optional `species` and `look` (0-511: size, turn and model) | corridor tree groups: param `park (1) | 2*species | 32*look`, species = index in `TREE_SPECIES` + 1 and look = `look` + 1, 0 for automatic (`src/treeparam.ts`) |
 | `zones.json` | a ring, floors, density, lot size, gap, styles, seed | **expanded at bake** by `zoneLots` into buildings (not stored in the data) |
 | `footbridges.json` | straight: `x`, `z` (middle of the median), `dir`, road widths, deck width, stairs, roof. Junction (`"kind":"junction"`): `x`, `z` (centre of the junction), `dir` (turns the arm frame), `width`, `roof`, `footpath`, `island`, `seed`, `arms` (`angle` rad from +x toward +z, `length` to the middle of the corner landing, `stairs` headings) | `src/footbridges.data.ts`, built in the game by `src/footbridges.ts` (a junction through `buildOverbridge` with `rotation.y = -dir`) |
-| `metro-points.json`, `metro-spans.json`, `metro-stations.json`, `metro-pillars.json` | the line, its spans, stations and pillars (see `mapdata/README.md`) | `src/route/line6.data.ts` and `src/metro/pillars.data.ts` (every pillar at its chainage, read by `planLine6` in `src/viaductgen/plan.ts`) |
+| `metro-points.json`, `metro-spans.json`, `metro-stations.json`, `metro-pillars.json`, `metro-links.json` | the line, its spans, stations, pillars, crossovers and scissors (see `mapdata/README.md`) | `src/route/line6.data.ts` and `src/metro/pillars.data.ts` (every pillar at its chainage, read by `planLine6` in `src/viaductgen/plan.ts`) |
 | `corners.json`, `islands.json` | a corner's two ends with the heading of the kerb at each, and its radius; an island's ring and rounding | `roads.bin.gz`, through the road solver |
 | `walls.json` | `type`, `h`, `t`, `seed`, `overlays`, open `line`, optional `gates` (`at`, `width`, `kind`) | `src/walls.data.ts` (each wall with the chainage range it covers and how its two ends join other walls), built in the game by `src/walls.ts` |
 | `streets.json`, `road-nodes.json`, `roads.json`, `landmarks.json` | frozen street pieces, the road graph, landmark sites | corridor, `roads.bin.gz`, `src/landmarks.data.ts` |

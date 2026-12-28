@@ -20,10 +20,10 @@ import { DIM, V } from './kit'
 import type { Detail, VCtx } from './lod'
 import type { Path } from './path'
 import { planStructures, subtract, type Interval, type StructurePart, type Structures, type YardZone } from './yard-structure.ts'
-import { seamed, type Handovers, type Seam } from './yard-handover.ts'
+import { handedOver, seamed, type Handovers, type Seam } from './yard-handover.ts'
 import { heightAt, RAIL_HEIGHT } from '../metro/height'
 import { frameAt } from '../metro/spline'
-import { footOn, placeOn, ZONE_PAD, type Yard, type YardLead, type YardTrack } from '../metro/yard'
+import { footOn, placeOn, ZONE_PAD, type LinkRoute, type Yard, type YardLead, type YardTrack } from '../metro/yard'
 
 export const CELL = 64
 /** Length of the pieces a track is cut into, along it. */
@@ -220,17 +220,17 @@ function turnoutOf(turns: Turn[], gaps: Map<string, Gap[]>): Turnout {
   return { root, plan, switches: switches.length, zone, sign }
 }
 
-const kept = new WeakMap<YardTrack, { of: YardTrack[]; turnout: Turnout; gaps: [string, Gap][] }>()
+const kept = new WeakMap<YardLead, { of: YardTrack[]; turnout: Turnout; gaps: [string, Gap][] }>()
 
 /** `turnoutOf`, not worked out again while none of its tracks has changed. */
 function keptTurnout(turns: Turn[], gaps: Map<string, Gap[]>): Turnout {
   const of = turns.flatMap((t) => [t.main, t.branch])
-  let made = kept.get(turns[0].branch)
+  let made = kept.get(turns[0].lead)
   if (!made || made.of.length !== of.length || made.of.some((t, i) => t !== of[i])) {
     const own = new Map<string, Gap[]>()
     const turnout = turnoutOf(turns, own)
     made = { of, turnout, gaps: [...own].flatMap(([id, list]) => list.map((g): [string, Gap] => [id, g])) }
-    kept.set(turns[0].branch, made)
+    kept.set(turns[0].lead, made)
   }
   for (const [id, gap] of made.gaps) {
     const list = gaps.get(id)
@@ -240,8 +240,26 @@ function keptTurnout(turns: Turn[], gaps: Map<string, Gap[]>): Turnout {
   return made.turnout
 }
 
+const routed = new WeakMap<LinkRoute, YardTrack>()
+
+/** The yard as it is drawn: each link between drawn tracks as tracks of its own, after the real
+ *  ones, so that its turnouts are made and its bed gives way like theirs. */
+function withLinks(yard: Yard, gone: Handovers['gone']): Yard {
+  const links = [...yard.links.values()].filter((l) => typeof l.from === 'string' && typeof l.to === 'string' && l.routes.length && !handedOver(l, gone))
+  if (!links.length) return yard
+  const tracks = new Map(yard.tracks)
+  for (const link of links)
+    for (const route of link.routes) {
+      let t = routed.get(route)
+      if (!t) routed.set(route, (t = { id: route.id, curve: route.curve, radius: link.radius, leads: [route.start, route.end], of: link.of, on: link.on, faults: [], link: link.id }))
+      tracks.set(route.id, t)
+    }
+  return { ...yard, tracks }
+}
+
 /** Which cells there are, what is in each, and a number that changes when what it shows changes. */
-export function planYard(yard: Yard, { gone, seams }: Handovers = { gone: new Map(), seams: new Map() }): YardPlan {
+export function planYard(laid: Yard, { gone, seams }: Handovers = { gone: new Map(), seams: new Map() }): YardPlan {
+  const yard = withLinks(laid, gone)
   const near = new Near(),
     cells = new Map<string, Cell>()
   for (const t of yard.tracks.values()) near.add(t)

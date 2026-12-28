@@ -1,13 +1,15 @@
 // What the viaduct planner builds from, made of the metro layers: every pillar at its chainage with
-// its type and distances, the span attributes by chainage and the crossovers. Pure.
+// its type and distances, the span attributes by chainage, and what leaves or crosses the running
+// tracks. Pure.
 import type { MetroPillar, MetroPoint, MetroSpan, MetroStation } from '../worldmap/types.ts'
 import { centreCurve, chainPoints, STOP, trackCurve } from './line.ts'
 import { frameAt, nearest, type Sampled } from './spline.ts'
 
 export type PlanPillar = Omit<MetroPillar, 'span' | 'along'> & { s: number }
 export type PlanSpan = { id: string; s0: number; s1: number; pierStyle?: 'plain'; ohe?: 'portal' | 'none'; oheSpacing?: number }
-/** A scissors crossover: the chainage it starts at and its 30 m spans. */
-export type PlanCrossover = { s: number; spans: number }
+/** A crossover or scissors touching a running line: from `from` at chainage `s0` to `to` at `s1`
+ *  (s0 < s1; each a running line or a PlanTrack's id). */
+export type PlanLink = { id: string; kind: 'crossover' | 'scissors'; from: 0 | 1 | string; to: 0 | 1 | string; s0: number; s1: number }
 /**
  * A track that leaves running line `to` (0 southbound, 1 northbound) on the viaduct, going `dir` along
  * the line: its places from the toe outward, `s` the chainage (as a pillar's) and `u` metres right of
@@ -15,9 +17,7 @@ export type PlanCrossover = { s: number; spans: number }
  * CLEAR of the line (tracks.ts) and about a bay further; past its last place it runs on straight.
  */
 export type PlanTrack = { id: string; to: 0 | 1; dir: 1 | -1; s: number[]; u: number[] }
-export type MetroPlanInput = { pillars: PlanPillar[]; spans: PlanSpan[]; crossovers: PlanCrossover[]; /** omitted when there are none */ tracks?: PlanTrack[] }
-
-export const CROSSOVER_SPAN = 30
+export type MetroPlanInput = { pillars: PlanPillar[]; spans: PlanSpan[]; /** omitted when there are none */ tracks?: PlanTrack[]; links?: PlanLink[] }
 
 /** The curves of the line, and places along the viaduct centre as chainages. */
 export type MetroGeometry = {
@@ -60,18 +60,8 @@ export function metroGeometry(points: readonly MetroPoint[], spans: readonly Met
 }
 
 export function metroPlanInput(points: readonly MetroPoint[], spans: readonly MetroSpan[], stations: readonly MetroStation[], pillars: readonly MetroPillar[]): MetroPlanInput {
-  if (!points.length || !stations.length) return { pillars: [], spans: [], crossovers: [] }
+  if (!points.length || !stations.length) return { pillars: [], spans: [] }
   const g = metroGeometry(points, spans, stations)
-  const crossovers = stations.flatMap((st) => {
-    const at = g.chainage(nearest(g.centre, st.x, st.z).s)
-    return (['north', 'south'] as const).flatMap((end) =>
-      (st[end] ?? []).flatMap((p): PlanCrossover[] => {
-        if (p.type !== 'crossover') return []
-        const s = end === 'south' ? at + st.length / 2 + p.gap : at - st.length / 2 - p.gap - p.spans * CROSSOVER_SPAN
-        return [{ s: Math.round(s * 100) / 100, spans: p.spans }]
-      }),
-    )
-  })
   return {
     pillars: pillars
       .flatMap(({ span, along, ...p }): PlanPillar[] => {
@@ -92,6 +82,5 @@ export function metroPlanInput(points: readonly MetroPoint[], spans: readonly Me
         }
       })
       .sort((a, b) => a.s0 - b.s0),
-    crossovers,
   }
 }

@@ -2,7 +2,8 @@
 // line, its turnouts, and which tracks share a girder. Nothing is chosen or moved here; problems
 // are warnings. Pure.
 import { ease, halfAt, type Spread } from './spread.ts'
-import { lead, leadAt } from './turnout.ts'
+import { lead, leadAt, linkLead } from './turnout.ts'
+import type { PlanLink } from './plan-input.ts'
 
 /** 0: the left running line, 1: the right one, else the id of an extra track. */
 export type TrackRef = 0 | 1 | string
@@ -343,9 +344,9 @@ export function branchCurve(pts: readonly (readonly [number, number])[], dir: 1 
   }
 }
 
-/** The track layout of a stretch `length` long with branches off its running lines; turnout zones
- *  are kept within `clip`. */
-export function branchLayout(branches: readonly Branch[], length: number, clip: readonly [number, number] = [0, length]): TrackLayout {
+/** The track layout of a stretch `length` long with branches off its running lines, and the links
+ *  between any of these; turnout zones are kept within `clip`. */
+export function branchLayout(branches: readonly Branch[], length: number, clip: readonly [number, number] = [0, length], links: readonly PlanLink[] = []): TrackLayout {
   const running = ([0, 1] as const).map((k): LaidTrack => ({ id: k, s0: 0, s1: length, u: (s) => (k ? 1 : -1) * halfAt([], s) }))
   const tracks: LaidTrack[] = [...running]
   const switches: Switch[] = []
@@ -371,6 +372,28 @@ export function branchLayout(branches: readonly Branch[], length: number, clip: 
     switches.push({ main: b.main, branch: b.id, toe, dir: b.dir, sigma, length: len })
     joins.push({ a: b.main, b: b.id, s0: a, s1: z })
     spans.push([Math.max(clip[0], a - PAD), Math.min(clip[1], z + PAD)])
+  }
+  for (const l of links) {
+    const from = tracks.find((t) => t.id === l.from),
+      to = tracks.find((t) => t.id === l.to)
+    if (!from || !to) continue
+    const apart = (s: number) => Math.abs(to.u(s) - from.u(s))
+    const side: 1 | -1 = to.u(l.s0) < from.u(l.s0) ? -1 : 1
+    const D = apart(l.s0),
+      ld = linkLead(D, l.s1 - l.s0)
+    const way = (id: string, a: LaidTrack, b: LaidTrack, sigma: 1 | -1) => {
+      const u = (s: number) => {
+        const c = Math.min(l.s1, Math.max(l.s0, s))
+        return a.u(c) + sigma * (leadAt(ld, c - l.s0) / D) * apart(c)
+      }
+      tracks.push({ id, s0: l.s0, s1: l.s1, u, link: { from: a.id, to: b.id } })
+      switches.push({ main: a.id, branch: id, toe: l.s0, dir: 1, sigma, length: ld.length })
+      switches.push({ main: b.id, branch: id, toe: l.s1, dir: -1, sigma: sigma > 0 ? -1 : 1, length: ld.length })
+      joins.push({ a: a.id, b: b.id, s0: l.s0, s1: l.s1 })
+    }
+    way(l.id, from, to, side)
+    if (l.kind === 'scissors') way(`${l.id}:b`, to, from, side > 0 ? -1 : 1)
+    spans.push([Math.max(clip[0], l.s0 - PAD), Math.min(clip[1], l.s1 + PAD)])
   }
   spans.sort((p, q) => p[0] - q[0])
   const zones: [number, number][] = []

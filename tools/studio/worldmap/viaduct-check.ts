@@ -7,9 +7,11 @@ import { line6 } from '../../../src/route.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import type { OnRoad } from '../../../src/worldmap/pillars.ts'
 import type { Issue } from '../../../src/worldmap/validate.ts'
-import { planInput } from './metro-edit'
+import { handedOver, handovers } from '../../../src/viaductgen/yard-handover.ts'
+import { planInput, yardOf } from './metro-edit'
 import type { MapStore } from './store'
 import type { PlanReply, PlanRequest } from './viaduct-plan.worker'
+import type { HandoverSegment } from '../../../src/viaductgen/yard-handover.ts'
 
 const EDIT_DELAY = 250
 const FIRST_DELAY = 400
@@ -33,6 +35,17 @@ function pillarIssues(onRoad: readonly OnRoad[]): Issue[] {
       z: p.z,
       rings: list.map((q) => q.ring),
     }
+  })
+}
+
+/** Links between drawn tracks where the viaduct carries one of them. */
+function linksOnLine(store: MapStore, segments: HandoverSegment[]): Issue[] {
+  if (!store.state.metroLinks.features.length) return []
+  const yard = yardOf(store)
+  const { gone } = handovers(segments, yard)
+  return store.state.metroLinks.features.flatMap((f): Issue[] => {
+    const link = yard.links.get(f.id)
+    return link && handedOver(link, gone) ? [{ level: 'warning', layer: 'metroLinks', id: f.id, msg: 'on a track the viaduct carries there: not built', x: f.x, z: f.z }] : []
   })
 }
 
@@ -74,9 +87,10 @@ export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwor
         const at = lineToWorld(i.s)
         // A refused branch is named by its track, `:end` for the second time it leaves the line.
         const id = i.id.replace(/:end$/, '')
-        return { level: 'warning', layer: id.startsWith('mt') ? 'metroTracks' : 'metroPillars', id, msg: `${i.msg} (s ${Math.round(i.s)})`, x: at.x, z: at.z }
+        return { level: 'warning', layer: id.startsWith('mt') ? 'metroTracks' : id.startsWith('ml') ? 'metroLinks' : 'metroPillars', id, msg: `${i.msg} (s ${Math.round(i.s)})`, x: at.x, z: at.z }
       }),
       ...pillarIssues(data.onRoad),
+      ...linksOnLine(store, data.segments),
     ])
     for (const fn of listeners) fn()
   }

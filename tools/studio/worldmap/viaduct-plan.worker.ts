@@ -5,10 +5,11 @@ import { line6, type RouteData } from '../../../src/route.ts'
 import { planLine6 } from '../../../src/viaductgen/plan.ts'
 import { type OnRoad, type Pillar, pillarsOnRoad, stationPillars } from '../../../src/worldmap/pillars.ts'
 import type { MetroPlanInput } from '../../../src/metro/plan-input.ts'
+import type { HandoverSegment } from '../../../src/viaductgen/yard-handover.ts'
 
 export type PlanRequest = { id: number; input: MetroPlanInput; line: RouteData; /** Only sent when the roads or the line changed. */ network?: RoadNetwork }
 export type PlanReply = { id: number } & (
-  | { issues: { id: string; msg: string; s: number }[]; onRoad: OnRoad[] }
+  | { issues: { id: string; msg: string; s: number }[]; onRoad: OnRoad[]; /** For where the line carries a drawn track. */ segments: HandoverSegment[] }
   | { error: string }
 )
 
@@ -29,7 +30,8 @@ onmessage = ({ data }: MessageEvent<PlanRequest>) => {
             : p.legs.map((u) => ({ kind: 'portal leg', s, u, width: p.a * 2, length: p.heavy ? 3.2 : 2.2 })),
       )
     const onRoad = sections ? pillarsOnRoad([...pillars, ...stationPillars()], sections.groundAt) : []
-    postMessage({ id: data.id, onRoad, issues: plan.issues.map(({ id, msg, s }) => ({ id, msg, s })) } satisfies PlanReply)
+    const segments = plan.segments.map(({ start, branches }) => ({ start, ...(branches && { branches }) }))
+    postMessage({ id: data.id, onRoad, segments, issues: plan.issues.map(({ id, msg, s }) => ({ id, msg, s })) } satisfies PlanReply)
   } catch (e) {
     postMessage({ id: data.id, error: e instanceof Error ? e.message : String(e) } satisfies PlanReply)
   }

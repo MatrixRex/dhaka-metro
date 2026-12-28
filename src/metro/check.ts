@@ -126,8 +126,7 @@ export function* checkMetroSteps(
     if (st.edge !== 'red' && st.edge !== 'green') bad(`unknown roof edge ${JSON.stringify(st.edge)}`)
     if (!Number.isInteger(st.lifts) || st.lifts < 0) bad(`lifts ${st.lifts} is not a whole number`)
     for (const p of [...(st.north ?? []), ...(st.south ?? [])]) {
-      if (p.type === 'split' ? !(finite(p.length) && p.length > 0) : p.type !== 'crossover' || p.kind !== 'scissors' || !(finite(p.gap) && p.gap >= 0) || !(Number.isInteger(p.spans) && p.spans > 0))
-        bad('an approach piece is not a split {length} or a crossover {kind, gap, spans}')
+      if (p.type !== 'split' || !(finite(p.length) && p.length > 0)) bad('an approach piece is not a split {length}')
     }
     const seen = new Set<string>()
     for (const e of st.entrances ?? []) {

@@ -1,0 +1,4 @@
+{"layer":"metro-links","version":1,"nextId":3,"features":[
+{"id":"ml1","kind":"scissors","from":0,"to":1,"x":-1815.31,"z":-8980.89,"dir":1},
+{"id":"ml2","kind":"scissors","from":0,"to":1,"x":730.62,"z":2800.28,"dir":1}
+]}

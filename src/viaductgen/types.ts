@@ -179,6 +179,8 @@ export interface DeckPiece extends Base {
   /** the track groups, left to right (girdersOf) */
   girders: TrackRef[][]
   pier?: PierStyle
+  /** a crossover between the running lines lies here: its masts are gantries, close together */
+  gantry?: boolean
 }
 
 export type PieceSpec = CommonPiece | TransitionPiece | BridgePiece | SplitPiece | PortalPiece | CrossoverPiece | DeckPiece | StationPiece

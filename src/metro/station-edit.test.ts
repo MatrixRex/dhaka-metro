@@ -65,9 +65,3 @@ test('it stays clear of the next station', () => {
   assert.ok(made.ends[1][0] - made.ends[0][1] >= 29.9)
   sound(made)
 })
-
-test('a crossover stays where it is', () => {
-  const cross: MetroData = { ...data, stations: [{ ...stations[0], south: [{ type: 'crossover', kind: 'scissors', gap: 100, spans: 3 }] }, stations[1]] }
-  const to = editStation(cross, 'st1', { arc: stationArc(g, stations[0]) + 20, length: 203 })!
-  assert.deepEqual(to.station.south, [{ type: 'crossover', kind: 'scissors', gap: 70, spans: 3 }])
-})

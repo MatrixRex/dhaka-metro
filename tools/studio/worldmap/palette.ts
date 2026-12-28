@@ -46,6 +46,7 @@ export const PALETTE = {
     deck: { fill: 'rgba(61,139,253,0.34)', edge: 'rgba(158,197,255,0.95)' },
     platform: { fill: 'rgba(196,221,255,0.55)', floor: 'rgba(158,197,255,0.22)', stroke: '#dcebff' },
     track: '#3df5b5',
+    link: '#ff9f68',
     tick: '#78c8ff',
     mast: '#ff8fd6',
     control: '#ffd60a',

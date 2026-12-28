@@ -217,6 +217,7 @@ export function planStructures(yard: Yard, zones: readonly YardZone[] = [], gone
   for (const pier of decks.piers) parts.push(pierPart(yard, pier))
   for (const [id, list] of decks.deck) {
     const t = yard.tracks.get(id)!
+    if (t.link) continue
     for (const [a, b] of list) {
       if (a > 0.01) parts.push(endPart(t, a, 1))
       if (b < t.curve.length - 0.01) parts.push(endPart(t, b, -1))

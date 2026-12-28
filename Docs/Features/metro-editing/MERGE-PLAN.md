@@ -27,7 +27,7 @@ Phase 1's track data and planner steps must be re-planned for this before buildi
 ## Phases
 
 ### 1. Sidings at any height, depot included (L)
-Status 2026-12-28: built as free-drawn tracks (`PHASE1-PLAN.md`, increments 1-4, wired together: structures, shared decks, branches off the line, bake and game). Waiting for the user's test. The bullets below are the replaced offset design. Open: square step where a shared deck splits, no OHE on drawn tracks or past a branch handover, game ground ends before the west of the depot, some main-thread tasks after a line-point release are still over 50 ms. Phase 4 (background rebuild, `PHASE4-PLAN.md`) is built: the worst task went from about 1.2 s to 180 ms; the 50 ms target is not met. The yard can build NaN positions for some joined tracks. Measurements in `NOTES.md`.
+Status 2026-12-28: built as free-drawn tracks (`PHASE1-PLAN.md`, increments 1-4, wired together: structures, shared decks, branches off the line, bake and game). Waiting for the user's test. The bullets below are the replaced offset design. Open: square step where a shared deck splits, no OHE on drawn tracks or past a branch handover, game ground ends before the west of the depot, some main-thread tasks after a line-point release are still over 50 ms. Phase 4 (background rebuild, `PHASE4-PLAN.md`) is built: the worst task went from about 1.2 s to 180 ms; the 50 ms target is not met. The yard NaN positions found during phase 4 (some joined tracks) are fixed (commit f84146d). Measurements in `NOTES.md`.
 
 - Layers `metroTracks` (`mapdata/metro-tracks.json`, `mt`) and `metroLinks` (`metro-links.json`, `ml`). Track: `{id, points:[{span,along,u,carry}], start, end}`; an end is `join {to,span,along}`, `buffer {span,along}`, `station` or `line`.
 - `src/metro/tracks.ts`: `start` and `stations: [a,b][]` in place of `half`. New `src/metro/track-edit.ts` + test from the demo's model and tool. `followLine` carries track and link anchors in the same undo step.
@@ -39,6 +39,7 @@ Status 2026-12-28: built as free-drawn tracks (`PHASE1-PLAN.md`, increments 1-4,
 - Check: five sidings at 0.7 m, on the ramp and at 14 m; drag a control point beside them; undo; save; bake; look in the game; record edit-to-view time.
 
 ### 2. Crossovers and scissors (M)
+Status 2026-12-28: built (`PHASE2-PLAN.md`): layer `metroLinks`, the two scissors converted, tools `J` and `U`. Waiting for the user's test. Measurements in `NOTES.md`.
 Tool with preview and length (drag or metres). Convert the two existing scissors (`st1`, `st11`) to links once, keeping their signals and gantries (`equipment()` in `crossover.ts`); then remove `crossovers` from `plan-input.ts`. Risk: they change from one girder to separate spans; compare shots, run `crossovercheck.mjs`.
 
 ### 3. The real Uttara North (L)

@@ -3,11 +3,11 @@
 // the parent (a drawn track, or a running track of the line) with a standard lead, a 190 m arc to
 // 1:9 and straight until the centres are 3.6 m apart; the spline goes on tangent to the lead's end.
 // Drawn data is the truth: what a train could not do is warned about, never changed or refused. Pure.
-import type { MetroTrack, TrackJoin } from '../worldmap/types.ts'
+import type { MetroLink, MetroTrack, TrackJoin } from '../worldmap/types.ts'
 import { heightAt, MAX_GRADE } from './height.ts'
 import { OFFSET } from './line.ts'
 import { evalSpline, frameAt, nearest, sampleSpline, type Degree, type Pt, type Sampled } from './spline.ts'
-import { lead, leadAt, type Lead } from './turnout.ts'
+import { fitLead, lead, leadAt, linkLead } from './turnout.ts'
 import { CLEAR } from './tracks.ts'
 
 /** Samples of a laid track are about this far apart, metres. */
@@ -53,9 +53,42 @@ export type YardTrack = {
   /** The curves it was laid on, and why an end could not be joined. */
   on: (Sampled | null)[]
   faults: string[]
+  /** a link's way, drawn as a track (viaductgen/yard-build.ts): the link's id */
+  link?: string
 }
 export type YardWarning = { id: string; x: number; z: number; text: string }
-export type Yard = { tracks: Map<string, YardTrack>; warnings: YardWarning[] }
+
+/** One way through a link: the curve that leaves `from` at its toe and joins `to` at the far end. */
+export type LinkRoute = {
+  /** the link's id; a scissors' second way has `:b` after it */
+  id: string
+  curve: Sampled
+  /** its two ends, as a track's joined ends: `length` metres until it stands clear of that track */
+  start: YardLead
+  end: YardLead
+}
+
+export type LaidLink = {
+  id: string
+  kind: MetroLink['kind']
+  from: TrackJoin['to']
+  to: TrackJoin['to']
+  /** none when it cannot be laid; a scissors has two */
+  routes: LinkRoute[]
+  /** arc lengths of its two ends along `from`, as `YardLead.toe` */
+  toe: number
+  far: number
+  /** metres between the two tracks at the toe */
+  D: number
+  /** toe to toe, and a standard 1:9's */
+  length: number
+  standard: number
+  radius: number
+  faults: string[]
+  of: string
+  on: (Sampled | null)[]
+}
+export type Yard = { tracks: Map<string, YardTrack>; links: Map<string, LaidLink>; warnings: YardWarning[] }
 
 /** The heights of the control points, gaps filled by the distance along the control line. */
 export function fillHeights(line: readonly number[], h: readonly (number | null)[] | undefined): number[] {
@@ -234,23 +267,8 @@ function crossover(t: MetroTrack, start: YardParent, end: YardParent): { curve: 
       [b, vb] = across[i] ?? across[i - 1]
     return Math.abs(va + (vb - va) * Math.max(0, Math.min(1, (x - a) / (b - a || 1))))
   }
-  const R = YARD_RADIUS
-  const most = Math.acos(1 - D / (2 * R))
-  const shape = (a: number): Lead => {
-    const arc = R * Math.sin(a),
-      off = R * (1 - Math.cos(a)),
-      straight = (D - 2 * off) / Math.tan(a)
-    return { D, R, theta: a, arc, off, straight, length: 2 * arc + straight }
-  }
-  if (L < shape(most).length - 0.01) return 'too short for its turnouts'
-  let lo = 1e-4,
-    hi = most
-  for (let i = 0; i < 50; i++) {
-    const m = (lo + hi) / 2
-    if (shape(m).length > L) lo = m
-    else hi = m
-  }
-  const ld = shape(hi)
+  const ld = fitLead(D, L, YARD_RADIUS)
+  if (!ld) return 'too short for its turnouts'
   const count = Math.ceil(L / 0.25)
   const pts: Pt[] = [],
     hs: number[] = []
@@ -274,6 +292,114 @@ function crossover(t: MetroTrack, start: YardParent, end: YardParent): { curve: 
       { end: 'end', to: to.to, dir: to.dir, toe: second, u0: end.u0, sigma: side < 0 ? -1 : 1, length },
     ],
   }
+}
+
+/** A link on the curves of its two tracks. A string says why it cannot be laid. */
+function layRoutes(link: MetroLink, a: YardParent, b: YardParent): Omit<LaidLink, 'id' | 'kind' | 'from' | 'to' | 'faults' | 'of' | 'on'> | string {
+  const c = a.curve,
+    dir = link.dir
+  const toe = footOn(c, link.x, link.z).s
+  const bToe = footOn(b.curve, ...placeOn(c, toe, a.u0))
+  const u = footOn(c, ...placeOn(b.curve, bToe.s, b.u0)).u - a.u0
+  const D = Math.abs(u),
+    side = u < 0 ? -1 : 1
+  if (D < 2 || D > 40) return 'the tracks are not side by side'
+  const standard = linkLead(D).length
+  const ld = linkLead(D, link.length)
+  const L = ld.length,
+    far = toe + dir * L
+  const bFar = footOn(b.curve, ...placeOn(c, far, a.u0 + side * D))
+  const past = (s: number, of: Sampled) => s < 1 || s > of.length - 1
+  if (past(toe, c) || past(far, c) || past(bToe.s, b.curve) || past(bFar.s, b.curve) || Math.abs(bToe.along) > 1 || Math.abs(bFar.along) > 1) return 'runs past a track’s end'
+  const across: [number, number][] = []
+  for (let i = 0, n = Math.max(1, Math.ceil(Math.abs(bFar.s - bToe.s) / 2)); i <= n; i++) {
+    const f = footOn(c, ...placeOn(b.curve, bToe.s + ((bFar.s - bToe.s) * i) / n, b.u0))
+    across.push([dir * (f.s + f.along - toe), f.u - a.u0])
+  }
+  across.sort((p, q) => p[0] - q[0])
+  if (across.some(([, v]) => Math.abs(v - u) > 0.3 * D)) return 'the tracks are not side by side'
+  /** How far the other track stands from the near one, x metres on from the toe. */
+  const apart = (x: number) => {
+    let i = 1
+    while (i < across.length - 1 && across[i][0] < x) i++
+    const [p, vp] = across[i - 1],
+      [q, vq] = across[i] ?? across[i - 1]
+    return Math.abs(vp + (vq - vp) * Math.max(0, Math.min(1, (x - p) / (q - p || 1))))
+  }
+  const here = (s: number) => heightAt(c, s),
+    there = (s: number) => heightAt(b.curve, s)
+  const rise = there(bFar.s) - here(far),
+    fall = there(bToe.s) - here(toe)
+  const count = Math.ceil(L / 0.25)
+  /** The way out from `from`, or the mirror of it, out from `to`. */
+  const route = (mirror: boolean): LinkRoute => {
+    const pts: Pt[] = [],
+      hs: number[] = []
+    let clear = L / 2
+    for (let i = 0; i <= count; i++) {
+      const x = (L * i) / count,
+        over = i === 0 ? 0 : i === count ? 1 : leadAt(ld, x) / D
+      const out = over * (i === count ? D : apart(x))
+      if (out >= Math.min(YARD_CENTRES, D / 2) && x < clear) clear = x
+      pts.push(placeOn(c, toe + dir * x, a.u0 + side * (mirror ? (1 - over) * apart(x) : out)))
+      hs.push(here(toe + dir * x) + (mirror ? fall * (1 - x / L) : rise * (x / L)))
+    }
+    const mid = pts[count >> 1]
+    const lead = (end: YardLead['end'], to: TrackJoin['to'], parent: YardParent, at: number, along: 1 | -1): YardLead => ({
+      end,
+      to,
+      dir: along,
+      toe: at,
+      u0: parent.u0,
+      sigma: footOn(parent.curve, ...mid).u - parent.u0 < 0 ? -1 : 1,
+      length: clear,
+    })
+    const on: 1 | -1 = bFar.s >= bToe.s ? 1 : -1
+    return {
+      id: mirror ? `${link.id}:b` : link.id,
+      curve: resample(pts, hs),
+      start: mirror ? lead('start', link.to, b, bToe.s, on) : lead('start', link.from, a, toe, dir),
+      end: mirror ? lead('end', link.from, a, far, dir === 1 ? -1 : 1) : lead('end', link.to, b, bFar.s, on === 1 ? -1 : 1),
+    }
+  }
+  const routes = link.kind === 'scissors' ? [route(false), route(true)] : [route(false)]
+  // The turnouts' own radius, as on straight track: a curve they lie on is the track's.
+  return { routes, toe, far, D, length: L, standard, radius: ld.R }
+}
+
+function layLink(link: MetroLink, a: YardParent | null, b: YardParent | null): LaidLink {
+  const laid = a && b ? layRoutes(link, a, b) : 'its track is gone'
+  const base = { id: link.id, kind: link.kind, from: link.from, to: link.to, of: JSON.stringify(link), on: [a?.curve ?? null, b?.curve ?? null] }
+  if (typeof laid === 'string') return { ...base, routes: [], toe: 0, far: 0, D: 0, length: link.length ?? 0, standard: 0, radius: Infinity, faults: [laid] }
+  return { ...base, ...laid, faults: laid.radius < YARD_RADIUS - 0.5 ? [`radius ${Math.round(laid.radius)} m, under ${YARD_RADIUS} m`] : [] }
+}
+
+/** A link's faults, and where two turnouts take the same metres of a track. */
+function linkWarnings(links: Map<string, LaidLink>, tracks: Map<string, YardTrack>, features: readonly MetroLink[]): YardWarning[] {
+  const out: YardWarning[] = []
+  type Span = { track: TrackJoin['to']; a: number; b: number; by: string }
+  const taken: Span[] = []
+  const span = (track: TrackJoin['to'], a: number, b: number, by: string): Span => ({ track, a: Math.min(a, b), b: Math.max(a, b), by })
+  for (const t of tracks.values())
+    for (const l of t.leads) {
+      const own = l.end === 'start' ? 0 : t.curve.length
+      taken.push(span(l.to, l.toe, l.toe + l.dir * l.length, t.id), span(t.id, own, own + (l.end === 'start' ? l.length : -l.length), t.id))
+    }
+  for (const f of features) {
+    const link = links.get(f.id)
+    if (!link) continue
+    const route = link.routes[0]
+    const [x, z] = route ? [route.curve.xz[0], route.curve.xz[1]] : [f.x, f.z]
+    for (const text of link.faults) out.push({ id: f.id, x, z, text })
+    if (!route) continue
+    const far = route.end
+    // Both tracks are taken from one end of the link to the other.
+    const own = [span(link.from, link.toe, link.far, f.id), span(link.to, far.toe, far.toe + far.dir * link.length, f.id)]
+    const over = own.flatMap((s) => taken.filter((o) => o.track === s.track && Math.min(o.b, s.b) - Math.max(o.a, s.a) > 0.5))
+    if (over.length) out.push({ id: f.id, x, z, text: `overlaps the turnout of ${over[0].by}` })
+    taken.push(...own)
+  }
+  return out
 }
 
 /** A polyline with heights, sampled evenly again. */
@@ -442,7 +568,7 @@ const trackKey = (t: MetroTrack) => JSON.stringify([t.line, t.h ?? null, t.start
  * the tracks that have not changed; `line` is the line's centre curve, for joins to its tracks;
  * `quiet` leaves the warnings out.
  */
-export function layYard(features: readonly MetroTrack[], prev?: Yard, line?: Sampled, quiet = false): Yard {
+export function layYard(features: readonly MetroTrack[], prev?: Yard, line?: Sampled, quiet = false, linkFeatures: readonly MetroLink[] = []): Yard {
   const byId = new Map(features.map((t) => [t.id, t]))
   const tracks = new Map<string, YardTrack>()
   const failed = new Set<string>()
@@ -474,9 +600,23 @@ export function layYard(features: readonly MetroTrack[], prev?: Yard, line?: Sam
     return laid
   }
   for (const t of features) build(t)
+  const links = new Map<string, LaidLink>()
+  const parentOf = (to: TrackJoin['to']): YardParent | null => {
+    if (to === 0 || to === 1) return line ? { curve: line, u0: to ? OFFSET : -OFFSET } : null
+    const t = tracks.get(to)
+    return t ? { curve: t.curve, u0: 0 } : null
+  }
+  for (const f of linkFeatures) {
+    const a = parentOf(f.from),
+      b = parentOf(f.to)
+    const old = prev?.links.get(f.id)
+    const same = old && old.of === JSON.stringify(f) && old.on[0] === (a?.curve ?? null) && old.on[1] === (b?.curve ?? null)
+    links.set(f.id, same ? old : layLink(f, a, b))
+  }
   // The same object when nothing changed, so that what is drawn from it can be kept.
-  if (prev && tracks.size === prev.tracks.size && [...tracks].every(([id, t]) => prev.tracks.get(id) === t)) return prev
-  return { tracks, warnings: quiet ? [] : warningsOf(tracks) }
+  const kept = <T>(now: Map<string, T>, was: Map<string, T>) => now.size === was.size && [...now].every(([id, v]) => was.get(id) === v)
+  if (prev && kept(tracks, prev.tracks) && kept(links, prev.links)) return prev
+  return { tracks, links, warnings: quiet ? [] : [...warningsOf(tracks), ...linkWarnings(links, tracks, linkFeatures)] }
 }
 
 function warningsOf(tracks: Map<string, YardTrack>): YardWarning[] {

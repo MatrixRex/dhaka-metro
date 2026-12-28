@@ -151,3 +151,16 @@ Studio on port 5173, long tasks (over 50 ms) from the browser's observer; `verif
 - What is left: the pointer-up commit of a line point (re-sampling the line and `lineEdits`, 120-170 ms); `followLine` and the 2D redraw in one frame (90-135 ms); rebuilding the 2D map's masts (65-155 ms); once, a shader link after the first edit (180 ms); single frames of 50-90 ms.
 - A station put in another's place is uploaded to the graphics card about 3 MB a frame (`src/scenery.ts`); its first draw alone was 85-180 ms.
 - Found, not fixed: the drawn-track yard can build NaN positions (two cells, tracks joined by a turnout, after a line point near Agargaon moved 8 m). The geometry code of commit 66433c3 gives the same from the same input, so it is older than this phase. `verify-map-edit-time.mjs` reports it as console errors.
+
+## Crossovers and scissors, phase 2: measurements (2026-12-28)
+
+| Segment | LOD triangles before | after | Meshes (draw calls) before and after | Pieces before, after |
+|---|---|---|---|---|
+| 1, Uttara North to Uttara Center | 345,668 / 173,812 / 50,728 | 345,032 / 173,760 / 50,782 | 16 / 16 / 16 | 27, 29 |
+| 11, Farmgate to Karwan Bazar | 397,368 / 196,330 / 54,234 | 394,634 / 195,320 / 54,284 | 18 / 18 / 18 | 27, 29 |
+
+- Draw calls are the mesh counts per level; the renderer's own counter only shows the post pass.
+- Edit to view for a scissors between drawn tracks: about 0.2 s (1.8 s in `verify-map-links.mjs`, about 1.6 s of it the script's own waits).
+- Before and after shots of both scissors (near, mid, far, low sun) match; the parapet has joints in other places, since the deck under a link is now ordinary spans.
+- `crossovercheck.mjs`: the link cases pass. Its 18 failures in the demo layouts are the same without this change.
+- Not measured: frame time in the game.

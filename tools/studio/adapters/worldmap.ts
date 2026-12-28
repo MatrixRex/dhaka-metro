@@ -31,6 +31,7 @@ import { createProperties } from '../worldmap/properties'
 import { createSelectTool } from '../worldmap/select-tool'
 import { createSplitView, type SplitSettings } from '../worldmap/split-view'
 import { createToolbox } from '../worldmap/toolbox'
+import { createLinkTool } from '../worldmap/link-tool'
 import { createTrackTool } from '../worldmap/track-tool'
 import { createLegend } from '../worldmap/legend'
 import { createViaductCheck } from '../worldmap/viaduct-check'
@@ -55,7 +56,7 @@ let cachedRoads: RoadNetwork | null = null
 let unbaked = false
 
 /** Layers that can be locked so that clicks and boxes pass over them. */
-const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges', 'metroStations', 'metroPillars', 'metroSpans', 'metroPoints', 'roads', 'corners', 'islands', 'walls', 'metroTracks'] as const
+const LOCKABLE = ['buildings', 'areas', 'trees', 'zones', 'footbridges', 'metroStations', 'metroPillars', 'metroSpans', 'metroPoints', 'roads', 'corners', 'islands', 'walls', 'metroTracks', 'metroLinks'] as const
 const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   buildings: 'Lock buildings',
   areas: 'Lock land cover and water',
@@ -71,9 +72,10 @@ const LOCK_LABELS: Record<(typeof LOCKABLE)[number], string> = {
   islands: 'Lock traffic islands',
   walls: 'Lock walls',
   metroTracks: 'Lock metro tracks',
+  metroLinks: 'Lock crossovers',
 }
 /** What is edited in the 3D view. */
-const IN_3D: ReadonlySet<LayerName> = new Set<LayerName>(['roads', 'roadNodes', 'footbridges', 'buildings', 'zones', 'trees', 'areas', 'metroStations', 'metroPillars', 'metroSpans', 'metroPoints', 'walls', 'metroTracks'])
+const IN_3D: ReadonlySet<LayerName> = new Set<LayerName>(['roads', 'roadNodes', 'footbridges', 'buildings', 'zones', 'trees', 'areas', 'metroStations', 'metroPillars', 'metroSpans', 'metroPoints', 'walls', 'metroTracks', 'metroLinks'])
 type Locks = Record<(typeof LOCKABLE)[number], boolean>
 
 function read<T>(key: string): Partial<T> | null {
@@ -122,7 +124,7 @@ export const adapter: StudioAdapter = {
     const saved = read<{ layers: Partial<OutlineSettings>; imagery: Partial<ImagerySettings>; locks: Partial<Locks>; snap: boolean; split: Partial<SplitSettings>; group: GroupId; solo: boolean; dataOpacity: number }>(SETTINGS_KEY)
     const outlines: OutlineSettings = { ...DEFAULT_OUTLINES, ...saved?.layers }
     const imagerySettings: ImagerySettings = { on: true, opacity: 0.85, maxZoom: 18, ...saved?.imagery }
-    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, metroStations: false, metroPillars: false, metroSpans: false, metroPoints: false, roads: false, corners: false, islands: false, walls: false, metroTracks: false, ...saved?.locks }
+    const locks: Locks = { buildings: false, areas: false, trees: false, zones: false, footbridges: false, metroStations: false, metroPillars: false, metroSpans: false, metroPoints: false, roads: false, corners: false, islands: false, walls: false, metroTracks: false, metroLinks: false, ...saved?.locks }
     const snap = { on: saved?.snap !== false }
     const splitSettings: SplitSettings = { mode: '2d', share: 0.5, follow: true, ...saved?.split }
     /** What is being edited: only its features can be picked and only its tools are shown. */
@@ -165,6 +167,8 @@ export const adapter: StudioAdapter = {
                     ? outlines.metroCurve
                     : layer === 'metroPoints'
                     ? outlines.metroControl
+                    : layer === 'metroLinks'
+                    ? outlines.metroTracks
                     : layer === 'metroStations'
                     ? outlines.metroStations || outlines.metroEntrances
                     : layer === 'corners' || layer === 'islands' || layer === 'walls'
@@ -270,6 +274,8 @@ export const adapter: StudioAdapter = {
     toolbox.register(createMedianTool({ view, store, network: () => cachedRoads!, points: select.points, blocked, say, tried: () => touchUp() }))
     toolbox.register(createCornerTool({ view, store, snap, network: () => cachedRoads!, blocked, commit: toolbox.commit, say }))
     toolbox.register(createTrackTool({ view, store, select, say }))
+    for (const kind of ['crossover', 'scissors'] as const)
+      toolbox.register(createLinkTool(kind, { store, select, redraw: () => view.redraw(), scale: () => view.cam.scale, done: () => toolbox.setActive('select'), say }))
     toolbox.register(createRoundTool({ view, store, pickable, say }))
     const properties = createProperties(panel, store, inPanel, factory, { previews, roads, junctions, network: () => cachedRoads!, reveal: blocked, say, redraw: () => view.redraw(), tried: () => touchUp() })
 

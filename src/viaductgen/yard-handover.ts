@@ -4,7 +4,7 @@
 import { frameAt, nearest } from '../metro/spline.ts'
 import { OFFSET } from '../metro/line.ts'
 import { branchCurve, type Branch } from '../metro/tracks.ts'
-import type { Yard, YardTrack } from '../metro/yard.ts'
+import type { LaidLink, Yard, YardTrack } from '../metro/yard.ts'
 import { line6 } from '../route.ts'
 import type { Interval } from './yard-bays.ts'
 
@@ -28,6 +28,14 @@ export function seamed(t: YardTrack, s: number, seams: readonly Seam[] | undefin
   const at = seams?.find((e) => Math.abs(s - e.s) < NEAR)
   if (!at) return frameAt(t.curve, s)
   return { x: at.x + at.dx * (s - at.s), z: at.z + at.dz * (s - at.s), dx: at.dx, dz: at.dz }
+}
+
+/** Whether a link between drawn tracks lies where the viaduct carries one of them: it is not built. */
+export function handedOver(link: LaidLink, gone: Handovers['gone']) {
+  const route = link.routes[0]
+  if (!route || typeof link.from !== 'string' || typeof link.to !== 'string') return false
+  const on = (id: string, a: number, b: number) => (gone.get(id) ?? []).some(([x, y]) => Math.min(a, b) < y - 0.5 && Math.max(a, b) > x + 0.5)
+  return on(link.from, link.toe, link.far) || on(link.to, route.end.toe, route.end.toe + route.end.dir * link.length)
 }
 
 export function handovers(segments: readonly HandoverSegment[], yard: Yard): Handovers {

@@ -6,7 +6,7 @@ import { buildChunks, chunksFrom, LineLod, VCtx, type LineChunk } from './lod'
 import { planYard, type Cell, type YardPlan } from './yard-build'
 import { cellParts, type CellParts } from './build-parts'
 import { handovers, type HandoverSegment } from './yard-handover'
-import type { MetroPoint, MetroSpan, MetroTrack } from '../worldmap/types'
+import type { MetroLink, MetroPoint, MetroSpan, MetroTrack } from '../worldmap/types'
 import { V } from './kit'
 import { GAUGE_HALF } from './track'
 import type { ViaductMaterials } from './materials'
@@ -30,7 +30,7 @@ export interface YardView {
   dispose(): void
 }
 
-export type YardRaw = { features: readonly MetroTrack[]; points: readonly MetroPoint[]; spans: readonly MetroSpan[] }
+export type YardRaw = { features: readonly MetroTrack[]; points: readonly MetroPoint[]; spans: readonly MetroSpan[]; links?: readonly MetroLink[] }
 export type YardRequest = YardRaw & { segments: HandoverSegment[]; /** The cells that stand, with their signs. */ have: [string, number][] }
 export type YardCellMade = CellParts & { key: string; sign: number; ox: number; oz: number }
 /** What a builder answers: the cells there are now, then those that differ from `have` one at a time, then done. */

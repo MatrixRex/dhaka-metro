@@ -59,7 +59,7 @@ const TOOL_SHAPE: Record<string, Shape> = { polygon: 'polygon', rectangle: 'poly
 const GROUPS: { title: string; tools: string[] }[] = [
   { title: 'Roads', tools: ['road', 'split', 'median', 'corner', 'round', 'island'] },
   { title: 'Structures', tools: ['footbridge'] },
-  { title: 'Metro', tools: ['track'] },
+  { title: 'Metro', tools: ['track', 'crossover', 'scissors'] },
   { title: 'Land and buildings', tools: ['polygon', 'rectangle', 'point', 'line'] },
 ]
 
