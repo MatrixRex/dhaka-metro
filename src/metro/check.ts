@@ -188,8 +188,7 @@ export function* checkMetroSteps(
   const at =stations.map((st) => ({ st, ...nearest(curve, st.x, st.z) })).sort((p, q) => p.s - q.s)
   for (const [i, { st, s, d }] of at.entries()) {
     yield
-    if (d > 5) add('error', 'metroStations', st.id, `${d.toFixed(1)} m off the line`, st.x, st.z)
-    else if (d > 0.5) add('warning', 'metroStations', st.id, `${d.toFixed(1)} m off the line`, st.x, st.z)
+    if (d > 0.5) add('warning', 'metroStations', st.id, `${d.toFixed(1)} m off the line`, st.x, st.z)
     const next = at[i + 1]
     if (next && next.s - s < (st.length + next.st.length) / 2) add('error', 'metroStations', st.id, `overlaps ${next.st.id}`, st.x, st.z)
     const warn = (msg: string) => add('warning', 'metroStations', st.id, msg, st.x, st.z)

@@ -2,7 +2,8 @@
 // it with undo and redo, the issues the checks find, a draft kept in localStorage, and saving.
 // Data is only ever fetched, never imported, so saving a layer does not hot-reload anything.
 import { affectedRoads, roadPath } from '../../../src/worldmap/bend.ts'
-import { routeData } from '../../../src/metro/line.ts'
+import { centreCurve, chainPoints, routeData } from '../../../src/metro/line.ts'
+import { frameAt, nearest } from '../../../src/metro/spline.ts'
 import { followTracks, lineCurve, rejoin, SNAP, type TrackEdit } from '../../../src/metro/yard-edit.ts'
 import { followLinks } from '../../../src/metro/link-edit.ts'
 import { layYard, type Yard } from '../../../src/metro/yard.ts'
@@ -175,6 +176,26 @@ export async function createMapStore() {
   } catch {
     // No storage to look in.
   }
+  /**
+   * A restored draft may have moved the line and lost what moved its stations with it: put them back on it.
+   * What is put back is not saved yet.
+   */
+  function reseat() {
+    if (!restoredLayers.has('metroPoints') && !restoredLayers.has('metroSpans')) return
+    const centre = centreCurve(chainPoints(state.metroPoints.features, state.metroSpans.features))
+    const back: string[] = []
+    state.metroStations.features = state.metroStations.features.map((st) => {
+      const at = nearest(centre, st.x, st.z)
+      if (at.d <= 0.5) return st
+      const f = frameAt(centre, at.s)
+      back.push(st.en)
+      return { ...st, x: Math.round(f.x * 100) / 100, z: Math.round(f.z * 100) / 100 }
+    })
+    if (!back.length) return
+    reindex('metroStations')
+    restoredLayers.add('metroStations')
+    restored = `${restored} ${back.join(', ')} ${back.length > 1 ? 'were' : 'was'} off the line: put back on it.`.trim()
+  }
   /** Puts back end points that roads have lost; what is put back is not saved yet. */
   function mend() {
     const mended = mendRoads(state, base.roadNodes.features)
@@ -185,6 +206,7 @@ export async function createMapStore() {
     restored = `${restored} ${mended.join(', ')} had lost ${many ? 'their end points: they were' : 'its end point: it was'} put back. Delete the road${many ? 's' : ''} if ${many ? 'they were' : 'it was'} meant to go.`.trim()
   }
   mend()
+  reseat()
   fillHash(hash, state)
   linkAll()
 

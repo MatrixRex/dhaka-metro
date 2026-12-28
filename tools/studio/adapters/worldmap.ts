@@ -46,6 +46,7 @@ import { addLayerFolder } from '../world3d/layers-panel'
 import { takeMapView } from '../world3d/target'
 import type { World3d } from '../world3d/world'
 import type { LayerName } from '../../../src/worldmap/types.ts'
+import type { Issue } from '../../../src/worldmap/validate.ts'
 import type { StudioAdapter } from './types'
 
 const VIEW_KEY = 'dhaka-studio.worldmap-view.v1'
@@ -236,6 +237,11 @@ export const adapter: StudioAdapter = {
     const statusEl = text('color:#c9d1d9')
     const selectionEl = text('color:#00e5ff')
     const note = text('color:#9aa3ae')
+    // Every error and warning with a way to it: errors first, then what has turned up since the map was opened.
+    const issueList = text('max-height:220px;overflow-y:auto;white-space:normal')
+    const issueKey = (i: Issue) => `${i.layer} ${i.id} ${i.msg}`
+    let atOpen: Set<string> | null = null
+    let listed = ''
     const say = (text: string, bad = false) => {
       note.textContent = text
       note.style.color = bad ? '#ff6b61' : '#9aa3ae'
@@ -308,6 +314,41 @@ export const adapter: StudioAdapter = {
     let uiShown = 0
 
     const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+    function goToIssue(issue: Issue) {
+      view.centreOn(issue.x, issue.z, Math.max(view.cam.scale, 1))
+      if (split.mode !== '2d') split.goTo(issue.x, issue.z)
+      const layer = issue.layer as LayerName
+      if (store.state[layer] && store.get(layer, issue.id)) select.select([{ layer, id: issue.id }])
+      say(`${issue.level} · ${issue.layer} ${issue.id}: ${issue.msg}`, issue.level === 'error')
+    }
+    function listIssues() {
+      const issues = store.issues
+      const rank = (i: Issue) => (i.level === 'error' ? 0 : !atOpen || atOpen.has(issueKey(i)) ? 2 : 1)
+      const sorted = [...issues].sort((a, b) => rank(a) - rank(b))
+      const key = sorted.map(issueKey).join('\n')
+      if (key === listed) return
+      listed = key
+      issueList.replaceChildren(
+        ...sorted.map((issue) => {
+          const row = document.createElement('div')
+          row.style.cssText = `display:flex;gap:6px;align-items:flex-start;margin-bottom:3px;color:${issue.level === 'error' ? '#ff6b61' : '#ffc247'}`
+          const what = document.createElement('span')
+          what.style.cssText = 'flex:1;word-break:break-word'
+          const station = issue.layer === 'metroStations' ? (store.get('metroStations', issue.id) as { en?: string } | undefined)?.en : ''
+          what.textContent = `${issue.id}${station ? ` (${station})` : ''}: ${issue.msg}`
+          row.append(what)
+          if (Number.isFinite(issue.x) && Number.isFinite(issue.z)) {
+            const go = document.createElement('button')
+            go.type = 'button'
+            go.textContent = 'Go to'
+            go.style.cssText = 'flex:none;cursor:pointer;font-size:11px;padding:0 6px'
+            go.addEventListener('click', () => goToIssue(issue))
+            row.append(go)
+          }
+          return row
+        }),
+      )
+    }
     function refreshUi() {
       uiStale = false
       const errors = store.errors.length
@@ -322,6 +363,7 @@ export const adapter: StudioAdapter = {
       if (store.restored) lines.push(store.restored)
       if (store.draftError) lines.push(store.draftError)
       statusEl.textContent = lines.join('\n')
+      listIssues()
       selectionEl.textContent = 'Selected: ' + select.describe()
       undoBtn.title = store.history.canUndo ? `Undo: ${store.history.nextUndo.label}` : 'Undo'
       redoBtn.title = store.history.canRedo ? `Redo: ${store.history.nextRedo.label}` : 'Redo'
@@ -340,6 +382,8 @@ export const adapter: StudioAdapter = {
     // The planner's notes on the pillars: built a moment after the map has mounted.
     check = createViaductCheck(store, () => cachedRoads!)
     check.onResult(() => {
+      // What the map opened with, the planner's first notes among it: what turns up later is listed higher.
+      atOpen ??= new Set(store.issues.map(issueKey))
       properties.refreshInfo()
       uiStale = true
     })
@@ -415,7 +459,8 @@ export const adapter: StudioAdapter = {
       try {
         const saved = await store.save()
         if (saved) unbaked = true
-        say(saved ? 'Saved.' : 'Nothing to save.')
+        const bad = store.errors.length
+        say(!saved ? 'Nothing to save.' : bad ? `Saved, with ${plural(bad, 'error')} in the map data (listed below).` : 'Saved.', saved && bad > 0)
         return saved
       } catch (err) {
         say(err instanceof SaveError || err instanceof Error ? err.message : String(err), true)

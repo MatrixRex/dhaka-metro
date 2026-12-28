@@ -342,7 +342,7 @@ function mapRevs(root: string) {
   return layers
 }
 
-/** Checks a save against the files on disk and writes it. Nothing is written unless every layer passes. */
+/** Checks a save against the files on disk and writes it. Errors in the data are reported, never a reason not to write. */
 function saveMapLayers(root: string, body: unknown): MapReply {
   const sent = (body as { layers?: Record<string, { base?: unknown; file?: unknown }> } | null)?.layers
   if (!sent || typeof sent !== 'object' || Array.isArray(sent) || !Object.keys(sent).length)
@@ -390,25 +390,13 @@ function saveMapLayers(root: string, body: unknown): MapReply {
     }
   }
   const errors = validateAll(merged, changed).filter((i) => i.level === 'error')
-  if (errors.length) {
-    const issues = errors.slice(0, MAX_ISSUES).map((i) => ({ ...i, x: Number.isNaN(i.x) ? null : i.x, z: Number.isNaN(i.z) ? null : i.z }))
-    const first = errors[0]
-    return {
-      code: 422,
-      payload: {
-        ok: false,
-        error: `${errors.length} ${errors.length === 1 ? 'error' : 'errors'} in the map data, nothing saved. ${first.layer} ${first.id}: ${first.msg}`,
-        issues,
-        total: errors.length,
-      },
-    }
-  }
   const revs: Record<string, string> = {}
   for (const name of names as LayerName[]) {
     writeAtomic(mapFile(root, name), out[name])
     revs[name] = mapRev(out[name])
   }
-  return { code: 200, payload: { ok: true, revs } }
+  const issues = errors.slice(0, MAX_ISSUES).map((i) => ({ ...i, x: Number.isNaN(i.x) ? null : i.x, z: Number.isNaN(i.z) ? null : i.z }))
+  return { code: 200, payload: { ok: true, revs, issues, total: errors.length } }
 }
 
 /** Runs scripts/map/bake.mjs and returns its report (the last line of its output). */

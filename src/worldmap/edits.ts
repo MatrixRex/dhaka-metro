@@ -174,8 +174,25 @@ export function diffSinceSave(base: Layers, state: Layers, layers: readonly Laye
 }
 
 /**
- * Applies a draft to the disk copy. A change whose `base` is not what is on disk now is skipped:
- * somebody saved over that feature since the draft was made.
+ * A change of a feature that was saved over since: the fields changed here on top of what is on disk, or null
+ * when there is no telling (one side is gone, or both changed the same field).
+ */
+function merge(disk: unknown, base: unknown, now: unknown): AnyFeature | null {
+  if (!disk || !base || !now) return null
+  const [d, b, n] = [disk, base, now] as Record<string, unknown>[]
+  const out = { ...d }
+  for (const key of new Set([...Object.keys(b), ...Object.keys(n)])) {
+    if (same(b[key], n[key])) continue
+    if (!same(d[key], b[key]) && !same(d[key], n[key])) return null
+    if (key in n) out[key] = n[key]
+    else delete out[key]
+  }
+  return out as unknown as AnyFeature
+}
+
+/**
+ * Applies a draft to the disk copy. Where somebody saved over a feature since the draft was made, the two
+ * changes are merged field by field, and the draft's is skipped only when they clash.
  */
 export function applyDraft(state: Layers, draft: Draft): { applied: number; skipped: number; layers: LayerName[] } {
   let applied = 0,
@@ -191,16 +208,20 @@ export function applyDraft(state: Layers, draft: Draft): { applied: number; skip
     let touched = false
     for (const [id, change] of Object.entries(changes)) {
       const i = at.get(id)
+      let now = change.now
       if (!same(i === undefined ? null : features[i], change.base)) {
-        skipped++
-        continue
+        now = merge(i === undefined ? null : features[i], change.base, now)
+        if (!now) {
+          skipped++
+          continue
+        }
       }
       applied++
       touched = true
-      if (change.now === null) {
+      if (now === null) {
         if (i !== undefined) removed.add(id)
-      } else if (i === undefined) added.push(change.now as AnyFeature)
-      else features[i] = change.now as AnyFeature
+      } else if (i === undefined) added.push(now as AnyFeature)
+      else features[i] = now as AnyFeature
     }
     if (removed.size) {
       const keep = features.filter((f) => !removed.has(f.id))
