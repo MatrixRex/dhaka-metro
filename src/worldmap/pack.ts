@@ -289,8 +289,12 @@ export function metroPlanModule({ pillars, spans, tracks, links }: MetroPlanInpu
 export function yardModule(tracks: readonly MetroTrack[], points: readonly MetroPoint[] = [], spans: readonly MetroSpan[] = [], links: readonly MetroLink[] = [], stations: readonly MetroStation[] = []): string {
   // Only the stations whose port a track starts from.
   const used = new Set(tracks.flatMap((t) => [t.start, t.end].flatMap((j) => (j?.side ? [j.to] : []))))
-  const ports = stations.filter((s) => used.has(s.id)).map(({ id, x, z, length, model }) => ({ id, x, z, length, model }))
-  const joined = !!ports.length || tracks.some((t) => typeof t.start?.to === 'number' || typeof t.end?.to === 'number')
+  const running = tracks.some((t) => typeof t.start?.to === 'number' || typeof t.end?.to === 'number')
+  // Where islands hold the running tracks apart, a track joined to one is laid on it: that takes
+  // every station, which also place the chainage.
+  const apart = running && stations.some((s) => s.kind === 'island' && !s.model)
+  const ports = stations.filter((s) => apart || used.has(s.id)).map(({ id, x, z, length, model, kind, split }) => ({ id, x, z, length, model, ...(apart && { kind, split }) }))
+  const joined = !!used.size || running
   // Links with an end on the line are the planner's.
   const drawn = links.filter((l) => typeof l.from === 'string' && typeof l.to === 'string')
   const list = (name: string, all: readonly object[]) => ['  ' + name + ': [', ...all.map((f) => '    ' + JSON.stringify(f) + ','), '  ],']

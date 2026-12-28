@@ -36,6 +36,9 @@ before(async () => {
     logLevel: 'silent',
   })
   m = await import(pathToFileURL(out).href)
+  // These tests add their own tracks: without the map's drawn ones and what crosses onto them.
+  delete m.metroPlanData.tracks
+  m.metroPlanData.links = m.metroPlanData.links!.filter((l) => typeof l.from === 'number' && typeof l.to === 'number')
   base = m.planLine6(undefined, m.metroPlanData)
 })
 after(() => rmSync(dir, { recursive: true, force: true }))

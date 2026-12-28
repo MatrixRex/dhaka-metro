@@ -31,6 +31,6 @@ test('a northbound train is always moving somewhere along the line', () => {
   for (const near of [0, 5000, 12000, 18900])
     for (let t = 0; t < service.period; t += 97) {
       const train = service.nearest(t, near)
-      assert.ok(train.s >= 0 && train.s <= line6.stations.at(-1)!.at)
+      assert.ok(train.s >= -120 && train.s <= line6.stations.at(-1)!.at)
     }
 })

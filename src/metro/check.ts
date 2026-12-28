@@ -201,7 +201,6 @@ export function* checkMetroSteps(
     if (platform < TRAIN) warn(`its platforms are ${Math.round(platform)} m, shorter than the ${TRAIN} m train`)
     if (st.kind === 'island' && st.model) warn('an island with a model of its own is built as the model is')
     if (island) {
-      warn('island: built in the World Map; the game gets side platforms until phase 6')
       for (const [name, dir, other] of [['north', -1, at[i - 1]], ['south', 1, next]] as const) {
         const v = st.split?.[name]
         if (!v) {

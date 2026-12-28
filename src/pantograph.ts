@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { line6 } from './route'
 import { frameAt } from './stationbend'
+import { northbound, southbound } from './return-track'
 import { stationSpan } from './stationsite'
 import { mastPoints, wireSpans } from './viaductgen/ohe'
 import { worldRoutePath } from './viaductgen/path'
@@ -23,9 +24,11 @@ export function contactLine(plan: Line6ViaductPlan): Contact {
   for (const station of line6.stations) {
     const [start, end] = stationSpan(station)
     for (const k of [0, 1]) {
+      const track = k ? northbound : southbound
       const point = (s: number) => {
-        const f = frameAt(s)
-        return new T.Vector3(f.x - f.dz * 4.3 * k, 5.25, f.z + f.dx * 4.3 * k)
+        const f = frameAt(s),
+          u = track.u(s)
+        return new T.Vector3(f.x - f.dz * u, 5.25, f.z + f.dx * u)
       }
       for (let from = start - 3; from < end + 3;) {
         const to = Math.min(end + 3, (Math.floor(from / line6.step) + 1) * line6.step)

@@ -11,8 +11,7 @@ export type Site = { kind: PlatformKind; roofType: RoofType; roofEdge: RoofEdge;
 /** A station with a model of its own is built as that is: side platforms. */
 const kindOf = ({ kind, model }: { kind?: Station['kind']; model?: StationModel }): PlatformKind => (model ? 'side' : (kind ?? 'side'))
 
-/** How the station of a stop is built, as the line has it. The baked line has side platforms only
- *  until the game can run islands (metro/game-layers.ts). */
+/** How the station of a stop is built, as the line has it. */
 export const siteOf = ({ roof, edge, lifts, model, kind }: Station): Site => ({ kind: kindOf({ kind, model }), roofType: roof, roofEdge: edge, lifts, ...(model && { model }) })
 
 export const dimsOf = ({ length, model, kind }: Pick<Station, 'length' | 'model' | 'kind'>) => dimsFor(kindOf({ kind, model }), length, model)
@@ -23,6 +22,13 @@ export const halfOf = ({ model, kind }: { model?: StationModel; kind?: MetroStat
 
 /** Chainage of the middle of the station at `at`. */
 export const centreS = (at: number) => at - 60
+
+/** The side of the train the platform is on at the station nearest chainage s: -1 left, 1 right. */
+export function platformSide(s: number): -1 | 1 {
+  let near = line6.stations[0]
+  for (const st of line6.stations) if (Math.abs(st.at - s) < Math.abs(near.at - s)) near = st
+  return near.side > 0 ? 1 : -1
+}
 
 /** The chainages a station covers. */
 export function stationSpan({ at, length }: Pick<Station, 'at' | 'length'>): [number, number] {
@@ -60,23 +66,29 @@ export function stationFootprints(st: Pick<Station, 'at' | 'length' | 'model' | 
 /** The row of lamps over each platform edge. */
 export const LAMP_ROW = { x: 3.74 + 1.3, y: 5.85 }
 
-/** Where real lights may hang: ten along each platform, aimed a little towards the train. */
-export function lightSpots() {
+/** An island's two lamp rows: nearer the centre, and aimed out at the trains on both sides. */
+const ISLAND_LAMP_X = 4.2
+const lampX = (kind: PlatformKind) => (kind === 'island' ? ISLAND_LAMP_X : LAMP_ROW.x)
+
+/** Where real lights may hang: ten along each platform edge, aimed a little towards the train. */
+export function lightSpots(kind: PlatformKind = 'side') {
+  const x = lampX(kind),
+    inwards = kind === 'island' ? 0.7 : -0.7
   return [-1, 1].flatMap((side) =>
     Array.from({ length: 10 }, (_, k) => ({
       side,
-      x: side * LAMP_ROW.x,
+      x: side * x,
       y: 5.75,
       z: (k - 4.5) * 12.5,
-      aim: { x: side * (LAMP_ROW.x - 0.7), y: 1.1 },
+      aim: { x: side * (x + inwards), y: 1.1 },
     })),
   )
 }
 
 /** The lamps that glare: every second one of the lighting trusses. */
-export function glareSpots() {
+export function glareSpots(kind: PlatformKind = 'side') {
   return [-1, 1].flatMap((side) =>
-    Array.from({ length: 18 }, (_, k) => ({ x: side * LAMP_ROW.x, y: LAMP_ROW.y, z: -63 + k * 7.2 })),
+    Array.from({ length: 18 }, (_, k) => ({ x: side * lampX(kind), y: LAMP_ROW.y, z: -63 + k * 7.2 })),
   )
 }
 

@@ -38,7 +38,7 @@ export function stationSpec(kind: PlatformKind, names: StationNames, dims: Stati
       roofEdge: 'green',
       roofType: 'vault',
       platformGlazing: false,
-      trainTrack: 1,
+      trainTrack: 0,
     }
   }
   const inner = 2.15 + e

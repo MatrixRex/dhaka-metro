@@ -22,7 +22,7 @@ import { night, patch } from './nightlight'
 import { createTerrainMaterial } from './terrain/material'
 import { buildKitStation, updateStations } from './stations'
 import type { StationMade, StationSource } from './stationmeshes'
-import { stationSpan } from './stationsite'
+import { siteOf, stationSpan } from './stationsite'
 import { alike, lineStretch } from './linefollow'
 import type { Corridor } from './corridor'
 import type { FleetKit } from './kits'
@@ -146,9 +146,12 @@ function* station(scene: T.Object3D, index: number, made?: StationMade) {
     fittings = new Batch(origin),
     fit = fittings.add.bind(fittings)
   yield* buildKitStation(scene, index, origin, made)
+  // On an island they wait clear of the stair wells and face out to the track on their own side.
+  const island = siteOf(stations[index]).kind === 'island'
   for (const s of [-1, 1]) {
+    const facing = island ? -s : s
     for (let j = 0; j < 23; j++) {
-      const px = 2.15 + s * (4.45 + rand() * 0.6),
+      const px = 2.15 + s * (island ? 3.45 + rand() * 0.5 : 4.45 + rand() * 0.6),
         pz = T.MathUtils.clamp(z - 61 + j * 5.4 + rand() * 1.6, z - 61, z + 61)
       const clothing = pick(['#d8d1bc', '#cd5839', '#286870', '#c2903e', '#544873', '#c74d63', '#20364b'])
       const ht = 0.86 + rand() * 0.21
@@ -165,14 +168,14 @@ function* station(scene: T.Object3D, index: number, made?: StationMade) {
       ) => fit(px + dx, 1.095 + y * ht, pz + dz, w, h * ht, d, color, solid, geo)
       for (let leg of [-1, 1]) {
         person(0, 0.42, 0.112 * leg, 0.174, 0.79, 0.169, '#2c3541')
-        person(-s * 0.055, 0.047, 0.112 * leg, 0.28, 0.092, 0.16, '#1e2829', box)
+        person(-facing * 0.055, 0.047, 0.112 * leg, 0.28, 0.092, 0.16, '#1e2829', box)
         person(0, 1.075, 0.246 * leg, 0.115, 0.525, 0.134, clothing)
         person(0, 0.813, 0.246 * leg, 0.113, 0.125, 0.108, skin, head)
       }
       person(0, 1.08, 0, 0.28, 0.716, 0.43, clothing)
       person(0, 1.43, 0, 0.27, 0.21, 0.425, clothing, head)
       person(0, 1.59, 0, 0.244, 0.317, 0.216, skin, head)
-      person(0.026 * s, 1.672, 0, 0.244, 0.205, 0.238, '#302825', head)
+      person(0.026 * facing, 1.672, 0, 0.244, 0.205, 0.238, '#302825', head)
     }
     yield
   }

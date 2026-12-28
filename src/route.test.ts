@@ -53,6 +53,6 @@ test('oncoming cars keep their pitch through the offset curves', () => {
     const a = returnFrame(u),
       b = returnFrame(u - 20)
     const chord = Math.hypot(b.x - a.x, b.z - a.z)
-    assert.ok(chord > 19.97 && chord < 20.001, 'chord ' + chord + ' at ' + s)
+    assert.ok(chord > 19.97 && chord < 20.01, 'chord ' + chord + ' at ' + s)
   }
 })

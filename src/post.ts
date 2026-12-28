@@ -22,7 +22,7 @@ import { MotionBlurPass, markTrain } from './motionblur'
 import { ScenePass } from './scenepass'
 import { bend } from './guideway'
 import { stations } from './sim'
-import { glareSpots } from './stationsite'
+import { glareSpots, siteOf } from './stationsite'
 
 export type BlurSetting = 'off' | 'low' | 'high'
 const BLUR_KEY = 'dhaka-metro.blur'
@@ -318,7 +318,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     hung = key
     fittings = near.flatMap(({ i }) => {
       const z = 60 - stations[i].at
-      return glareSpots().map((g) => {
+      return glareSpots(siteOf(stations[i]).kind).map((g) => {
         const p = bend(2.15 + g.x, z + g.z)
         return { x: p.x, y: g.y, z: p.z }
       })

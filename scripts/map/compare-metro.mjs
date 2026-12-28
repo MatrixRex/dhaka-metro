@@ -8,7 +8,6 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { centreCurve, chainPoints, lineData, OFFSET, STOP, trackCurve } from '../../src/metro/line.ts'
 import { nearest } from '../../src/metro/spline.ts'
-import { forGame } from '../../src/metro/game-layers.ts'
 import { parseLayer } from '../../src/worldmap/format.ts'
 import { LAYERS } from '../../src/worldmap/types.ts'
 
@@ -22,7 +21,7 @@ const old = { step: number('step'), start: number('start'), stations: [...text.m
 const layer = (name) => parseLayer(readFileSync('mapdata/' + LAYERS[name].file, 'utf8'), name).features
 const points = layer('metroPoints'),
   spans = layer('metroSpans'),
-  stations = forGame({ points, spans, stations: layer('metroStations') }).stations
+  stations = layer('metroStations')
 const chain = chainPoints(points, spans)
 const centre = centreCurve(chain),
   track = trackCurve(centre),

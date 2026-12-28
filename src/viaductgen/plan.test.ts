@@ -17,6 +17,11 @@ let real: MetroPlanInput
 let sections: Sections
 let base: Plan
 let dir = ''
+let rails: Pick<typeof import('../route.ts'), 'line6'> &
+  Pick<typeof import('../metro/running.ts'), 'spreadsOf'> &
+  Pick<typeof import('../metro/spread.ts'), 'halfAt' | 'ISLAND'> &
+  Pick<typeof import('../stationgen/layout.ts'), 'stationSpec'> &
+  Pick<typeof import('../stationgen/types.ts'), 'dimsFor'>
 
 before(async () => {
   // The planner's imports need a bundler.
@@ -26,6 +31,11 @@ before(async () => {
     stdin: {
       contents: `export { planLine6, remark } from './viaductgen/plan'
         export { metroPlanData } from './metro/pillars.data'
+        export { line6 } from './route'
+        export { spreadsOf } from './metro/running'
+        export { halfAt, ISLAND } from './metro/spread'
+        export { stationSpec } from './stationgen/layout'
+        export { dimsFor } from './stationgen/types'
         export { createRoadSections } from './roads/section'
         export { decodeRoads } from './roads/network'`,
       resolveDir: join(process.cwd(), 'src'),
@@ -45,6 +55,7 @@ before(async () => {
   const raw = gunzipSync(readFileSync('public/route/roads.bin.gz'))
   sections = m.createRoadSections(m.decodeRoads(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)))
   base = planLine6(sections, real)
+  rails = m
 })
 after(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -135,4 +146,16 @@ test('remark gives the plan planLine6 gives, and keeps the segments nothing chan
     got.segments.forEach((seg, i) => assert.equal(seg === last.segments[i], i !== 4, `segment ${i}`))
     last = got
   }
+})
+
+// The trains drive where halfAt says (return-track.ts); the drawn rails must be there.
+test('the rails stand where the trains run, islands included', () => {
+  const { line6, spreadsOf, halfAt, ISLAND, stationSpec, dimsFor } = rails
+  const spreads = spreadsOf(line6.stations)
+  assert.ok(spreads.length)
+  for (const seg of planLine6(undefined, real).segments)
+    for (const piece of seg.pieces)
+      for (let s = piece.s0; s <= piece.s1; s += 2) assert.ok(Math.abs(piece.T(s) - halfAt(spreads, seg.start + s)) < 0.01, `segment ${seg.id} at ${(seg.start + s).toFixed(1)}: ${piece.T(s)}`)
+  const [left, right] = stationSpec('island', { en: '', bn: '', north: { en: '', bn: '' }, south: { en: '', bn: '' } }, dimsFor('island')).tracks
+  assert.ok(Math.abs(left + ISLAND) < 0.01 && Math.abs(right - ISLAND) < 0.01, `${left}, ${right}`)
 })

@@ -186,7 +186,8 @@ function windscreen(glass: T.Material) {
 }
 
 /** Six cars, car-local GLB modules, global consist coordinates for the existing fittings.
- * Only the end shell turns around. The platform doors always remain on -X. */
+ * Only the end shell turns around. The platform doors slide on -X; at an island station the door
+ * batches are drawn turned 180 degrees about the car's centre, which puts them on +X. */
 export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: T.Object3D[]) {
   windscreen(glass)
   const source = new T.Group()
@@ -309,6 +310,7 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
     level: number
     slide: number
     cab: boolean
+    door: boolean
     at: T.Vector3[]
   }[] = []
   for (const src of parts) {
@@ -347,6 +349,7 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
         level,
         slide: part === 'SlideA' ? -1 : part === 'SlideB' ? 1 : 0,
         cab: part === 'Cab',
+        door: part === 'Fixed' || part === 'SlideA' || part === 'SlideB',
         at,
       })
     }
@@ -361,6 +364,7 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
   const box = new T.Box3(new T.Vector3(-1.56, 0, 0), new T.Vector3(1.56, 5.25, 20))
   const rear = new T.Matrix4().makeRotationY(Math.PI).setPosition(0, 0, 20)
   let doors = 0,
+    side: -1 | 1 = -1,
     last = -1,
     shadowLevel = -1
   // Compact only cars selected by LodController into the shared draws for that level.
@@ -368,12 +372,16 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
     const selected = cars.map((c) => c.levels.findIndex((l) => l.visible))
     train.bellows.select(Math.min(...selected))
     for (const c of cars) c.collector?.select(selected[c.i])
-    for (const { mesh, members, level, slide, cab, at } of batches) {
+    for (const { mesh, members, level, slide, cab, door, at } of batches) {
       mesh.count = 0
       for (const { i, car, levels } of members) {
         if (!levels[level].visible) continue
         for (const p of at) {
-          matrix.copy(car.matrix).multiply(local.makeTranslation(p.x, p.y, p.z + i * 20 + slide * doors))
+          if (door && side > 0) {
+            // Slid before it is turned, so that the leaves still move apart.
+            matrix.copy(car.matrix).multiply(local.makeTranslation(0, 0, i * 20))
+            matrix.multiply(rear).multiply(local.makeTranslation(0, 0, slide * doors))
+          } else matrix.copy(car.matrix).multiply(local.makeTranslation(p.x, p.y, p.z + i * 20 + slide * doors))
           if (cab && i === 5) matrix.multiply(rear)
           mesh.setMatrixAt(mesh.count++, matrix)
         }
@@ -410,19 +418,22 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
       track = k
       location = ''
     },
-    setDoors(fraction: number) {
+    /** `platform`: -1 the doors on -X open, 1 those on +X. It changes only while they are shut. */
+    setDoors(fraction: number, platform: -1 | 1 = -1) {
       const next = 0.751 * T.MathUtils.clamp(fraction, 0, 1)
-      if (next === doors) return
+      const turned = doors === 0 ? platform : side
+      if (next === doors && turned === side) return
       doors = next
-      saloon?.setDoors(doors)
+      side = turned
+      saloon?.setDoors(doors, side)
       refresh()
     },
-    place(...args: Parameters<typeof train.place>) {
-      const [, s, origin] = args
+    /** `s` is metres along the track the train is on; `chainage`, where that differs. */
+    place(frameAt: Parameters<typeof train.place>[0], s: number, origin: { x: number; z: number }, chainage = s) {
       const key = [s, origin.x, origin.z].join()
       if (location === key) return
       location = key
-      train.place(...args)
+      train.place(frameAt, s, origin)
       bounds()
       for (const { i, car, collector } of cars) {
         if (!collector || !wire) continue
@@ -435,7 +446,7 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
         const hit = wire(p, inverse, 10.19, track)
         collector.pose(hit.y, hit.x)
       }
-      saloon?.placed(s, origin)
+      saloon?.placed(chainage, origin)
       refresh()
     },
     updateLod(camera: T.Camera) {

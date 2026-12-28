@@ -292,7 +292,7 @@ A station's **platform** is Side or Island in its Properties. An island holds th
 - **Edit:** a selected island has a handle for each approach beside the ones for moving and length, on the map and in 3D. Properties has both numbers and the radius and speed of each approach curve. Middle-leg and pier-style choices for the pillars are under the span and pillar properties.
 - **Drawn tracks and links** join the running track where it stands. A drawn track that stays on the widened deck ends there on a buffer stop or back on a running line, with its own overhead wire.
 - **Warnings only:** a pillar with one column under tracks far apart, no haunched girder where the tracks stand apart, approaches outside 65-250 m or running into a neighbouring station. Nothing is retyped.
-- **The game** still builds side platforms and leaves out tracks and links on a widened deck; the bake says so (`src/metro/game-layers.ts`).
+- **The game** builds what the map draws: both running tracks spread through an island, with the drawn tracks and links on the widened deck. Run `npm run map:bake` after a change. An island lowers the speed limits on its approach curves.
 
 The model is `src/metro/running.ts`, `spread.ts` and `lineSpreads` in `plan-input.ts`. Check with `node tools/studio/verify-map-island.mjs`.
 

@@ -1,4 +1,4 @@
-// Island stations: the data, the spreads, the planner's rails and what the game is baked from, over
+// Island stations: the data, the spreads and the planner's rails, over
 // the map's own line with Agargaon made an island in memory.
 //   node --experimental-strip-types --test src/metro/island.test.ts
 import assert from 'node:assert/strict'
@@ -11,7 +11,6 @@ import type { MetroPillar, MetroPoint, MetroSpan, MetroStation, MetroTrack } fro
 
 type Bundle = typeof import('../viaductgen/plan.ts') &
   typeof import('./running.ts') &
-  typeof import('./game-layers.ts') &
   typeof import('./yard.ts') &
   typeof import('./yard-edit.ts') &
   typeof import('./branch-input.ts') &
@@ -32,7 +31,6 @@ before(async () => {
     stdin: {
       contents: `export * from './viaductgen/plan'
         export * from './metro/running'
-        export * from './metro/game-layers'
         export { layYard, footOn, placeOn } from './metro/yard'
         export { lineCurve, followTracks } from './metro/yard-edit'
         export { branchTracks, planLinks } from './metro/branch-input'
@@ -123,21 +121,6 @@ test('the rails run on within 5 cm at station ends and bay joints', () => {
       joints++
     }
   assert.ok(joints > 20)
-})
-
-test('the game is baked with side platforms and without what stands on the wide deck', () => {
-  const { points, spans, stations } = map()
-  const tracks = [buffered()]
-  const links = [{ id: 'ml3', kind: 'crossover' as const, from: 1 as const, to: 'mt1', x: tracks[0].line[2], z: tracks[0].line[3], dir: 1 as const }]
-  const game = m.forGame({ points, spans, stations, tracks, links })
-  const st = game.stations.find((s) => s.id === 'st9')!
-  assert.equal(st.kind, 'side')
-  assert.ok(!('split' in st))
-  assert.deepEqual([game.tracks, game.links], [[], []])
-  assert.equal(game.left.length, 3)
-  // and without islands everything is as it was
-  const same = m.forGame({ points, spans, stations: game.stations, tracks, links })
-  assert.deepEqual([same.stations, same.tracks, same.links, same.left], [game.stations, tracks, links, []])
 })
 
 test('a changed split moves a joined end and leaves free points where they are', () => {

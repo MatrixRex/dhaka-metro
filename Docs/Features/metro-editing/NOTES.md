@@ -228,3 +228,10 @@ a second run: the first run's High day views were noisy (200 m day 35 ms against
 - `verify-map-island.mjs` at Agargaon, 1600 x 900, Balanced: 109-265 draw calls and 0.45-1.14M triangles a frame from the deck, street, above and far; 244-256 and 1.53-1.59M looking along the line from over the deck.
 - `verify-map-edit-time.mjs`, long tasks, noisy between runs: undo, redo and drawn-track edits are in the range of the previous commit. The release of a line-point edit is about 40-80 ms longer (213-281 ms against 90-163, one outlier of 461): the two running tracks of the whole line are laid again. `offsetCurve` was made about twice as fast to keep it there.
 - `crossovercheck.mjs`: 5 failures left, all 0.5-0.7 mm of flangeway at x 165.9, where `ml3` meets `mt1`.
+
+## Islands in the game, phase 6: measurements (2026-12-28)
+
+- Agargaon: 65 km/h on the approach curves (70-220 m before the station mark, southbound; `limitsNorth` for the other direction). The bake adds the `mt1` stop buffer and the `ml3` link.
+- `benchmark-station.mjs` with `AT=agargaon`, commit b479970 against this phase, one run each. Frame p95 in ms, High: platform 36.2 to 29.4 (day), 20.7 to 26.3 (night); street 60 m 21.8 to 22.9, 20.5 to 24.5; 200 m 22 to 19.2, 22.2 to 23.3; 600 m 18.1 to 17.9, 20.3 to 17.8; run 40.6 to 38.5, 35.7 to 36.5. Auto: every pose within 1 ms of before or faster.
+- Draw calls do not rise in the worst pose; station build time 2469 to 2622 ms (High). JS heap 1218 against 1642 MB on High and 1073 against 1084 on Auto, a single reading each.
+- Train meshes: draws and triangles per LOD unchanged.

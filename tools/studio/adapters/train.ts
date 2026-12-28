@@ -38,7 +38,7 @@ export const adapter: StudioAdapter = {
     rear.position.z = 120
     train.cars[5].add(rear)
     stage.adapterRoot.add(train.group)
-    const state = { curve: false, reverse: false, doors: 0, height: 5.25, stagger: 0.2, lod: -1 }
+    const state = { curve: false, reverse: false, doors: 0, side: -1 as -1 | 1, height: 5.25, stagger: 0.2, lod: -1 }
     const wire = new T.Mesh(
       new T.CylinderGeometry(0.012, 0.012, 120, 18),
       new T.MeshStandardMaterial({ color: 0x834e38 }),
@@ -77,9 +77,15 @@ export const adapter: StudioAdapter = {
     pose()
     panel.addBinding(state, 'reverse', { label: 'Return track bend' }).on('change', pose)
     panel.addBinding(state, 'curve', { label: 'Sharpest curve' }).on('change', pose)
-    panel.addBinding(state, 'doors', { label: 'Platform doors', min: 0, max: 1 }).on('change', () => {
+    function doors() {
       sim.doors = state.doors
-      train.setDoors(state.doors)
+      train.setDoors(state.doors, state.side)
+    }
+    panel.addBinding(state, 'doors', { label: 'Platform doors', min: 0, max: 1 }).on('change', doors)
+    // The side changes only while the doors are shut, so shut them to turn them.
+    panel.addBinding(state, 'side', { label: 'Platform side', options: { Left: -1, Right: 1 } }).on('change', () => {
+      train.setDoors(0, state.side)
+      doors()
     })
     const controls = panel.addFolder({ title: 'Driving cab' })
     controls.addBinding(sim, 'speed', { label: 'Speed (km/h)', min: 0, max: 100, step: 1 })

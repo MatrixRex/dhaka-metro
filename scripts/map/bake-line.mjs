@@ -6,7 +6,6 @@
 // --check writes nothing and exits 1 if the file is out of date or the layers are wrong.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { checkMetro } from '../../src/metro/check.ts'
-import { forGame } from '../../src/metro/game-layers.ts'
 import { lineData, lineModule } from '../../src/metro/line.ts'
 import { parseLayer } from '../../src/worldmap/format.ts'
 import { LAYERS } from '../../src/worldmap/types.ts'
@@ -21,9 +20,7 @@ if (issues.some((i) => i.level === 'error')) {
   console.log('FAILED at line: errors in the metro layers')
   process.exit(1)
 }
-const game = forGame({ points, spans, stations })
-for (const msg of game.left) console.log('WARNING', msg)
-const data = lineData(points, spans, game.stations)
+const data = lineData(points, spans, stations)
 const text = lineModule(data)
 const changed = !existsSync(OUT) || readFileSync(OUT, 'utf8').replaceAll('\r\n', '\n') !== text
 console.log('line:', points.length, 'points,', data.samples.length, 'samples,', data.stations.length, 'stations,', data.limits.length, 'speed segments,', changed ? 'CHANGED' : 'unchanged')

@@ -4,6 +4,8 @@
 import type { Station } from '../route.ts'
 import type { MetroPillar, MetroPoint, MetroSpan, MetroStation } from '../worldmap/types.ts'
 import { heightAt, RAIL_HEIGHT } from './height.ts'
+import { spreadsOf } from './running.ts'
+import { halfAt, type Spread } from './spread.ts'
 import { evalSpline, frameAt, nearest, sampleSpline, type Pt, type Sampled } from './spline.ts'
 
 /** The viaduct centre, metres right of the southbound track. */
@@ -177,6 +179,25 @@ export type LineData = {
   y?: number[]
   stations: Station[]
   limits: [number, number, number][]
+  /** For the northbound track, where island stations make it curve otherwise; absent: `limits`. */
+  limitsNorth?: [number, number, number][]
+}
+
+/** The samples of a running track, `side` of the centre by as much as the spreads say: the
+ *  survey's own where that is the surveyed track. */
+function running(samples: readonly Pt[], start: number, spreads: readonly Spread[], side: -1 | 1): Pt[] {
+  const unit = (a: Pt, b: Pt): Pt => {
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
+    return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]
+  }
+  return samples.map((p, i): Pt => {
+    const u = OFFSET + side * halfAt(spreads, start + i * STEP)
+    if (Math.abs(u) < 1e-9) return p
+    const a = unit(samples[Math.max(0, i - 1)], samples[Math.max(1, i)]),
+      b = unit(samples[Math.min(samples.length - 2, i)], samples[Math.min(samples.length - 1, i + 1)])
+    const l = Math.hypot(a[0] + b[0], a[1] + b[1]) || 1
+    return [p[0] - (u * (a[1] + b[1])) / l, p[1] + (u * (a[0] + b[0])) / l]
+  })
 }
 
 export function lineData(points: readonly MetroPoint[], spans: readonly MetroSpan[], stations: readonly MetroStation[]): LineData {
@@ -192,35 +213,43 @@ export function lineData(points: readonly MetroPoint[], spans: readonly MetroSpa
     const f = frameAt(track, zero - run + i * STEP)
     return [f.x, f.z]
   })
-  const limit = curveLimits(samples)
+  const at = placed.map(({ arc }) => Math.round((arc + STOP - zero) * 10) / 10)
+  const spreads = spreadsOf(placed.map(({ st }, i) => ({ at: at[i], length: st.length, ...(st.kind === 'island' && !st.model && { kind: st.kind, split: st.split }) })))
   // A span's own limit overrides the curvature.
   const chainageOf = (i: number) => {
     const f = frameAt(centre, centre.sAt[i])
     return nearest(track, f.x, f.z).s - zero
   }
   const byStart = new Map(spans.map((s) => [s.a, s]))
-  chain.forEach((p, i) => {
-    const v = byStart.get(p.id)?.limit
-    if (v === undefined) return
-    const a = chainageOf(i),
-      b = chainageOf(i + 1)
-    for (let k = 0; k < count; k++) if (-run + k * STEP >= a && -run + k * STEP < b) limit[k] = v
-  })
   const end = -run + (count - 1) * STEP
-  const limits: [number, number, number][] = []
-  for (let i = 0; i < count; i++)
-    if (!i || limit[i] !== limit[i - 1]) {
-      const from = -run + i * STEP
-      if (limits.length) limits[limits.length - 1][1] = from
-      limits.push([from, end, limit[i]])
-    }
+  const limitsOf = (along: readonly Pt[]) => {
+    const limit = curveLimits(along)
+    chain.forEach((p, i) => {
+      const v = byStart.get(p.id)?.limit
+      if (v === undefined) return
+      const a = chainageOf(i),
+        b = chainageOf(i + 1)
+      for (let k = 0; k < count; k++) if (-run + k * STEP >= a && -run + k * STEP < b) limit[k] = v
+    })
+    const limits: [number, number, number][] = []
+    for (let i = 0; i < count; i++)
+      if (!i || limit[i] !== limit[i - 1]) {
+        const from = -run + i * STEP
+        if (limits.length) limits[limits.length - 1][1] = from
+        limits.push([from, end, limit[i]])
+      }
+    return limits
+  }
+  const limits = limitsOf(spreads.length ? running(samples, -run, spreads, -1) : samples)
+  const limitsNorth = spreads.length ? limitsOf(running(samples, -run, spreads, 1)) : undefined
   const y = track.h && samples.map((_, i) => Math.round((heightAt(track, zero - run + i * STEP) - RAIL_HEIGHT) * 1000) / 1000)
   return {
     samples,
     start: -run,
     ...(y?.some((v) => v !== 0) && { y }),
-    stations: placed.map(({ st, arc }) => ({ en: st.en, bn: st.bn, at: Math.round((arc + STOP - zero) * 10) / 10, side: -1, length: st.length, roof: st.roof, edge: st.edge, lifts: st.lifts, entrances: st.entrances, ...(st.model && { model: st.model }), ...(st.kind === 'island' && !st.model && { kind: st.kind, ...(st.split && { split: st.split }) }) })),
+    stations: placed.map(({ st }, i) => ({ en: st.en, bn: st.bn, at: at[i], side: st.kind === 'island' && !st.model ? 1 : -1, length: st.length, roof: st.roof, edge: st.edge, lifts: st.lifts, entrances: st.entrances, ...(st.model && { model: st.model }), ...(st.kind === 'island' && !st.model && { kind: st.kind, ...(st.split && { split: st.split }) }) })),
     limits,
+    ...(limitsNorth && { limitsNorth }),
   }
 }
 
@@ -235,11 +264,11 @@ export function packSamples(samples: readonly Pt[] | readonly number[]): string 
 /** The line as line6.set takes it (src/route.ts). */
 export function routeData(points: readonly MetroPoint[], spans: readonly MetroSpan[], stations: readonly MetroStation[]) {
   const d = lineData(points, spans, stations)
-  return { step: STEP, start: d.start, xz: packSamples(d.samples), ...(d.y && { y: packSamples(d.y) }), stations: d.stations, limits: d.limits }
+  return { step: STEP, start: d.start, xz: packSamples(d.samples), ...(d.y && { y: packSamples(d.y) }), stations: d.stations, limits: d.limits, ...(d.limitsNorth && { limitsNorth: d.limitsNorth }) }
 }
 
 /** The text of src/route/line6.data.ts. */
-export function lineModule({ samples, start, y, stations, limits }: LineData): string {
+export function lineModule({ samples, start, y, stations, limits, limitsNorth }: LineData): string {
   return [
     '// Generated by scripts/map/bake-line.mjs from mapdata/metro-*.json. Do not edit.',
     '// Map data (c) OpenStreetMap contributors, ODbL.',
@@ -253,6 +282,7 @@ export function lineModule({ samples, start, y, stations, limits }: LineData): s
     ...stations.map((s) => '    ' + JSON.stringify(s) + ','),
     '  ],',
     '  limits: ' + JSON.stringify(limits) + ' as [number, number, number][],',
+    ...(limitsNorth ? ['  limitsNorth: ' + JSON.stringify(limitsNorth) + ' as [number, number, number][],'] : []),
     '}',
     '',
   ].join('\n')

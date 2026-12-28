@@ -62,6 +62,8 @@ Status 2026-12-28: built (`PHASE5-PLAN.md`): Agargaon is an island in the map wi
 ### 6. Islands in the game (XL)
 Trains by true track position, speed limits from real tracks, doors on the other side (Blender re-export), lift the bake override.
 
+Status 2026-12-28: built (`PHASE6-PLAN.md`): the game runs both tracks through the island at Agargaon with the drawn third track and crossover, and `game-layers.ts` is deleted. The door side is turned in code, so there was no Blender re-export. The island station body has no far levels yet. Measurements in `NOTES.md`.
+
 Station LOD/HLOD (deferred, see NOTES): between phases 5 and 6.
 
 ## Rules
@@ -81,4 +83,4 @@ Station LOD/HLOD (deferred, see NOTES): between phases 5 and 6.
 | Uttara North line is 25-35 m east of real | Drag it onto the satellite before phase 3 |
 | Entrances inside the wider Uttara box | Move out to 30 m, same undo step |
 | Demo extras (quadratic curve, preset lists, train slider) | Drop |
-| Island stations in the game | Wait for phase 6 |
+| Island stations in the game | Done in phase 6 |

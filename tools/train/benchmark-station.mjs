@@ -3,6 +3,7 @@
 // JS heap at each quality level by day and night, then the World Map's 3D build and rebuild times
 // there. Starts its own dev server on the port and stops it at the end; nothing is written to the map.
 //   node tools/train/benchmark-station.mjs <out.json> [port]
+// AT=agargaon takes the places round that station instead (centre at chainage 10334.2).
 // NOBEVEL=1 builds the stations without the bevel; QUALITY=Auto,High picks levels; SHOTS=dir keeps screenshots.
 import { chromium } from 'playwright'
 import { execSync, spawn } from 'node:child_process'
@@ -16,15 +17,30 @@ const levels = (process.env.QUALITY ?? 'Low,Balanced,High,Auto').split(',')
 const shots = process.env.SHOTS && resolve(process.env.SHOTS)
 if (shots) mkdirSync(shots, { recursive: true })
 
+const AGARGAON = process.env.AT === 'agargaon'
+/** The chainage streaming follows at the standing poses, and where the run starts. */
+const CHAINAGE = AGARGAON ? 10334.2 : -60
+
 /** Eye and target in surveyed metres (y from the rail top; the street is at -14). */
-const POSES = {
+const POSES = AGARGAON ? {
+  platform: { eye: [-365.7, 2.8, 272.3], at: [-352, 2.2, 341.1] },
+  street60: { eye: [-412, -12.3, 284.4], at: [-350.6, -6, 330.4] },
+  far200: { eye: [-443.9, -6, 164], at: [-350.6, -3, 330.4] },
+  far600: { eye: [-68.9, 40, 838.9], at: [-350.6, 0, 330.4] },
+} : {
   platform: { eye: [-1597.9, 2.8, -9751], at: [-1582.5, 2.2, -9682] },
   street60: { eye: [-1544, -12.3, -9767], at: [-1592.5, -6, -9709] },
   far200: { eye: [-1516.3, -6, -9887], at: [-1592.5, -3, -9709] },
   far600: { eye: [-1738, 40, -9146], at: [-1592.5, 0, -9709] },
 }
 /** The run south: from north of the station, at the cab's height, along these places at 22 m/s. */
-const RUN = [
+const RUN = AGARGAON ? [
+  [-365.7, 3.2, 272.3],
+  [-350.6, 3.2, 330.4],
+  [-324.6, 3.2, 427],
+  [-297.8, 3.2, 523.3],
+  [-273.8, 3.2, 610.1],
+] : [
   [-1579.6, 3.2, -9767.9],
   [-1592.3, 3.2, -9709.3],
   [-1613.5, 3.2, -9611.6],
@@ -101,9 +117,9 @@ try {
       stages: stages.map(([name, at]) => [name, Math.round(at)]),
       poses: {},
     })
-    const look = ({ eye, at }) => {
+    const look = ({ eye, at }, chainage = CHAINAGE) => {
       const [dx, dy, dz] = [at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]]
-      return { x: eye[0], y: eye[1], z: eye[2], yaw: Math.atan2(-dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)), chainage: -60 }
+      return { x: eye[0], y: eye[1], z: eye[2], yaw: Math.atan2(-dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)), chainage }
     }
     result.gpu = await page.evaluate(() => {
       const gl = document.createElement('canvas').getContext('webgl2')
@@ -122,7 +138,7 @@ try {
       await page.evaluate(([p, hour]) => (window.__dev.setPose(p), window.__dev.setHour(hour, 0)), [first, hour])
       await page.waitForTimeout(2500)
       run.poses[`run ${when}`] = await page.evaluate(
-        (path) =>
+        ([path, from]) =>
           new Promise((done) => {
             const at = [0]
             for (let i = 1; i < path.length; i++) at.push(at[i - 1] + Math.hypot(path[i][0] - path[i - 1][0], path[i][2] - path[i - 1][2]))
@@ -135,12 +151,12 @@ try {
               while (at[i] < s) i++
               const [a, b] = [path[i - 1], path[i]],
                 f = (s - at[i - 1]) / (at[i] - at[i - 1])
-              window.__dev.setPose({ x: a[0] + (b[0] - a[0]) * f, y: a[1], z: a[2] + (b[2] - a[2]) * f, yaw: Math.atan2(a[0] - b[0], a[2] - b[2]), pitch: 0, chainage: -120 + s })
+              window.__dev.setPose({ x: a[0] + (b[0] - a[0]) * f, y: a[1], z: a[2] + (b[2] - a[2]) * f, yaw: Math.atan2(a[0] - b[0], a[2] - b[2]), pitch: 0, chainage: from + s })
               requestAnimationFrame(step)
             }
             step()
           }),
-        RUN,
+        [RUN, CHAINAGE - 60],
       )
     }
     run.heapMB = await page.evaluate(() => Math.round(performance.memory.usedJSHeapSize / 1048576))

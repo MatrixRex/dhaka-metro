@@ -59,7 +59,8 @@ const ACCEL = 0.8,
 function northboundRun() {
   const at: number[] = [],
     open: number[] = []
-  const stops = line6.stations.map((s) => s.at).reverse()
+  // Northbound the front is the other end of the platform: a train's length short of the stop mark.
+  const stops = line6.stations.map((s) => s.at - 120).reverse()
   let s = stops[0],
     v = 0
   const record = (doors: number) => {
@@ -69,7 +70,7 @@ function northboundRun() {
   for (const stop of stops.slice(1)) {
     for (let t = 0; t < DWELL; t += STEP) record(t > 1 && t < DWELL - 3 ? 1 : 0)
     while (s > stop) {
-      const cap = Math.min(line6.limitAt(s) / 3.6, Math.sqrt(2 * BRAKE * (s - stop)) + 0.4)
+      const cap = Math.min(line6.limitAt(s, true) / 3.6, Math.sqrt(2 * BRAKE * (s - stop)) + 0.4)
       v = Math.min(cap, v + ACCEL * STEP)
       s = Math.max(stop, s - v * STEP)
       record(0)
