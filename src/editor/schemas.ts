@@ -9,6 +9,7 @@ import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
 import lodQualityDefaults from '../lod/quality.json' with { type: 'json' }
 import trafficDefaults from '../traffic/params.json' with { type: 'json' }
 import wallgenDefaults from '../wallgen/params.json' with { type: 'json' }
+import soundMixDefaults from '../sound/mix.json' with { type: 'json' }
 import type { WallgenParams as WallgenConfig } from '../wallgen/types.ts'
 import type { TrafficParams } from '../traffic/types.ts'
 import type { LodConfig, LodQualityConfig, QualityName, SkipLod0Key } from '../lod/types.ts'
@@ -154,7 +155,10 @@ export type WallgenParams = WallgenConfig
 export type LodClassesParams = LodConfig
 export type LodQualityParams = LodQualityConfig
 
+export type SoundMixParams = typeof soundMixDefaults
+
 export interface ConfigMap {
+  soundMix: SoundMixParams
   glass: GlassParams
   water: WaterParams
   terrain: TerrainParams
@@ -796,6 +800,29 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
     defaults: deepClone(trafficDefaults) as TrafficParams,
     params: trafficParams(),
   },
+  soundMix: {
+    name: 'soundMix',
+    label: 'Mix levels',
+    file: 'src/sound/mix.json',
+    defaults: deepClone(soundMixDefaults),
+    params: (
+      [
+        ['master', 'Master', undefined, 0, 1.5, 0.01],
+        ['station.low', 'Low', 'Station levels', 0, 2, 0.01],
+        ['station.mid', 'Mid', 'Station levels', 0, 2, 0.01],
+        ['station.heavy', 'Heavy', 'Station levels', 0, 2, 0.01],
+        ['street.low', 'Low', 'Street levels', 0, 2, 0.01],
+        ['street.mid', 'Mid', 'Street levels', 0, 2, 0.01],
+        ['street.heavy', 'Heavy', 'Street levels', 0, 2, 0.01],
+        ['environment.wind', 'Wind', 'Environment levels', 0, 2, 0.01],
+        ['environment.birds', 'Birds', 'Environment levels', 0, 2, 0.01],
+        ['environment.night', 'Night', 'Environment levels', 0, 2, 0.01],
+        ['space.muffle', 'Inside train (Hz)', 'Room', 300, 20000, 100],
+        ['space.reverb', 'Reverb', 'Room', 0, 1, 0.01],
+        ['space.reverbTime', 'Reverb time (s)', 'Room', 0.3, 5, 0.1],
+      ] as const
+    ).map(([path, label, folder, min, max, step]): ParamSpec => ({ type: 'number', path, label, folder, min, max, step })),
+  },
   wallgen: {
     name: 'wallgen',
     label: 'Walls',
@@ -824,6 +851,7 @@ if (import.meta.hot) {
       '../lod/quality.json',
       '../traffic/params.json',
       '../wallgen/params.json',
+      '../sound/mix.json',
     ],
     () => {},
   )

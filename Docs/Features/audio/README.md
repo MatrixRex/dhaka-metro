@@ -19,11 +19,14 @@ Prompt: crowd only, inside an elevated metro station in Dhaka with soft hall rev
 (voices, footsteps, clothing and bags). No trains, traffic, bells, beeps, gates,
 announcements, music or clear words. Steady from start to end.
 
-## Announcements (`public/audio/announce/`)
+## Street loops (`public/audio/street/`)
 
-Calm female PA voice, cut from one generation and raised 20 dB.
+27 s, same crossfade. A Dhaka street from beside the road: `street-low` (-28 LUFS),
+`street-mid` (-23 LUFS) and `street-heavy` (-18 LUFS, rush-hour jam with horns and hawkers).
 
-- `next-station-is.ogg`: "Next station is"
-- `station-uttara-north.ogg`: "Uttora Uttor" (উত্তরা উত্তর, Bangla pronunciation)
-- `doors-open-left.ogg`: "Doors will open from left"
-- `door-chime.ogg`: 3 s door chime (not level-matched to the voice)
+## Environment loops (`public/audio/environment/`)
+
+27 s. `wind` (-30 LUFS), `birds` (-30 LUFS, crows, mynas, sparrows, kite) and
+`night` (-32 LUFS, crickets and frogs).
+
+Mix them in the Studio's Sound Mix panel; its levels are in `src/sound/mix.json`.

@@ -136,6 +136,14 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/wall.ts'),
   },
   {
+    id: 'sound',
+    group: 'World & Infra',
+    label: 'Sound Mix',
+    summary: 'Station, street and environment layers, mixed by ear',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/sound.ts'),
+  },
+  {
     id: 'building',
     group: 'Assets',
     label: 'Buildings',
