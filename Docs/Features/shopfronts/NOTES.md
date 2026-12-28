@@ -223,3 +223,21 @@ Studio: Assets > "Shopfront: target copy" (`?adapter=shopfront-target`). Code `s
 - Sign: `twotone`, with `|` in the name marking where the second colour starts; a twotone with small print gets no frame.
 - Food atlas may now be 2048 tall, so nothing in it is scaled down.
 - Flow can hand back the wrong tile: look at every downloaded picture before packing it.
+
+## Grill machine and food kit row
+
+- `kit/grill.ts`: steel cabinet, emissive elements, three spits of three chicken cut-outs, printed board. In the kit it takes the second spot of some snack shops and biryani houses.
+- `kit/foodplan.ts` + `kit/foodrow.ts`: seeded shops from the three kinds (they take turns, so every row has all), Studio "Food kit row". Stools only in rice hotels, nothing extra out front.
+- `adapters/kit-row.ts` is the shared row view for the grocery and food rows.
+
+## Food kit, second pass (user review)
+
+- Grill: the birds are small 3D models turning on their spits; no board of its own. Turning is in the shop shader (`aSpinR`, `aSpinS`, `Builder.spinning`); anything that rotates a built row must use `turnShops`, not `rotateY`, or the spits' directions are left behind.
+- Food shops can be half shut or closed.
+- User: signboards stand above tin and concrete awnings (both rows and the food copies); only a tarp is tied under its board. The grocery target copy still follows its photo.
+- Shutters are painted in eight colours (surface tint + 32), with some rust showing through.
+- Drinks fridges stand out front: the game camera cannot see one at the back.
+- Food boards are never plain words: the `food` sign layout (patterns, dish medallions cut from the atlas) or a drinks brand's `brand` board, from the grocery's sign generator. The three hand-laid copies keep their target pictures' boards.
+
+- Coolers (2026-12-28): pictures tinted a little below full (`OUT` / `INSIDE` in `src/shopgen/kit/coolers.ts`); the first, darker pass was rejected as too dark.
+- Night light from within: `Look.inner` ('cool' for cooler interiors, 'warm' yellow for the food case's shelves and goods) adds glow by the night factor only, encoded as 16 / 32 over the kind.

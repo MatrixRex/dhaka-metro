@@ -115,6 +115,10 @@ export interface SignPlan {
   fg: string
   accent: string
   lightbox: boolean
+  /** the invented brands that would pay for this trade's board; any when left out */
+  brands?: number[]
+  /** the dishes a food board may picture, see signs.ts */
+  dishes?: number[]
   /** 0..1 how far the colours have faded */
   fade: number
   /** drives the layout's own random details and the lightbox tubes */

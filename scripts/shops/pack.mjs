@@ -721,7 +721,7 @@ const greenBottle = (d, o) => d[o + 1] > d[o] * 1.2 && d[o + 1] > d[o + 2] * 1.1
 const redWrap = (d, o) => d[o] > d[o + 1] * 2 && d[o] > d[o + 2] * 1.6 && d[o] > 70
 /** how rough each picture's surface is, by the start of its key */
 const ROUGH = {
-  bit: 0.55, tray_floor: 0.35, shelf_glass: 0.18, case_foot: 0.55, case_alu: 0.4, awning_tarp: 0.4, red_cloth: 0.95, wall_tiles: 0.25, bamboo: 0.5, check_cloth: 0.9, mosaic: 0.25, calendar: 0.85, sign: 0.5, shelves: 0.7, frame: 0.6, stock: 0.3, planks: 0.78, door: 0.75, pillar: 0.7, icebox: 0.35, cooler: 0.35, carton: 0.88, waterpack: 0.2,
+  bit: 0.55, tray_floor: 0.35, shelf_glass: 0.18, case_foot: 0.55, case_alu: 0.4, awning_tarp: 0.4, red_cloth: 0.95, wall_tiles: 0.25, bamboo: 0.5, check_cloth: 0.9, chicken: 0.35, mosaic: 0.25, calendar: 0.85, sign: 0.5, shelves: 0.7, frame: 0.6, stock: 0.3, planks: 0.78, door: 0.75, pillar: 0.7, icebox: 0.35, cooler: 0.35, carton: 0.88, waterpack: 0.2,
   jarwrap: 0.22, jar: 0.22, packet: 0.34, tied: 0.6, jug: 0.18, gas: 0.45,
   'sack-rice': 0.96, 'sack-lentil': 0.6, 'sack-tied': 0.9,
 }
@@ -993,6 +993,10 @@ function packFood() {
   ;[['check_cloth', 0.01, 0.01, 0.49, 0.49, 192], ['mosaic', 0.51, 0.01, 0.99, 0.49, 384]].forEach(([key, x0, y0, x1, y1, wide]) =>
     add(key, cut(hotel, Math.round(x0 * hotel.w), Math.round(y0 * hotel.h), Math.round(x1 * hotel.w), Math.round(y1 * hotel.h)), wide))
   add('calendar', read('Docs/Features/shopfronts/art/food/rice-calendar.jpeg'), 96)
+  // the grill's birds, three in a row
+  const birds = read('Docs/Features/shopfronts/art/food/grill-chickens.jpeg')
+  keyMagenta(birds)
+  for (let i = 0; i < 3; i++) add(`chicken${i}`, trim(cut(birds, Math.round((i * birds.w) / 3), 0, Math.round(((i + 1) * birds.w) / 3), birds.h)), 112)
   const front = readJpeg('cooler-front')
   keyMagenta(front)
   add('cooler_front', trim(front), 0.66 * PPM_GOODS)

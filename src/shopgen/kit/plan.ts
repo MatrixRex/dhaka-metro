@@ -88,7 +88,7 @@ export const STEP_FRONT = 0.16
 
 const WALLS = ['#e1ddd7', '#e7dcc4', '#cfd9dc', '#cfd8c4', '#e4ccc4', '#d9c08c', '#c9c6c0', '#b9cbd6']
 const TIN = [['#d2d3d3', '#d0d1d1', '#d5d3d0', '#dbc9bf'], ['#c3d2dc', '#bccbd6', '#d0d1d1'], ['#d8c3b4', '#c9b3a4', '#d5d3d0']]
-const SHUTTERS = ['#d2d3d3', '#9fb6c8', '#9dbb9f', '#c9a690', '#b9b9b9']
+const SHUTTERS = ['#c4c6c4', '#3f74a8', '#3f8a5e', '#a8503f', '#d0a63a', '#2f8890', '#8a8f96', '#7d6a93']
 const LIDS = ['#b0201a', '#b0201a', '#d8ae18', '#d8d6cc', '#1f4f9e', '#c07a8c']
 const LAYOUTS: SignLayout[] = ['plain', 'huge', 'english', 'emblem', 'split', 'address', 'cutout']
 const FIRST: [string, string][] = [
@@ -316,13 +316,14 @@ export function planShop(seed: number): KitShop {
   const counterTop = rng.range(0.88, 0.96)
 
   const sign = planSign(rng, openTop, ow, age)
-  const signTop = sign.y + sign.h
   const kind = rng.pick(['tin', 'tin', 'tin', 'tin', 'slab', 'none'] as const)
-  // the train looks down at about 30 degrees, so a lip hides the wall under it for about 0.6 of its reach: the
-  // awning is short and its lip stands clear above the sign, or the shop's name is never read
-  const out = kind === 'slab' ? rng.range(0.3, 0.45) : rng.range(0.55, 0.82)
-  const lipY = signTop + out * 0.5 + rng.range(0, 0.1)
-  const wallY = lipY + rng.range(0.11, 0.2)
+  // the awning shades the opening and the board stands over it, where the train reads it
+  const out = kind === 'slab' ? rng.range(0.3, 0.45) : rng.range(0.5, 0.68)
+  const lipY = openTop + 0.08 + rng.range(0, 0.04)
+  const wallY = lipY + rng.range(0.19, 0.28)
+  if (kind === 'tin') sign.y = wallY + 0.07
+  else if (kind === 'slab') sign.y = lipY + 0.17
+  const signTop = sign.y + sign.h
   const awning = {
     kind,
     wallY,
@@ -472,7 +473,7 @@ export function planShop(seed: number): KitShop {
   const bulbX = clamp(rng.jitter(ow * 0.25), openL + 0.15, openR - 0.15)
   // the bare bulb hangs under a tin sheet, or else stands off the wall over the signboard (or over the ledge)
   const bulbZ = awning.kind === 'tin' ? awning.out * 0.65 : 0.12
-  const bulbY = awning.kind === 'tin' ? underSlope(awning)(bulbZ, 0) - 0.1 : signTop + (awning.kind === 'slab' ? 0.33 : 0.16)
+  const bulbY = awning.kind === 'tin' ? underSlope(awning)(bulbZ, 0) - 0.1 : signTop + 0.16
   s.lamps = [
     { kind: 'bulb', x: bulbX, y: bulbY, z: bulbZ, len: 0, power: rng.range(0.85, 1.25), colour: rng.pick(['#ffc47a', '#ffc47a', '#fff0d0']) },
     { kind: 'tube', x: clamp(rng.jitter(ow * 0.3), openL + 0.5, Math.max(openL + 0.5, openR - 0.5)), y: openTop + 0.01, z: -0.42, len: Math.min(0.9, ow - 0.2), power: rng.range(0.9, 1.35), colour: rng.pick(['#dceaff', '#dceaff', '#eafff0']) },
@@ -488,7 +489,7 @@ export function planShops(seed: number, count: number): KitShop[] {
 }
 
 /** Where each shop's middle stands along x, the row centred on 0. */
-export function centres(shops: KitShop[]): number[] {
+export function centres(shops: { width: number }[]): number[] {
   let x = -shops.reduce((sum, s) => sum + s.width, 0) / 2
   return shops.map((s) => (x += s.width) - s.width / 2)
 }

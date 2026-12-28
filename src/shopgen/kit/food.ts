@@ -35,6 +35,8 @@ export interface Strewn {
   y: number
   food: Food
   seed: number
+  /** under the case's bulbs */
+  inner?: 'warm'
 }
 
 export function scatter(k: Kit, o: Strewn) {
@@ -68,7 +70,7 @@ export function scatter(k: Kit, o: Strewn) {
     // in the shade of the case like what hangs in the grocery, further back darker, and no two quite as bright
     const rear = (o.z1 - z) / Math.max(0.01, o.z1 - o.z0)
     const bright = stray ? 1 : 0.8 + 0.2 * Math.abs(r(n, 8))
-    const look: Look = { ...k.cut(uv), colour: TINTS[Math.floor(Math.abs(r(n, 9)) * TINTS.length) % TINTS.length], lit: 0.45, deep: 0.08 + 0.3 * rear }
+    const look: Look = { ...k.cut(uv), colour: TINTS[Math.floor(Math.abs(r(n, 9)) * TINTS.length) % TINTS.length], lit: 0.45, deep: 0.08 + 0.3 * rear, inner: o.inner }
     // no two pieces at quite the same height, or where they overlap they would flicker
     const y = o.y + 0.003 + (n % 9) * 0.0012 + (stray ? (piece.flat ? 0.012 : 0.022) : 0)
     // a flat piece lies any way round; a plump one only twists a little, or its picture would give it away
@@ -135,20 +137,22 @@ export function glassCase(k: Kit, o: { x0: number; x1: number; z0: number; z1: n
   bar(x0, x1, top - 0.035, top, z1 - t, z1, ['front', 'top', 'bottom'])
   if (near) for (const x of [x0, x1 - t]) bar(x, x + t, top - 0.035, top, z0, z1, ['left', 'right', 'top', 'bottom'])
   bar(x0, x1, top - 0.006, top, z0, z1, ['top'])
+  // the bulbs' strip, tucked behind the top rail: plain yellow plastic by day
+  b.box(x0 + t, x1 - t, top - 0.055, top - 0.037, z1 - 0.05, z1 - 0.032, flat('#c9b98c', { lit: 0.5, inner: 'warm' }), ['front', 'bottom'])
   const width = x1 - x0 - t * 2
   o.shelves.forEach((y, row) => {
     bar(x0 + t, x1 - t, y - 0.016, y, z0, z1 - 0.01, ['front'])
     const foods = o.stock[row] ?? []
     const each = width / foods.length
     // straight on the shelf, each kind in its own stretch of it
-    foods.forEach((food, i) => scatter(k, { x0: x0 + t + each * i + 0.006, x1: x0 + t + each * (i + 1) - 0.006, z0: z0 + 0.02, z1: z1 - 0.02, y, food, seed: o.seed + row * 5 + i }))
-    ground(k, x0 + t, x1 - t, y, z0, z1 - 0.01, sub('shelf_glass'), { lit: 0.55, colour: '#c2c3bc' })
+    foods.forEach((food, i) => scatter(k, { x0: x0 + t + each * i + 0.006, x1: x0 + t + each * (i + 1) - 0.006, z0: z0 + 0.02, z1: z1 - 0.02, y, food, seed: o.seed + row * 5 + i, inner: 'warm' }))
+    ground(k, x0 + t, x1 - t, y, z0, z1 - 0.01, sub('shelf_glass'), { lit: 0.55, colour: '#c2c3bc', inner: 'warm' })
   })
   // behind the food: the shaded back of the case
   // darker under each shelf than over it
   const heights = [foot, ...[...o.shelves].sort((p, q) => p - q), top]
   for (let i = 0; i + 1 < heights.length; i++)
-    b.quad([x0, heights[i], z0], [x1, heights[i], z0], [x1, heights[i + 1], z0], [x0, heights[i + 1], z0], { ...pic(sub('shelf_glass'), { lit: 0.45, deep: 0.1, colour: '#a0a29c' }), shade: [1, 1, 0.55, 0.55] })
+    b.quad([x0, heights[i], z0], [x1, heights[i], z0], [x1, heights[i + 1], z0], [x0, heights[i + 1], z0], { ...pic(sub('shelf_glass'), { lit: 0.45, deep: 0.1, colour: '#a0a29c', inner: 'warm' }), shade: [1, 1, 0.55, 0.55] })
 }
 
 /** A wooden table or bench: a board on four legs, with a rail between the legs up close. */

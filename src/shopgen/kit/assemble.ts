@@ -58,10 +58,10 @@ function front(k: Kit, s: KitShop, rect: SignRect) {
   if (a.kind === 'tin') {
     tinAwning(k, { x0, x1, wallY: a.wallY, lipY: a.lipY, out: a.out, tints: a.tints })
     const braceAt = (a.out - 0.1) * 0.75
-    // the foot clears the signboard and the brace stays about as long as it reaches
-    const braceFoot = Math.max(sign.y + sign.h + 0.02, a.lipY - braceAt)
+    // the brace stays about as long as it reaches
+    const braceFoot = a.lipY - braceAt
     awningTimber(k, { x0, x1, wallY: a.wallY, lipY: a.lipY, out: a.out, rafters: [], braces: [x0 + 0.24, x1 - 0.24], braceFoot, braceAt })
-  } else if (a.kind === 'slab') slabAwning(k, { x0, x1, y: sign.y + sign.h + 0.1, out: a.out, colour: s.wall })
+  } else if (a.kind === 'slab') slabAwning(k, { x0, x1, y: a.lipY, out: a.out, colour: s.wall })
 }
 
 function room(k: Kit, s: KitShop) {

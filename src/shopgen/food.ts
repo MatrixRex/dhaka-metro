@@ -86,9 +86,6 @@ export function buildFood(meta: TargetMeta, art: ShopArt, shared: ShopSurfaces, 
   // the floor inside is darker than the step
   b.quad([openL, step + 0.003, -0.02], [openR, step + 0.003, -0.02], [openR, step + 0.003, room], [openL, step + 0.003, room], flat('#6c675e', inside))
 
-  // the drinks fridge against the back wall
-  drinksCooler(kit, { x0: -0.14, x1: 0.34, z0: room + 0.02, z1: room + 0.46, tint: 6, y: step, top: 1.14 })
-
   // tables and their benches, along the right wall and behind the case
   const table = (x0: number, x1: number, z0: number, z1: number) => {
     trestle(kit, { x0, x1, z0, z1, floor: step, top: step + 0.74, colour: '#a58a72', extra: inside })
@@ -120,14 +117,17 @@ export function buildFood(meta: TargetMeta, art: ShopArt, shared: ShopSurfaces, 
 
   const bz = 0.42
   const benchTop = Y(642, bz)
-  trestle(kit, { x0: X(752, bz), x1: X(1168, bz), z0: 0.06, z1: 0.6, floor: step, top: benchTop, colour: '#b9a48e' })
+  trestle(kit, { x0: X(752, bz), x1: X(1004, bz), z0: 0.06, z1: 0.6, floor: step, top: benchTop, colour: '#b9a48e' })
   // big rectangular trays side by side, each with one kind lying loose
-  const trays: [number, number, Food][] = [[752, 870, 'jilapi'], [874, 992, 'singara'], [996, 1168, 'porota']]
+  const trays: [number, number, Food][] = [[752, 876, 'singara'], [880, 1004, 'porota']]
   trays.forEach(([from, to, food], i) => {
     const [x0, x1, z0, z1] = [X(from, bz), X(to, bz), 0.09 + (i % 2) * 0.025, 0.58 + (i % 2) * 0.015]
     scatter(kit, { x0: x0 + 0.01, x1: x1 - 0.01, z0: z0 + 0.01, z1: z1 - 0.01, y: benchTop + 0.006, food, seed: 11 + i })
     rectTray(kit, x0, x1, benchTop, z0, z1)
   })
+
+  // the drinks fridge out on the step, where it can be seen and reached; under the awning's brace
+  drinksCooler(kit, { x0: X(1012, bz), x1: X(1170, bz), z0: 0.05, z1: 0.48, tint: 6, y: step, top: 1.36 })
 
   // ---------------------------------------------------------------- signboard, awning, lights
 

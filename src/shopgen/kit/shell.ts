@@ -111,7 +111,7 @@ export function shutter(k: Kit, o: { x0: number; x1: number; y0: number; y1: num
   const l = shared.layers.tin
   const { x0, x1, y0, y1, z } = o
   const white = [b.white.x, b.white.y]
-  const look: Look = { kind: KIND.surf, tint: l.layer, colour: o.colour, lit: 0.35 }
+  const look: Look = { kind: KIND.surf, tint: l.layer + 32, colour: o.colour, lit: 0.35 }
   const local = [0.5, 0.5, 1, 1]
   const n: V = [0, 0, 1]
   const at: V[] = [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]]

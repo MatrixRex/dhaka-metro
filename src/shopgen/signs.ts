@@ -27,6 +27,13 @@ interface Art {
   meta: ShopMeta
   /** six invented brands' goods, three by two */
   brands?: CanvasImageSource | null
+  dishes?: Dishes | null
+}
+
+/** The food atlas, for the dishes pictured on food shops' boards. */
+export interface Dishes {
+  image: CanvasImageSource
+  items: Record<string, Rect>
 }
 
 function text(g: G, value: string, x: number, y: number, size: number, maxW: number, colour: string, weight = 700, family = BN, align: CanvasTextAlign = 'center') {
@@ -106,7 +113,7 @@ function sponsorGoods(g: G, art: Art, index: number, x: number, bottom: number, 
 
 /** A board a brand paid for: its colour, mark and goods, and the shop's name in what room is left. */
 function brandBoard(g: G, s: SignPlan, W: number, H: number, art: Art, rng: Rng) {
-  const index = rng.int(0, BRANDS.length - 1)
+  const index = s.brands ? rng.pick(s.brands) : rng.int(0, BRANDS.length - 1)
   const brand = BRANDS[index]
   const variant = rng.int(0, 2)
   const flip = rng.chance(0.5)
@@ -146,6 +153,171 @@ function brandBoard(g: G, s: SignPlan, W: number, H: number, art: Art, rng: Rng)
   text(g, brand.slogan, x, H * 0.74, H * 0.18, (W - from) * 0.8, '#33302c', 700)
 }
 
+/** A dish in a ringed round: a plate off the menu poster, a grilled bird, or a few snacks heaped. */
+function medallion(g: G, art: Art, dish: number, x: number, y: number, r: number, ring: string) {
+  const d = art.dishes
+  if (!d) return
+  g.save()
+  g.beginPath()
+  g.arc(x, y, r, 0, Math.PI * 2)
+  g.fillStyle = '#f6efdd'
+  g.fill()
+  g.clip()
+  const put = (key: string, cx: number, cy: number, w: number) => {
+    const rect = d.items[key]
+    if (rect) g.drawImage(d.image, rect.x, rect.y, rect.w, rect.h, cx - w / 2, cy - (w * rect.h) / rect.w / 2, w, (w * rect.h) / rect.w)
+  }
+  const menu = d.items.wall_menu
+  if (dish < 6 && menu) {
+    // inside the photo's own red border
+    const [cw, ch] = [menu.w / 3, menu.h / 2]
+    g.drawImage(d.image, menu.x + ((dish % 3) + 0.14) * cw, menu.y + (Math.floor(dish / 3) + 0.12) * ch, cw * 0.72, ch * 0.76, x - r, y - r, r * 2, r * 2)
+  } else if (dish === 6) put('chicken1', x, y, r * 1.85)
+  else {
+    put('bit-porota0', x, y + r * 0.2, r * 2)
+    put('bit-singara0', x - r * 0.45, y + r * 0.05, r)
+    put('bit-samosa1', x + r * 0.42, y, r * 1.05)
+    put('bit-jilapi0', x, y + r * 0.45, r)
+    put('bit-piyaju0', x + r * 0.05, y - r * 0.3, r * 0.75)
+  }
+  g.restore()
+  for (const [k, colour, wide] of [[1, '#fffaf0', 0.1], [1.11, ring, 0.09]] as const) {
+    g.beginPath()
+    g.arc(x, y, r * k, 0, Math.PI * 2)
+    g.strokeStyle = colour
+    g.lineWidth = r * wide
+    g.stroke()
+  }
+}
+
+/** The name, its second part after a '|' in the second colour, edged so it stands off any board. */
+function foodName(g: G, s: SignPlan, x: number, y: number, size: number, room: number, second: string, edge: string) {
+  const [first, last = ''] = s.bn.split('|')
+  g.font = `900 ${size}px ${BN}`
+  const gap = last ? size * 0.26 : 0
+  const a = g.measureText(first).width
+  const c = g.measureText(last).width
+  const k = Math.min(1, (room - gap) / (a + c))
+  let at = x - ((a + c) * k + gap) / 2
+  g.lineJoin = 'round'
+  for (const [value, wide, colour] of [[first, a * k, s.fg], [last, c * k, second]] as const) {
+    if (!value) continue
+    g.font = `900 ${size * k}px ${BN}`
+    g.textAlign = 'left'
+    g.textBaseline = 'middle'
+    g.strokeStyle = edge
+    g.lineWidth = size * k * 0.14
+    g.strokeText(value, at, y)
+    g.fillStyle = colour
+    g.fillText(value, at, y)
+    at += wide + gap
+  }
+}
+
+/** Light or dark, to set lettering's edge against it. */
+const pale = (hex: string) => parseInt(hex.slice(1, 3), 16) * 0.3 + parseInt(hex.slice(3, 5), 16) * 0.6 + parseInt(hex.slice(5, 7), 16) * 0.1 > 140
+
+/** A food shop's printed board: never words alone, always a pattern, and most often the dishes. */
+function foodBoard(g: G, s: SignPlan, W: number, H: number, art: Art, rng: Rng) {
+  const { bg, fg, accent } = s
+  const variant = rng.int(0, 3)
+  const dishes = s.dishes ?? [0, 1, 2]
+  const one = rng.pick(dishes)
+  const other = dishes.length > 1 ? rng.pick(dishes.filter((d) => d !== one)) : one
+  const edge = pale(fg) ? '#3a1410' : '#fff8e6'
+  const second = pale(bg) === pale(accent) ? fg : accent
+  const r = H * 0.33
+  /** the line of fare along the foot, on its own band */
+  const band = (y: number, h: number, fill: string, x0 = 0, x1 = W) => {
+    box(g, x0, y, x1 - x0, h, fill)
+    text(g, s.line, (x0 + x1) / 2, y + h * 0.55, h * 0.68, (x1 - x0) * 0.94, pale(fill) ? '#2a1a10' : '#fffaf0', 700)
+  }
+  if (variant === 0) {
+    // scalloped edges top and foot, a plate at each end
+    g.fillStyle = accent
+    for (const [y, dir] of [[0, 1], [H, -1]] as const) {
+      const step = H * 0.13
+      box(g, 0, y - (dir < 0 ? H * 0.04 : 0), W, H * 0.04, accent)
+      for (let x = step / 2; x < W; x += step) {
+        g.beginPath()
+        g.arc(x, y + dir * H * 0.04, step / 2, 0, Math.PI * 2)
+        g.fill()
+      }
+    }
+    medallion(g, art, one, r * 1.5, H / 2, r, accent)
+    medallion(g, art, other, W - r * 1.5, H / 2, r, accent)
+    const room = W - r * 6.2
+    foodName(g, s, W / 2, H * 0.42, H * 0.46, room, second, edge)
+    g.beginPath()
+    g.roundRect(W / 2 - room / 2, H * 0.66, room, H * 0.2, H * 0.1)
+    g.fillStyle = fg
+    g.fill()
+    text(g, s.line, W / 2, H * 0.765, H * 0.135, room * 0.9, bg, 700)
+  } else if (variant === 1) {
+    // a slanted striped block at one end with a big plate on it
+    const flip = rng.chance(0.5)
+    const block = H * 1.45
+    const X = (x: number) => (flip ? W - x : x)
+    g.save()
+    g.beginPath()
+    g.moveTo(X(0), 0)
+    g.lineTo(X(block), 0)
+    g.lineTo(X(block - H * 0.35), H)
+    g.lineTo(X(0), H)
+    g.clip()
+    box(g, 0, 0, W, H, accent)
+    g.strokeStyle = 'rgba(255,255,255,0.28)'
+    g.lineWidth = H * 0.07
+    for (let x = -H; x < W + H; x += H * 0.2) {
+      g.beginPath()
+      g.moveTo(x, H)
+      g.lineTo(x + H, 0)
+      g.stroke()
+    }
+    g.restore()
+    medallion(g, art, one, X(block * 0.45), H / 2, H * 0.37, pale(accent) ? fg : '#ffd23a')
+    const x = flip ? (W - block) / 2 : block + (W - block) / 2
+    foodName(g, s, x, H * 0.38, H * 0.48, (W - block) * 0.9, second, edge)
+    band(H * 0.72, H * 0.2, fg, flip ? H * 0.12 : block, flip ? W - block : W - H * 0.12)
+    g.strokeStyle = fg
+    g.lineWidth = H * 0.025
+    g.strokeRect(H * 0.05, H * 0.05, W - H * 0.1, H * 0.9)
+  } else if (variant === 2) {
+    // rays behind the name and a wave along the foot
+    g.fillStyle = pale(bg) ? 'rgba(200,120,20,0.16)' : 'rgba(255,255,255,0.11)'
+    for (let i = 0; i < 28; i += 2) {
+      const [a, c] = [(i / 28) * Math.PI * 2, ((i + 1) / 28) * Math.PI * 2]
+      g.beginPath()
+      g.moveTo(W / 2, H * 0.45)
+      g.lineTo(W / 2 + Math.cos(a) * W, H * 0.45 + Math.sin(a) * W)
+      g.lineTo(W / 2 + Math.cos(c) * W, H * 0.45 + Math.sin(c) * W)
+      g.fill()
+    }
+    g.fillStyle = accent
+    g.beginPath()
+    g.moveTo(0, H)
+    for (let x = 0; x <= W; x += H * 0.08) g.lineTo(x, H * 0.72 + Math.sin((x / H) * 5) * H * 0.04)
+    g.lineTo(W, H)
+    g.fill()
+    medallion(g, art, one, r * 1.35, H * 0.45, r, fg)
+    medallion(g, art, other, W - r * 1.35, H * 0.45, r, fg)
+    foodName(g, s, W / 2, H * 0.4, H * 0.5, W - r * 5.6, second, edge)
+    text(g, s.line, W / 2, H * 0.87, H * 0.15, W * 0.62, pale(accent) ? '#2a1a10' : '#fffaf0', 700)
+  } else {
+    // checked strips top and foot, stars between, a plate at one end
+    const cell = H * 0.075
+    for (const y of [0, H - cell * 2])
+      for (let row = 0; row < 2; row++)
+        for (let i = 0; i * cell < W; i++) box(g, i * cell, y + row * cell, cell, cell, (i + row) % 2 ? accent : '#fffaf0')
+    const left = rng.chance(0.5)
+    medallion(g, art, one, left ? r * 1.4 : W - r * 1.4, H / 2, r, accent)
+    const room = W - r * 3.2
+    const x = left ? r * 2.8 + (room - r * 0.2) / 2 : (room - r * 0.2) / 2 + r * 0.2
+    foodName(g, s, x, H * 0.44, H * 0.45, room * 0.86, second, edge)
+    text(g, `★  ${s.line}  ★`, x, H * 0.72, H * 0.13, room * 0.86, pale(bg) ? '#2a1a10' : '#fffaf0', 700)
+  }
+}
+
 function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
   const rng = new Rng(s.seed)
   const { bg, fg, accent } = s
@@ -158,6 +330,9 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
   switch (s.layout) {
     case 'brand':
       brandBoard(g, s, W, H, art, rng)
+      break
+    case 'food':
+      foodBoard(g, s, W, H, art, rng)
       break
     case 'plain': {
       const under = rng.chance(0.6)
@@ -334,7 +509,7 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
 
   const frame = rng.pick(['none', 'thin', 'double', 'none'])
   // a painted board with small print along its foot has no frame to run through it
-  if (frame !== 'none' && !['cutout', 'brand', 'address', 'banner'].includes(s.layout) && !(s.layout === 'twotone' && s.line)) {
+  if (frame !== 'none' && !['cutout', 'brand', 'address', 'banner', 'food'].includes(s.layout) && !(s.layout === 'twotone' && s.line)) {
     g.strokeStyle = rng.chance(0.5) ? fg : accent
     g.lineWidth = 2
     g.strokeRect(2.5, 2.5, W - 5, H - 5)
@@ -342,7 +517,7 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
   }
 }
 
-export function drawSigns(signs: SignPlan[], meta: ShopMeta, image: CanvasImageSource | null, brands: CanvasImageSource | null = null): SignAtlas {
+export function drawSigns(signs: SignPlan[], meta: ShopMeta, image: CanvasImageSource | null, brands: CanvasImageSource | null = null, dishes: Dishes | null = null): SignAtlas {
   // the largest pixel density at which every board fits, shelf by shelf
   const sorted = signs.map((s, i) => ({ s, i })).sort((a, b) => b.s.h - a.s.h)
   const pack = (ppm: number) => {
@@ -382,7 +557,7 @@ export function drawSigns(signs: SignPlan[], meta: ShopMeta, image: CanvasImageS
     g.clip()
     g.translate(x, y)
     g.scale(w / (s.w * 100), h / (s.h * 100))
-    draw(g, s, s.w * 100, s.h * 100, { image, meta, brands })
+    draw(g, s, s.w * 100, s.h * 100, { image, meta, brands, dishes })
     g.restore()
     return [(x + 1) / SIZE, (y + 1) / canvas.height, (x + w - 1) / SIZE, (y + h - 1) / canvas.height]
   })

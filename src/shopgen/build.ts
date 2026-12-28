@@ -9,6 +9,8 @@ type V = [number, number, number]
 
 export interface Look {
   kind?: number
+  /** lit from within after dark: a cooler's white tube, or the warm yellow bulbs of a food case */
+  inner?: 'cool' | 'warm'
   colour?: string
   /** atlas pixels shown on the face; plain faces use the white block */
   uv?: Rect
@@ -36,6 +38,11 @@ export class Builder {
   private local: number[] = []
   private data: number[] = []
   private shop: number[] = []
+  private spinR: number[] = []
+  private spinS: number[] = []
+  /** the spit everything emitted turns about: a line along x through (y, z) */
+  private spit: { y: number; z: number } | null = null
+  private spins = false
   private atlas: { w: number; h: number }
   /** the middle of the white block */
   readonly white: Rect
@@ -66,6 +73,14 @@ export class Builder {
     this.turn = null
   }
 
+  /** Turns what `fill` emits, in the shader and for as long as the game runs, about the x axis through (y, z). */
+  spinning(y: number, z: number, fill: () => void) {
+    this.spit = { y, z }
+    this.spins = true
+    fill()
+    this.spit = null
+  }
+
   private rgb(hex: string) {
     let c = this.colours.get(hex)
     if (!c) this.colours.set(hex, (c = new T.Color(hex)))
@@ -92,8 +107,13 @@ export class Builder {
       this.colour.push(colour.r * k, colour.g * k, colour.b * k)
       this.tile.push(...(tiles ? tiles[i] : [local[i][0], local[i][1]]))
       this.local.push(local[i][0], local[i][1], local[i][2], local[i][3])
-      this.data.push(look.kind ?? KIND.paint, look.data ?? look.deep ?? 0, look.tint ?? 0, look.seed ?? this.seed)
+      this.data.push((look.kind ?? KIND.paint) + (look.inner === 'cool' ? 16 : look.inner === 'warm' ? 32 : 0), look.data ?? look.deep ?? 0, look.tint ?? 0, look.seed ?? this.seed)
       this.shop.push(this.unit, look.lit ?? 0)
+      // the way out from the spit, and that a quarter turn on: all the shader needs to turn the point
+      const ry = this.spit ? p[i][1] - this.spit.y : 0
+      const rz = this.spit ? p[i][2] - this.spit.z : 0
+      this.spinR.push(0, ry, rz)
+      this.spinS.push(0, -rz, ry)
     }
   }
 
@@ -210,12 +230,23 @@ export class Builder {
     set('aLocal', this.local, 4)
     set('aData', this.data, 4)
     set('aShop', this.shop, 2)
+    if (this.spins) {
+      set('aSpinR', this.spinR, 3)
+      set('aSpinS', this.spinS, 3)
+    }
     const out = bakeBevel(g, { maxWidth: 0.06, smoothNormals: true }).geometry
     g.dispose()
     out.computeBoundingBox()
     out.computeBoundingSphere()
     return out
   }
+}
+
+/** Turns a built row of shops about the upright axis, the directions its spits turn in with it. */
+export function turnShops(g: T.BufferGeometry, angle: number) {
+  g.rotateY(angle)
+  const m = new T.Matrix3().setFromMatrix4(new T.Matrix4().makeRotationY(angle))
+  for (const name of ['aSpinR', 'aSpinS']) (g.getAttribute(name) as T.BufferAttribute | undefined)?.applyMatrix3(m)
 }
 
 /** Rounded and squashed things: the gas cylinder, drums, buckets, sacks; boxes for the rest. */

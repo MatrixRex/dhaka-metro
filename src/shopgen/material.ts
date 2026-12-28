@@ -79,7 +79,10 @@ vec3 sLamps(vec3 P, vec3 N, float shine, out vec3 spec) {
 `
 
 const SURFACE = /* glsl */ `
+// 16 or 32 over the kind: a surface like any other by day, lit from within after dark, cool or warm
 int kind = int(vData.x + 0.5);
+int inner = kind / 16;
+kind -= inner * 16;
 // flat: the tube hashes turn a last-bit difference between pixels (NVIDIA interpolation) into noise
 float seed = vSeed;
 // this shop's own age: how much more or less worn and weathered than the rest
@@ -119,13 +122,20 @@ if (kind == 1) {
 } else if (kind == 8) {
   // a shared tiling surface; vTile counts repeats, up the picture being up the wall
   vec2 st = vec2(vTile.x, -vTile.y);
-  // 16 and up: the same surface on a sheet whose shape is already modelled, so without its relief
+  // 16 added: the same surface on a sheet whose shape is already modelled, so without its relief
+  // 32 added: painted, the colour covering the picture but for some of its rust
   int layerAt = int(vData.z + 0.5);
   vec3 at = vec3(st, float(layerAt % 16));
   vec2 gx = dFdx(st), gy = dFdy(st);
-  albedo = textureGrad(uSurfColor, at, gx, gy).rgb * vShopColor;
+  vec3 bareSheet = textureGrad(uSurfColor, at, gx, gy).rgb;
+  albedo = bareSheet * vShopColor;
+  if (layerAt >= 32) {
+    float rusty = smoothstep(0.04, 0.2, bareSheet.r - bareSheet.b);
+    vec3 paint = vShopColor * (0.45 + 1.1 * dot(bareSheet, vec3(0.3, 0.55, 0.15)));
+    albedo = mix(paint, albedo, rusty * 0.55);
+  }
   sRelief = textureGrad(uSurfRelief, at, gx, gy).rgb;
-  if (layerAt >= 16) sRelief.rg = vec2(0.5);
+  if ((layerAt / 16) % 2 == 1) sRelief.rg = vec2(0.5);
   sRough = sRelief.b;
 } else if (kind == 9) {
   // a picture with a relief map of its own, laid by vTile: red and green the tilt, blue the roughness
@@ -261,7 +271,8 @@ if (kind == 8 || (kind == 2 && vData.y < 0.3)) {
   float rise = (1.0 - smoothstep(0.05, 0.45 + 0.9 * g.b, vShopPos.y)) * wear;
   albedo = mix(albedo, albedo * vec3(0.5, 0.44, 0.35), rise * (upright ? 0.8 : 0.3));
   if (kind == 8 && upright) albedo *= 1.0 - weather * 0.6 * (g.a * 2.0 - 1.0);
-  if (layer == 2) albedo = mix(albedo, vec3(0.11, 0.045, 0.014), smoothstep(0.62, 0.82, g.g) * weather);
+  // less on a painted sheet
+  if (layer == 2) albedo = mix(albedo, vec3(0.11, 0.045, 0.014), smoothstep(0.62, 0.82, g.g) * weather * (tint >= 32 ? 0.35 : 1.0));
 }
 
 // near the camera only
@@ -288,6 +299,7 @@ if (kind != 4 && kind != 5) {
   // sunlight thrown back off the pavement, which the sky light does not carry
   sGlow += albedo * uBounce * (1.0 - uWindows) * (1.0 - vData.y) * (1.0 - 0.6 * max(normalize(vShopNormal).y, 0.0));
 }
+if (inner > 0) sGlow += albedo * uWindows * (inner == 1 ? vec3(0.8, 0.84, 0.88) : vec3(2.3, 1.45, 0.55));
 diffuseColor.rgb *= albedo;
 `
 
@@ -306,6 +318,17 @@ if (kind == 6) {
   normal = normalize(normal + rightV * sin(wave) * 0.55 * (1.0 - smoothstep(1.0, 2.5, fwidth(wave))));
 }`
 
+/** What turns on a spit: `aSpinR` the way out from it, `aSpinS` the same a quarter turn on. Zero everywhere else. */
+const SPIN_PARS = `uniform float uTime;
+attribute vec3 aSpinR, aSpinS;`
+const SPIN_POSITION = `float spinA = uTime * 1.4;
+transformed += aSpinR * (cos(spinA) - 1.0) + aSpinS * sin(spinA);`
+const SPIN_NORMAL = `if (dot(aSpinR, aSpinR) > 1e-8) {
+  vec3 spinAxis = normalize(cross(aSpinR, aSpinS));
+  float spinB = uTime * 1.4;
+  objectNormal = objectNormal * cos(spinB) + cross(spinAxis, objectNormal) * sin(spinB) + spinAxis * dot(spinAxis, objectNormal) * (1.0 - cos(spinB));
+}`
+
 export function compileShop(shader: T.WebGLProgramParametersWithUniforms) {
   shader.vertexShader = shader.vertexShader
     .replace(
@@ -317,12 +340,15 @@ attribute vec4 aLocal, aData;
 varying vec3 vShopColor, vShopPos, vShopNormal;
 varying vec2 vTile, vShop;
 varying vec4 vLocal, vData;
-flat varying float vSeed;`,
+flat varying float vSeed;
+${SPIN_PARS}`,
     )
+    .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>\n${SPIN_NORMAL}`)
     .replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
-vShopColor = aColor; vTile = aTile; vShop = aShop; vLocal = aLocal; vData = aData; vShopPos = position; vShopNormal = normal; vSeed = aData.w;`,
+${SPIN_POSITION}
+vShopColor = aColor; vTile = aTile; vShop = aShop; vLocal = aLocal; vData = aData; vShopPos = position; vShopNormal = objectNormal; vSeed = aData.w;`,
     )
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', '#include <common>\n' + PARS)
@@ -406,6 +432,13 @@ export function createShopMaterials(art: ShopArt, shared?: ShopSurfaces): ShopMa
     hot(shader, renderer)
   })
   const depth = new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking, map: art.atlas, alphaTest: 0.5 })
+  // shadows turn with what throws them
+  depth.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = uniforms.uTime
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${SPIN_PARS}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${SPIN_POSITION}`)
+  }
   const colour = new T.Color()
   return {
     surface,
