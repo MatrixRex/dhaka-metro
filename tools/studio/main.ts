@@ -139,7 +139,7 @@ const ADAPTERS: AdapterEntry[] = [
     id: 'sound',
     group: 'World & Infra',
     label: 'Sound Mix',
-    summary: 'Station, street and environment layers, mixed by ear',
+    summary: 'Train, station, street and environment sounds, mixed by ear',
     cameraMode: 'orbit',
     loader: () => import('./adapters/sound.ts'),
   },

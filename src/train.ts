@@ -54,8 +54,8 @@ for (const part of parts) {
 const BEVELLED = new Set(['Stainless', 'Enamel', 'Plant', 'RunningGear', 'Rubber'])
 
 // Fan axes on the two roof units, as built by tools/train/build.py.
-const FANS = [6.512, 13.488].flatMap((z) => [z + 0.505, z + 1.47])
-const FAN_Y = 4.344
+export const FANS = [6.512, 13.488].flatMap((z) => [z + 0.505, z + 1.47])
+export const FAN_Y = 4.344
 
 // Paint is sprayed on the rolled sheet, so it keeps the seams, rivets and grain of the steel.
 const sheet = parts.find((p) => p.material.name === 'Stainless')!.material

@@ -29,5 +29,48 @@ announcements, music or clear words. Steady from start to end.
 27 s. `wind` (-30 LUFS), `birds` (-30 LUFS, crows, mynas, sparrows, kite) and
 `night` (-32 LUFS, crickets and frogs).
 
+## Train (`public/audio/train/`)
+
+`motor-*` and `rumble-*` are 6 s loops at 22, 35 and 50 km/h, made by `tools/audio/train-loops.py`
+from a phone video of Dhaka Metro (https://www.youtube.com/watch?v=pbb-Nx7X5uI): the recording's
+low rumble spectrum plus its motor tones, none of its audio.
+Each motor loop is four motors at slightly different pitches, each drifting and shaking on its own. All speeds are equally loud. `main-*`
+is the first motor layer, made heavier: the motor tones with an octave under them and a low growl.
+`surge`
+(4:44, the "TOUU") and `screech` (4:26) are loops made the same way, and `startup` is one clip
+(`tools/audio/train-layers.py`). `aircon`, `door-open` and `door-close` are generated. The horn comes
+from the synth in `src/audio.ts`.
+
+The power level drives the panel as in the game (arrow keys or the slider), and the speed follows.
+
+- From power: one motor layer per level, stacking (1, 2 and 3 are the motor loops at 1, 1.5 and 2
+  times their pitch, 4 is the "TOUU"). Braking stacks the same way with a heavy growl under it.
+  At power 0 while moving (cruise) the first layer and a little of the
+  second keep running; standing, the first keeps a quiet hum. Layers blend over about 2 seconds.
+- From speed: the motors' pitch (gliding up from a low hum at standstill), the `rumble` loops, and rolling noise, rattle and wind made in
+  `sound-train.ts`. Also from speed: the generated `bogie` and `rattle` loops, a low rise and fall, and the pantograph
+  scraping the wire.
+  The wind past the train is `wind-air` with random pieces of `wind-buffet` over it, more of them at
+  speed. Each overhead-wire mast (every 28 m) whooshes (`whoosh-1..4`, generated) as it passes, heard
+  only within 7 m of the mast and never across the train.
+  The rumble loops grow as the camera nears the deck or piers, and the pantograph is heard only
+  within 18 m of it.
+- Rail joints every 25 m: a thud and clack as each of the 24 wheelsets crosses, louder with speed,
+  quieter inside, and louder for the wheels near the camera.
+- Emergency brake: the screech, for as long as it is on.
+- Always: `aircon` and the machinery hum (100, 200 and 400 Hz over fan noise), and each roof fan from right beside it.
+
+The metal sounds were generated with Codex's sound tool (originals in `source/`):
+`rattle` (loose fittings) and `bogie` (bogie frame, couplers and steel body), loops at -22 LUFS whose
+blows are also replayed singly, faster with speed; `joint-1` to `joint-4`, a heavy thud with a
+sharper clack over it. `wind-air` and `wind-buffet` are GPT Astra's (originals `source/wind-*.flac`).
+
+## Where it is heard from
+
+The panel stands the game's train on a plain viaduct and mixes by the camera (`sound-space.ts`):
+wheels and motors louder near a bogie, air conditioning louder above the roof, a fan's noise only
+beside it, the viaduct's rumble from below. Inside the car there is no wind, and the motors and the
+world outside are muffled.
+
 Mix them in the Studio's Sound Mix panel (its random mix plays cross-faded pieces from random
 places in each loop); its levels are in `src/sound/mix.json`.

@@ -2,10 +2,10 @@ import type { Sim } from './sim'
 
 const HORN_VOLUMES = [0.17, 0.14, 0.058, 0.04]
 
-function createSound(ctx: AudioContext) {
+function createSound(ctx: AudioContext, output: AudioNode) {
   const master = ctx.createGain()
   master.gain.value = 0
-  master.connect(ctx.destination)
+  master.connect(output)
 
   const cabin = ctx.createBiquadFilter()
   cabin.type = 'lowpass'
@@ -92,12 +92,23 @@ export class TrainAudio {
   private previousDoor = 0
   private doorMotion = 0
   private targets = new WeakMap<AudioParam, number>()
+  /** Turns off the synth's wheel, wind and brake noise, for when recorded loops play them. */
+  recordedRolling = false
+  /** Turns off the synth's motor and inverter tones, for when the caller plays its own. */
+  ownMotor = true
+
+  /** Without arguments it makes its own context on the first `start`; the Studio passes its own. */
+  constructor(context?: AudioContext, output?: AudioNode) {
+    if (!context) return
+    this.context = context
+    this.sound = createSound(context, output ?? context.destination)
+  }
 
   start() {
     if (typeof AudioContext === 'undefined') return
     if (!this.context) {
       this.context = new AudioContext()
-      this.sound = createSound(this.context)
+      this.sound = createSound(this.context, this.context.destination)
     }
     if (this.context.state === 'suspended') void this.context.resume().catch(() => {})
   }
@@ -124,13 +135,13 @@ export class TrainAudio {
     smooth(audio.master.gain, silent ? 0 : cab ? 0.22 : 0.3, 0.025)
     smooth(audio.cabin.frequency, cab ? 1700 : 12000)
     smooth(audio.wheels.frequency, 72 + speed * 65)
-    smooth(audio.wheels.gain, 1.25 * rolling)
+    smooth(audio.wheels.gain, this.recordedRolling ? 0 : 1.25 * rolling)
     smooth(audio.wind.frequency, 470 + speed * 560)
-    smooth(audio.wind.gain, 0.36 * speed)
+    smooth(audio.wind.gain, this.recordedRolling ? 0 : 0.36 * speed)
     smooth(audio.drive.frequency, pitch)
-    smooth(audio.drive.gain, motor)
+    smooth(audio.drive.gain, this.ownMotor ? motor : 0)
     smooth(audio.inverter.frequency, pitch * 4.02)
-    smooth(audio.inverter.gain, motor * 0.27)
+    smooth(audio.inverter.gain, this.ownMotor ? motor * 0.27 : 0)
     if (paused) this.hornHeld = false
     audio.horn.forEach((note, i) => {
       smooth(note.gain, this.hornHeld ? HORN_VOLUMES[i] : 0, this.hornHeld ? 0.022 : 0.065)
@@ -153,7 +164,7 @@ export class TrainAudio {
     if (!silent && motion && motion !== this.doorMotion) audio.ring(motion < 0, now)
     if (!silent && !motion && this.doorMotion && !sim.speed) audio.knock(now, 0.85)
     const braking = Math.max(0, -sim.notch / 8) * Math.min(1, sim.speed / 5)
-    smooth(audio.hiss.gain, sliding ? 0.21 : braking * 0.093)
+    smooth(audio.hiss.gain, sliding ? 0.21 : this.recordedRolling ? 0 : braking * 0.093)
     smooth(audio.doorMotor.frequency, 238 + 100 * Math.sin(Math.PI * sim.doors))
     smooth(audio.doorMotor.gain, sliding ? 0.039 : 0, 0.035)
     this.previousDoor = sim.doors

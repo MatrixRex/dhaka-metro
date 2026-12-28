@@ -1,11 +1,12 @@
 /**
- * Sound Mix: try the station, street and environment layers together. The levels live in
+ * Sound Mix: try the train, station, street and environment sounds together. The levels live in
  * src/sound/mix.json (save from the panel); busyness, switches and test files are only for this session.
  */
-import * as T from 'three'
 import { buildConfigFolder } from '../../../src/editor/panel'
 import { registerLiveHandler } from '../../../src/editor/live'
 import { getConfig } from '../../../src/editor/store'
+import { createScene, listen, nearness, PRESETS } from './sound-space'
+import { createDrive, createRunning, createSynth, DOOR_CLIPS, METAL_SOUNDS, motorStages, RUN_CLIPS, SCREECH_LOOP, SURGE_LOOP, TRAIN_LOOPS, trainLoops } from './sound-train'
 import type { StudioAdapter } from './types'
 
 /** Loops by layer. Station and street go from quiet to busy; environment sounds are separate. */
@@ -27,7 +28,8 @@ const LAYERS = {
   },
 }
 type Layer = keyof typeof LAYERS
-const FIGURES = 60
+/** The speed the Depart button stops powering at, and Approach starts from. */
+const CRUISE = 70
 /** Random mix: each piece is this long, and overlaps the next by FADE seconds. */
 const PIECE = [7, 14]
 const FADE = 2.5
@@ -38,13 +40,14 @@ export const adapter: StudioAdapter = {
   id: 'sound',
   label: 'Sound Mix',
   group: 'World & Infra',
-  summary: 'Station, street and environment layers, mixed by ear',
+  summary: 'Train, station, street and environment sounds, mixed by ear',
   hideGround: false,
   async mount(stage, panel) {
+    const scene = await createScene(stage)
     const ctx = new AudioContext()
     const buffers = new Map<string, AudioBuffer>()
     await Promise.all(
-      Object.values(LAYERS)
+      [...Object.values(LAYERS), TRAIN_LOOPS, DOOR_CLIPS, RUN_CLIPS, METAL_SOUNDS, { surge: SURGE_LOOP, screech: SCREECH_LOOP }]
         .flatMap((layer) => Object.values(layer))
         .map(async (url) => {
           const res = await fetch(url)
@@ -69,7 +72,16 @@ export const adapter: StudioAdapter = {
     bus.connect(muffle)
     muffle.connect(master)
     station.connect(reverb).connect(wet).connect(bus)
-    master.connect(meter).connect(ctx.destination)
+    // Loud moments are rounded off rather than clipped: untouched up to 0.7, never past 0.98.
+    const limiter = ctx.createWaveShaper()
+    limiter.curve = Float32Array.from({ length: 4097 }, (_, i) => {
+      const x = (i / 2048 - 1) * 2
+      return Math.abs(x) <= 0.7 ? x : Math.sign(x) * (0.7 + 0.28 * Math.tanh((Math.abs(x) - 0.7) / 0.28))
+    })
+    // The shaper reads -1 to 1, so the signal goes in at half size and the curve covers -2 to 2.
+    const half = ctx.createGain()
+    half.gain.value = 0.5
+    master.connect(half).connect(limiter).connect(meter).connect(ctx.destination)
 
     function gain(to: AudioNode) {
       const node = ctx.createGain()
@@ -85,18 +97,103 @@ export const adapter: StudioAdapter = {
       return source
     }
 
+    // Each family of train sound has one volume, set by where the camera is.
+    const heardTrack = gain(master)
+    const heardRoof = gain(master)
+    const heardPass = gain(master)
+    const heardCollector = gain(master)
+    const heardFan = gain(master)
+    const heardWind = gain(master)
+    const heardDeck = gain(master)
+    const heardStation = ctx.createGain()
+    const heardStreet = ctx.createGain()
+    heardStation.connect(station)
+    heardStreet.connect(bus)
     const gains = new Map<string, GainNode>()
     const voices: { buffer: AudioBuffer; to: GainNode; next: number; sources: Set<AudioBufferSourceNode> }[] = []
     for (const [layer, sounds] of Object.entries(LAYERS)) {
       for (const [id, url] of Object.entries(sounds)) {
-        const node = gain(layer === 'station' ? station : bus)
+        const node = gain(layer === 'station' ? heardStation : layer === 'street' ? heardStreet : bus)
         node.gain.value = 0
         gains.set(`${layer}.${id}`, node)
         voices.push({ buffer: buffers.get(url)!, to: node, next: 0, sources: new Set() })
       }
     }
 
+    // The train has its own muffle for inside the car, at the same cutoff, and no station reverb.
+    const trainMuffle = ctx.createBiquadFilter()
+    trainMuffle.type = 'lowpass'
+    trainMuffle.connect(heardTrack)
+    // The rumble has its own, since it grows near the viaduct and the other train sounds do not.
+    const rumbleMuffle = ctx.createBiquadFilter()
+    rumbleMuffle.type = 'lowpass'
+    rumbleMuffle.connect(heardDeck)
+    const trainSources = new Map<string, AudioBufferSourceNode>()
+    for (const [id, url] of Object.entries(TRAIN_LOOPS)) {
+      const node = gain(id === 'aircon' ? heardRoof : id.startsWith('rumble') ? rumbleMuffle : trainMuffle)
+      node.gain.value = 0
+      gains.set(`train.${id}`, node)
+      const source = ctx.createBufferSource()
+      source.buffer = buffers.get(url)!
+      source.loop = true
+      source.connect(node)
+      source.start(0, Math.random() * source.buffer.duration)
+      trainSources.set(id, source)
+    }
+    // Loops that fade in and out as the power level calls for them: the "TOUU" and the screech.
+    function held(url: string, attack: number, release: number) {
+      const level = gain(trainMuffle)
+      const envelope = gain(level)
+      envelope.gain.value = 0
+      const source = ctx.createBufferSource()
+      source.buffer = buffers.get(url)!
+      source.loop = true
+      source.connect(envelope)
+      source.start()
+      let playing = false
+      return {
+        level: level.gain,
+        source,
+        set(on: boolean) {
+          if (on === playing) return
+          playing = on
+          envelope.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, on ? attack : release)
+        },
+      }
+    }
+    const fourth = held(SURGE_LOOP, 0.7, 0.8)
+    const screech = held(SCREECH_LOOP, 0.08, 0.15)
+    let screechOff = 0
+    let screechTried = false
+    /** The screech for a few seconds, from the button. */
+    function tryScreech() {
+      void ctx.resume()
+      screechTried = true
+      apply()
+      clearTimeout(screechOff)
+      screechOff = window.setTimeout(() => {
+        screechTried = false
+        apply()
+      }, 3000)
+    }
+    const doors = gain(master)
+    const synthGain = gain(heardTrack)
+    const running = createRunning(ctx, { track: trainMuffle, wind: heardWind, pass: heardPass, hum: heardRoof, fan: heardFan, collector: heardCollector }, {
+      air: buffers.get(METAL_SOUNDS.air)!,
+      buffet: buffers.get(METAL_SOUNDS.buffet)!,
+      rattle: buffers.get(METAL_SOUNDS.rattle)!,
+      bogie: buffers.get(METAL_SOUNDS.bogie)!,
+      joints: [METAL_SOUNDS.joint1, METAL_SOUNDS.joint2, METAL_SOUNDS.joint3, METAL_SOUNDS.joint4].map((url) => buffers.get(url)!),
+      whooshes: [METAL_SOUNDS.whoosh1, METAL_SOUNDS.whoosh2, METAL_SOUNDS.whoosh3, METAL_SOUNDS.whoosh4].map((url) => buffers.get(url)!),
+    })
+    const physics = createDrive()
+    const synth = createSynth(ctx, synthGain)
+
     const state = {
+      train: true,
+      speed: 0,
+      notch: 0,
+      oldNoise: false,
       stationBusy: 0.5,
       streetBusy: 0.5,
       station: true,
@@ -106,6 +203,7 @@ export const adapter: StudioAdapter = {
       birds: true,
       night: false,
       inside: false,
+      camera: true,
       random: true,
     }
 
@@ -165,7 +263,9 @@ export const adapter: StudioAdapter = {
       return { low: rise(1 - x) * present, mid: rise(1 - Math.abs(x - 1)), heavy: rise(x - 1) }
     }
 
-    const ramp = (param: AudioParam, value: number) => param.setTargetAtTime(value, ctx.currentTime, 0.08)
+    const ramp = (param: AudioParam, value: number, seconds = 0.08) => param.setTargetAtTime(value, ctx.currentTime, seconds)
+    /** How long the train's layers take to blend in or out when the power changes (about three times this). */
+    const BLEND = 0.6
     let reverbTime = 0
     function impulse(seconds: number) {
       const buffer = ctx.createBuffer(2, Math.ceil(ctx.sampleRate * seconds), ctx.sampleRate)
@@ -192,6 +292,37 @@ export const adapter: StudioAdapter = {
       for (const id of ['wind', 'birds', 'night'] as const) {
         set(`environment.${id}`, state.environment && state[id] ? mix.environment[id] : 0)
       }
+      // Only the emergency brake screeches; ordinary slowing does not.
+      screech.set(screechTried || (state.train && state.notch === -8 && state.speed > 3))
+      const stages = motorStages(state)
+      fourth.set(stages.fourth > 0 && (state.notch > 0 || state.speed > 4))
+      // The fourth layer climbs a little with speed, like the others, without leaving its own range.
+      ramp(fourth.source.playbackRate, 0.88 + 0.18 * Math.min(1, state.speed / 70))
+      ramp(fourth.level, stages.fourth * mix.train.p4)
+      for (const [id, { gain: level, rate }] of Object.entries(trainLoops(state, mix.train))) {
+        ramp(gains.get(`train.${id}`)!.gain, level, BLEND)
+        ramp(trainSources.get(id)!.playbackRate, rate, 0.15)
+      }
+      for (const filter of [trainMuffle, rumbleMuffle]) ramp(filter.frequency, state.inside ? mix.space.muffle : 20000)
+      ramp(doors.gain, mix.train.doors)
+      ramp(synthGain.gain, mix.train.synth)
+      const travelled = running(
+        state.speed,
+        state.train,
+        // The joints are set apart for a listener inside the car.
+        { ...mix.train, joints: state.inside ? mix.train.jointsInside : mix.train.joints },
+        state.camera ? nearness(stage.camera.position) : undefined,
+        // Where along the train the listener is, for the masts going by.
+        state.camera ? Math.min(120, Math.max(0, stage.camera.position.z)) : 30,
+      )
+      scene.travel(travelled)
+      // Without the camera, everything is heard evenly, as from a platform.
+      const heard = state.camera
+        ? listen(stage.camera.position)
+        : { inside: false, track: 1, collector: 0, roof: 1, fan: 0, wind: 1, pass: 0.7, deck: 1, station: 1, street: 1 }
+      state.inside = heard.inside
+      const groups = { pass: heardPass, track: heardTrack, collector: heardCollector, roof: heardRoof, fan: heardFan, wind: heardWind, deck: heardDeck, station: heardStation, street: heardStreet }
+      for (const [name, node] of Object.entries(groups)) ramp(node.gain, heard[name as keyof typeof groups], 0.15)
       ramp(master.gain, mix.master)
       ramp(muffle.frequency, state.inside ? mix.space.muffle : 20000)
       ramp(wet.gain, mix.space.reverb)
@@ -211,6 +342,73 @@ export const adapter: StudioAdapter = {
       source.buffer = buffer
       source.connect(station)
       source.start()
+    }
+
+    /** +1 while departing, -1 while arriving, 0 when the power level is set by hand. */
+    let drive = 0
+    let shownNotch = 0
+    function start(direction: 1 | -1) {
+      void ctx.resume()
+      drive = direction
+      state.speed = direction > 0 ? 0 : CRUISE
+      physics.reset(state.speed)
+    }
+    function run(dt: number) {
+      if (ctx.state !== 'running') return
+      if (drive > 0) {
+        // Gentle away from the platform, then full power, which sets off the surge.
+        state.notch = state.speed < 15 ? 2 : 4
+        if (state.speed >= CRUISE) [drive, state.notch] = [0, 0]
+      } else if (drive < 0) {
+        state.notch = -5
+      }
+      state.speed = physics.step(Math.min(dt, 0.1), state.notch)
+      if (drive < 0 && state.speed === 0) [drive, state.notch] = [0, 0]
+      apply()
+      if (drive || state.notch !== shownNotch) panel.refresh()
+      shownNotch = state.notch
+    }
+    function power(step: number) {
+      drive = 0
+      state.notch = Math.max(-8, Math.min(4, state.notch + step))
+      apply()
+      panel.refresh()
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.target instanceof HTMLInputElement) return
+      if (event.key === 'ArrowUp') power(1)
+      else if (event.key === 'ArrowDown') power(-1)
+      else return
+      event.preventDefault()
+    }
+    window.addEventListener('keydown', onKey)
+
+    function door(url: string) {
+      void ctx.resume()
+      const source = ctx.createBufferSource()
+      source.buffer = buffers.get(url)!
+      source.connect(doors)
+      source.start()
+    }
+    let clip: AudioBufferSourceNode | null = null
+    function stopClip() {
+      clip?.stop()
+      clip = null
+    }
+    function playRun(url: string) {
+      void ctx.resume()
+      stopClip()
+      clip = ctx.createBufferSource()
+      clip.buffer = buffers.get(url)!
+      clip.connect(trainMuffle)
+      clip.start()
+    }
+    let hornOff = 0
+    function horn() {
+      void ctx.resume()
+      synth.horn(true)
+      clearTimeout(hornOff)
+      hornOff = window.setTimeout(() => synth.horn(false), 1200)
     }
 
     const test = { volume: 0.7, source: null as AudioBufferSourceNode | null }
@@ -234,34 +432,40 @@ export const adapter: StudioAdapter = {
       void ctx.resume()
     })
 
-    // One figure per few people, so the busyness can be seen as well as heard.
-    const figures = Array.from({ length: FIGURES }, (_, i) => {
-      const person = stage.makePerson()
-      const r = Math.sqrt((i + 0.5) / FIGURES) * 9
-      person.position.set(r * Math.cos(i * 2.4), 0, r * Math.sin(i * 2.4))
-      stage.adapterRoot.add(person)
-      return person as T.Object3D
-    })
-    const showFigures = () =>
-      figures.forEach((person, i) => (person.visible = i < Math.round(state.stationBusy * FIGURES)))
-
     const play = panel.addFolder({ title: 'Play' })
     play.addButton({ title: 'Start / pause' }).on('click', () => {
       void (ctx.state === 'running' ? ctx.suspend() : ctx.resume())
     })
-    play.addBinding(state, 'inside', { label: 'inside train' }).on('change', apply)
+    play.addBinding(state, 'camera', { label: 'hear from camera' }).on('change', apply)
+    play.addBinding(state, 'inside', { label: 'inside train', readonly: true })
     play.addBinding(state, 'random', { label: 'random mix' }).on('change', restart)
     play.addButton({ title: 'Clap (hear the reverb)' }).on('click', clap)
 
     const toggle = (folder: typeof play, key: keyof typeof state, label: string) =>
       folder.addBinding(state, key, { label }).on('change', apply)
+    const train = panel.addFolder({ title: 'Train' })
+    toggle(train, 'train', 'on')
+    train.addBinding(state, 'notch', { label: 'power (↑ ↓)', min: -8, max: 4, step: 1 }).on('change', () => {
+      drive = 0
+      apply()
+    })
+    train.addBinding(state, 'speed', { label: 'speed km/h', readonly: true, format: (v: number) => v.toFixed(0) })
+    train.addButton({ title: 'Depart' }).on('click', () => start(1))
+    train.addButton({ title: 'Approach and stop' }).on('click', () => start(-1))
+    train.addButton({ title: 'Open doors' }).on('click', () => door(DOOR_CLIPS.open))
+    train.addButton({ title: 'Close doors' }).on('click', () => door(DOOR_CLIPS.close))
+    train.addButton({ title: 'Horn' }).on('click', horn)
+    train.addButton({ title: 'Emergency screech' }).on('click', tryScreech)
+    toggle(train, 'oldNoise', 'old synth rumble')
+    train.addButton({ title: 'Play motor start-up' }).on('click', () => playRun(RUN_CLIPS.startup))
+    train.addButton({ title: 'Stop' }).on('click', stopClip)
+
     for (const [layer, title] of [['station', 'Station crowd'], ['street', 'Street']] as const) {
       const folder = panel.addFolder({ title })
       toggle(folder, layer, 'on')
       folder.addBinding(state, `${layer}Busy`, { label: 'busyness', min: 0, max: 1, step: 0.01 }).on('change', () => {
         apply()
-        showFigures()
-      })
+        })
     }
     const environment = panel.addFolder({ title: 'Environment' })
     toggle(environment, 'environment', 'on')
@@ -275,11 +479,16 @@ export const adapter: StudioAdapter = {
     const config = buildConfigFolder(panel, 'soundMix')
     const unregister = registerLiveHandler('soundMix', apply)
     apply()
-    showFigures()
 
     const samples = new Float32Array(meter.fftSize)
     return {
-      presets: [{ label: 'Platform', eye: [14, 9, 18], target: [0, 1, 0], fov: 45 }],
+      presets: PRESETS,
+      update(dt) {
+        run(dt)
+        synth.update(state)
+        apply()
+        scene.train.updateLod(stage.camera)
+      },
       stats() {
         if (ctx.state !== 'running') return 'paused: press Start / pause'
         meter.getFloatTimeDomainData(samples)
@@ -289,9 +498,13 @@ export const adapter: StudioAdapter = {
       },
       dispose() {
         clearInterval(timer)
+        window.removeEventListener('keydown', onKey)
+        clearTimeout(hornOff)
+        clearTimeout(screechOff)
         unregister()
         config.dispose()
         void ctx.close()
+        scene.dispose()
       },
     }
   },
