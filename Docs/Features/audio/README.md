@@ -29,4 +29,5 @@ announcements, music or clear words. Steady from start to end.
 27 s. `wind` (-30 LUFS), `birds` (-30 LUFS, crows, mynas, sparrows, kite) and
 `night` (-32 LUFS, crickets and frogs).
 
-Mix them in the Studio's Sound Mix panel; its levels are in `src/sound/mix.json`.
+Mix them in the Studio's Sound Mix panel (its random mix plays cross-faded pieces from random
+places in each loop); its levels are in `src/sound/mix.json`.

@@ -28,6 +28,11 @@ const LAYERS = {
 }
 type Layer = keyof typeof LAYERS
 const FIGURES = 60
+/** Random mix: each piece is this long, and overlaps the next by FADE seconds. */
+const PIECE = [7, 14]
+const FADE = 2.5
+const FADE_IN = Float32Array.from({ length: 32 }, (_, i) => Math.sin((i / 31) * (Math.PI / 2)))
+const FADE_OUT = Float32Array.from(FADE_IN).reverse()
 
 export const adapter: StudioAdapter = {
   id: 'sound',
@@ -81,12 +86,13 @@ export const adapter: StudioAdapter = {
     }
 
     const gains = new Map<string, GainNode>()
+    const voices: { buffer: AudioBuffer; to: GainNode; next: number; sources: Set<AudioBufferSourceNode> }[] = []
     for (const [layer, sounds] of Object.entries(LAYERS)) {
       for (const [id, url] of Object.entries(sounds)) {
         const node = gain(layer === 'station' ? station : bus)
         node.gain.value = 0
         gains.set(`${layer}.${id}`, node)
-        loop(buffers.get(url)!, node)
+        voices.push({ buffer: buffers.get(url)!, to: node, next: 0, sources: new Set() })
       }
     }
 
@@ -100,7 +106,55 @@ export const adapter: StudioAdapter = {
       birds: true,
       night: false,
       inside: false,
+      random: true,
     }
+
+    /**
+     * Keeps every layer supplied a few seconds ahead. With random mix on, a layer is a chain of
+     * cross-faded pieces from random places in its loop, so it does not repeat on a fixed period.
+     */
+    function schedule() {
+      for (const voice of voices) {
+        while (voice.next < ctx.currentTime + 3) {
+          const start = Math.max(voice.next, ctx.currentTime)
+          const source = ctx.createBufferSource()
+          source.buffer = voice.buffer
+          source.loop = true
+          voice.sources.add(source)
+          if (!state.random) {
+            source.connect(voice.to)
+            source.start(start)
+            voice.next = Infinity
+            continue
+          }
+          const length = PIECE[0] + Math.random() * (PIECE[1] - PIECE[0])
+          const fade = ctx.createGain()
+          fade.gain.value = 0
+          fade.gain.setValueCurveAtTime(FADE_IN, start, FADE)
+          fade.gain.setValueCurveAtTime(FADE_OUT, start + length, FADE)
+          source.playbackRate.value = 0.97 + Math.random() * 0.06
+          source.connect(fade).connect(voice.to)
+          source.start(start, Math.random() * voice.buffer.duration)
+          source.stop(start + length + FADE)
+          source.onended = () => {
+            fade.disconnect()
+            voice.sources.delete(source)
+          }
+          voice.next = start + length
+        }
+      }
+    }
+
+    function restart() {
+      for (const voice of voices) {
+        for (const source of voice.sources) source.stop()
+        voice.sources.clear()
+        voice.next = 0
+      }
+      schedule()
+    }
+    schedule()
+    const timer = setInterval(schedule, 500)
 
     /** How much of each loop a busyness slider asks for, at equal power. */
     function weights(busyness: number) {
@@ -196,6 +250,7 @@ export const adapter: StudioAdapter = {
       void (ctx.state === 'running' ? ctx.suspend() : ctx.resume())
     })
     play.addBinding(state, 'inside', { label: 'inside train' }).on('change', apply)
+    play.addBinding(state, 'random', { label: 'random mix' }).on('change', restart)
     play.addButton({ title: 'Clap (hear the reverb)' }).on('click', clap)
 
     const toggle = (folder: typeof play, key: keyof typeof state, label: string) =>
@@ -233,6 +288,7 @@ export const adapter: StudioAdapter = {
         return `peak ${db} dB${peak >= 1 ? ' CLIPPING' : ''}`
       },
       dispose() {
+        clearInterval(timer)
         unregister()
         config.dispose()
         void ctx.close()
