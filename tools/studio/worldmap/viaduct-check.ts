@@ -64,7 +64,7 @@ export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwor
   function run() {
     timer = 0
     if (disposed) return
-    const request: PlanRequest = { id: ++sent, input: planInput(store), line: line6.data() }
+    const request: PlanRequest = { id: ++sent, input: planInput(store), line: line6.data(), footbridges: store.state.footbridges.features, walls: store.state.walls.features }
     // The road sections are along the line.
     if (sentLine !== line6.sign()) stale = true
     sentLine = line6.sign()
@@ -90,6 +90,8 @@ export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwor
         return { level: 'warning', layer: id.startsWith('mt') ? 'metroTracks' : id.startsWith('ml') ? 'metroLinks' : 'metroPillars', id, msg: `${i.msg} (s ${Math.round(i.s)})`, x: at.x, z: at.z }
       }),
       ...pillarIssues(data.onRoad),
+      ...data.hit.map((h): Issue => ({ level: 'warning', layer: 'footbridges', id: h.id, msg: `its deck runs into a ${h.kind}`, x: h.x, z: h.z })),
+      ...data.walls.map((w): Issue => ({ level: 'warning', layer: 'walls', id: w.id, msg: 'runs onto the carriageway', x: w.x, z: w.z })),
       ...linksOnLine(store, data.segments),
     ])
     for (const fn of listeners) fn()
@@ -100,7 +102,7 @@ export function createViaductCheck(store: MapStore, getNetwork: () => RoadNetwor
   }
 
   const unsubscribe = store.subscribe((change) => {
-    if (change.reset || change.touched.some((t) => t.layer.startsWith('metro'))) schedule(EDIT_DELAY)
+    if (change.reset || change.touched.some((t) => t.layer.startsWith('metro') || t.layer === 'footbridges' || t.layer === 'walls')) schedule(EDIT_DELAY)
   })
   schedule(FIRST_DELAY)
 

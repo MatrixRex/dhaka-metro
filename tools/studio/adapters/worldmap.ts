@@ -190,14 +190,18 @@ export const adapter: StudioAdapter = {
     const blocked = (type: FeatureType) => {
       const layer = type.layer as (typeof LOCKABLE)[number]
       if (locks[layer]) return `${LOCK_LABELS[layer].replace('Lock', 'The')} layer is locked: unlock it in Map data layers first.`
-      const id: OutlineId = type.layer === 'areas' ? (type.kind === 'water' ? 'water' : 'green') : type.layer === 'roads' ? 'roadLines' : (type.layer as OutlineId)
-      if (!outlines[id]) {
-        outlines[id] = true
-        change()
-        layersFolder?.refresh()
-        say(`Showing ${OUTLINE_LABELS[id]}.`)
-      }
+      showOutline(type.layer === 'areas' ? (type.kind === 'water' ? 'water' : 'green') : type.layer === 'roads' ? 'roadLines' : (type.layer as OutlineId))
       return ''
+    }
+    /** Switches a layer of the map on when it is off, and says so. */
+    function showOutline(id: OutlineId) {
+      if (outlines[id]) return ''
+      outlines[id] = true
+      change()
+      layersFolder?.refresh()
+      const note = `Showing ${OUTLINE_LABELS[id]}.`
+      say(note)
+      return note
     }
     let check: ViaductCheck | null = null
     const previews = createPreviews(view, store, outlines)
@@ -315,11 +319,25 @@ export const adapter: StudioAdapter = {
 
     const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
     function goToIssue(issue: Issue) {
-      view.centreOn(issue.x, issue.z, Math.max(view.cam.scale, 1))
-      if (split.mode !== '2d') split.goTo(issue.x, issue.z)
       const layer = issue.layer as LayerName
-      if (store.state[layer] && store.get(layer, issue.id)) select.select([{ layer, id: issue.id }])
-      say(`${issue.level} · ${issue.layer} ${issue.id}: ${issue.msg}`, issue.level === 'error')
+      const feature = store.state[layer] ? store.get(layer, issue.id) : undefined
+      let shown = ''
+      // What is hidden or left out of the edited group could be neither seen nor clicked.
+      if (feature) {
+        if (!inGroup(group, layer)) setGroup('all')
+        if (!visible(layer)) {
+          const id: OutlineId =
+            layer === 'areas' ? 'green' : layer === 'metroSpans' ? 'metroCurve' : layer === 'metroPoints' ? 'metroControl' : layer === 'metroLinks' ? 'metroTracks' : layer === 'streets' ? 'roads' : layer === 'roads' || layer === 'roadNodes' ? 'roadLines' : (layer as OutlineId)
+          shown = showOutline(id)
+        }
+      }
+      // Near enough for a small thing to be seen: it takes a sixth of the view or so.
+      const box = feature ? boxOf(layer, feature, store.nodes, store.net) : null
+      const size = box ? Math.max(box.x1 - box.x0, box.z1 - box.z0) : 0
+      view.centreOn(issue.x, issue.z, size > 0 && size < 30 ? 8 : Math.max(view.cam.scale, 1))
+      if (split.mode !== '2d') split.goTo(issue.x, issue.z)
+      if (feature) select.select([{ layer, id: issue.id }])
+      say(`${issue.level} · ${issue.layer} ${issue.id}: ${issue.msg}${shown ? `\n${shown}` : ''}`, issue.level === 'error')
     }
     function listIssues() {
       const issues = store.issues

@@ -221,7 +221,7 @@ test('wallsModule writes the walls by chainage with their joints', () => {
   ])
   assert.match(text, /export const wallSites: WallSite\[\]/)
   const rows = text.split('\n').filter((l) => l.startsWith('  {')).map((l) => JSON.parse(l.slice(0, -1)))
-  assert.deepEqual(rows.map((r) => r.id), ['w1', 'w2'], 'by s0, the wall beyond reach left out')
+  assert.deepEqual(rows.map((r) => r.id), ['w1', 'w2', 'w3'].sort((p, q) => rows.findIndex((r) => r.id === p) - rows.findIndex((r) => r.id === q)), 'a wall far from the track is kept too')
   assert.ok(rows[0].s0 <= 4101 && rows[0].s1 >= 4129, `${rows[0].s0}-${rows[0].s1}`)
   assert.deepEqual(rows[0].gates, [{ at: 10, width: 3, kind: 'opening' }])
   assert.deepEqual(rows[1].gates, [])

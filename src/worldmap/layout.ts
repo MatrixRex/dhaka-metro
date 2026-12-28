@@ -140,6 +140,17 @@ export function nearTrack(x: number, z: number, reach = REACH + 20): Near {
   return found ?? { d: Infinity, s: 0, u: Infinity }
 }
 
+/** Further than any feature of the map is from the track, metres. */
+const ANYWHERE = 20000
+/**
+ * The chainage a feature is filed under, however far from the track it stands: searched only within the
+ * corridor, one further out would be filed at the start of the line.
+ */
+export const filedAt = (x: number, z: number): Near => {
+  const near = nearTrack(x, z)
+  return near.d === Infinity ? nearTrack(x, z, ANYWHERE) : near
+}
+
 export type ChunkLayout = { start: number; count: number; origins: [number, number][] }
 let layout: ChunkLayout | undefined
 let held = false
@@ -175,13 +186,13 @@ export const chunkOf = (s: number) => {
 /** Chunk of a building: the chainage of its outer ring's centroid. */
 export function chunkOfBuilding(rings: Ring[]): number {
   const c = centroid(rings[0])
-  return chunkOf(nearTrack(c[0], c[1]).s)
+  return chunkOf(filedAt(c[0], c[1]).s)
 }
 /** Chunk of a street piece: the middle of its first segment. */
 export function chunkOfStreet(line: Ring): number {
   const x = (line[0] + line[2]) / 2,
     z = (line[1] + line[3]) / 2
-  return chunkOf(nearTrack(x, z).s)
+  return chunkOf(filedAt(x, z).s)
 }
 /** Chunk of an area: where its outer ring, sampled every 40 m, comes closest to the track. */
 export function chunkOfArea(rings: Ring[]): number {
@@ -196,7 +207,7 @@ export function chunkOfArea(rings: Ring[]): number {
       bz = outer[2 * j + 1]
     const m = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 40))
     for (let k = 0; k < m; k++) {
-      const q = nearTrack(ax + ((bx - ax) * k) / m, az + ((bz - az) * k) / m)
+      const q = filedAt(ax + ((bx - ax) * k) / m, az + ((bz - az) * k) / m)
       if (!closest || q.d < closest.d) closest = q
     }
   }
@@ -204,7 +215,7 @@ export function chunkOfArea(rings: Ring[]): number {
 }
 /** Chunk of a tree: its own point. */
 export function chunkOfTree(x: number, z: number): number {
-  return chunkOf(nearTrack(x, z).s)
+  return chunkOf(filedAt(x, z).s)
 }
 
 /** x, z pairs as they come back from the packed file, which has decimetres from the chunk's origin. */

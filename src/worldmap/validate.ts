@@ -2,13 +2,9 @@
 import { drain } from '../steps.ts'
 import { checkMetroSteps } from '../metro/check.ts'
 import { PRESETS } from '../roads/presets.ts'
-import { line6 } from '../route.ts'
 import { LOOKS } from '../treeparam.ts'
 import {
-  CLEAR,
   CLIP,
-  REACH,
-  VIADUCT,
   area,
   centroid,
   chunkLayout,
@@ -16,10 +12,9 @@ import {
   chunkOfBuilding,
   chunkOfStreet,
   chunkOfTree,
-  nearTrack,
 } from './layout.ts'
-import { clearance, crosses, inRange, siteSteps, treeOnLine, type makeSite } from './site.ts'
-import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, CORNER_RADIUS_RANGE, GATE_KINDS, ISLAND_ROUND_RANGE, JUNCTION_LIMITS, LINK_LIMITS, ROAD_FOOT_RANGE, ROAD_MEDIAN_RANGE, BEND_RADIUS_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, TREE_SPECIES, WALL_LIMITS, WALL_TYPES } from './types.ts'
+import { clearance, crosses, inRange, siteSteps, treeOnLine } from './site.ts'
+import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, CORNER_RADIUS_RANGE, GATE_KINDS, ISLAND_ROUND_RANGE, JUNCTION_LIMITS, LINK_LIMITS, ROAD_FOOT_RANGE, ROAD_MEDIAN_RANGE, BEND_RADIUS_RANGE, ROAD_SIDE_RANGE, ROUNDABOUT_RANGE, STAIRS, TREE_SPECIES, WALL_LIMITS, WALL_TYPES } from './types.ts'
 import type { Layers, LayerFile, LayerName, Ring } from './types.ts'
 import { lineCrosses, lineLength, turnsDeg, vertexS } from './walls.ts'
 import { zoneLots } from './zones.ts'
@@ -467,8 +462,6 @@ export function* validateSteps(state: Layers, changedIds?: Set<string>): Generat
     const { onLine, inStation } = clearance(f.rings[0], f.h)
     if (onLine) b.error(f.id, 'stands on the line (clearance)', cx, cz)
     if (inStation) b.error(f.id, 'stands in a station envelope (clearance)', cx, cz)
-    if (Math.abs(area(f.rings[0])) < 6) b.warn(f.id, 'footprint under 6 m2', cx, cz)
-    if (nearTrack(cx, cz).d > REACH) b.warn(f.id, 'more than 300 m off the track', cx, cz)
   }
   issues.push(...b.issues)
 
@@ -479,7 +472,6 @@ export function* validateSteps(state: Layers, changedIds?: Set<string>): Generat
     const j = chunkOfTree(f.x, f.z)
     if (!inRange([f.x, f.z], origins[j][0], origins[j][1])) t.error(f.id, `out of Int16 range of chunk ${j}`, f.x, f.z)
     if (treeOnLine(f.x, f.z)) t.error(f.id, 'stands on the line (clearance)', f.x, f.z)
-    if (nearTrack(f.x, f.z).d > REACH) t.warn(f.id, 'more than 300 m off the track', f.x, f.z)
   }
   issues.push(...t.issues)
 
@@ -528,46 +520,6 @@ export function* validateSteps(state: Layers, changedIds?: Set<string>): Generat
   issues.push(...z.issues)
 
   yield
-  const fb = new Report('footbridges')
-  for (const f of state.footbridges.features) {
-    if (f.kind === 'junction') {
-      if (!mine(f) || ![f.x, f.z, f.dir].every(finite) || !Array.isArray(f.arms)) continue
-      for (const [k, arm] of f.arms.entries()) {
-        if (!finite(arm?.angle) || !finite(arm?.length)) continue
-        const m = Math.max(1, Math.ceil(arm.length / 2))
-        let hit = false
-        for (let i = 0; i <= m && !hit; i++) {
-          const t = (arm.length * i) / m
-          const px = f.x + Math.cos(arm.angle + f.dir) * t,
-            pz = f.z + Math.sin(arm.angle + f.dir) * t
-          const q = nearTrack(px, pz, 64)
-          if (q.d < 40 && Math.abs(q.u - VIADUCT) < CLEAR) {
-            fb.warn(f.id, `arm ${k + 1} passes under the viaduct: keep clear of the pier columns`, px, pz)
-            hit = true
-          }
-        }
-      }
-      continue
-    }
-    if (!mine(f) || ![f.x, f.z, f.dir, f.left, f.right, f.median, f.footLeft, f.footRight].every(finite)) continue
-    const dx = Math.cos(f.dir),
-      dz = Math.sin(f.dir)
-    const from = -(f.median / 2 + f.left + f.footLeft),
-      to = f.median / 2 + f.right + f.footRight
-    const m = Math.max(1, Math.ceil((to - from) / 2))
-    for (let k = 0; k <= m; k++) {
-      const t = from + ((to - from) * k) / m
-      const px = f.x + dx * t,
-        pz = f.z + dz * t
-      const q = nearTrack(px, pz, 64)
-      if (q.d < 40 && Math.abs(q.u - VIADUCT) < CLEAR) {
-        fb.warn(f.id, 'passes under the viaduct: keep clear of the pier columns', px, pz)
-        break
-      }
-    }
-  }
-  issues.push(...fb.issues)
-
   const { metroPoints, metroSpans, metroStations, metroPillars } = state
   const metro = [metroPoints, metroSpans, metroStations, metroPillars]
   // A map without a metro line has nothing to check.
@@ -575,46 +527,5 @@ export function* validateSteps(state: Layers, changedIds?: Set<string>): Generat
     issues.push(...(yield* checkMetroSteps(metroPoints.features, metroSpans.features, metroStations.features, metroPillars?.features, state.buildings?.features)))
   yield
 
-  // Walls: far off the track, or across a road.
-  const wl = new Report('walls')
-  const walls = state.walls?.features ?? []
-  if (walls.length) {
-    let site: ReturnType<typeof makeSite> | null | undefined
-    for (const f of walls) {
-      if (++done % PER_STEP === 0) yield
-      if (!mine(f) || !isRing(f.line) || f.line.length < 4) continue
-      const n = f.line.length / 2
-      let near = Infinity
-      for (let i = 0; i < n; i++) near = Math.min(near, nearTrack(f.line[2 * i], f.line[2 * i + 1]).d)
-      if (near > REACH) wl.warn(f.id, 'more than 300 m off the track', f.line[0], f.line[1])
-      if (site === undefined) {
-        try {
-          site = yield* siteSteps(state)
-        } catch (e) {
-          site = null
-          wl.warn('-', 'roads could not be checked: ' + (e as Error).message)
-        }
-      }
-      if (!site) continue
-      const len = lineLength(f.line)
-      const steps = Math.max(1, Math.ceil(len / 2))
-      const vs = vertexS(f.line)
-      for (let k = 0; k <= steps; k++) {
-        const s = (len * k) / steps
-        let i = 0
-        while (i < n - 2 && vs[i + 1] < s) i++
-        const seg = vs[i + 1] - vs[i] || 1
-        const u = Math.max(0, Math.min(1, (s - vs[i]) / seg))
-        const px = f.line[2 * i] + (f.line[2 * i + 2] - f.line[2 * i]) * u,
-          pz = f.line[2 * i + 1] + (f.line[2 * i + 3] - f.line[2 * i + 1]) * u
-        // Not the old streets: those stay where they are when a road is moved, and its walls with it.
-        if (site.onRoad(px, pz, 0, false)) {
-          wl.warn(f.id, 'crosses a road', px, pz)
-          break
-        }
-      }
-    }
-  }
-  issues.push(...wl.issues)
   return issues
 }

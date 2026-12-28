@@ -172,7 +172,7 @@ test('footbridges: ranges, stairs and the viaduct', () => {
   const [x, z] = beside(4000, 0)
   on.footbridges.features.push(bridge({ x, z }))
   assert.equal(errors(on).length, 0)
-  assert.ok(validateAll(on).some((i) => i.level === 'warning' && /under the viaduct/.test(i.msg)))
+  assert.ok(!validateAll(on).some((i) => /under the viaduct/.test(i.msg)))
 })
 
 test('junction footbridges: ranges, arms and the viaduct', () => {
@@ -221,7 +221,7 @@ test('junction footbridges: ranges, arms and the viaduct', () => {
   const on = empty()
   on.footbridges.features.push(junction({}, x, z))
   assert.equal(errors(on).length, 0)
-  assert.ok(validateAll(on).some((i) => i.level === 'warning' && /arm \d passes under the viaduct/.test(i.msg)))
+  assert.ok(!validateAll(on).some((i) => /viaduct/.test(i.msg)), 'passing under the viaduct is no fault: only a column in the way is, which the planner says')
 })
 
 const wall = (over: Partial<Wall> = {}): Wall => {
@@ -265,7 +265,7 @@ test('wall gates: width, place, overlap and corners', () => {
   assert.ok(wallErrors(wall({ line: [x, z, x + 10, z, x + 10, z + 10], gates: [{ at: 10, width: 2, kind: 'opening' }] })).some((m) => m.includes('corner')))
 })
 
-test('a wall crossing itself or far off the track is a warning', () => {
+test('a wall crossing itself is a warning, and one far off the track is not', () => {
   const [x, z] = wall().line
   const state = empty()
   state.walls.features.push(wall({ line: [x, z, x + 10, z, x + 10, z + 5, x + 5, z - 5] }))
@@ -273,5 +273,5 @@ test('a wall crossing itself or far off the track is a warning', () => {
   state.walls.features.push(wall({ id: 'w2', line: [far[0], far[1], far[0] + 10, far[1]] }))
   const warnings = validateAll(state).filter((i) => i.layer === 'walls' && i.level === 'warning')
   assert.ok(warnings.some((w) => w.id === 'w1' && w.msg.includes('crosses itself')))
-  assert.ok(warnings.some((w) => w.id === 'w2' && w.msg.includes('300 m')))
+  assert.ok(!warnings.some((w) => w.id === 'w2' && w.msg.includes('off the track')))
 })

@@ -3,7 +3,7 @@
 // even number of bytes, then Int16 words. Each chunk is 200 m of chainage and holds features
 // [kind, param, height, rings, (points, x, z ...)...] in decimetres from the chunk origin. A building with a
 // look of its own has it as one more ring of one point, and says so in its param (OWN_LOOK).
-import { CHUNK, chunkLayout, chunkOfStreet, chunkOfTree, nearTrack } from './layout.ts'
+import { CHUNK, chunkLayout, chunkOfStreet, chunkOfTree, filedAt, nearTrack } from './layout.ts'
 import { OWN_LOOK, buildingFeature, lookWords } from './houses.ts'
 import { areaFeature, scatterParam, treeParam } from './land.ts'
 import { scatterTrees } from './scatter.ts'
@@ -161,7 +161,7 @@ export function landmarkSite(f: Landmark) {
 
 /** A footbridge as the game has it (src/footbridges.data.ts). */
 export function footbridgeSite(f: Footbridge) {
-  const s = Math.round(nearTrack(f.x, f.z).s)
+  const s = Math.round(filedAt(f.x, f.z).s)
   if (f.kind === 'junction')
     return {
       id: f.id,
@@ -314,12 +314,12 @@ export function yardModule(tracks: readonly MetroTrack[], points: readonly Metro
   ].join('\n')
 }
 
-/** The chainage range of a wall along the track, metres; null when a point of it is beyond the corridor's reach. */
+/** The chainage range of a wall along the track, metres; null when a point of it is nowhere near the map. */
 export function wallRange(line: Ring): [number, number] | null {
   let s0 = Infinity,
     s1 = -Infinity
   for (let i = 0; i < line.length; i += 2) {
-    const q = nearTrack(line[i], line[i + 1])
+    const q = filedAt(line[i], line[i + 1])
     if (q.d === Infinity) return null
     s0 = Math.min(s0, q.s)
     s1 = Math.max(s1, q.s)
@@ -327,7 +327,7 @@ export function wallRange(line: Ring): [number, number] | null {
   return [Math.floor(s0), Math.ceil(s1)]
 }
 
-/** A wall as the game has it (src/walls.data.ts), with how its ends join (planJoints); null when a point of it is beyond the corridor's reach. */
+/** A wall as the game has it (src/walls.data.ts), with how its ends join (planJoints); null when it has no range. */
 export function wallSite(wall: Wall, ends: readonly [WallEnd, WallEnd], range = wallRange(wall.line)) {
   if (!range) return null
   const end = (e: WallEnd): WallEnd => ({ post: e.post, ext: Math.round(e.ext * 1000) / 1000, t: e.t, h: e.h })

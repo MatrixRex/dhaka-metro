@@ -1,3 +1,6 @@
+import type { Wall } from './types.ts'
+import type { Footbridge } from './types.ts'
+import { footbridgesHit, wallsOnRoad } from './pillars.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createGroundLookup, lineToWorld } from '../roads/section.ts'
@@ -33,3 +36,19 @@ test('every station has its facade piers and inner columns', () => {
   assert.ok(list.length > 16 * 4)
   assert.ok(list.every((p) => p.kind === 'station pier' && Math.abs(p.u) < halfOf(line6.stations.find((st) => st.en === p.station)!)))
 })
+
+test('a footbridge is in the way only where its deck runs into a column', () => {
+  const at = lineToWorld(4000, 0)
+  const column: Pillar = { kind: 'pier', s: 4000, u: 0, width: 2, length: 2.3 }
+  const across = lineToWorld(4000, 10)
+  const dir = Math.atan2(across.z - at.z, across.x - at.x)
+  const bridge = (id: string, p: { x: number; z: number }): Footbridge => ({ id, x: p.x, z: p.z, dir, width: 3, left: 8, right: 8, median: 2, footLeft: 2, footRight: 2, stairsLeft: 'both', stairsRight: 'both', roof: true, road: '' })
+  assert.deepEqual(footbridgesHit([column], [bridge('f1', at), bridge('f2', lineToWorld(4015, 0))]).map((h) => h.id), ['f1'])
+})
+
+test('a wall is on the road only where it reaches the carriageway, not on the footpath', () => {
+  const ground = (x: number) => (x > 5 ? 'carriageway' : x > 0 ? 'footpath' : 'open')
+  const wall = (id: string, x0: number, x1: number): Wall => ({ id, type: 'brick-railing', h: 2, t: 0.25, seed: 1, overlays: 0, line: [x0, 0, x1, 10] })
+  assert.deepEqual(wallsOnRoad([wall('w1', 2, 3), wall('w2', 2, 8)], ground).map((w) => w.id), ['w2'])
+})
+
