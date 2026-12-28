@@ -401,7 +401,8 @@ function holdLevel(curve: Sampled, l: Laid) {
   const line = (x: number) => heightAt(l.parent, l.info.toe + l.info.dir * x)
   const off = line(hold) - ownAt(0)
   for (let k = 0; k < n; k++) {
-    const x = l.info.end === 'start' ? k * curve.step : L - k * curve.step
+    // The last sample's `k * step` can come to a hair more than the length, with nothing held past it.
+    const x = l.info.end === 'start' ? Math.min(L, k * curve.step) : L - k * curve.step
     if (x <= hold) curve.h![k] = line(x)
     else {
       const f = (x - hold) / (L - hold)

@@ -99,3 +99,14 @@ test('a track off the line holds its height until it is clear of the line’s de
   assert.ok(heightAt(t.curve, k * t.curve.step + 55) > 13.99)
   assert.ok(heightAt(t.curve, t.curve.length) < 0.8)
 })
+
+test('a track that never clears the line’s deck has a height at its every sample', () => {
+  const line = { xz: Array.from({ length: 601 }, (_, i) => [i / 2, 0]).flat(), step: 0.5, length: 300, sAt: [] }
+  // Many lengths: for some of them the samples' step times their count comes to more than the length.
+  for (let L = 60; L < 100; L += 0.37)
+    for (const [a, b, dir] of [[2.15, 7, 1], [7, 2.15, -1]] as const) {
+      const join = { to: 1 as const, dir: 1 as const }
+      const t = layYard([{ id: 'mt1', line: [100, a, 100 + L, b], ...(dir > 0 ? { start: join } : { end: { ...join, dir } }) }], undefined, line).tracks.get('mt1')!
+      assert.ok(t.curve.h!.every(Number.isFinite), `${L} ${dir}: ${t.curve.h!.findIndex((v) => !Number.isFinite(v))}`)
+    }
+})
