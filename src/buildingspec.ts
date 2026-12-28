@@ -1,6 +1,6 @@
 // What to build on each mapped footprint, and how much detail its place along the line earns.
 // Pure, so that tests can load it.
-import { DECK_HALF, inStation } from './placement.ts'
+import { deckHalfAt, inStation } from './placement.ts'
 import { stationHalfAt } from './stationsite.ts'
 import { line6 } from './route.ts'
 import { BUILDING_FAMILIES } from './worldmap/types.ts'
@@ -142,7 +142,7 @@ export function planBuilding(f: Mapped, ox: number, oz: number, hint: number, ro
     toZ = at.z + at.dirX * 2.15 - cz
   }
 
-  const compact = lateral < (inStation(s) ? stationHalfAt(s) + 1.8 : DECK_HALF + 2)
+  const compact = lateral < (inStation(s) ? stationHalfAt(s) + 1.8 : deckHalfAt(s) + 2)
   return {
     spec: { ...specBasics(f), footprint, streetDir: { x: toX, z: toZ }, compact },
     band: lateral < BAND_A ? 0 : lateral < BAND_B ? 1 : 2,

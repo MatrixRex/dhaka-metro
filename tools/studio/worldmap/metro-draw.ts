@@ -13,7 +13,7 @@ import { dimsFor } from '../../../src/stationgen/types.ts'
 import { DIM } from '../../../src/viaductgen/kit.ts'
 import { lineMasts } from '../../../src/viaductgen/plan.ts'
 import type { MetroGeometry } from '../../../src/metro/plan-input.ts'
-import { beside, entranceRings, entranceSpot, metroData, planInput, shownStation, stationOutline, yardOf } from './metro-edit'
+import { beside, entranceRings, entranceSpot, metroData, planInput, shownStation, stationOutline, widerAt, yardOf } from './metro-edit'
 import type { DrawContext, MapLayer } from './view'
 import type { MapStore } from './store'
 import { PALETTE } from './palette'
@@ -83,6 +83,57 @@ function arcAt(g: MetroGeometry) {
 }
 
 export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boolean, redraw: () => void) {
+  /** The deck from sample `a` on, `per` of them: stroked at its usual width, or where the tracks stand
+   *  apart its own outline and edges. */
+  function deckPiece(centre: ReturnType<typeof centreCurve>, a: number, per: number, wider: (arc: number) => number) {
+    const xz = centre.xz.slice(2 * a, 2 * Math.min(centre.xz.length / 2, a + per + 1))
+    const out: number[] = []
+    for (let i = 0; i < xz.length; i += 2) out.push(wider((a + i / 2) * centre.step))
+    const tracks = new Path2D()
+    const beside = (i: number, u: number) => {
+      const j = Math.max(0, i - 2),
+        k = Math.min(xz.length - 2, i + 2)
+      const dx = xz[k] - xz[j],
+        dz = xz[k + 1] - xz[j + 1],
+        len = Math.hypot(dx, dz) || 1
+      return [xz[i] - (dz / len) * u, xz[i + 1] + (dx / len) * u] as const
+    }
+    for (const side of [-1, 1]) for (let i = 0; i < xz.length; i += 2) tracks[i ? 'lineTo' : 'moveTo'](...beside(i, side * (DIM.track + out[i / 2])))
+    let wide: { fill: Path2D; edges: Path2D } | undefined
+    if (out.some((v) => v > 0.01)) {
+      const fill = new Path2D(),
+        edges = new Path2D()
+      const sides = [-1, 1].map((side) => Array.from({ length: xz.length / 2 }, (_, i) => beside(2 * i, side * (DIM.parapetOuter + out[i]))))
+      for (const side of sides) side.forEach((p, i) => edges[i ? 'lineTo' : 'moveTo'](...p))
+      ;[...sides[0], ...sides[1].reverse()].forEach((p, i) => fill[i ? 'lineTo' : 'moveTo'](...p))
+      fill.closePath()
+      wide = { fill, edges }
+    }
+    const reach = Math.max(...out)
+    const xs = xz.filter((_, i) => i % 2 === 0),
+      zs = xz.filter((_, i) => i % 2 === 1)
+    const box: [number, number, number, number] = [Math.min(...xs) - reach, Math.min(...zs) - reach, Math.max(...xs) + reach, Math.max(...zs) + reach]
+    return { box, from: a, deck: pathOf(xz), wide, tracks }
+  }
+  /** While an island station is dragged: the pieces its spread reaches or reached, made as shown. */
+  let remade: { rev: number; pieces: Map<number, ReturnType<typeof deckPiece>> } | undefined
+  function stationDrag(b: NonNullable<ReturnType<typeof build>>) {
+    if (remade?.rev === store.previewRev) return remade.pieces
+    const pieces = new Map<number, ReturnType<typeof deckPiece>>()
+    const held = [...store.previews.values()].filter((p) => p.target.layer === 'metroStations')
+    if (held.length) {
+      const d = metroData(store)
+      const now = { ...d, stations: d.stations.map((st) => shownStation(store, st.id)!) }
+      const was = widerAt(d),
+        is = widerAt(now)
+      for (const p of b.pieces) {
+        const at = Array.from({ length: 9 }, (_, i) => (p.from + (b.per * i) / 8) * b.centre.step)
+        if (at.some((s) => Math.abs(was(s) - is(s)) > 0.01)) pieces.set(p.from, deckPiece(b.centre, p.from, b.per, is))
+      }
+    }
+    remade = { rev: store.previewRev, pieces }
+    return pieces
+  }
   function build() {
     const { metroPoints, metroSpans } = store.state
     const chain = chainPoints(metroPoints.features, metroSpans.features)
@@ -90,26 +141,10 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     const curve = pathOf(centre.xz)
     const control = pathOf(chain.flatMap((p) => [p.x, p.z]))
     // The deck and its two tracks, in pieces with their boxes so that only those in view are drawn.
-    const pieces: { box: [number, number, number, number]; deck: Path2D; tracks: Path2D }[] = []
     const count = centre.xz.length / 2
     const per = Math.max(2, Math.round(DECK_PIECE / centre.step))
-    for (let a = 0; a < count - 1; a += per) {
-      const xz = centre.xz.slice(2 * a, 2 * Math.min(count, a + per + 1))
-      const deck = pathOf(xz),
-        tracks = new Path2D()
-      const xs = xz.filter((_, i) => i % 2 === 0),
-        zs = xz.filter((_, i) => i % 2 === 1)
-      for (const u of [-DIM.track, DIM.track])
-        for (let i = 0; i < xz.length; i += 2) {
-          const j = Math.max(0, i - 2),
-            k = Math.min(xz.length - 2, i + 2)
-          const dx = xz[k] - xz[j],
-            dz = xz[k + 1] - xz[j + 1],
-            len = Math.hypot(dx, dz) || 1
-          tracks[i ? 'lineTo' : 'moveTo'](xz[i] - (dz / len) * u, xz[i + 1] + (dx / len) * u)
-        }
-      pieces.push({ box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)], deck, tracks })
-    }
+    const wider = widerAt(metroData(store))
+    const pieces = Array.from({ length: Math.ceil((count - 1) / per) }, (_, i) => deckPiece(centre, i * per, per, wider))
     // Where each span starts and ends, across the deck.
     const ticks = centre.sAt.map((s) => {
       const f = frameAt(centre, s)
@@ -128,7 +163,7 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       })
       return path
     }
-    return { chain, centre, curve, control, pieces, ticks, ramp: low(GROUND_UNDER, PILLAR_FROM), ground: low(0, GROUND_UNDER) }
+    return { chain, centre, curve, control, pieces, per, ticks, ramp: low(GROUND_UNDER, PILLAR_FROM), ground: low(0, GROUND_UNDER) }
   }
   /** The platforms of the stations as shown, as the station kit lays them out. */
   function buildPlatforms() {
@@ -137,7 +172,7 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       const st = shownStation(store, f.id)!
       const names = { en: st.en, bn: st.bn }
       const signs = { ...names, north: names, south: names }
-      const spec = st.model ? uttaraSpec(signs, UTTARA, st.length) : stationSpec('side', signs, dimsFor('side', st.length))
+      const spec = st.model ? uttaraSpec(signs, UTTARA, st.length) : stationSpec(st.kind, signs, dimsFor(st.kind, st.length))
       const dims = spec.dims
       const mid = stationArc(g, st)
       /** The part of the platforms `half` metres either side of the middle. */
@@ -379,10 +414,11 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       const { ctx } = g
       const colour = PALETTE.metro.deck
       const pad = DIM.parapetOuter
-      const seen = b.pieces.filter(({ box }) => box[2] + pad >= g.lo.x && box[0] - pad <= g.hi.x && box[3] + pad >= g.lo.z && box[1] - pad <= g.hi.z)
+      const own = stationDrag(b)
+      const seen = b.pieces.map((p) => own.get(p.from) ?? p).filter(({ box }) => box[2] + pad >= g.lo.x && box[0] - pad <= g.hi.x && box[3] + pad >= g.lo.z && box[1] - pad <= g.hi.z)
       // While the line is dragged the deck goes with the curve; its tracks and ticks return on letting go.
       const d = lineDrag(b)
-      const decks = d ? [d.rest, d.now] : seen.map((p) => p.deck)
+      const decks = d ? [d.rest, d.now] : seen.flatMap((p) => (p.wide ? [] : [p.deck]))
       ctx.lineCap = 'butt'
       // The edges first and the deck over their middle, so that they stay lines.
       ctx.strokeStyle = colour.edge
@@ -391,6 +427,16 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       ctx.strokeStyle = colour.fill
       ctx.lineWidth = 2 * DIM.parapetOuter - 2 * Math.min(DIM.parapetOuter - DIM.parapetInner, 1.5 * g.px)
       for (const p of decks) ctx.stroke(p)
+      if (!d)
+        for (const { wide } of seen) {
+          if (!wide) continue
+          ctx.fillStyle = colour.fill
+          ctx.fill(wide.fill)
+          ctx.strokeStyle = colour.edge
+          ctx.lineWidth = Math.min(DIM.parapetOuter - DIM.parapetInner, 1.5 * g.px)
+          ctx.stroke(wide.edges)
+        }
+      ctx.lineWidth = 2 * DIM.parapetOuter - 2 * Math.min(DIM.parapetOuter - DIM.parapetInner, 1.5 * g.px)
       if (!d) {
         ctx.strokeStyle = PALETTE.metro.ramp
         ctx.stroke(b.ramp)

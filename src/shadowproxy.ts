@@ -6,6 +6,7 @@ import { GROUND } from './city'
 import { BUILDING, type Corridor, type Feature } from './corridor'
 import { line6 } from './route'
 import { specBasics } from './buildingspec.ts'
+import { DECK_HALF, deckHalfAt } from './placement.ts'
 import { resolveDims } from './buildinggen/facade'
 
 /** Buildings this far past the end of the shadows can still throw one into view. */
@@ -84,8 +85,10 @@ function viaductShade(from: { value: number }) {
   const STEP = 20
   for (let s = -300, i = 0; s <= line6.length + 300; s += STEP, i++) {
     const f = line6.frame(s)
-    offsets.forEach((u, k) => {
+    const wider = deckHalfAt(s) - DECK_HALF
+    offsets.forEach((at, k) => {
       // The middle of the deck lies 2.15 m right of the surveyed track.
+      const u = at + Math.sign(at) * wider
       position.push(f.x - f.dirZ * (2.15 + u), GROUND + 0.03, f.z + f.dirX * (2.15 + u))
       across.push(k === 0 || k === 3 ? 0 : 1)
     })

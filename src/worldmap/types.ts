@@ -2,6 +2,7 @@
 // Pure types and constants. Nothing here imports anything, so Node, Vite and the studio can all use it.
 
 export type Id = string
+import type { Split } from '../metro/spread.ts'
 /** Flat x, z pairs in metres, no repeated closing point. */
 export type Ring = number[]
 
@@ -251,7 +252,7 @@ export type MetroPoint = {
 }
 export const PILLAR_TYPES = ['pier', 'portal', 'heavy', 'L'] as const
 export const METRO_PIERS = [...PILLAR_TYPES, 'bridge'] as const
-export const METRO_LIMITS = { spacing: [18, 56], oheSpacing: [15, 60], limit: [20, 80], height: [0.7, 20], offset: [0, 80], length: [150, 220], out: [13.5, 40] } as const
+export const METRO_LIMITS = { spacing: [18, 56], oheSpacing: [15, 60], limit: [20, 80], height: [0.7, 20], offset: [0, 80], length: [150, 220], out: [13.5, 40], approach: [65, 250], apart: [0, 400] } as const
 /**
  * The piece of the line from point a to point b, in the direction of travel. Every optional field
  * is automatic when absent. `spacing` is used exactly, to lay out pillars; `pier` is the type new ones get.
@@ -304,6 +305,8 @@ export type MetroStation = {
   kind: 'side' | 'island'
   /** A station with a structure of its own (stationgen/types.ts StationModel). */
   model?: 'uttara'
+  /** An island's running tracks ease apart towards each end; a side left out stays apart to the line's end. */
+  split?: { north?: Split; south?: Split }
   roof: 'vault' | 'shells'
   edge: 'red' | 'green'
   lifts: number

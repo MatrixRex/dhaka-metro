@@ -71,34 +71,69 @@ const tracks = new WeakMap<Sampled, Sampled>()
 /** The southbound track: the centre curve shifted left, sampled evenly again. */
 export function trackCurve(centre: Sampled): Sampled {
   let track = tracks.get(centre)
-  if (!track) tracks.set(centre, (track = shifted(centre)))
+  if (!track) tracks.set(centre, (track = offsetCurve(centre, () => -OFFSET)))
   return track
 }
 
-function shifted(centre: Sampled): Sampled {
-  const n = centre.xz.length / 2
-  const pts: Pt[] = []
+/** The centre curve shifted sideways, `uAt(arc)` metres right of it, sampled evenly again. */
+export function offsetCurve(centre: Sampled, uAt: (arc: number) => number): Sampled {
+  const c = centre.xz
+  const n = c.length / 2,
+    last = n - 1
+  const px = new Float64Array(n),
+    pz = new Float64Array(n),
+    at = new Float64Array(n)
+  // The heading at each sample of the centre, once for the two segments that meet there.
+  const hx = new Float64Array(n),
+    hz = new Float64Array(n)
   for (let i = 0; i < n; i++) {
-    const f = frameAt(centre, i * centre.step)
-    // Right of travel is (-dz, dx).
-    pts.push([f.x + f.dz * OFFSET, f.z - f.dx * OFFSET])
+    const a = Math.max(0, i - 1) * 2,
+      b = Math.min(last, i + 1) * 2
+    const dx = c[b] - c[a],
+      dz = c[b + 1] - c[a + 1],
+      l = Math.hypot(dx, dz) || 1
+    hx[i] = dx / l
+    hz[i] = dz / l
   }
-  const at = [0]
-  for (let i = 1; i < n; i++) at.push(at[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]))
+  // As frameAt at every sample, without its objects: this runs for the whole line on an edit.
+  for (let i = 0; i < n; i++) {
+    const s = i * centre.step
+    const j = Math.min(last - 1, Math.max(0, Math.floor(s / centre.step))),
+      t = s / centre.step - j,
+      k = Math.min(1, Math.max(0, t))
+    let dx = hx[j] + (hx[j + 1] - hx[j]) * k,
+      dz = hz[j] + (hz[j + 1] - hz[j]) * k
+    const l = Math.hypot(dx, dz) || 1
+    dx /= l
+    dz /= l
+    let x = c[j * 2] + (c[j * 2 + 2] - c[j * 2]) * k,
+      z = c[j * 2 + 1] + (c[j * 2 + 3] - c[j * 2 + 1]) * k
+    if (t !== k) {
+      const over = (t - k) * centre.step
+      x += dx * over
+      z += dz * over
+    }
+    // Right of travel is (-dz, dx).
+    const u = uAt(i * centre.step)
+    px[i] = x - dz * u
+    pz[i] = z + dx * u
+    if (i) at[i] = at[i - 1] + Math.hypot(px[i] - px[i - 1], pz[i] - pz[i - 1])
+  }
   const length = at[n - 1],
     count = Math.round(length / FINE),
     step = length / count
-  const xz: number[] = [],
-    h: number[] = []
+  const xz = new Array<number>(2 * (count + 1)),
+    h = centre.h && new Array<number>(count + 1)
   for (let i = 0, j = 1; i <= count; i++) {
     const s = Math.min(length, i * step)
     while (j < n - 1 && at[j] < s) j++
     const f = (s - at[j - 1]) / (at[j] - at[j - 1] || 1)
-    xz.push(pts[j - 1][0] + (pts[j][0] - pts[j - 1][0]) * f, pts[j - 1][1] + (pts[j][1] - pts[j - 1][1]) * f)
+    xz[2 * i] = px[j - 1] + (px[j] - px[j - 1]) * f
+    xz[2 * i + 1] = pz[j - 1] + (pz[j] - pz[j - 1]) * f
     // The track's points are beside the centre's, one for one.
-    if (centre.h) h.push(centre.h[j - 1] + (centre.h[j] - centre.h[j - 1]) * f)
+    if (h) h[i] = centre.h![j - 1] + (centre.h![j] - centre.h![j - 1]) * f
   }
-  return { xz, step, length, sAt: [], ...(centre.h && { h }) }
+  return { xz, step, length, sAt: [], ...(h && { h }) }
 }
 
 /** The limit at every sample from the curvature (scripts/osm/build.mjs), km/h. */
@@ -184,7 +219,7 @@ export function lineData(points: readonly MetroPoint[], spans: readonly MetroSpa
     samples,
     start: -run,
     ...(y?.some((v) => v !== 0) && { y }),
-    stations: placed.map(({ st, arc }) => ({ en: st.en, bn: st.bn, at: Math.round((arc + STOP - zero) * 10) / 10, side: -1, length: st.length, roof: st.roof, edge: st.edge, lifts: st.lifts, entrances: st.entrances, ...(st.model && { model: st.model }) })),
+    stations: placed.map(({ st, arc }) => ({ en: st.en, bn: st.bn, at: Math.round((arc + STOP - zero) * 10) / 10, side: -1, length: st.length, roof: st.roof, edge: st.edge, lifts: st.lifts, entrances: st.entrances, ...(st.model && { model: st.model }), ...(st.kind === 'island' && !st.model && { kind: st.kind, ...(st.split && { split: st.split }) }) })),
     limits,
   }
 }

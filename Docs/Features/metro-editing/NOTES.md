@@ -219,3 +219,12 @@ a second run: the first run's High day views were noisy (200 m day 35 ms against
 - `verify-map-edit-time.mjs` near Agargaon: still 9 cases with a task over 50 ms, as before; worst tasks over two
   runs are in the same range (shader link about 190-220 ms).
 - Columns against the baked roads: 1 of 63 stands on a carriageway (u -16.2, 91 m before the middle).
+
+## Island stations and Agargaon, phase 5: measurements (2026-12-28)
+
+- Deleted: the Metro Editor demo (`tools/studio/metro-demo/`, adapter `metro-edit`) and `verify-metro-demo.mjs`, `verify-metro-tracks.mjs`; those commands no longer exist.
+- Demo things the World Map does not have: deck/single per track point, dragging a station sideways with the line, a warning for haunched bays under 40 m, bay and mast counts per span, portal leg back to automatic.
+- Data: `mt1` +170 point moved to +180 (radius 183 to 307 m); `ml3` toe at +155, not +130, which the yard could not lay. 15 piers (pl284-pl289, pl293-pl301) now warn "one column under tracks apart".
+- `verify-map-island.mjs` at Agargaon, 1600 x 900, Balanced: 109-265 draw calls and 0.45-1.14M triangles a frame from the deck, street, above and far; 244-256 and 1.53-1.59M looking along the line from over the deck.
+- `verify-map-edit-time.mjs`, long tasks, noisy between runs: undo, redo and drawn-track edits are in the range of the previous commit. The release of a line-point edit is about 40-80 ms longer (213-281 ms against 90-163, one outlier of 461): the two running tracks of the whole line are laid again. `offsetCurve` was made about twice as fast to keep it there.
+- `crossovercheck.mjs`: 5 failures left, all 0.5-0.7 mm of flangeway at x 165.9, where `ml3` meets `mt1`.

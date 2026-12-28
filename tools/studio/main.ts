@@ -80,14 +80,6 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/viaduct.ts'),
   },
   {
-    id: 'metro-edit',
-    group: 'World & Infra',
-    label: 'Metro Editor (demo)',
-    summary: 'Edit a stretch of the metro line, spans, station and entrances in 2D and 3D',
-    cameraMode: 'orbit',
-    loader: () => import('./adapters/metro-edit.ts'),
-  },
-  {
     id: 'station',
     group: 'World & Infra',
     label: 'Stations',
@@ -879,9 +871,9 @@ function clearAdapterStale(id: string) {
 }
 
 const PUBLIC_ASSET_ADAPTERS: [string, string[]][] = [
-  ['public/train/', ['train', 'station', 'viaduct', 'metro-edit']],
+  ['public/train/', ['train', 'station', 'viaduct']],
   ['public/materials/architecture/', ['architecture', 'wall']],
-  ['public/materials/viaduct/', ['viaduct', 'metro-edit']],
+  ['public/materials/viaduct/', ['viaduct']],
   ['public/materials/road/', ['road']],
   ['public/vehicles/', ['vehicle']],
   ['public/buildings/', ['building', 'fob']],

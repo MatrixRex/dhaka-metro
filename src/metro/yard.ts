@@ -9,6 +9,7 @@ import { OFFSET } from './line.ts'
 import { evalSpline, frameAt, nearest, sampleSpline, type Degree, type Pt, type Sampled } from './spline.ts'
 import { fitLead, lead, leadAt, linkLead } from './turnout.ts'
 import { portCurve, type Port } from './ports.ts'
+import { runningParent } from './running.ts'
 import { CLEAR } from './tracks.ts'
 
 /** Samples of a laid track are about this far apart, metres. */
@@ -190,10 +191,11 @@ function ownRange(c: Sampled, leads: readonly YardLead[]): [number, number] {
   return [Math.floor(of('start') / c.step), n - Math.floor(of('end') / c.step)]
 }
 
-export type YardParent = { curve: Sampled; u0: number }
+/** `centre`: the line's centre curve, where `curve` is a running track's own (running.ts). */
+export type YardParent = { curve: Sampled; u0: number; centre?: Sampled }
 
 /** One end's lead, worked out on its parent: points from the toe, the heading at its end. */
-type Laid = { info: YardLead; parent: Sampled; pts: Pt[]; h: number[]; e: Pt; t: Pt; toeH: number; port?: PortEnd }
+type Laid = { info: YardLead; parent: Sampled; centre?: Sampled; pts: Pt[]; h: number[]; e: Pt; t: Pt; toeH: number; port?: PortEnd }
 
 const isPort = (p: YardParent | Port | string | null | undefined): p is Port => typeof p === 'object' && !!p && 'side' in p
 
@@ -236,6 +238,7 @@ function layLead(t: MetroTrack, end: 'start' | 'end', parent: YardParent): Laid 
   return {
     info: { end, to: join.to, dir: join.dir, toe, u0: parent.u0, sigma, length },
     parent: c,
+    ...(parent.centre && { centre: parent.centre }),
     pts,
     h,
     e,
@@ -527,6 +530,13 @@ function layCurve(t: MetroTrack, start: YardParent | Port | null, end: YardParen
   return { curve, leads: ends.filter((l) => !l.port).map((l) => l.info), ...(ports.length && { ports }) }
 }
 
+/** Whether a place is clear of the line's deck, which is wider where the running tracks stand apart. */
+function clearOfDeck(l: Laid, x: number, z: number) {
+  if (!l.centre) return Math.abs(footOn(l.parent, x, z).u) >= CLEAR
+  const half = Math.abs(footOn(l.centre, ...placeOn(l.parent, footOn(l.parent, x, z).s, 0)).u)
+  return Math.abs(footOn(l.centre, x, z).u) >= CLEAR + half - OFFSET
+}
+
 function holdLevel(curve: Sampled, l: Laid) {
   const n = curve.h!.length,
     L = curve.length
@@ -534,7 +544,7 @@ function holdLevel(curve: Sampled, l: Laid) {
   let hold = L
   for (let k = 0; k < n; k += 4) {
     const i = at(k)
-    if (Math.abs(footOn(l.parent, curve.xz[2 * i], curve.xz[2 * i + 1]).u) < CLEAR) continue
+    if (!clearOfDeck(l, curve.xz[2 * i], curve.xz[2 * i + 1])) continue
     hold = Math.min(L, k * curve.step + HANDOVER)
     break
   }
@@ -601,7 +611,7 @@ export function layYard(features: readonly MetroTrack[], prev?: Yard, line?: Sam
       const join = t[end]
       if (!join) continue
       if (join.side) parents[end] = ports.find((p) => p.to === join.to && p.dir === join.dir && p.side === join.side) ?? `no station ${join.to} to join`
-      else if (join.to === 0 || join.to === 1) parents[end] = line ? { curve: line, u0: join.to ? OFFSET : -OFFSET } : 'no line to join'
+      else if (join.to === 0 || join.to === 1) parents[end] = line ? runningParent(line, join.to) : 'no line to join'
       else if (busy.has(join.to)) parents[end] = `not joined: ${join.to} joins it in turn`
       else {
         const p = byId.get(join.to)
@@ -620,7 +630,7 @@ export function layYard(features: readonly MetroTrack[], prev?: Yard, line?: Sam
   for (const t of features) build(t)
   const links = new Map<string, LaidLink>()
   const parentOf = (to: TrackJoin['to']): YardParent | null => {
-    if (to === 0 || to === 1) return line ? { curve: line, u0: to ? OFFSET : -OFFSET } : null
+    if (to === 0 || to === 1) return line ? runningParent(line, to) : null
     const t = tracks.get(to)
     return t ? { curve: t.curve, u0: 0 } : null
   }
@@ -703,11 +713,17 @@ export type JoinGeometry = {
  * Every joined end as the parent sees it: the branch from the toe along the parent, every metre or
  * so, while it goes on and stays within `reach` metres of the parent's curve (the line's centre).
  */
-export function joinGeometry(yard: Yard, reach = 8): JoinGeometry[] {
+export function joinGeometry(yard: Yard, reach = 8, centre?: Sampled): JoinGeometry[] {
   const out: JoinGeometry[] = []
   for (const t of yard.tracks.values())
     for (const l of t.leads) {
-      const parent = t.on[l.end === 'start' ? 0 : 1]!
+      let parent = t.on[l.end === 'start' ? 0 : 1]!
+      let { toe, u0 } = l
+      // A running track with a curve of its own: what joins it is measured along the centre.
+      if (centre && typeof l.to === 'number' && u0 === 0) {
+        const f = footOn(centre, ...placeOn(parent, l.toe, 0))
+        ;[parent, toe, u0] = [centre, f.s, f.u]
+      }
       const c = t.curve,
         n = c.xz.length / 2 - 1
       const every = Math.max(1, Math.round(1 / c.step))
@@ -718,12 +734,12 @@ export function joinGeometry(yard: Yard, reach = 8): JoinGeometry[] {
         const i = l.end === 'start' ? k : n - k
         const f = near === undefined ? footOn(parent, c.xz[2 * i], c.xz[2 * i + 1]) : footNear(parent, c.xz[2 * i], c.xz[2 * i + 1], near)
         near = f.s
-        const x = l.dir * (f.s + f.along - l.toe)
+        const x = l.dir * (f.s + f.along - toe)
         if ((s.length && x <= s[s.length - 1]) || Math.abs(f.u) > reach) break
         s.push(x)
-        u.push(f.u - l.u0)
+        u.push(f.u - u0)
       }
-      out.push({ id: t.id, end: l.end, to: l.to, dir: l.dir, toe: l.toe, u0: l.u0, s, u })
+      out.push({ id: t.id, end: l.end, to: l.to, dir: l.dir, toe, u0, s, u })
     }
   return out
 }

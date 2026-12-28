@@ -5,13 +5,14 @@ import * as T from 'three'
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 import { geometryOf, placeOf } from '../../../src/metro/edit.ts'
+import { stationArc } from '../../../src/metro/station-edit.ts'
 import { curveChange } from '../../../src/metro/line-edit.ts'
 import { chainPoints } from '../../../src/metro/line.ts'
 import { frameAt, nearest, type Sampled } from '../../../src/metro/spline.ts'
 import { GROUND } from '../../../src/placement.ts'
 import { halfOf } from '../../../src/stationsite.ts'
 import type { MetroPillar, MetroPoint, MetroSpan, MetroStation, Ring } from '../../../src/worldmap/types.ts'
-import { DECK_HALF, beside, metroData, stationOutline } from './metro-edit'
+import { DECK_HALF, beside, metroData, splitsOf, stationOutline, widerAt } from './metro-edit'
 import { fatLine, fatLines, overlay } from './scene-handles'
 import type { MapStore } from './store'
 
@@ -65,7 +66,10 @@ export function createMetroGhost(store: MapStore) {
         l = Math.hypot(dx, dz) || 1
       return { x: change.now[2 * i], z: change.now[2 * i + 1], dx: dx / l, dz: dz / l }
     })
-    const sides = [-DECK_HALF, DECK_HALF].map((u) => frames.flatMap((f) => [beside(f, u).x, beside(f, u).z]))
+    const old = geometryOf(d),
+      wider = widerAt(d)
+    const wide = frames.map((f) => DECK_HALF + wider(nearest(old.centre, f.x, f.z).s))
+    const sides = [-1, 1].map((side) => frames.flatMap((f, i) => [beside(f, side * wide[i]).x, beside(f, side * wide[i]).z]))
     parts.deck.push(...sides)
     parts.lines.push(...sides.map((ring) => ({ ring, y: 0 })))
     // Where a place beside the old curve comes to on the new one.
@@ -95,8 +99,28 @@ export function createMetroGhost(store: MapStore) {
 
   /** A station being moved or made longer, with its pillars. */
   function ofStation(parts: Parts) {
-    const g = geometryOf(metroData(store))
+    const d = metroData(store)
+    const g = geometryOf(d)
     for (const st of preview<MetroStation>('metroStations')) {
+      // An island's approaches, as wide as they will be.
+      if (st.kind === 'island' && !st.model) {
+        const wider = widerAt({ ...d, stations: d.stations.map((v) => (v.id === st.id ? st : v)) })
+        const mid = stationArc(g, st),
+          split = splitsOf(d, st)
+        const reach = (v?: { length: number; apart: number }) => st.length / 2 + (v ? v.apart + v.length : 0)
+        const a = mid - reach(split.north),
+          b = mid + reach(split.south)
+        const n = Math.ceil((b - a) / 8)
+        for (const side of [-1, 1]) {
+          const ring = Array.from({ length: n + 1 }, (_, i) => {
+            const s = a + ((b - a) * i) / n
+            const p = beside(frameAt(g.centre, s), side * (DECK_HALF + wider(s)))
+            return [p.x, p.z]
+          }).flat()
+          parts.deck.push(ring)
+          parts.lines.push({ ring, y: 0 })
+        }
+      }
       const ring = stationOutline(g, st)
       box(parts, ring)
       const half = ring.length / 2

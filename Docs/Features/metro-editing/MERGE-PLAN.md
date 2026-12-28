@@ -57,6 +57,8 @@ Status 2026-12-28: built (`PHASE3-PLAN.md`): Uttara North is its real model in t
 ### 5. Island stations, custom approaches, Agargaon (L)
 Station field `split: {north?, south?}` (`length`, `apart`); `spreadPiece` in the planner; approach handles and radius read-out; write the Agargaon layout into the map; delete the demo. The bake still writes `side` for the game, with a warning.
 
+Status 2026-12-28: built (`PHASE5-PLAN.md`): Agargaon is an island in the map with its middle track and crossover, and the demo editor is deleted. The 15 piers under the spread were not retyped (user). The game keeps side platforms until phase 6 (`PHASE6-PLAN.md`). Measurements in `NOTES.md`.
+
 ### 6. Islands in the game (XL)
 Trains by true track position, speed limits from real tracks, doors on the other side (Blender re-export), lift the bake override.
 

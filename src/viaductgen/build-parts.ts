@@ -4,7 +4,7 @@ import * as T from 'three'
 import type { MatKey } from '../stationgen/geom'
 import type { RoadSections } from '../roads/section'
 import { line6 } from '../route.ts'
-import type { TrackLayout } from '../metro/tracks'
+import type { TrackLayout, TrackRef } from '../metro/tracks'
 import type { PlanLink } from '../metro/plan-input'
 import { crossover, equipment } from './crossover'
 import { girders } from './girder'
@@ -87,7 +87,9 @@ export function* segmentContexts(seg: ViaductSegmentPlan, sections?: RoadSection
   const masts = mastPoints(path, seg.pieces)
   const n = seg.pieces.length
   const runs = deckRuns(seg.pieces)
-  const layout = seg.links && seg.pieces.find((p) => p.layout)?.layout
+  // tracks that stay on the deck, and links, have wires of their own
+  const stopped = new Set<TrackRef>((seg.branches ?? []).filter((b) => b.stop !== undefined).map((b) => b.id))
+  const layout = (seg.links || stopped.size) && seg.pieces.find((p) => p.layout)?.layout
 
   const ctxs: VCtx[] = []
   for (const lod of LEVELS) {
@@ -118,8 +120,8 @@ export function* segmentContexts(seg: ViaductSegmentPlan, sections?: RoadSection
       ctx.shadow = false
       wires(ctx, path, seg.pieces, masts)
       crossoverWires(ctx, path, seg.pieces, masts)
-      // the links' own wires; a branch has none
-      if (layout) trackWires(ctx, path, { ...layout, tracks: layout.tracks.filter((t) => t.link) }, masts)
+      // the links' own wires; a branch that leaves the deck has none
+      if (layout) trackWires(ctx, path, { ...layout, tracks: layout.tracks.filter((t) => t.link || stopped.has(t.id)) }, masts)
       ctx.shadow = true
       yield
     }
@@ -135,8 +137,8 @@ export function* segmentContexts(seg: ViaductSegmentPlan, sections?: RoadSection
 export type SegmentSource = (seg: ViaductSegmentPlan, sections: RoadSections | undefined, slot: string, key: string, done: (parts: ChunkParts[] | null) => void) => boolean
 
 /** A segment without what only the planner reads: plain data, from which its pieces are laid again. */
-export type SegmentWire = Pick<ViaductSegmentPlan, 'id' | 'label' | 'start' | 'end' | 'specs' | 'branches' | 'links'>
-export const wireOf = ({ id, label, start, end, specs, branches, links }: ViaductSegmentPlan): SegmentWire => ({ id, label, start, end, specs, ...(branches && { branches }), ...(links && { links }) })
+export type SegmentWire = Pick<ViaductSegmentPlan, 'id' | 'label' | 'start' | 'end' | 'specs' | 'branches' | 'links' | 'spreads'>
+export const wireOf = ({ id, label, start, end, specs, branches, links, spreads }: ViaductSegmentPlan): SegmentWire => ({ id, label, start, end, specs, ...(branches && { branches }), ...(links && { links }), ...(spreads && { spreads }) })
 
 /** The meshes only stand for their material: what they wear is put on where they are shown. */
 const standIns = Object.fromEntries((['surface', 'glass', 'sign', 'glow', 'move'] as const).map((k) => [k, new T.MeshBasicMaterial({ name: k })])) as unknown as Record<MatKey, T.Material>

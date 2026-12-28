@@ -2,19 +2,24 @@
 // Station space is the kit's: x' across from the centre line (2.15 m right of the surveyed track),
 // z along the line about the middle of the platform, z = -chainage.
 import { line6, type Station } from './route.ts'
-import { dimsFor, DIMS_UTTARA, type Entrance, type PlatformKind, type RoofEdge, type RoofType, type StationDims, type StationModel } from './stationgen/types.ts'
+import type { MetroStation } from './worldmap/types.ts'
+import { dimsFor, DIMS, DIMS_UTTARA, type Entrance, type PlatformKind, type RoofEdge, type RoofType, type StationDims, type StationModel } from './stationgen/types.ts'
 import { STAIR_X, footprint, kitEntrances } from './stationgen/entrance-shape.ts'
 
 export type Site = { kind: PlatformKind; roofType: RoofType; roofEdge: RoofEdge; lifts: number; model?: StationModel }
 
-/** How the station of a stop is built, as the line has it. Only side platforms are built so far. */
-export const siteOf = ({ roof, edge, lifts, model }: Station): Site => ({ kind: 'side', roofType: roof, roofEdge: edge, lifts, ...(model && { model }) })
+/** A station with a model of its own is built as that is: side platforms. */
+const kindOf = ({ kind, model }: { kind?: Station['kind']; model?: StationModel }): PlatformKind => (model ? 'side' : (kind ?? 'side'))
 
-export const dimsOf = ({ length, model }: Pick<Station, 'length' | 'model'>) => dimsFor('side', length, model)
+/** How the station of a stop is built, as the line has it. The baked line has side platforms only
+ *  until the game can run islands (metro/game-layers.ts). */
+export const siteOf = ({ roof, edge, lifts, model, kind }: Station): Site => ({ kind: kindOf({ kind, model }), roofType: roof, roofEdge: edge, lifts, ...(model && { model }) })
+
+export const dimsOf = ({ length, model, kind }: Pick<Station, 'length' | 'model' | 'kind'>) => dimsFor(kindOf({ kind, model }), length, model)
 
 /** Half the width of the station box. */
 export const STATION_HALF = 10.65
-export const halfOf = ({ model }: { model?: StationModel }) => (model === 'uttara' ? DIMS_UTTARA.half : STATION_HALF)
+export const halfOf = ({ model, kind }: { model?: StationModel; kind?: MetroStation['kind'] }) => (model === 'uttara' ? DIMS_UTTARA.half : !model && kind === 'island' ? DIMS.half : STATION_HALF)
 
 /** Chainage of the middle of the station at `at`. */
 export const centreS = (at: number) => at - 60
@@ -39,7 +44,7 @@ export function stationHalfAt(s: number) {
  * under each facade on every frame, and one in the middle on every second. Null for the kit's stations,
  * whose piers are worked out from their spec.
  */
-export function stationFootprints(st: Pick<Station, 'at' | 'length' | 'model'>): { s: number; u: number; width: number; length: number }[] | null {
+export function stationFootprints(st: Pick<Station, 'at' | 'length' | 'model' | 'kind'>): { s: number; u: number; width: number; length: number }[] | null {
   if (st.model !== 'uttara') return null
   const { length, bay } = dimsOf(st)
   const out: { s: number; u: number; width: number; length: number }[] = []

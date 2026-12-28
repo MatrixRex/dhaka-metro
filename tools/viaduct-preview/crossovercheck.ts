@@ -6,17 +6,15 @@
 //  - the flangeway beside the gauge face of both rails of that route is clear (an open blade,
 //    a wing, a nose or a check rail never stands in the flange's way);
 //  - the crossover is built as a whole line too, with finite geometry, over a road;
-//  - the same for every turnout zone of the metro demo's two track layouts, straight and set for
+//  - the same for every turnout zone of Agargaon's third track south of the station, straight and set for
 //    each turnout in turn, and their lines are built at all three levels of detail;
 //  - the same for a crossover and a scissors link between the running lines.
 import * as T from 'three'
 import { MAT_KEYS, type MatKey } from '../../src/stationgen/geom'
 import { buildLine, crossoverPlan, routeRails, routeThrough, straightPath, trackPlans, TURNOUT, type CrossoverPlan, type Path, type PieceSpec } from '../../src/viaductgen/index'
-import { frameAt } from '../../src/metro/spline'
-import { branchLayout, type TrackLayout, type TrackRef } from '../../src/metro/tracks'
+import type { Spread } from '../../src/metro/spread'
+import { branchLayout, girdersOf, type Branch, type TrackLayout, type TrackRef } from '../../src/metro/tracks'
 import { linkLead } from '../../src/metro/turnout'
-import { derive } from '../studio/metro-demo/edit'
-import { LAYOUTS, sample, setLayout, type LayoutId } from '../studio/metro-demo/model'
 import type { CrossoverKind, PointState, SwitchId } from '../../src/viaductgen/types'
 
 const W = TURNOUT.head
@@ -147,16 +145,24 @@ function layoutCheck(id: string, { layout, specs, path }: { layout: TrackLayout;
   return out
 }
 
-/** One of the metro demo's layouts. */
-function demo(id: LayoutId) {
-  const d = derive(setLayout(sample(3, id), id))
-  const path: Path = {
-    frame(s, out = { x: 0, y: 0, z: 0, dx: 0, dz: -1 }) {
-      const f = frameAt(d.curve, s)
-      return Object.assign(out, { x: f.x, y: 0, z: f.z, dx: f.dx, dz: f.dz })
-    },
-  }
-  return { layout: d.layout, specs: d.specs, path }
+/** Agargaon south of its station, on straight track: a middle track out of the left line to a buffer,
+ *  crossed from the right one (the map's mt1 and ml3). Arc lengths from the station's end. */
+function agargaon() {
+  const length = 390,
+    half = 7.09
+  const spreads: Spread[] = [{ a: -183, b: 0, north: { length: 90, apart: 60 }, south: { length: 160, apart: 350 } }]
+  // two 190 m curves from the left track to the middle of the line
+  const R = 190,
+    mid = Math.sqrt(R * R - (R - half / 2) ** 2),
+    toe = 8.5
+  const u = (x: number) => (x < mid ? -half + R - Math.sqrt(R * R - x * x) : x < 2 * mid ? -(R - Math.sqrt(R * R - (2 * mid - x) ** 2)) : 0)
+  const pts: [number, number][] = []
+  for (let x = 0; x < 2 * mid; x += 2) pts.push([toe + x, u(x)])
+  pts.push([toe + 2 * mid, 0], [343.5, 0])
+  const branch: Branch = { id: 'mt1', main: 0, dir: 1, pts, end: 343.5, stop: 'buffer' }
+  const layout = branchLayout([branch], length, [0.2, length - 0.2], [{ id: 'ml3', kind: 'crossover', from: 1, to: 'mt1', s0: 63.5, s1: 167.4 }], spreads)
+  const specs: PieceSpec[] = Array.from({ length: length / 30 }, (_, i) => ({ type: 'deck', length: 30, girders: girdersOf(layout, i * 30, i * 30 + 30, spreads) }))
+  return { layout, specs, path: straightPath() }
 }
 
 /** A standard link between the running lines of a straight stretch. */
@@ -227,7 +233,7 @@ export function run() {
     lines.push({ label, triangles: line.stats.triangles, perPiece: line.stats.perPiece.map((p) => `${p.label}: ${(p.triangles / 1000).toFixed(1)}k`), warnings: line.warnings })
     line.dispose()
   }
-  for (const id of Object.keys(LAYOUTS) as LayoutId[]) lines.push(layoutCheck(id, demo(id), dummy, cases, fails))
+  lines.push(layoutCheck('agargaon', agargaon(), dummy, cases, fails))
   for (const kind of ['crossover', 'scissors'] as const) lines.push(layoutCheck(`${kind} link`, linked(kind), dummy, cases, fails))
   return { cases: cases.length, failures: fails.length, firstFailures: fails.slice(0, 30), summary: cases, lines }
 }

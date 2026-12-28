@@ -222,7 +222,7 @@ export async function createMapStore() {
         else map.delete(e.id)
       return [...map.values()]
     }
-    return lineCurve(of<MetroPoint>('metroPoints', state.metroPoints.features), of<MetroSpan>('metroSpans', state.metroSpans.features))
+    return lineCurve(of<MetroPoint>('metroPoints', state.metroPoints.features), of<MetroSpan>('metroSpans', state.metroSpans.features), of<MetroStation>('metroStations', state.metroStations.features))
   }
   /** The station ports with these edits made. */
   function portsWith(edits: readonly Edit[] = []) {
@@ -296,7 +296,7 @@ export async function createMapStore() {
   /** The program's line follows the map's (src/route.ts). True when it changed. */
   function applyLine(): boolean {
     const { metroPoints, metroSpans, metroStations } = state
-    const from = JSON.stringify([metroPoints.features, metroSpans.features.map((s) => [s.a, s.b, s.limit]), metroStations.features.map((s) => [s.en, s.bn, s.x, s.z, s.length, s.roof, s.edge, s.lifts, s.entrances, s.model])])
+    const from = JSON.stringify([metroPoints.features, metroSpans.features.map((s) => [s.a, s.b, s.limit]), metroStations.features.map((s) => [s.en, s.bn, s.x, s.z, s.length, s.roof, s.edge, s.lifts, s.entrances, s.model, s.kind, s.split])])
     if (from === lineMade || !metroPoints.features.length || !metroStations.features.length) return false
     lineMade = from
     try {

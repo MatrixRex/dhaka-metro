@@ -1,7 +1,7 @@
 // What the World Map does to a crossover or scissors: make one where the pointer is, slide it,
 // change its length, turn it round, and take it along with the tracks it lies on. Pure.
 import { LINK_LIMITS, type MetroLink, type TrackJoin } from '../worldmap/types.ts'
-import { OFFSET } from './line.ts'
+import { runningParent } from './running.ts'
 import { frameAt, type Pt, type Sampled } from './spline.ts'
 import { footOn, placeOn, type Yard, type YardParent } from './yard.ts'
 import type { TrackEdit } from './yard-edit.ts'
@@ -15,7 +15,7 @@ const r2 = (v: number) => Math.round(v * 100) / 100
 
 /** The curve a link's `from` or `to` lies on. */
 export function linkTrack(yard: Yard, line: Sampled | undefined, to: TrackJoin['to']): YardParent | undefined {
-  if (to === 0 || to === 1) return line && { curve: line, u0: to ? OFFSET : -OFFSET }
+  if (to === 0 || to === 1) return line && runningParent(line, to)
   const t = yard.tracks.get(to)
   return t && { curve: t.curve, u0: 0 }
 }

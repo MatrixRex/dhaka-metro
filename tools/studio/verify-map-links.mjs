@@ -108,6 +108,11 @@ try {
     await page.waitForTimeout(400)
   }
 
+  // The map's own drawn tracks and the links on them are cleared here (nothing is saved).
+  await M(() => {
+    const { store } = window.__worldmap
+    store.commit('Clear drawn tracks', store.state.metroTracks.features.map((t) => ({ layer: 'metroTracks', id: t.id, after: null })))
+  })
   await M(() => window.__worldmap.setGroup('metro'))
   await page.waitForTimeout(500)
   const first = await links()

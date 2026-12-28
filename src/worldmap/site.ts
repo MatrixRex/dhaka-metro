@@ -38,7 +38,7 @@ export function crosses(ring: Ring): boolean {
   return false
 }
 
-type StationBand = { at: number; length: number; model?: 'uttara' }
+type StationBand = { at: number; length: number; model?: 'uttara'; kind?: 'island' }
 const stations: StationBand[] = line6.stations
 
 /** Whether a building outline stands on the line or in a station: the clearance rules of the old bake. */
@@ -62,7 +62,7 @@ export function clearance(outer: Ring, tall: number): { onLine: boolean; inStati
         const q = nearTrack(ax + ((bx - ax) * k) / m, az + ((bz - az) * k) / m, 64)
         const across = Math.abs(q.u - VIADUCT)
         if (q.d < 40 && across < CLEAR - SLACK) onLine = true
-        if (q.d < 40 && tall > 10 && stations.some((s) => across < (s.model ? halfOf(s) : STATION_REACH) - SLACK && Math.abs(q.s - centreS(s.at)) < 72 + (s.length - DIMS_SIDE.length) / 2))
+        if (q.d < 40 && tall > 10 && stations.some((s) => across < (s.model || s.kind === 'island' ? halfOf(s) : STATION_REACH) - SLACK && Math.abs(q.s - centreS(s.at)) < 72 + (s.length - DIMS_SIDE.length) / 2))
           inStation = true
       }
     }

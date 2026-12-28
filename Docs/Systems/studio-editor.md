@@ -285,6 +285,17 @@ Every pillar of the viaduct is one feature (`metroPillars`) with its own type (p
 
 The code is `src/metro/edit.ts` (moving, re-laying, types; tested in `edit.test.ts`), `src/metro/plan-input.ts` (what the planner takes), and `tools/studio/worldmap/metro-edit.ts`, `metro-handles.ts`, `metro-draw.ts`. In the browser: `node tools/studio/verify-viaduct3d.mjs`.
 
+### Island stations
+
+A station's **platform** is Side or Island in its Properties. An island holds the running tracks 14.18 m apart through the station and eases them back to 4.3 m over an **approach** on each side, after staying apart for **apart** metres from the station end (`split` in `metro-stations.json`; a side without values has 90 m and 60 m). At an end of the line a side can stay apart to the end.
+
+- **Edit:** a selected island has a handle for each approach beside the ones for moving and length, on the map and in 3D. Properties has both numbers and the radius and speed of each approach curve. Middle-leg and pier-style choices for the pillars are under the span and pillar properties.
+- **Drawn tracks and links** join the running track where it stands. A drawn track that stays on the widened deck ends there on a buffer stop or back on a running line, with its own overhead wire.
+- **Warnings only:** a pillar with one column under tracks far apart, no haunched girder where the tracks stand apart, approaches outside 65-250 m or running into a neighbouring station. Nothing is retyped.
+- **The game** still builds side platforms and leaves out tracks and links on a widened deck; the bake says so (`src/metro/game-layers.ts`).
+
+The model is `src/metro/running.ts`, `spread.ts` and `lineSpreads` in `plan-input.ts`. Check with `node tools/studio/verify-map-island.mjs`.
+
 ### Height of the line
 
 Each control point can have a height `h`: the rail above the ground there, 0.7 (on the ground) to 20 m, absent 14. The profile is the same cubic B-spline as the plan (`src/metro/height.ts`).
@@ -326,7 +337,7 @@ Depot and siding tracks are free-drawn splines in world coordinates (`mapdata/me
 - **Off the main line:** a track that joins the line stays level with it until it is 8 m from the line's centre and 60 m beyond, then takes its own heights. The viaduct planner widens its deck for it (`src/metro/branch-input.ts`), and the drawn track's deck starts where that ends (`src/viaductgen/yard-handover.ts`). A branch inside a station or scissors is warned about and not built.
 - **Warnings only:** bends tighter than 190 m, centres under 3.6 m, gradients over 4%, crossings, a pier on a carriageway.
 - **3D:** 64 m cells, built a little each frame while the old mesh stands. While a point is dragged, the control line follows; the built track and the viaduct catch up on letting go.
-- **Limits:** drawn tracks have no overhead wires, and a branch has no catenary or cable trough past the handover. The game's ground reaches 1200 m from the line, so the west end of the Diabari depot has none under it there.
+- **Limits:** drawn tracks off the line's deck have no overhead wires, and a branch has no catenary or cable trough past the handover. The game's ground reaches 1200 m from the line, so the west end of the Diabari depot has none under it there.
 
 The model is `src/metro/yard.ts` and `yard-edit.ts`, the meshes `src/viaductgen/yard*.ts`. Bake writes `src/metro/yard.data.ts`. Check with `node tools/studio/verify-map-tracks.mjs`.
 

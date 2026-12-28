@@ -1,6 +1,6 @@
 // Where a street entrance's parts lie in station space (x across from the centre line, z along,
 // z = -chainage). Shared by the geometry, the checks, the map and the headroom. Pure.
-import { dimsFor, type Entrance, type EntranceType, type StationDims, type StationModel } from './types.ts'
+import { dimsFor, type Entrance, type EntranceType, type PlatformKind, type StationDims, type StationModel } from './types.ts'
 
 export const STAIR_X = 19.6 // stair centre from the line centre, unless set
 export const STAIR_W = 3.0
@@ -35,8 +35,8 @@ export const entranceData = (list: readonly Entrance[]): EntranceData[] =>
   }))
 
 /** Entrances stand in the middle of a bay, so that the footbridge passes between two piers. */
-export function snapAlong(along: number, length: number, model?: StationModel) {
-  const { bay } = dimsFor('side', length, model)
+export function snapAlong(along: number, length: number, model?: StationModel, kind: PlatformKind = 'side') {
+  const { bay } = dimsFor(model ? 'side' : kind, length, model)
   const i = Math.min(Math.round(length / bay) - 1, Math.max(0, Math.floor((along + length / 2) / bay)))
   return Math.round((-length / 2 + (i + 0.5) * bay) * 100) / 100 || 0
 }

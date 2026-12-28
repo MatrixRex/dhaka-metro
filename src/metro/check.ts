@@ -126,6 +126,8 @@ export function* checkMetroSteps(
     if (st.roof !== 'vault' && st.roof !== 'shells') bad(`unknown roof ${JSON.stringify(st.roof)}`)
     if (st.edge !== 'red' && st.edge !== 'green') bad(`unknown roof edge ${JSON.stringify(st.edge)}`)
     if (!Number.isInteger(st.lifts) || st.lifts < 0) bad(`lifts ${st.lifts} is not a whole number`)
+    for (const v of [st.split?.north, st.split?.south])
+      if (v && !(finite(v.length) && v.length > 0 && finite(v.apart))) bad('a split needs a length above 0 and a distance apart')
     for (const p of [...(st.north ?? []), ...(st.south ?? [])]) {
       if (p.type !== 'split' || !(finite(p.length) && p.length > 0)) bad('an approach piece is not a split {length}')
     }
@@ -194,11 +196,25 @@ export function* checkMetroSteps(
     if ([-0.5, -0.25, 0, 0.25, 0.5].some((k) => Math.abs(heightAt(curve, s + k * st.length) - RAIL_HEIGHT) > 0.2))
       warn(`the line is not ${RAIL_HEIGHT} m high here: stations are built at that height only`)
     if (s - st.length / 2 < -0.5 || s + st.length / 2 > curve.length + 0.5) warn('reaches past the end of the line')
-    const platform = 2 * dimsFor('side', st.length, st.model).platformHalf
+    const island = st.kind === 'island' && !st.model
+    const platform = 2 * dimsFor(island ? 'island' : 'side', st.length, st.model).platformHalf
     if (platform < TRAIN) warn(`its platforms are ${Math.round(platform)} m, shorter than the ${TRAIN} m train`)
-    if (st.kind === 'island') warn('island platforms are not built yet: it gets side platforms')
+    if (st.kind === 'island' && st.model) warn('an island with a model of its own is built as the model is')
+    if (island) {
+      warn('island: built in the World Map; the game gets side platforms until phase 6')
+      for (const [name, dir, other] of [['north', -1, at[i - 1]], ['south', 1, next]] as const) {
+        const v = st.split?.[name]
+        if (!v) {
+          if (other) warn(`its ${name} side has no approach: it takes the usual one`)
+          continue
+        }
+        for (const [value, limits, what] of [[v.length, METRO_LIMITS.approach, 'approach'], [v.apart, METRO_LIMITS.apart, 'distance apart']] as const)
+          if (!within(value, limits)) warn(`the ${name} ${what} of ${value} m is outside ${limits.join('-')} m`)
+        if (other && st.length / 2 + v.apart + v.length > dir * (other.s - s) - other.st.length / 2) warn(`the ${name} approach runs into ${other.st.en}`)
+      }
+    }
     // Entrances are built as they are written: nothing moves them or takes them away, so say what is wrong.
-    const dims = dimsFor('side', st.length, st.model)
+    const dims = dimsFor(island ? 'island' : 'side', st.length, st.model)
     const taken: { id: string; x0: number; x1: number; z0: number; z1: number }[] = []
     let near: Outline[] | undefined
     for (const e of st.entrances ?? []) {

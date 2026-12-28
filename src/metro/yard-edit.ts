@@ -2,8 +2,10 @@
 // dragged off it is a buffer again (rejoin), and what joins a track or the line that moved goes with
 // it (followTracks). Both take the tracks as they were and the edits, and give edits back, to be
 // made in the same step. Pure.
-import type { MetroPoint, MetroSpan, MetroTrack, TrackJoin } from '../worldmap/types.ts'
-import { centreCurve, chainPoints, OFFSET } from './line.ts'
+import type { MetroPoint, MetroSpan, MetroStation, MetroTrack, TrackJoin } from '../worldmap/types.ts'
+import { centreCurve, chainPoints, offsetCurve, OFFSET } from './line.ts'
+import { lineSpreads } from './plan-input.ts'
+import { runningParent, type LineCurve } from './running.ts'
 import { portCurve, type Port } from './ports.ts'
 import { frameAt, type Pt, type Sampled } from './spline.ts'
 import { footOn, layYard, placeOn, type Yard } from './yard.ts'
@@ -23,8 +25,29 @@ const r2 = (v: number) => Math.round(v * 100) / 100
 
 type Made = { of: string; curve?: Sampled }
 const held: Made[] = []
+const islandsHeld: { of: string; base: Sampled; curve: LineCurve }[] = []
+/** What `lineCurve` asks of a station. */
+export type CurveStation = Pick<MetroStation, 'x' | 'z' | 'length'> & Partial<Pick<MetroStation, 'kind' | 'split' | 'model'>>
+/** The line's centre curve with its running tracks where islands hold them apart; the same object
+ *  while the line and the islands are the same, and the plain centre curve without any. */
+export function lineCurve(points: readonly MetroPoint[], spans: readonly MetroSpan[], stations: readonly CurveStation[] = []): LineCurve | undefined {
+  const base = centreLine(points, spans)
+  if (!base || !stations.some((s) => s.kind === 'island' && !s.model)) return base
+  const of = JSON.stringify(stations.map((s) => [s.x, s.z, s.length, s.kind, s.split, s.model]))
+  const i = islandsHeld.findIndex((m) => m.of === of && m.base === base)
+  let made = i < 0 ? undefined : islandsHeld.splice(i, 1)[0]
+  if (!made) {
+    const { half } = lineSpreads(points, spans, stations as readonly MetroStation[])
+    const side = (k: -1 | 1) => offsetCurve(base, (arc) => k * half(arc))
+    made = { of, base, curve: { ...base, running: [side(-1), side(1)] } }
+  }
+  islandsHeld.unshift(made)
+  islandsHeld.length = Math.min(islandsHeld.length, 2)
+  return made.curve
+}
+
 /** The line's centre curve, the same object while the line is the same; undefined when its spans are not one chain. */
-export function lineCurve(points: readonly MetroPoint[], spans: readonly MetroSpan[]): Sampled | undefined {
+function centreLine(points: readonly MetroPoint[], spans: readonly MetroSpan[]): Sampled | undefined {
   const of = JSON.stringify([points.map((p) => [p.id, p.x, p.z, p.h]), spans.map((s) => [s.a, s.b])])
   // The line as it is and as a drag shows it are asked for in turn.
   const i = held.findIndex((m) => m.of === of)
@@ -54,10 +77,11 @@ export function snapTrack(yard: Yard, line: Sampled | undefined, x: number, z: n
     best = { to, x: at[0], z: at[1], s: f.s, tx: t.dx, tz: t.dz, d }
   }
   for (const t of yard.tracks.values()) if (!skip?.(t.id)) look(t.id, t.curve, 0)
-  if (line) {
-    look(0, line, -OFFSET)
-    look(1, line, OFFSET)
-  }
+  if (line)
+    for (const k of [0, 1] as const) {
+      const r = runningParent(line, k)
+      look(k, r.curve, r.u0)
+    }
   for (const port of ports) {
     const d = Math.hypot(port.x - x, port.z - z)
     if (d <= ((best as Snap | null)?.d ?? reach) && !skip?.(port.to)) best = { to: port.to, x: port.x, z: port.z, s: 0, tx: port.tx, tz: port.tz, d, port }
@@ -125,9 +149,10 @@ export function rejoin(before: readonly MetroTrack[], edits: readonly TrackEdit[
         if (t[end]!.side) continue
         // Only the way it leaves may have turned round.
         const only = to === 0 || to === 1 ? undefined : yard.tracks.get(to!)
-        const c = only ? only.curve : line
+        const running = (to === 0 || to === 1) && line ? runningParent(line, to) : undefined
+        const c = only ? only.curve : (running?.curve ?? line)
         if (!c) continue
-        const u0 = to === 0 ? -OFFSET : to === 1 ? OFFSET : 0
+        const u0 = running?.u0 ?? 0
         const f = frameAt(c, footOn(c, ...at).s),
           p = placeOn(c, footOn(c, ...at).s, u0)
         const dir = joinDir({ x: p[0], z: p[1], tx: f.dx, tz: f.dz }, pointOf(t, next))
@@ -175,7 +200,7 @@ export function followTracks(before: readonly MetroTrack[], edits: readonly Trac
     const t = after.get(id)
     if (!t || own.has(id)) continue
     const next: MetroTrack = { ...t }
-    type Parent = { from: Sampled; to: Sampled; u0: number; end: 'start' | 'end' }
+    type Parent = { from: Sampled; to: Sampled; u0: number; end: 'start' | 'end'; k?: 0 | 1 }
     const parents: Parent[] = []
     for (const end of ['start', 'end'] as const) {
       const j = t[end]
@@ -187,7 +212,8 @@ export function followTracks(before: readonly MetroTrack[], edits: readonly Trac
         if (from && !to) delete next[end]
         else if (from && to && JSON.stringify(from) !== JSON.stringify(to)) parents.push({ from: portCurve(from), to: portCurve(to), u0: 0, end })
       } else if (j.to === 0 || j.to === 1) {
-        if (lineMoved && lineBefore && lineAfter) parents.push({ from: lineBefore, to: lineAfter, u0: j.to ? OFFSET : -OFFSET, end })
+        // Everything follows the centre curve, so that a changed split drags nothing sideways; the joined end its own track.
+        if (lineMoved && lineBefore && lineAfter) parents.push({ from: lineBefore, to: lineAfter, u0: j.to ? OFFSET : -OFFSET, end, k: j.to })
       } else if (changed.has(j.to)) {
         const from = was.tracks.get(j.to)?.curve,
           to = now.tracks.get(j.to)?.curve
@@ -217,8 +243,12 @@ export function followTracks(before: readonly MetroTrack[], edits: readonly Trac
           const b = frameAt(best!.to, s)
           return Math.hypot(a.x - b.x, a.z - b.z) < 0.05 && a.dx * b.dx + a.dz * b.dz > 0.9999
         })
-        if (stays) continue
-        const p = placeOn(best.to, f.s, f.u, f.along)
+        let p: Pt = stays ? [x, z] : placeOn(best.to, f.s, f.u, f.along)
+        const joined = best.k !== undefined && i === (best.end === 'start' ? 0 : n - 1) && t[best.end]?.to === best.k
+        if (joined && ((lineBefore as LineCurve).running || (lineAfter as LineCurve).running)) {
+          const r = runningParent(lineAfter!, best.k!)
+          p = placeOn(r.curve, footOn(r.curve, ...p).s, r.u0)
+        } else if (stays) continue
         line[2 * i] = r2(p[0])
         line[2 * i + 1] = r2(p[1])
       }

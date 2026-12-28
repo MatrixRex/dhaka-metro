@@ -4,13 +4,15 @@ import { layYard, type Yard } from '../../../src/metro/yard.ts'
 // steps that are committed.
 import { arcOf, geometryOf, movePart, movePillar, newPillar, pillarParts, placeOf, relaySpan, retype, SPACING, type Frame, type MetroData, type NewPillar, type PillarPart, type PillarType } from '../../../src/metro/edit.ts'
 import { branchTracks, planLinks } from '../../../src/metro/branch-input.ts'
-import { metroGeometry, metroPlanInput, type MetroGeometry, type MetroPlanInput } from '../../../src/metro/plan-input.ts'
+import { lineSpreads, metroGeometry, metroPlanInput, type MetroGeometry, type MetroPlanInput } from '../../../src/metro/plan-input.ts'
 import { cut, extended, followLine, heightOf, removed, setHeights, slope, type Line } from '../../../src/metro/line-edit.ts'
 import { chainPoints } from '../../../src/metro/line.ts'
 import { frameAt, nearest } from '../../../src/metro/spline.ts'
 import { PILLAR_FROM } from '../../../src/metro/height.ts'
 import { editStation, stationArc, type StationEdit } from '../../../src/metro/station-edit.ts'
 import { halfOf } from '../../../src/stationsite.ts'
+import { DEFAULT_SPLIT } from '../../../src/metro/running.ts'
+import { TRACK } from '../../../src/metro/spread.ts'
 import { EXIT_LETTERS, LANDING, STAIR_X, footprint, kitEntrances, snapAlong } from '../../../src/stationgen/entrance-shape.ts'
 import { dimsFor } from '../../../src/stationgen/types.ts'
 import { createRoadSections, type RoadSections } from '../../../src/roads/section.ts'
@@ -80,7 +82,7 @@ function workedOut(store: MapStore, shown: boolean): MetroPlanInput {
   if (!d.points.length || !d.stations.length || !drawn) return input
   const yard = yardOf(store, shown),
     g = metroGeometry(d.points, d.spans, d.stations)
-  const tracks = branchTracks(yard, g),
+  const tracks = branchTracks(yard, g, lineSpreads(d.points, d.spans, d.stations).spreads),
     links = planLinks(yard, g)
   return { ...input, ...(tracks.length && { tracks }), ...(links.length && { links }) }
 }
@@ -124,24 +126,57 @@ export function pillarAt(d: MetroData, at: Point, tol: number): string | null {
   return best
 }
 
+/** How much wider each side of the deck is at an arc of the centre line, where islands hold the tracks apart. */
+export function widerAt(d: MetroData): (arc: number) => number {
+  if (!d.stations.some((s) => s.kind === 'island' && !s.model)) return () => 0
+  const { half } = lineSpreads(d.points, d.spans, d.stations)
+  return (arc) => half(arc) - TRACK
+}
+
+/** The sides of an island station as they are built: a side without values has the usual ones, except
+ *  towards an end of the line, where the tracks stay apart. */
+export function splitsOf(d: MetroData, st: MetroStation): NonNullable<MetroStation['split']> {
+  const g = geometryOf(d)
+  const arc = stationArc(g, st)
+  const north = st.split?.north ?? (d.stations.some((s) => s.id !== st.id && stationArc(g, s) < arc) ? DEFAULT_SPLIT : undefined),
+    south = st.split?.south ?? (d.stations.some((s) => s.id !== st.id && stationArc(g, s) > arc) ? DEFAULT_SPLIT : undefined)
+  return { ...(north && { north }), ...(south && { south }) }
+}
+
+/** The line's own curve between two arcs: how far it turns, degrees, and its least radius, metres. */
+export function lineBend(g: MetroGeometry, a: number, b: number): { turn: number; radius: number } {
+  const c = g.centre
+  let radius = Infinity
+  for (let s = Math.max(10, a); s <= Math.min(c.length - 10, b); s += 5) {
+    const p = frameAt(c, s - 10),
+      q = frameAt(c, s + 10)
+    const angle = Math.abs(Math.atan2(p.dx * q.dz - p.dz * q.dx, p.dx * q.dx + p.dz * q.dz))
+    if (angle > 1e-6) radius = Math.min(radius, 20 / angle)
+  }
+  const p = frameAt(c, a),
+    q = frameAt(c, b)
+  return { turn: (Math.abs(Math.atan2(p.dx * q.dz - p.dz * q.dx, p.dx * q.dx + p.dz * q.dz)) * 180) / Math.PI, radius }
+}
+
 /** The span whose deck is under a place. */
 export function spanAt(d: MetroData, at: Point, tol: number): string | null {
   if (!d.spans.length) return null
   const g = geometryOf(d)
   const hit = nearest(g.centre, at.x, at.z)
-  if (hit.d > Math.max(DECK_HALF, tol)) return null
+  if (hit.d > Math.max(DECK_HALF + widerAt(d)(hit.s), tol)) return null
   return d.spans.find((v) => hit.s >= g.spans.get(v.id)![0] && hit.s <= g.spans.get(v.id)![1])?.id ?? null
 }
 
 /** Lines along both sides of the deck of a span. */
-export function spanLines(g: MetroGeometry, id: string, half = DECK_HALF): Ring[] {
+export function spanLines(g: MetroGeometry, id: string, half = DECK_HALF, wider: (arc: number) => number = () => 0): Ring[] {
   const range = g.spans.get(id)
   if (!range) return []
   const [a, b] = range
   const n = Math.max(1, Math.ceil((b - a) / 4))
-  return [-half, half].map((u) =>
+  return [-1, 1].map((side) =>
     Array.from({ length: n + 1 }, (_, i) => {
-      const p = beside(frameAt(g.centre, a + ((b - a) * i) / n), u)
+      const s = a + ((b - a) * i) / n
+      const p = beside(frameAt(g.centre, s), side * (half + wider(s)))
       return [p.x, p.z]
     }).flat(),
   )
@@ -165,7 +200,7 @@ export function stationAt(d: MetroData, at: Point): string | null {
 
 // --- Entrances: they live in station space (`along` from the middle, `out` to one side), bent with the line ---
 
-const dimsAt = (st: MetroStation) => dimsFor('side', st.length, st.model)
+const dimsAt = (st: MetroStation) => dimsFor(st.model ? 'side' : st.kind, st.length, st.model)
 
 /** The place `along` metres from a station's middle, u right of the line. */
 const inStation = (g: MetroGeometry, mid: number, along: number, u: number) => beside(frameAt(g.centre, mid + along), u)
@@ -219,7 +254,7 @@ export function withEntrance(st: MetroStation, letter: string, patch: Partial<Me
     entrances: st.entrances.map((e) => {
       if (e.id !== letter) return e
       const next = { ...e, ...patch }
-      if (patch.along !== undefined && patch.along !== e.along) next.along = snapAlong(patch.along, st.length, st.model)
+      if (patch.along !== undefined && patch.along !== e.along) next.along = snapAlong(patch.along, st.length, st.model, st.kind)
       if (patch.out !== undefined) next.out = clampOut(patch.out)
       return clearOfBox(st, next)
     }),
@@ -233,7 +268,7 @@ export function draggedEntrance(store: MapStore, id: string, letter: string, to:
   if (!st) return null
   const g = geometryOf(d)
   const hit = nearest(g.centre, to.x, to.z)
-  const along = snapAlong(hit.s - stationArc(g, st), st.length, st.model)
+  const along = snapAlong(hit.s - stationArc(g, st), st.length, st.model, st.kind)
   return withEntrance(st, letter, { along, side: hit.side < 0 ? -1 : 1, out: hit.d })
 }
 
@@ -250,25 +285,34 @@ export function newEntrance(st: MetroStation, side: -1 | 1): MetroEntrance | str
   const taken = st.entrances.flatMap((e) => footprint(kitEntrances([e])[0], dims))
   const places: MetroEntrance[] = []
   for (let along = -st.length / 2 + dims.bay / 2; along < st.length / 2; along += dims.bay)
-    for (const dir of [along < 0 ? -1 : 1, along < 0 ? 1 : -1] as const) places.push(clearOfBox(st, { id, side, along: snapAlong(along, st.length, st.model), out: STAIR_X, dir, type: 'stair', lifts: 0 }))
+    for (const dir of [along < 0 ? -1 : 1, along < 0 ? 1 : -1] as const) places.push(clearOfBox(st, { id, side, along: snapAlong(along, st.length, st.model, st.kind), out: STAIR_X, dir, type: 'stair', lifts: 0 }))
   // the stair coming down towards the middle of the station goes first
   places.sort((a, b) => Math.abs(a.along) - Math.abs(b.along))
   return (
     places.find((p) => footprint(kitEntrances([p])[0], dims).every((r) => taken.every((t) => r.x1 <= t.x0 || r.x0 >= t.x1 || r.z1 <= t.z0 || r.z0 >= t.z1))) ??
     // nowhere free: beside the middle, to be dragged where it belongs
-    clearOfBox(st, { id, side, along: snapAlong(LANDING, st.length, st.model), out: STAIR_X, dir: 1, type: 'stair', lifts: 0 })
+    clearOfBox(st, { id, side, along: snapAlong(LANDING, st.length, st.model, st.kind), out: STAIR_X, dir: 1, type: 'stair', lifts: 0 })
   )
 }
 
-export type StationHandle = 'move' | -1 | 1
+export type StationHandle = 'move' | -1 | 1 | 'north' | 'south'
 
-/** The round handles of a station: its middle and its two ends, on the line. */
+/** The round handles of a station: its middle and its two ends, on the line, and on an island where
+ *  each approach ends. */
 export function stationHandles(store: MapStore, id: string): { x: number; z: number; part: StationHandle }[] {
   const st = shownStation(store, id)
   if (!st) return []
   const g = geometryOf(metroData(store))
   const mid = stationArc(g, st)
-  return ([['move', 0], [-1, -1], [1, 1]] as const).map(([part, k]) => ({ ...beside(frameAt(g.centre, mid + (k * st.length) / 2), 0), part }))
+  const own: [StationHandle, number][] = [['move', 0], [-1, -st.length / 2], [1, st.length / 2]]
+  if (st.kind === 'island' && !st.model) {
+    const split = splitsOf(metroData(store), st)
+    for (const [side, k] of [['north', -1], ['south', 1]] as const) {
+      const v = split[side]
+      if (v) own.push([side, k * (st.length / 2 + v.apart + v.length)])
+    }
+  }
+  return own.map(([part, at]) => ({ ...beside(frameAt(g.centre, mid + at), 0), part }))
 }
 
 export type StationPlan = { edit: StationEdit; edits: Edit[] }
@@ -284,6 +328,18 @@ export function planStation(store: MapStore, id: string, to: { arc?: number; len
   edit.added.forEach((p, i) => edits.push({ layer: 'metroPillars', id: ids[i], after: { id: ids[i], ...p } }))
   for (const gone of edit.removed) edits.push({ layer: 'metroPillars', id: gone, after: null })
   return { edit, edits }
+}
+
+/** The approach of one side of an island station made another length, as edits. */
+export function planApproach(store: MapStore, id: string, side: 'north' | 'south', length: number): StationPlan | null {
+  const st = store.get('metroStations', id) as MetroStation | undefined
+  const v = st && splitsOf(metroData(store), st)[side]
+  if (!st || !v) return null
+  const [short, long] = METRO_LIMITS.approach
+  const next = Math.round(Math.min(long, Math.max(short, length)))
+  const station: MetroStation = { ...st, split: { ...st.split, [side]: { length: next, apart: v.apart } } }
+  const edits: Edit[] = next === v.length ? [] : [{ layer: 'metroStations', id, after: station as unknown as Edit['after'] }]
+  return { edit: { station, changed: [], added: [], removed: [] }, edits }
 }
 
 /** The same edits as what is shown while dragging. */
@@ -302,7 +358,7 @@ export function metroOutlines(d: MetroData, t: Target, station?: MetroStation): 
     const st = station ?? d.stations.find((v) => v.id === t.id)
     return st ? [{ line: stationOutline(g, st), closed: true }] : []
   }
-  if (t.layer === 'metroSpans') return spanLines(g, t.id).map((line) => ({ line, closed: false }))
+  if (t.layer === 'metroSpans') return spanLines(g, t.id, DECK_HALF, widerAt(d)).map((line) => ({ line, closed: false }))
   const p = d.pillars.find((v) => v.id === t.id)
   return p ? partsOnMap(g, p).map((part) => ({ line: part.ring, closed: true })) : []
 }
@@ -392,17 +448,22 @@ export function createMetroActions(store: MapStore, network: () => RoadNetwork) 
   let sections: { of: RoadNetwork; line: string; made: RoadSections } | undefined
 
   /** The legs the planner would give a portal there over the present roads. */
-  function frameAtArc(arc: number): Frame {
+  const frameAtArc = (arc: number): Frame => framesAt([arc])[0]
+  /** The same for several places, planned once. */
+  function framesAt(arcs: readonly number[]): Frame[] {
     const d = metroData(store)
-    const s = geometryOf(d).chainage(arc)
+    const g = geometryOf(d)
     const of = network()
     if (sections?.of !== of || sections.line !== line6.sign()) sections = { of, line: line6.sign(), made: createRoadSections(of) }
-    const plan = planLine6(sections.made, { pillars: [{ id: 'new', s, type: 'portal' }], spans: [] })
-    const found = plan.segments.flatMap((seg) => seg.plans).find((p) => p.id === 'new')?.plan
-    if (found?.type !== 'portal') return { left: 8, right: 8 }
-    const legs = found.legs.map((x) => Math.round(x * 10) / 10)
-    const mid = legs.slice(1, -1)
-    return { left: -legs[0], right: legs.at(-1)!, ...(mid.length && { mid }) }
+    const pillars = arcs.map((arc, i) => ({ id: `new${i}`, s: g.chainage(arc), type: 'portal' as const })).sort((a, b) => a.s - b.s)
+    const plans = planLine6(sections.made, { pillars, spans: [] }).segments.flatMap((seg) => seg.plans)
+    return arcs.map((_, i) => {
+      const found = plans.find((p) => p.id === `new${i}`)?.plan
+      if (found?.type !== 'portal') return { left: 8, right: 8 }
+      const legs = found.legs.map((x) => Math.round(x * 10) / 10)
+      const mid = legs.slice(1, -1)
+      return { left: -legs[0], right: legs.at(-1)!, ...(mid.length && { mid }) }
+    })
   }
 
   const put = (p: MetroPillar): Edit => ({ layer: 'metroPillars', id: p.id, after: p })
@@ -491,6 +552,25 @@ export function createMetroActions(store: MapStore, network: () => RoadNetwork) 
       const frame = type === 'portal' && (p.left === undefined || p.right === undefined) ? frameAtArc(arcOf(geometryOf(d), p)!) : undefined
       save(`Make ${id} a ${TYPE_NAME[type]}`, retype(p, type, frame))
     },
+    /** Several pillars made one type, as one step. */
+    types(ids: readonly string[], type: PillarType) {
+      const d = metroData(store)
+      const g = geometryOf(d)
+      const list = ids.flatMap((id) => {
+        const p = get(id)
+        return p && p.type !== type ? [p] : []
+      })
+      const bare = type === 'portal' ? list.filter((p) => p.left === undefined || p.right === undefined) : []
+      const frames = bare.length ? framesAt(bare.map((p) => arcOf(g, p)!)) : []
+      if (list.length) store.commit(`Make ${list.length} pillars ${TYPE_NAME[type]}`, list.map((p) => put(retype(p, type, frames[bare.indexOf(p)]))))
+    },
+    /** The middle legs of a frame: these and no others. */
+    mid(id: string, legs: readonly number[]) {
+      const p = get(id)
+      if (!p) return
+      const { mid, ...rest } = p
+      save(`Set the middle legs of ${id}`, { ...rest, ...(legs.length && { mid: [...legs].sort((a, b) => a - b) }) })
+    },
     /** A heavy pillar on two legs, or as one block again. */
     frame(id: string, on: boolean) {
       const p = get(id)
@@ -516,7 +596,7 @@ export function createMetroActions(store: MapStore, network: () => RoadNetwork) 
       if (p) save(`Set ${Object.keys(patch).join(', ')} of ${id}`, { ...p, ...patch })
     },
     /** An attribute of a span; undefined takes it away. */
-    span(id: string, key: 'pier' | 'ohe' | 'oheSpacing', value: MetroSpan[typeof key]) {
+    span(id: string, key: 'pier' | 'pierStyle' | 'ohe' | 'oheSpacing', value: MetroSpan[typeof key]) {
       const v = store.get('metroSpans', id) as MetroSpan | undefined
       if (!v) return
       const next = { ...v, [key]: value } as MetroSpan

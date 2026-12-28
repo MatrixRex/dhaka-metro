@@ -16,6 +16,7 @@ import { formatLayer, parseLayer } from '../../src/worldmap/format.ts'
 import { branchTracks, planLinks } from '../../src/metro/branch-input.ts'
 import { layYard } from '../../src/metro/yard.ts'
 import { portsOf } from '../../src/metro/ports.ts'
+import { forGame } from '../../src/metro/game-layers.ts'
 import { lineCurve } from '../../src/metro/yard-edit.ts'
 import { footbridgesModule, landmarksModule, packCorridor, metroPlanModule, wallsModule, yardModule } from '../../src/worldmap/pack.ts'
 import { metroGeometry, metroPlanInput } from '../../src/metro/plan-input.ts'
@@ -146,11 +147,14 @@ report.footbridges.changed = !existsSync(FOOTBRIDGES) || readFileSync(FOOTBRIDGE
 say('footbridges:', state.footbridges.features.length, 'sites,', report.footbridges.changed ? 'CHANGED' : 'unchanged')
 
 // ---- viaduct --------------------------------------------------------------------------------------
-const plan = metroPlanInput(state.metroPoints.features, state.metroSpans.features, state.metroStations.features, state.metroPillars.features)
+// Until the game has island platforms it is baked with side ones (src/metro/game-layers.ts).
+const game = forGame({ points: state.metroPoints.features, spans: state.metroSpans.features, stations: state.metroStations.features, tracks: state.metroTracks.features, links: state.metroLinks.features })
+for (const msg of game.left) say('WARNING game:', msg)
+const plan = metroPlanInput(state.metroPoints.features, state.metroSpans.features, game.stations, state.metroPillars.features)
 if (state.metroPoints.features.length && state.metroStations.features.length) {
   const curve = lineCurve(state.metroPoints.features, state.metroSpans.features)
-  const yard = layYard(state.metroTracks.features, undefined, curve, true, state.metroLinks.features, portsOf(state.metroStations.features, curve))
-  const g = metroGeometry(state.metroPoints.features, state.metroSpans.features, state.metroStations.features)
+  const yard = layYard(game.tracks, undefined, curve, true, game.links, portsOf(game.stations, curve))
+  const g = metroGeometry(state.metroPoints.features, state.metroSpans.features, game.stations)
   const branches = branchTracks(yard, g),
     links = planLinks(yard, g)
   if (branches.length) plan.tracks = branches
@@ -166,9 +170,9 @@ report.walls.changed = !existsSync(WALLS) || readFileSync(WALLS, 'utf8') !== wal
 say('walls:', state.walls.features.length, 'walls,', report.walls.changed ? 'CHANGED' : 'unchanged')
 
 // ---- drawn tracks ---------------------------------------------------------------------------------
-const yardText = yardModule(state.metroTracks.features, state.metroPoints.features, state.metroSpans.features, state.metroLinks.features, state.metroStations.features)
+const yardText = yardModule(game.tracks, state.metroPoints.features, state.metroSpans.features, game.links, game.stations)
 report.yard.changed = !existsSync(YARD) || readFileSync(YARD, 'utf8') !== yardText
-say('tracks:', state.metroTracks.features.length, 'drawn,', report.yard.changed ? 'CHANGED' : 'unchanged')
+say('tracks:', game.tracks.length, 'drawn,', report.yard.changed ? 'CHANGED' : 'unchanged')
 
 // ---- traffic marks --------------------------------------------------------------------------------
 // Hand-marked junctions of src/traffic/map.json must still find their junction, and not far from

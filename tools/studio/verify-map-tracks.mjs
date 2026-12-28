@@ -77,6 +77,11 @@ try {
     await page.waitForTimeout(500)
   }
 
+  // The map's own drawn tracks and the links on them are cleared here (nothing is saved).
+  await M(() => {
+    const { store } = window.__worldmap
+    store.commit('Clear drawn tracks', store.state.metroTracks.features.map((t) => ({ layer: 'metroTracks', id: t.id, after: null })))
+  })
   const depot = await M(async () => (await import('/src/worldmap/geo.ts')).fromLatLon(23.877, 90.356))
   await M((d) => {
     const { view, setGroup, split } = window.__worldmap
@@ -121,7 +126,7 @@ try {
   await page.keyboard.press('v')
   let q = await on2d(at(20, 30))
   await page.mouse.click(q.x, q.y)
-  check((await M(() => window.__worldmap.select.selection.map((t) => t.id).join())) === 'mt4', 'a click on the map selects a track')
+  check((await M(() => window.__worldmap.select.selection.map((t) => t.id).join())) === (await tracks())[3].id, 'a click on the map selects a track')
   // A point in the middle of its one edge, dragged south.
   q = await on2d(at(2.5, 30))
   const to = await on2d(at(2.5, 62))

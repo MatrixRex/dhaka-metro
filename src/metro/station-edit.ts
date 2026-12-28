@@ -50,7 +50,7 @@ export function editStation(d: MetroData, id: string, to: { arc?: number; length
     ...(f && { x: r2(f.x), z: r2(f.z) }),
     length,
     // The entrances move out or in with the ends, each still in the middle of a bay.
-    ...(length !== st.length && { entrances: st.entrances.map((e) => ({ ...e, along: snapAlong((e.along * length) / st.length, length, st.model) })) }),
+    ...(length !== st.length && { entrances: st.entrances.map((e) => ({ ...e, along: snapAlong((e.along * length) / st.length, length, st.model, st.kind) })) }),
   }
   const out: StationEdit = { station, changed: [], added: [], removed: [] }
 

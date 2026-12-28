@@ -2,6 +2,7 @@
 // walls, go on as drawn tracks. A drawn end joined to one (`to` the station, `dir` its end, `side`
 // the service line) starts there, tangent to the line and level with it. Pure.
 import type { StationModel } from '../stationgen/types'
+import type { MetroStation } from '../worldmap/types.ts'
 import { heightAt } from './height.ts'
 import { frameAt, nearest, type Sampled } from './spline.ts'
 
@@ -9,7 +10,7 @@ import { frameAt, nearest, type Sampled } from './spline.ts'
 export const PORT_U = 13.5
 export const PORT_GAP = 0.2
 
-export type PortStation = { id: string; x: number; z: number; length: number; model?: StationModel }
+export type PortStation = { id: string; x: number; z: number; length: number; model?: StationModel; kind?: MetroStation['kind']; split?: MetroStation['split'] }
 export type Port = {
   to: string
   /** the station end: +1 with the chainage */

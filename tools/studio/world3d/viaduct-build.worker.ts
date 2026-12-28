@@ -78,7 +78,7 @@ function station({ token, index, origin }: Extract<BuildRequest, { kind: 'statio
 
 async function cells(request: Extract<BuildRequest, { kind: 'yard' }>) {
   const { token, features, points, spans, links, stations = [], segments, have } = request
-  const curve = lineCurve(points, spans)
+  const curve = lineCurve(points, spans, stations)
   yard = layYard(features, yard, curve, false, links, portsOf(stations, curve))
   const plan = planYard(yard, handovers(segments, yard))
   const answer = (a: YardAnswer, transfer?: ArrayBufferLike[]) => send({ kind: 'yard', token, answer: a }, transfer)

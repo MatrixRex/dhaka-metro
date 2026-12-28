@@ -23,7 +23,11 @@ import { clusterOf, gapOf, setGap, kindOf, likeRoad, middleOfRoad, setMiddle, MI
 import type { EndCap, PointValues } from '../../../src/worldmap/roadedit.ts'
 import { writePoint } from '../../../src/worldmap/roadprops.ts'
 import { SPACING, type PillarPart } from '../../../src/metro/edit.ts'
-import { TYPE_NAME, createMetroActions, metroData, pillarText, yardOf } from './metro-edit'
+import { lineBend, splitsOf, TYPE_NAME, createMetroActions, metroData, pillarText, yardOf } from './metro-edit'
+import { DEFAULT_SPLIT } from '../../../src/metro/running.ts'
+import { minRadius } from '../../../src/metro/spread.ts'
+import { stationArc } from '../../../src/metro/station-edit.ts'
+import { geometryOf } from '../../../src/metro/edit.ts'
 import { planJoints } from '../../../src/worldmap/walls.ts'
 import { planWall } from '../../../src/wallgen/plan.ts'
 import wallParams from '../../../src/wallgen/params.json'
@@ -1062,7 +1066,14 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     const t = sel[0]
     if (sel.length > 1) {
       folder.title = `Properties: ${sel.length} ${KIND[t.layer]}s`
-      if (t.layer === 'metroPillars') addAction('Delete', () => select.deleteSelected())
+      if (t.layer === 'metroPillars') {
+        const types = sel.map((v) => (store.get('metroPillars', v.id) as MetroPillar | undefined)?.type)
+        const same = types.every((v) => v === types[0]) ? types[0]! : ''
+        addChoice('type', same, { ...(!same && { Mixed: '' }), ...Object.fromEntries(PILLAR_TYPES.map((v) => [TYPE_NAME[v], v])) }, (v) => {
+          if (v && !refused(['metroPillars'])) metro.types(sel.map((p) => p.id), v as MetroPillar['type'])
+        })
+        addAction('Delete', () => select.deleteSelected())
+      }
       if (t.layer === 'metroPoints') {
         addHeight(sel.map((v) => v.id))
         if (sel.length === 2)
@@ -1149,6 +1160,12 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
       addChoice('roof edge', st.edge, { Red: 'red', Green: 'green' }, (edge) => set({ edge: edge as MetroStation['edge'] }))
     }
     folder.addBinding({ at: `x ${st.x.toFixed(1)}, z ${st.z.toFixed(1)}` }, 'at', { label: 'middle', readonly: true })
+    const d = metroData(store)
+    const g = geometryOf(d)
+    const mid = stationArc(g, st)
+    const own = lineBend(g, mid - st.length / 2, mid + st.length / 2)
+    folder.addBinding({ line: `turns ${own.turn.toFixed(1)}°, least radius ${own.radius > 20000 ? 'straight' : `${Math.round(own.radius)} m`}` }, 'line', { label: 'line', readonly: true })
+    if (!st.model) addPlatform(st, set)
     for (const e of st.entrances)
       folder.addButton({ title: `Exit ${e.id}: ${ENTRANCE_NAME[entranceKind(e)]}, ${e.side < 0 ? 'west' : 'east'}` }).on('click', () => select.select({ layer: 'metroStations', id: st.id, arm: e.id }))
     for (const side of [-1, 1] as const)
@@ -1159,6 +1176,41 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
         else select.select({ layer: 'metroStations', id: st.id, arm: made.letter })
       })
     addChecks(t)
+  }
+
+  /** Side or island platforms, and on an island how the tracks come apart towards each end. */
+  function addPlatform(st: MetroStation, set: (patch: Partial<MetroStation>) => void) {
+    addChoice('platform', st.kind, { Side: 'side', Island: 'island' }, (kind) => {
+      set({ kind: kind as MetroStation['kind'], ...(kind === 'island' && !(st.split?.north || st.split?.south) && { split: { north: { ...DEFAULT_SPLIT }, south: { ...DEFAULT_SPLIT } } }) })
+    })
+    if (st.kind !== 'island') return
+    const d = metroData(store)
+    const g = geometryOf(d)
+    const mid = stationArc(g, st)
+    const split = splitsOf(d, st)
+    for (const [side, k] of [['north', -1], ['south', 1]] as const) {
+      const v = split[side]
+      const end = !d.stations.some((s) => s.id !== st.id && (stationArc(g, s) - mid) * k > 0)
+      const put = (next: { length: number; apart: number } | undefined) => {
+        const { [side]: _old, ...rest } = st.split ?? {}
+        set({ split: { ...rest, ...(next && { [side]: next }) } })
+      }
+      if (end)
+        folder.addBinding({ apart: !v }, 'apart', { label: `${side}: apart to the line's end` }).on('change', (ev: { value: boolean }) => {
+          if (applying) return
+          put(ev.value ? undefined : { ...DEFAULT_SPLIT })
+          later()
+        })
+      if (!v) continue
+      const within = (n: number, [lo, hi]: readonly [number, number]) => Math.round(Math.min(hi, Math.max(lo, n)))
+      addNumber(`${side} approach m`, v.length, 1, (n) => put({ ...v, length: within(n, METRO_LIMITS.approach) }), `Over this the tracks ease together, ${METRO_LIMITS.approach.join(' to ')} m.`)
+      addNumber(`${side} apart m`, v.apart, 1, (n) => put({ ...v, apart: within(n, METRO_LIMITS.apart) }), 'From the station end the tracks stay at full spread this far.')
+      const from = mid + k * (st.length / 2 + v.apart),
+        to = from + k * v.length
+      const radius = 1 / (1 / minRadius(v.length) + 1 / lineBend(g, Math.min(from, to), Math.max(from, to)).radius)
+      const speed = Math.min(80, Math.floor((Math.sqrt(radius) * 3.6) / 5) * 5)
+      folder.addBinding({ curve: `radius ${Math.round(radius)} m, ${speed} km/h` }, 'curve', { label: `${side} curve`, readonly: true })
+    }
   }
 
   function addEntrance(t: Target) {
@@ -1212,7 +1264,16 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     const part = (label: string, key: PillarPart, value: number, hint: string) => addNumber(label, value, 0.1, (v) => metro.part(p.id, key, v), hint)
     if (p.left !== undefined && p.right !== undefined) {
       addNumber('left leg m', p.left, 0.1, (v) => metro.part(p.id, 'left', -v), 'From the line centre to the outer leg on the left.')
-      p.mid?.forEach((u, i) => part(`middle leg ${i + 1} m`, i, u, 'Right of the line centre; left of it below 0.'))
+      p.mid?.forEach((u, i) => {
+        part(`middle leg ${i + 1} m`, i, u, 'Right of the line centre; left of it below 0.')
+        addAction(`Remove middle leg ${i + 1}`, () => metro.mid(p.id, p.mid!.filter((_, j) => j !== i)))
+      })
+      addAction('Add a middle leg', () => {
+        // half way across the widest gap
+        const legs = [-p.left!, ...(p.mid ?? []), p.right!].sort((a, b) => a - b)
+        const gap = legs.slice(1).reduce((best, v, i) => (v - legs[i] > legs[best + 1] - legs[best] ? i : best), 0)
+        metro.mid(p.id, [...(p.mid ?? []), Math.round((legs[gap] + legs[gap + 1]) * 5) / 10])
+      })
       addNumber('right leg m', p.right, 0.1, (v) => metro.part(p.id, 'right', v), 'From the line centre to the outer leg on the right.')
       if (p.type === 'heavy') addAction('Make one block', () => metro.frame(p.id, false))
     } else if (p.type === 'L') {
@@ -1237,6 +1298,7 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     const names = { pier: 'Pier', portal: 'Portal', heavy: 'Heavy', L: 'L pillar', bridge: 'Heavy with girder' }
     addChoice('new pillars', v.pier ?? '', { Pier: '', ...Object.fromEntries(METRO_PIERS.filter((k) => k !== 'pier').map((k) => [names[k], k])) }, (k) => metro.span(v.id, 'pier', (k || undefined) as MetroSpan['pier']))
     addNumber('spacing m', v.spacing ?? SPACING, 1, (n) => metro.spacing(v.id, Math.min(METRO_LIMITS.spacing[1], Math.max(METRO_LIMITS.spacing[0], n))), 'Lays the pillars of this span out again at exactly this spacing; they keep their types in order.')
+    addChoice('pier style', v.pierStyle ?? '', { Street: '', Plain: 'plain' }, (k) => metro.span(v.id, 'pierStyle', (k || undefined) as MetroSpan['pierStyle']))
     addChoice('catenary', v.ohe ?? '', { Cantilever: '', Portal: 'portal', None: 'none' }, (k) => metro.span(v.id, 'ohe', (k || undefined) as MetroSpan['ohe']))
     addNumber('mast spacing m', v.oheSpacing ?? 0, 1, (n) => metro.span(v.id, 'oheSpacing', n <= 0 ? undefined : Math.min(METRO_LIMITS.oheSpacing[1], Math.max(METRO_LIMITS.oheSpacing[0], n))), '0: a mast at every pillar, as the kit has it.')
     folder.addBinding({ count: String(own) }, 'count', { label: 'pillars', readonly: true })

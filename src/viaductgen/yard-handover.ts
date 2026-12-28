@@ -43,6 +43,12 @@ export function handovers(segments: readonly HandoverSegment[], yard: Yard): Han
     seams = new Map<string, Seam[]>()
   for (const seg of segments)
     for (const b of seg.branches ?? []) {
+      // One that stays on the deck is the viaduct's from end to end.
+      if (b.stop !== undefined) {
+        const t = yard.tracks.get(b.id)
+        if (t) gone.set(b.id, [[0, t.curve.length]])
+        continue
+      }
       const second = b.id.endsWith(':end'),
         id = second ? b.id.slice(0, -4) : b.id
       const t = yard.tracks.get(id)

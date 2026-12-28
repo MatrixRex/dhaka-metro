@@ -34,7 +34,7 @@ import type { Edit, MapStore } from './store'
 import type { EditorTool, SnapState } from './toolbox'
 import { geometryOf, placeOf, type PillarPart } from '../../../src/metro/edit.ts'
 import { moved as movedPoint, type Line as MetroLine } from '../../../src/metro/line-edit.ts'
-import { dragged as draggedPillar, metroData, metroOutlines, partsOnMap, pillarAt, pillarText, spanAt, beside as besideLine, controlAt, controlPointAt, cutEdits, lineEdits, removePoints, planStation, shownStation, stationAt, stationHandles, stationPreviews, stationText, type StationHandle, type StationPlan, draggedEntrance, entranceAt, entranceRings, entranceSpot, entranceText, yardOf } from './metro-edit'
+import { dragged as draggedPillar, metroData, metroOutlines, partsOnMap, pillarAt, pillarText, spanAt, beside as besideLine, controlAt, controlPointAt, cutEdits, lineEdits, removePoints, planStation, planApproach, splitsOf, shownStation, stationAt, stationHandles, stationPreviews, stationText, type StationHandle, type StationPlan, draggedEntrance, entranceAt, entranceRings, entranceSpot, entranceText, yardOf } from './metro-edit'
 import { stationArc } from '../../../src/metro/station-edit.ts'
 import { nearest } from '../../../src/metro/spline.ts'
 import type { MetroPillar, MetroLink, MetroStation, MetroTrack } from '../../../src/worldmap/types.ts'
@@ -1083,9 +1083,17 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       }
       if (drag.kind === 'station') {
         const d = drag
-        const by = nearest(geometryOf(metroData(store)).centre, at.x, at.z).s - d.from
-        // An end takes the other one with it: the middle stays.
-        d.plan = planStation(store, d.target.id, d.part === 'move' ? { arc: d.arc + by } : { length: d.length + 2 * d.part * by }, d.ids)
+        const s = nearest(geometryOf(metroData(store)).centre, at.x, at.z).s
+        const by = s - d.from
+        if (d.part === 'north' || d.part === 'south') {
+          // the approach ends where the pointer is, past the stretch at full spread
+          const st = store.get('metroStations', d.target.id) as unknown as MetroStation
+          const apart = splitsOf(metroData(store), st)[d.part]?.apart ?? 0
+          d.plan = planApproach(store, d.target.id, d.part, (d.part === 'north' ? d.arc - s : s - d.arc) - d.length / 2 - apart)
+        } else {
+          // An end takes the other one with it: the middle stays.
+          d.plan = planStation(store, d.target.id, d.part === 'move' ? { arc: d.arc + by } : { length: d.length + 2 * d.part * by }, d.ids)
+        }
         store.setPreviews(d.plan ? stationPreviews(store, d.plan) : null)
         view.redraw()
         return
@@ -1279,8 +1287,9 @@ export function createSelectTool(view: WorldMapView, store: MapStore, env: Selec
       if (d.kind === 'station') {
         const st = d.plan?.edit.station
         if (d.plan?.edits.length && st) {
-          const label = d.part === 'move' ? `Move ${st.en}` : `Set the length of ${st.en} to ${st.length} m`
-          if (store.commit(label, d.plan.edits)) env.say?.(`${label}. ${stationText(d.plan)}.`)
+          const side = d.part === 'north' || d.part === 'south' ? d.part : undefined
+          const label = side ? `Set the ${side} approach of ${st.en} to ${st.split![side]!.length} m` : d.part === 'move' ? `Move ${st.en}` : `Set the length of ${st.en} to ${st.length} m`
+          if (store.commit(label, d.plan.edits)) env.say?.(side ? `${label}.` : `${label}. ${stationText(d.plan)}.`)
         }
         view.redraw()
         return

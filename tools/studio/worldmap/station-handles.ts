@@ -107,7 +107,7 @@ export function createStationHandles(env: { store: MapStore; select: SelectTool;
         const mid = stationArc(g, st)
         const f0 = frameAt(g.centre, mid)
         if (Math.hypot(f0.x - world.origin.x - aim.rays.ray.origin.x, f0.z - world.origin.z - aim.rays.ray.origin.z) > 900) continue
-        const dims = dimsFor('side', st.length, st.model)
+        const dims = dimsFor(st.model ? 'side' : st.kind, st.length, st.model)
         for (const e of st.entrances)
           // station z runs against the line
           for (const r of footprint(kitEntrances([e])[0], dims)) test(mid - (r.z0 + r.z1) / 2, r.x0, r.x1, EXIT_BOX, (r.z1 - r.z0) / 2, { layer: 'metroStations', id: st.id, arm: e.id })
@@ -121,7 +121,7 @@ export function createStationHandles(env: { store: MapStore; select: SelectTool;
       if (!t) return ''
       const st = metroData(store).stations.find((v) => v.id === t.id)!
       if (t.arm) return `Exit ${t.arm} of ${st.en}. Drag its handle along the station, out from it or across. Type, side and distance are in Properties; Delete removes it.`
-      return `${st.en}, ${st.length} m. Drag the white handle along the line, a blue one for the length. Roof, lifts and names are in Properties.`
+      return `${st.en}, ${st.length} m. Drag the white handle along the line, a blue one for the length${st.kind === 'island' && !st.model ? ', one further out for an approach' : ''}. Roof, lifts and names are in Properties.`
     },
     update: draw,
     dispose() {
