@@ -100,10 +100,14 @@ export const adapter: StudioAdapter = {
     // Each family of train sound has one volume, set by where the camera is.
     const heardTrack = gain(master)
     const heardRoof = gain(master)
-    const heardPass = gain(master)
-    const heardCollector = gain(master)
+    // Sounds from outside the car's own body, muffled for a listener inside it.
+    const outer = ctx.createBiquadFilter()
+    outer.type = 'lowpass'
+    outer.connect(master)
+    const heardPass = gain(outer)
+    const heardCollector = gain(outer)
     const heardFan = gain(master)
-    const heardWind = gain(master)
+    const heardWind = gain(outer)
     const heardDeck = gain(master)
     const heardStation = ctx.createGain()
     const heardStreet = ctx.createGain()
@@ -285,12 +289,19 @@ export const adapter: StudioAdapter = {
     function apply() {
       const mix = getConfig('soundMix')
       const set = (key: string, value: number) => ramp(gains.get(key)!.gain, value)
+      // Without the camera, everything is heard evenly, as from a platform.
+      const heard = state.camera
+        ? listen(stage.camera.position)
+        : { inside: false, track: 1, collector: 0, roof: 1, fan: 0, wind: 1, pass: 0.7, deck: 1, station: 1, street: 1 }
+      state.inside = heard.inside
+      /** How loud a sound is inside the car, as a share of its level outside. */
+      const within = (id: Exclude<keyof typeof mix.inside, 'trainMuffle' | 'outsideMuffle'>) => (heard.inside ? mix.inside[id] : 1)
       for (const layer of ['station', 'street'] as const) {
         const w = weights(state[`${layer}Busy`])
         for (const id of ['low', 'mid', 'heavy'] as const) set(`${layer}.${id}`, state[layer] ? w[id] * mix[layer][id] : 0)
       }
       for (const id of ['wind', 'birds', 'night'] as const) {
-        set(`environment.${id}`, state.environment && state[id] ? mix.environment[id] : 0)
+        set(`environment.${id}`, state.environment && state[id] ? mix.environment[id] * within('environment') : 0)
       }
       // Only the emergency brake screeches; ordinary slowing does not.
       screech.set(screechTried || (state.train && state.notch === -8 && state.speed > 3))
@@ -298,33 +309,34 @@ export const adapter: StudioAdapter = {
       fourth.set(stages.fourth > 0 && (state.notch > 0 || state.speed > 4))
       // The fourth layer climbs a little with speed, like the others, without leaving its own range.
       ramp(fourth.source.playbackRate, 0.88 + 0.18 * Math.min(1, state.speed / 70))
-      ramp(fourth.level, stages.fourth * mix.train.p4)
+      ramp(fourth.level, 2 * stages.fourth * mix.train.p4 * within('motors'))
+      ramp(screech.level, within('motors'))
       for (const [id, { gain: level, rate }] of Object.entries(trainLoops(state, mix.train))) {
-        ramp(gains.get(`train.${id}`)!.gain, level, BLEND)
+        const family = id === 'aircon' ? 'aircon' : id.startsWith('rumble') ? 'rumble' : 'motors'
+        ramp(gains.get(`train.${id}`)!.gain, level * within(family), BLEND)
         ramp(trainSources.get(id)!.playbackRate, rate, 0.15)
       }
-      for (const filter of [trainMuffle, rumbleMuffle]) ramp(filter.frequency, state.inside ? mix.space.muffle : 20000)
+      for (const filter of [trainMuffle, rumbleMuffle, outer]) ramp(filter.frequency, heard.inside ? mix.inside.trainMuffle : 20000)
       ramp(doors.gain, mix.train.doors)
-      ramp(synthGain.gain, mix.train.synth)
+      ramp(synthGain.gain, mix.train.synth * within('motors'))
+      const levels = { ...mix.train }
+      for (const id of ['rolling', 'rattle', 'mechanical', 'joints', 'hum', 'wind', 'whoosh', 'pantograph'] as const) levels[id] *= within(id)
       const travelled = running(
         state.speed,
         state.train,
-        // The joints are set apart for a listener inside the car.
-        { ...mix.train, joints: state.inside ? mix.train.jointsInside : mix.train.joints },
+        levels,
         state.camera ? nearness(stage.camera.position) : undefined,
         // Where along the train the listener is, for the masts going by.
         state.camera ? Math.min(120, Math.max(0, stage.camera.position.z)) : 30,
       )
       scene.travel(travelled)
-      // Without the camera, everything is heard evenly, as from a platform.
-      const heard = state.camera
-        ? listen(stage.camera.position)
-        : { inside: false, track: 1, collector: 0, roof: 1, fan: 0, wind: 1, pass: 0.7, deck: 1, station: 1, street: 1 }
-      state.inside = heard.inside
       const groups = { pass: heardPass, track: heardTrack, collector: heardCollector, roof: heardRoof, fan: heardFan, wind: heardWind, deck: heardDeck, station: heardStation, street: heardStreet }
-      for (const [name, node] of Object.entries(groups)) ramp(node.gain, heard[name as keyof typeof groups], 0.15)
+      for (const [name, node] of Object.entries(groups)) {
+        const share = name === 'station' || name === 'street' ? within(name) : 1
+        ramp(node.gain, heard[name as keyof typeof groups] * share, 0.15)
+      }
       ramp(master.gain, mix.master)
-      ramp(muffle.frequency, state.inside ? mix.space.muffle : 20000)
+      ramp(muffle.frequency, heard.inside ? mix.inside.outsideMuffle : 20000)
       ramp(wet.gain, mix.space.reverb)
       if (reverbTime !== mix.space.reverbTime) {
         reverbTime = mix.space.reverbTime

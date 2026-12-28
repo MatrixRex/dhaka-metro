@@ -56,7 +56,9 @@ The power level drives the panel as in the game (arrow keys or the slider), and 
   The rumble loops grow as the camera nears the deck or piers, and the pantograph is heard only
   within 18 m of it.
 - Rail joints every 25 m: a thud and clack as each of the 24 wheelsets crosses, louder with speed,
-  quieter inside, and louder for the wheels near the camera.
+  and louder for the wheels near the camera.
+- Inside the car, each sound is its outside level times its `inside.*` value in `mix.json`, and two
+  low-pass cutoffs muffle the train's own sounds and the outside world.
 - Emergency brake: the screech, for as long as it is on.
 - Always: `aircon` and the machinery hum (100, 200 and 400 Hz over fan noise), and each roof fan from right beside it.
 

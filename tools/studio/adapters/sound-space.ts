@@ -68,7 +68,8 @@ export function listen(camera: T.Vector3): Heard {
   const away = Math.hypot(x, y - 2, z - Math.min(LENGTH, Math.max(0, z)))
   const far = 1 / (1 + Math.max(0, away - 4) / 14)
   const nearBogie = Math.exp(-bogie / 3.5)
-  if (inside) return { inside, track: 0.55 + 0.2 * nearBogie, collector: 0, roof: 0.85, fan: 0, wind: 0, pass: 0, deck: 0.75, station: 0.45, street: 0.3 }
+  // Inside, how loud each sound is comes from the mix's own inside levels.
+  if (inside) return { inside, track: 1, collector: 1, roof: 1, fan: 0, wind: 1, pass: 1, deck: 1, station: 1, street: 1 }
   const above = Math.min(1, Math.max(0, (y - 2.5) / 2))
   // Distance to the viaduct itself: its deck, or the line of piers under it.
   const along = z - Math.min(LENGTH + 20, Math.max(-20, z))
