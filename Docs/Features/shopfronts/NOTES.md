@@ -203,3 +203,16 @@ Studio: Assets > "Shopfront: target copy" (`?adapter=shopfront-target`). Code `s
 - Case and tray surfaces come from one Flow sheet (art/food/surfaces.jpeg): tray floor, shelf glass, case foot, aluminium.
 - Food is tinted dusty and shaded like the hanging packets; further back is darker.
 - No shadow grid (not worth its triangles from above): each shelf and tray is one quad, darker at the back. Pieces have dark bottom verts, slight tint differences, and a darkened outline baked in pack.mjs.
+
+## Biryani house copy (built, awaiting review)
+
+- `src/shopgen/biryani.ts` + `kit/biryani.ts`: two huge dekchi in red cloth, cloth table on bricks (no second sign), plastic bin, blue tarp on three bamboo poles, tiled room, drum, four tables, menu and picture on the wall.
+- Textures from Flow: art/food/biryani-surfaces.jpeg, biryani-walls.jpeg. New sign layout `banner`.
+- Both food shops share one Studio view, `tools/studio/adapters/food-shop.ts`.
+- LOD0 1,622 tris, LOD1 416, one draw.
+- Tarp: one Flow picture of the whole awning with its folds (art/food/awning-tarp.jpeg), mapped once, smooth normals. 1,742 tris.
+- Studio: every shopfront view is in the `Shopfronts` sidebar group. New shopfront views go there.
+- After review: tarp has its own relief map (material kind `cloth`, public/shops/food/tarp-normal.webp from a Flow height picture; normal in red/green, roughness in blue). Table cloth reaches the floor, no legs. Pot cloth hangs straight, no knot. Both cloths are one smooth mesh with the picture mirrored per repeat, so no seams. 1,982 tris.
+- Table widened and rounded; pot lids are one smooth 24-sided piece with a rounded rim and no join. 2,828 tris (LOD1 462).
+
+- Tarp support: two bamboos only, each leaning out from the foot of the wall to one outer corner; no wall struts, middle pole or lip rail, and no bamboo above the tarp. Colour and height pictures redrawn for a tarp tied at four corners.

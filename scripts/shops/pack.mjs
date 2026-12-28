@@ -721,7 +721,7 @@ const greenBottle = (d, o) => d[o + 1] > d[o] * 1.2 && d[o + 1] > d[o + 2] * 1.1
 const redWrap = (d, o) => d[o] > d[o + 1] * 2 && d[o] > d[o + 2] * 1.6 && d[o] > 70
 /** how rough each picture's surface is, by the start of its key */
 const ROUGH = {
-  bit: 0.55, tray_floor: 0.35, shelf_glass: 0.18, case_foot: 0.55, case_alu: 0.4, sign: 0.5, shelves: 0.7, frame: 0.6, stock: 0.3, planks: 0.78, door: 0.75, pillar: 0.7, icebox: 0.35, cooler: 0.35, carton: 0.88, waterpack: 0.2,
+  bit: 0.55, tray_floor: 0.35, shelf_glass: 0.18, case_foot: 0.55, case_alu: 0.4, awning_tarp: 0.4, red_cloth: 0.95, wall_tiles: 0.25, bamboo: 0.5, sign: 0.5, shelves: 0.7, frame: 0.6, stock: 0.3, planks: 0.78, door: 0.75, pillar: 0.7, icebox: 0.35, cooler: 0.35, carton: 0.88, waterpack: 0.2,
   jarwrap: 0.22, jar: 0.22, packet: 0.34, tied: 0.6, jug: 0.18, gas: 0.45,
   'sack-rice': 0.96, 'sack-lentil': 0.6, 'sack-tied': 0.9,
 }
@@ -979,6 +979,15 @@ function packFood() {
   // each one's rect on the sheet as fractions, inside its rims
   ;[['tray_floor', 0.045, 0.045, 0.455, 0.455, 160], ['shelf_glass', 0.51, 0.03, 0.99, 0.47, 384], ['case_foot', 0.005, 0.575, 0.49, 0.975, 320], ['case_alu', 0.51, 0.56, 0.99, 0.94, 128]].forEach(([key, x0, y0, x1, y1, wide]) =>
     add(key, cut(surfaces, Math.round(x0 * surfaces.w), Math.round(y0 * surfaces.h), Math.round(x1 * surfaces.w), Math.round(y1 * surfaces.h)), wide))
+  // the biryani house's cloth, tarp, tiles and bamboo, the same way
+  const house = read('Docs/Features/shopfronts/art/food/biryani-surfaces.jpeg')
+  ;[['red_cloth', 0.51, 0.01, 0.99, 0.49, 256], ['wall_tiles', 0.01, 0.51, 0.49, 0.99, 320], ['bamboo', 0.51, 0.51, 0.99, 0.99, 128]].forEach(([key, x0, y0, x1, y1, wide]) =>
+    add(key, cut(house, Math.round(x0 * house.w), Math.round(y0 * house.h), Math.round(x1 * house.w), Math.round(y1 * house.h)), wide))
+  // one picture for a whole awning, its folds drawn for where it is tied
+  add('awning_tarp', read('Docs/Features/shopfronts/art/food/awning-tarp.jpeg'), 896)
+  const walls = read('Docs/Features/shopfronts/art/food/biryani-walls.jpeg')
+  ;[['wall_picture', 0.002, 0.004, 0.493, 0.996, 96], ['wall_menu', 0.522, 0.11, 0.983, 0.9, 192]].forEach(([key, x0, y0, x1, y1, wide]) =>
+    add(key, cut(walls, Math.round(x0 * walls.w), Math.round(y0 * walls.h), Math.round(x1 * walls.w), Math.round(y1 * walls.h)), wide))
   const front = readJpeg('cooler-front')
   keyMagenta(front)
   add('cooler_front', trim(front), 0.66 * PPM_GOODS)

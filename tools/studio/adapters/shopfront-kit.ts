@@ -17,8 +17,8 @@ import type { CameraPreset, StudioAdapter } from './types'
 
 export const adapter: StudioAdapter = {
   id: 'shopfront-kit',
-  label: 'Shopfront: kit row',
-  group: 'Assets',
+  label: 'Grocery kit row',
+  group: 'Shopfronts',
   summary: 'Seeded grocery shops assembled from the modular kit',
   cameraMode: 'orbit',
 

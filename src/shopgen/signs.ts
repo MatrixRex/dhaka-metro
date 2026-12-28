@@ -186,6 +186,15 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
       if (s.line) text(g, s.line, W / 2, H * 0.83, H * 0.16, W * 0.9, '#2a241c', 700)
       break
     }
+    case 'banner': {
+      // the name huge and pale, edged dark, over a band carrying the address
+      box(g, 0, H * 0.82, W, H * 0.18, accent)
+      text(g, '\u0628\u0650\u0633\u0652\u0645\u0650 \u0671\u0644\u0644\u0651\u064e\u0647\u0650', W / 2, H * 0.09, H * 0.09, W * 0.3, fg, 400)
+      text(g, s.bn, W / 2 + H * 0.014, H * 0.47 + H * 0.02, H * 0.58, W * 0.93, '#3a1512', 900)
+      text(g, s.bn, W / 2, H * 0.47, H * 0.58, W * 0.93, fg, 900)
+      text(g, s.line, W / 2, H * 0.915, H * 0.105, W * 0.94, '#ffffff', 700)
+      break
+    }
     case 'huge':
       text(g, s.bn, W / 2, H * 0.55, H * 0.82, W * 0.94, fg, 900)
       if (rng.chance(0.5)) {
@@ -320,7 +329,7 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
   }
 
   const frame = rng.pick(['none', 'thin', 'double', 'none'])
-  if (frame !== 'none' && !['cutout', 'brand', 'address'].includes(s.layout)) {
+  if (frame !== 'none' && !['cutout', 'brand', 'address', 'banner'].includes(s.layout)) {
     g.strokeStyle = rng.chance(0.5) ? fg : accent
     g.lineWidth = 2
     g.strokeRect(2.5, 2.5, W - 5, H - 5)

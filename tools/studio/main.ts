@@ -28,7 +28,7 @@ interface AdapterEntry {
   loader: () => Promise<{ adapter?: StudioAdapter; default?: StudioAdapter }>
 }
 
-const ADAPTER_GROUPS: AdapterGroup[] = ['Shaders', 'World & Infra', 'Assets', 'Nature']
+const ADAPTER_GROUPS: AdapterGroup[] = ['Shaders', 'World & Infra', 'Assets', 'Shopfronts', 'Nature']
 
 const ADAPTERS: AdapterEntry[] = [
   {
@@ -145,35 +145,43 @@ const ADAPTERS: AdapterEntry[] = [
   },
   {
     id: 'shopfront',
-    group: 'Assets',
-    label: 'Shopfronts',
+    group: 'Shopfronts',
+    label: 'Grocery generator',
     summary: 'Grocery shopfront: open, half-shut and closed, with signboard',
     cameraMode: 'orbit',
     loader: () => import('./adapters/shopfront.ts'),
   },
   {
     id: 'shopfront-target',
-    group: 'Assets',
-    label: 'Shopfront: target copy',
+    group: 'Shopfronts',
+    label: 'Grocery copy',
     summary: 'One hand-laid shop compared against the target picture',
     cameraMode: 'orbit',
     loader: () => import('./adapters/shopfront-target.ts'),
   },
   {
     id: 'shopfront-kit',
-    group: 'Assets',
-    label: 'Shopfront: kit row',
+    group: 'Shopfronts',
+    label: 'Grocery kit row',
     summary: 'Seeded grocery shops assembled from the modular kit',
     cameraMode: 'orbit',
     loader: () => import('./adapters/shopfront-kit.ts'),
   },
   {
     id: 'shopfront-food',
-    group: 'Assets',
-    label: 'Shopfront: snack shop copy',
+    group: 'Shopfronts',
+    label: 'Snack shop copy',
     summary: 'One hand-laid snack shop compared against the target picture',
     cameraMode: 'orbit',
     loader: () => import('./adapters/shopfront-food.ts'),
+  },
+  {
+    id: 'shopfront-biryani',
+    group: 'Shopfronts',
+    label: 'Biryani house copy',
+    summary: 'One hand-laid biryani house compared against the target picture',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-biryani.ts'),
   },
   {
     id: 'train',
@@ -898,8 +906,8 @@ const PUBLIC_ASSET_ADAPTERS: [string, string[]][] = [
   ['public/vehicles/', ['vehicle']],
   ['public/buildings/', ['building', 'fob']],
   ['public/shops/target/', ['shopfront-target', 'shopfront-kit']],
-  ['public/shops/food/', ['shopfront-food']],
-  ['public/shops/shared/', ['shopfront-target', 'shopfront-kit', 'shopfront-food']],
+  ['public/shops/food/', ['shopfront-food', 'shopfront-biryani']],
+  ['public/shops/shared/', ['shopfront-target', 'shopfront-kit', 'shopfront-food', 'shopfront-biryani']],
   ['public/shops/', ['shopfront']],
   ['public/route/roads.bin.gz', ['road', 'world3d']],
   ['public/route/corridor.bin.gz', ['road', 'world3d']],

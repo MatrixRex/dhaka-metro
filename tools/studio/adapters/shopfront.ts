@@ -16,8 +16,8 @@ import type { CameraPreset, StudioAdapter } from './types'
 
 export const adapter: StudioAdapter = {
   id: 'shopfront',
-  label: 'Shopfronts',
-  group: 'Assets',
+  label: 'Grocery generator',
+  group: 'Shopfronts',
   summary: 'Layered grocery shopfronts with lamps and signboards, single or in a row',
   cameraMode: 'orbit',
 

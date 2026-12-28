@@ -12,7 +12,7 @@ import type { Lamp } from './layout'
 import defaults from './params.json' with { type: 'json' }
 
 /** What a vertex is (aData.x). */
-export const KIND = { paint: 0, sprite: 1, art: 2, shutter: 3, sign: 4, lamp: 5, tin: 6, jar: 7, surf: 8 } as const
+export const KIND = { paint: 0, sprite: 1, art: 2, shutter: 3, sign: 4, lamp: 5, tin: 6, jar: 7, surf: 8, cloth: 9 } as const
 export const LAMPS = 4
 export const MAX_SHOPS = 16
 const ROW = LAMPS * 2 + 1
@@ -21,7 +21,7 @@ const PARS = /* glsl */ `
 uniform sampler2D uIds, uFlags, uSigns, uLamps, uDetail;
 uniform float uDetailAmount, uWear;
 uniform highp sampler2DArray uSurfColor, uSurfRelief;
-uniform sampler2D uGrunge;
+uniform sampler2D uGrunge, uCloth;
 uniform vec4 uShutter;
 uniform vec2 uSlats, uAtlas;
 uniform float uWindows, uWeather, uTime;
@@ -127,6 +127,12 @@ if (kind == 1) {
   sRelief = textureGrad(uSurfRelief, at, gx, gy).rgb;
   if (layerAt >= 16) sRelief.rg = vec2(0.5);
   sRough = sRelief.b;
+} else if (kind == 9) {
+  // a picture with a relief map of its own, laid by vTile: red and green the tilt, blue the roughness
+  albedo = art.rgb * vShopColor;
+  vec3 relief = texture2D(uCloth, vTile).rgb;
+  sRelief = relief;
+  sRough = relief.b;
 } else if (kind == 2 || kind == 7) {
   albedo = art.rgb * vShopColor;
   sRough = kind == 7 ? 0.22 : 0.75;
@@ -261,10 +267,10 @@ if (kind == 8 || (kind == 2 && vData.y < 0.3)) {
 // near the camera only
 float sNear = uDetailAmount * (1.0 - smoothstep(18.0, 24.0, length(vViewPosition)));
 // exaggerated: true to the height it barely reads from the train
-vec2 sTilt = kind == 8 ? clamp((sRelief.rg * 2.0 - 1.0) * 1.8, -0.8, 0.8) * sNear : vec2(0.0);
+vec2 sTilt = kind == 8 || kind == 9 ? clamp((sRelief.rg * 2.0 - 1.0) * 1.8, -0.8, 0.8) * sNear : vec2(0.0);
 // the lamps see the relief too (a shop's vertices are already in world space)
 vec3 sN = normalize(vShopNormal);
-if (kind == 8) {
+if (kind == 8 || kind == 9) {
   mat3 frame = sFrame(-vViewPosition, normalize(mat3(viewMatrix) * sN), vTile);
   sN = normalize((vec4(frame * vec3(sTilt, sqrt(max(1.0 - dot(sTilt, sTilt), 0.0))), 0.0) * viewMatrix).xyz);
 }
@@ -286,7 +292,7 @@ diffuseColor.rgb *= albedo;
 `
 
 const NORMAL = /* glsl */ `#include <normal_fragment_maps>
-if (kind == 8) {
+if (kind == 8 || kind == 9) {
   mat3 frame = sFrame(-vViewPosition, normal, vTile);
   normal = normalize(frame * vec3(sTilt, sqrt(max(1.0 - dot(sTilt, sTilt), 0.0))));
 }
@@ -330,6 +336,8 @@ export interface ShopMaterials {
   surface: T.MeshStandardMaterial
   depth: T.MeshDepthMaterial
   setSigns(texture: T.Texture): void
+  /** the relief map of the `cloth` kind */
+  setCloth(texture: T.Texture): void
   /** 0 switches the surfaces' relief off */
   setDetail(v: number): void
   /** chipped edges, grime and splashback on hard surfaces */
@@ -372,6 +380,7 @@ export function createShopMaterials(art: ShopArt, shared?: ShopSurfaces): ShopMa
     uSurfRelief: { value: shared?.relief ?? noLayers },
     uGrunge: { value: shared?.grunge ?? (blank as T.Texture) },
     uFlags: { value: art.flags },
+    uCloth: { value: smoothTexel as T.Texture },
     uSigns: { value: blank as T.Texture },
     uLamps: { value: lamps },
     uShutter: { value: new T.Vector4(s.x, s.y, s.w, s.h) },
@@ -406,6 +415,9 @@ export function createShopMaterials(art: ShopArt, shared?: ShopSurfaces): ShopMa
     },
     setWear(v) {
       uniforms.uWear.value = v
+    },
+    setCloth(texture) {
+      uniforms.uCloth.value = texture
     },
     setSigns(texture) {
       uniforms.uSigns.value = texture

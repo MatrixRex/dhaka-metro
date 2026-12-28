@@ -13,8 +13,8 @@ const PICTURE = new URL('../../../Docs/Features/shopfronts/art/target/target.jpe
 
 export const adapter: StudioAdapter = {
   id: 'shopfront-target',
-  label: 'Shopfront: target copy',
-  group: 'Assets',
+  label: 'Grocery copy',
+  group: 'Shopfronts',
   summary: 'One shop laid by hand from the target picture, with overlay comparison',
   cameraMode: 'orbit',
 

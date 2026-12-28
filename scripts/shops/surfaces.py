@@ -9,7 +9,7 @@ import json
 import os
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 ART = 'Docs/Features/shopfronts/art'
 OUT = 'public/shops/shared'
@@ -143,6 +143,29 @@ streaks = np.clip(fbm(24, 2, 3, 41) * 1.5 - 0.45, 0, 1) * fbm(4, 3, 3, 43)
 grunge = np.dstack([chips, rust, dirt, 0.5 + 0.5 * streaks / streaks.max()])
 
 os.makedirs(OUT, exist_ok=True)
+
+# the biryani house's awning: red and green the tilt, blue the roughness, over its whole picture
+FOOD = f'{ART}/food'
+if os.path.exists(f'{FOOD}/awning-tarp-height.jpeg'):
+    def grey(path):
+        return np.asarray(Image.open(path).convert('L').resize((1024, 256), Image.LANCZOS), dtype=np.float32) / 255
+
+    def blur(a, radius):
+        return np.asarray(Image.fromarray((a * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(radius)), dtype=np.float32) / 255
+
+    # the painted height's grain is taken off, and its slow drift, which would tilt whole spans
+    h = blur(grey(f'{FOOD}/awning-tarp-height.jpeg'), 1.2)
+    h = h - blur(h, 48)
+    dx = (np.roll(h, -1, 1) - np.roll(h, 1, 1)) * 0.5
+    dy = (np.roll(h, -1, 0) - np.roll(h, 1, 0)) * 0.5
+    n = np.dstack([-dx * 14, dy * 14, np.ones_like(h)])
+    n /= np.linalg.norm(n, axis=2, keepdims=True)
+    # plastic shines; where dust has paled it, it does not
+    colour = load(f'{FOOD}/awning-tarp.jpeg')
+    pale = np.asarray(Image.fromarray((colour[..., 0] * 255).astype(np.uint8)).resize((1024, 256), Image.LANCZOS), dtype=np.float32) / 255
+    rough = np.clip(0.7 + (blur(pale, 2) - 0.25) * 0.7, 0.66, 0.92)
+    relief = np.dstack([n[..., 0] * 0.5 + 0.5, n[..., 1] * 0.5 + 0.5, rough])
+    Image.fromarray((np.clip(relief, 0, 1) * 255 + 0.5).astype(np.uint8)).save('public/shops/food/tarp-normal.webp', 'WEBP', method=6, lossless=True)
 
 
 def save(array, name, **options):
