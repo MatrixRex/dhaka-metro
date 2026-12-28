@@ -8,7 +8,7 @@ import { changedChunks } from '../../../src/roads/diff.ts'
 import type { Decal } from '../../../src/roads/decals.ts'
 import type { Lod, RoadGeometry } from '../../../src/roads/mesh.ts'
 import type { MedianSpot, PropGeometry } from '../../../src/roads/props.ts'
-import { createRoadSections, type RoadSectionTable, type RoadSections } from '../../../src/roads/section.ts'
+import { createRoadSections, packTable, type PackedTable, type RoadSectionTable, type RoadSections } from '../../../src/roads/section.ts'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
 import type { Lamp } from '../../../src/placement.ts'
 import { lampRoadsFromNetwork, placeLamps } from '../../../src/streetlights'
@@ -25,7 +25,7 @@ export type LiveRequest =
   /** The building outlines changed: the next extras have other lamps. */
   | { kind: 'houses'; houses: Float32Array[] }
 export type LiveReply =
-  | { kind: 'network'; version: number; ms: number; table: RoadSectionTable; layout: RoadLayout; changed: number[]; planKey: string }
+  | { kind: 'network'; version: number; ms: number; table: PackedTable; layout: RoadLayout; changed: number[]; planKey: string }
   | { kind: 'chunk'; id: number; lod: Lod; meshes?: { road: RoadGeometry; props?: PropGeometry; decals?: Decal[] } }
   | { kind: 'extras'; version: number; bushes: MedianSpot[]; lamps: Lamp[] }
   | { kind: 'error'; of: LiveRequest['kind']; version: number; error: string }
@@ -56,10 +56,10 @@ async function answer(data: Exclude<LiveRequest, { kind: 'houses' }>): Promise<[
     const { network, marks } = data
     const sign = signOf(line6.sign(), network, marks)
     const left = now ? undefined : await keeper?.get('network')
-    const reply = (n: Now, changed: number[]): [LiveReply, Transferable[]] => [
-      { kind: 'network', version: data.version, ms: performance.now() - began, table: n.table, layout: n.layout, changed, planKey: n.planKey },
-      [],
-    ]
+    const reply = (n: Now, changed: number[]): [LiveReply, Transferable[]] => {
+      const table = packTable(n.table)
+      return [{ kind: 'network', version: data.version, ms: performance.now() - began, table, layout: n.layout, changed, planKey: n.planKey }, [table.samples.buffer]]
+    }
     if (left?.sign === sign) return reply((now = { ...(left.data as Worked), version: data.version, sign, marks }), [])
     const before = now ?? (left?.data as Worked | undefined)
     const made = workOut(network, marks)

@@ -191,6 +191,18 @@ const pictLift = (c: CanvasRenderingContext2D, s: number) => {
   c.fillRect(s * 0.05, -s * 0.08, s * 0.2, s * 0.5)
 }
 
+/** Where each sign lies on an atlas, the same for every name: all a builder of meshes needs of it. */
+export function signRects(): Record<SignKey, Rect> {
+  const rect = {} as Record<SignKey, Rect>
+  for (const k of Object.keys(LAYOUT) as SignKey[]) {
+    const [x, y, w, h] = LAYOUT[k]
+    // half-texel inset against bleeding from neighbours
+    const e = 1.5
+    rect[k] = [(x + e) / SIZE, 1 - (y + h - e) / SIZE, (x + w - e) / SIZE, 1 - (y + e) / SIZE]
+  }
+  return rect
+}
+
 export function createSignAtlas(names: SignNames, bnFont = '"Noto Sans Bengali", "Nirmala UI", sans-serif'): SignAtlas {
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = SIZE
@@ -518,12 +530,6 @@ export function createSignAtlas(names: SignNames, bnFont = '"Noto Sans Bengali",
   texture.colorSpace = T.SRGBColorSpace
   texture.anisotropy = 8
   texture.flipY = true
-  const rect = {} as Record<SignKey, Rect>
-  for (const k of Object.keys(LAYOUT) as SignKey[]) {
-    const [x, y, w, h] = LAYOUT[k]
-    // half-texel inset against bleeding from neighbours
-    const e = 1.5
-    rect[k] = [(x + e) / SIZE, 1 - (y + h - e) / SIZE, (x + w - e) / SIZE, 1 - (y + e) / SIZE]
-  }
+  const rect = signRects()
   return { texture, rect, canvas }
 }

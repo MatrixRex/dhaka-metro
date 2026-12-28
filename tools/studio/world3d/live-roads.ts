@@ -2,7 +2,7 @@
 // the world. A network that arrives while one is being worked out waits; only the latest is kept.
 import { line6 } from '../../../src/route'
 import type { RoadSource } from '../../../src/roads/game'
-import { createRoadSections, type RoadSections } from '../../../src/roads/section.ts'
+import { createRoadSections, unpackTable, type RoadSections } from '../../../src/roads/section.ts'
 import type { MedianSpot } from '../../../src/roads/props.ts'
 import type { RoadLayout } from '../../../src/roads/chunks'
 import type { RoadNetwork } from '../../../src/roads/types.ts'
@@ -48,28 +48,45 @@ export function createLiveRoads(first: { network: RoadNetwork; marks: MetroPlanI
     sent = next
     post({ kind: 'network', version: ++version, network: next.network, marks: next.marks, line: line6.data(), houses, trial: next.trial })
   }
+  /** The ground of the new roads is being indexed, a slice a task, before they are shown. */
+  let warming = false
+  let warm = 0
+  function show(next: LiveNetwork) {
+    const work = next.sections.warm()
+    warming = true
+    const slice = () => {
+      const began = performance.now()
+      let step = work.next()
+      while (!step.done && performance.now() - began < 8) step = work.next()
+      if (!step.done) return void (warm = window.setTimeout(slice))
+      warming = false
+      listener?.network(next)
+      while (!warming && backlog.length) take(backlog.shift()!)
+    }
+    slice()
+  }
   function askExtras() {
-    if (!extrasDue || extrasAsked || chunks || sent || !listener) return
+    if (!extrasDue || extrasAsked || chunks || sent || warming || !listener) return
     extrasDue = false
     extrasAsked = true
     post({ kind: 'extras', version })
   }
 
-  /** What came back while the world was still being built, in order. */
+  /** What came back while the world was still being built or the ground indexed, in order. */
   const backlog: LiveReply[] = []
   worker.onmessage = ({ data }: MessageEvent<LiveReply>) => {
-    if (current && !listener) backlog.push(data)
+    if (warming || (current && !listener)) backlog.push(data)
     else take(data)
   }
   function take(data: LiveReply) {
     if (data.kind === 'network') {
       const { network, marks, trial } = sent!
       sent = undefined
-      current = { network, marks, sections: createRoadSections(network, data.table), layout: data.layout, changed: new Set(data.changed), planKey: data.planKey }
+      current = { network, marks, sections: createRoadSections(network, unpackTable(data.table)), layout: data.layout, changed: new Set(data.changed), planKey: data.planKey }
       for (const id of data.changed) since.add(id)
       if (since.size && !trial) extrasDue = true
       ready(current)
-      listener?.network(current)
+      if (listener) show(current)
       if (waiting) {
         const next = waiting
         waiting = undefined
@@ -108,7 +125,7 @@ export function createLiveRoads(first: { network: RoadNetwork; marks: MetroPlanI
 
   const request: RoadSource['request'] = (id, lod) => {
     // Not for roads that are about to be replaced: a reply in the old layout would only be thrown away.
-    if (chunks >= AT_ONCE || sent) return false
+    if (chunks >= AT_ONCE || sent || warming) return false
     chunks++
     post({ kind: 'chunk', id, lod })
     return true
@@ -121,7 +138,7 @@ export function createLiveRoads(first: { network: RoadNetwork; marks: MetroPlanI
     listen(next: LiveListener) {
       listener = next
       extrasDue = true
-      for (const data of backlog.splice(0)) take(data)
+      while (!warming && backlog.length) take(backlog.shift()!)
     },
     /** Shows another network (or other pillars and spans) as soon as it is worked out; for one on `trial` the bushes and lamps stay. */
     set(network: RoadNetwork, marks: MetroPlanInput, trial = false) {
@@ -136,12 +153,13 @@ export function createLiveRoads(first: { network: RoadNetwork; marks: MetroPlanI
     /** Call every frame: bushes and lamps are asked for when nothing else is under way. */
     update: askExtras,
     get busy() {
-      return !!sent || !!waiting
+      return !!sent || !!waiting || warming
     },
     get pending() {
       return chunks
     },
     dispose() {
+      window.clearTimeout(warm)
       failed(new Error('closed'))
       worker.terminate()
     },

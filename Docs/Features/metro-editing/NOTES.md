@@ -130,3 +130,24 @@ Studio on port 5173, long tasks (over 50 ms) from the browser's observer; `verif
 - Ladder of 29 (node): lay 45 ms, plan 265 ms, build 993 ms, 45 cells.
 - Frame time and draw calls in the game on the user's machine: not measured.
 - With no tracks drawn, the planner input and baked files are unchanged (`map:check` passes).
+
+## Background rebuild, phase 4: measurements (2026-12-28)
+
+`verify-map-edit-time.mjs` (own dev server, headless Chrome, d3d11), real drags near Agargaon. Worst main-thread long task of each case; "tracks" are six drawn tracks joined to the line. The browser numbers move by some tens of ms from run to run.
+
+| Case | Before | After | Tasks still over 50 ms |
+|---|---|---|---|
+| Release a line point | about 1170 ms | 182 ms | 14 |
+| Undo | 1136 ms | 81 ms | 5 |
+| Redo | 1143 ms | 157 ms | 9 |
+| Undo again | 1170 ms | 70 ms | 7 |
+| Release a line point, 6 tracks | 1276 ms | 105 ms | 4 |
+| Undo, 6 tracks | 1119 ms | 86 ms | 6 |
+| Redo, 6 tracks | 1156 ms | 68 ms | 3 |
+| Release a track point | 338 ms | 64 ms | 2 |
+| Two releases 200 ms apart | 1611 ms | 174 ms | 11 |
+
+- The target (no task over 50 ms) is **not** met. The new geometry is visible after 3 to 9 s (before: 5 to 7 s, 17 s for the double release).
+- What is left: the pointer-up commit of a line point (re-sampling the line and `lineEdits`, 120-170 ms); `followLine` and the 2D redraw in one frame (90-135 ms); rebuilding the 2D map's masts (65-155 ms); once, a shader link after the first edit (180 ms); single frames of 50-90 ms.
+- A station put in another's place is uploaded to the graphics card about 3 MB a frame (`src/scenery.ts`); its first draw alone was 85-180 ms.
+- Found, not fixed: the drawn-track yard can build NaN positions (two cells, tracks joined by a turnout, after a line point near Agargaon moved 8 m). The geometry code of commit 66433c3 gives the same from the same input, so it is older than this phase. `verify-map-edit-time.mjs` reports it as console errors.

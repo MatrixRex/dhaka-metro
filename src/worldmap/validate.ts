@@ -1,5 +1,6 @@
 // Checks of the map data. Errors stop the bake; warnings are shown and left alone.
-import { checkMetro } from '../metro/check.ts'
+import { drain } from '../steps.ts'
+import { checkMetroSteps } from '../metro/check.ts'
 import { PRESETS } from '../roads/presets.ts'
 import { line6 } from '../route.ts'
 import { LOOKS } from '../treeparam.ts'
@@ -17,7 +18,7 @@ import {
   chunkOfTree,
   nearTrack,
 } from './layout.ts'
-import { clearance, crosses, inRange, makeSite, treeOnLine } from './site.ts'
+import { clearance, crosses, inRange, siteSteps, treeOnLine, type makeSite } from './site.ts'
 import { LAYERS, AREA_KINDS, BUILDING_FAMILIES, CORNER_RADIUS_RANGE, GATE_KINDS, ISLAND_ROUND_RANGE, JUNCTION_LIMITS, ROAD_FOOT_RANGE, ROAD_MEDIAN_RANGE, BEND_RADIUS_RANGE, ROAD_SIDE_RANGE, ROAD_WIDTH_RANGE, ROUNDABOUT_RANGE, STAIRS, TREE_SPECIES, WALL_LIMITS, WALL_TYPES } from './types.ts'
 import type { Layers, LayerFile, LayerName, Ring } from './types.ts'
 import { lineCrosses, lineLength, turnsDeg, vertexS } from './walls.ts'
@@ -402,8 +403,20 @@ function junctionChecks(f: any, r: Report) {
  * features with those ids are looked at again.
  */
 export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
+  return drain(validateSteps(state, changedIds))
+}
+
+/** Features between two places where the work may be left. */
+const PER_STEP = 50
+
+/** `validateAll` a few features at a time. The state must not change in between. */
+export function* validateSteps(state: Layers, changedIds?: Set<string>): Generator<void, Issue[]> {
+  let done = 0
   const issues: Issue[] = []
-  for (const name of Object.keys(LAYERS) as LayerName[]) issues.push(...validateLayer(name, state[name], changedIds))
+  for (const name of Object.keys(LAYERS) as LayerName[]) {
+    issues.push(...validateLayer(name, state[name], changedIds))
+    yield
+  }
   const mine = (f: { id: string }) => !changedIds || changedIds.has(f.id)
 
   const nodes = new Set(state.roadNodes.features.map((n) => n.id))
@@ -427,6 +440,7 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
   const { origins } = chunkLayout()
   const b = new Report('buildings')
   for (const f of state.buildings.features) {
+    if (++done % PER_STEP === 0) yield
     if (!mine(f) || !f.rings?.length || !isRing(f.rings[0]) || f.rings[0].length < 6) continue
     const [cx, cz] = centroid(f.rings[0])
     const j = chunkOfBuilding(f.rings)
@@ -442,6 +456,7 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
 
   const t = new Report('trees')
   for (const f of state.trees.features) {
+    if (++done % PER_STEP === 0) yield
     if (!mine(f) || !finite(f.x) || !finite(f.z)) continue
     const j = chunkOfTree(f.x, f.z)
     if (!inRange([f.x, f.z], origins[j][0], origins[j][1])) t.error(f.id, `out of Int16 range of chunk ${j}`, f.x, f.z)
@@ -457,6 +472,7 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
     if (!inRange(f.line, origins[j][0], origins[j][1])) s.error(f.id, `a point is out of Int16 range of chunk ${j}`, f.line[0], f.line[1])
   }
   issues.push(...s.issues)
+  yield
 
   const a = new Report('areas')
   for (const f of state.areas.features) {
@@ -480,8 +496,9 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
   if (state.zones.features.length) {
     const bad = new Set(issues.filter((i) => i.level === 'error' && i.layer === 'zones').map((i) => i.id))
     try {
-      const site = makeSite(state)
+      const site = yield* siteSteps(state)
       for (const f of state.zones.features) {
+        yield
         if (bad.has(f.id)) continue
         const lots = zoneLots(f, site)
         if (mine(f) && !lots.length) z.warn(f.id, 'no lot fits: no buildings come out of this zone', f.ring[0], f.ring[1])
@@ -492,6 +509,7 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
   }
   issues.push(...z.issues)
 
+  yield
   const fb = new Report('footbridges')
   for (const f of state.footbridges.features) {
     if (f.kind === 'junction') {
@@ -536,7 +554,8 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
   const metro = [metroPoints, metroSpans, metroStations, metroPillars]
   // A map without a metro line has nothing to check.
   if (metroPoints && metroSpans && metroStations && metro.some((l) => l?.features.length) && (!changedIds || metro.some((l) => l?.features.some((f) => changedIds.has(f.id)))))
-    issues.push(...checkMetro(metroPoints.features, metroSpans.features, metroStations.features, metroPillars?.features, state.buildings?.features))
+    issues.push(...(yield* checkMetroSteps(metroPoints.features, metroSpans.features, metroStations.features, metroPillars?.features, state.buildings?.features)))
+  yield
 
   // Walls: far off the track, or across a road.
   const wl = new Report('walls')
@@ -544,6 +563,7 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
   if (walls.length) {
     let site: ReturnType<typeof makeSite> | null | undefined
     for (const f of walls) {
+      if (++done % PER_STEP === 0) yield
       if (!mine(f) || !isRing(f.line) || f.line.length < 4) continue
       const n = f.line.length / 2
       let near = Infinity
@@ -551,7 +571,7 @@ export function validateAll(state: Layers, changedIds?: Set<string>): Issue[] {
       if (near > REACH) wl.warn(f.id, 'more than 300 m off the track', f.line[0], f.line[1])
       if (site === undefined) {
         try {
-          site = makeSite(state)
+          site = yield* siteSteps(state)
         } catch (e) {
           site = null
           wl.warn('-', 'roads could not be checked: ' + (e as Error).message)

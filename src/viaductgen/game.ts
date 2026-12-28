@@ -14,27 +14,18 @@ import { spotless } from '../spotless'
 import type { MetroPlanInput } from '../metro/plan-input'
 import { metroPlanData } from '../metro/pillars.data'
 import { chainageAt } from '../worldmap/viaduct'
-import { crossover } from './crossover'
-import type { TrackLayout } from '../metro/tracks'
-import { girders } from './girder'
-import { LineLod, VCtx, buildChunks, chunkBounds, chunksFrom, partsOf, rayDistance, replaceGroup, type ChunkParts, type Detail, type LineChunk } from './lod'
+import { LineLod, VCtx, buildChunks, chunksFrom, partsOf, rayDistance, replaceGroup, type ChunkParts, type LineChunk } from './lod'
 import { createViaductMaterials, type ViaductMaterials } from './materials'
-import { crossoverWires, mast, mastPoints, wires } from './ohe'
-import { routePath, type Path } from './path'
-import { support } from './piers'
-import { planLine6, remark as remarkPlan, segmentKey, type Line6ViaductPlan, type ViaductSegmentPlan } from './plan'
+import { planLine6, planSteps, remark as remarkPlan, segmentKey, type Line6ViaductPlan, type ViaductSegmentPlan } from './plan'
+import type { Path } from './path'
+import { GROUPS, LEVELS, drawSupport, segmentContexts, segmentPath, stands, type SegmentSource } from './build-parts'
 import { loadViaductTextures } from './textures'
-import { trackway } from './track'
-import { trackPlans, trackwork, type TrackPlans } from './trackwork'
-import type { Placed } from './layout'
 import type { Support } from './types'
 import { LOD_CONFIG, getActiveProfile, scaleStreamWindow } from '../lod/index.ts'
 
 export type ViaductMode = 'new' | 'old'
+export { segmentContexts }
 
-const GROUPS = ['girder', 'piers', 'track', 'ohe'] as const
-const CHUNK_METRES = 120
-const LEVELS: Detail[] = [0, 1, 2]
 /** Not hit by a ray: masts and wires. */
 const UNPICKED = new Set(['ohe'])
 const streamWin = () => scaleStreamWindow(LOD_CONFIG.overrides.viaduct.stream, getActiveProfile(), 120)
@@ -58,98 +49,12 @@ type BuiltSegment = {
   shape: number[]
 }
 
-const segmentPath = (seg: ViaductSegmentPlan) => routePath(line6, seg.start, undefined, 0, 0)
-/** Whether a support is drawn: those of a segment's pieces that are, in order, go with its `plans`. */
-const stands = (sup: Support) => sup.kind !== 'none' && sup.bearings.length > 0
 /** What a segment's girder and track are made of, wherever on the line it is. */
 const deckShape = (seg: ViaductSegmentPlan) => ({ length: seg.end - seg.start, pieces: seg.pieces.length, specs: JSON.parse(deckOf(seg)) })
 /** Whether two plans of a segment can differ in what holds it up only. */
 const SUPPORT_KEYS = new Set(['support', 'legsAt', 'column', 'x', 'width', 'endSupport'])
 const deckOf = (seg: ViaductSegmentPlan) => JSON.stringify(seg.branches ? [seg.specs, seg.branches] : seg.specs, (key, value) => (SUPPORT_KEYS.has(key) ? undefined : value))
 const sameDeck = (a: ViaductSegmentPlan, b: ViaductSegmentPlan) => a.start === b.start && a.end === b.end && a.pieces.length === b.pieces.length && deckOf(a) === deckOf(b)
-
-function drawSupport(ctx: VCtx, path: Path, seg: ViaductSegmentPlan, sup: Support, sections: RoadSections | undefined) {
-  const road = sections?.roadSectionAt(seg.start + sup.s) ?? null
-  ctx.anchor = sup.s
-  support(ctx, path, sup, road, sup.choice)
-}
-
-type DeckRun = { pieces: Placed[]; layout: TrackLayout; plans: TrackPlans; outline: Placed[] }
-
-/**
- * Each run of deck bays, by its last piece, with what `trackwork` draws there: the running lines cut to
- * the run, and the segment's two ends so that rails are capped at those only.
- */
-function deckRuns(pieces: Placed[]) {
-  const out = new Map<Placed, DeckRun>()
-  const end = (of: Placed, s: number): Placed => ({ ...of, spec: { type: 'station', kind: 'side', length: 0 }, deck: 'none', s0: s, s1: s })
-  let run: Placed[] = []
-  for (const [i, p] of pieces.entries()) {
-    if (p.spec.type !== 'deck') continue
-    run.push(p)
-    if (pieces[i + 1]?.spec.type === 'deck') continue
-    const whole = p.layout!,
-      a = run[0].trackFrom,
-      b = p.trackTo
-    const within = (s: number) => s > a - 0.01 && s < b + 0.01
-    const layout: TrackLayout = {
-      ...whole,
-      tracks: whole.tracks.flatMap((t) => (typeof t.id === 'number' ? [{ ...t, s0: a, s1: b }] : t.s0 < b && t.s1 > a ? [t] : [])),
-      switches: whole.switches.filter((w) => within(w.toe)),
-      zones: whole.zones.filter(([z0, z1]) => within((z0 + z1) / 2)),
-    }
-    const first = pieces[0],
-      last = pieces[pieces.length - 1]
-    out.set(p, { pieces: run, layout, plans: trackPlans(layout), outline: [...(run[0] === first ? [] : [end(first, first.s0)]), ...run, ...(p === last ? [] : [end(last, last.s1)])] })
-    run = []
-  }
-  return out
-}
-
-/** A segment's geometry at every level, not yet cut into chunks. */
-export function* segmentContexts(seg: ViaductSegmentPlan, sections?: RoadSections): Generator<void, { ctxs: VCtx[]; bounds: number[] }> {
-  const path = segmentPath(seg)
-  const drawnPieces = seg.pieces.filter((p) => p.spec.type !== 'station')
-  const bounds = chunkBounds(drawnPieces, CHUNK_METRES)
-  const masts = mastPoints(path, seg.pieces)
-  const n = seg.pieces.length
-  const runs = deckRuns(seg.pieces)
-
-  const ctxs: VCtx[] = []
-  for (const lod of LEVELS) {
-    const ctx = new VCtx(lod, bounds.slice(1, -1))
-    for (const p of seg.pieces) {
-      if (p.spec.type === 'station') continue
-      ctx.anchor = (p.s0 + p.s1) / 2
-      girders(ctx, path, p)
-      if (p.spec.type === 'crossover') crossover(ctx, path, p, p.i === 0, p.i === n - 1)
-      else if (p.spec.type !== 'deck') trackway(ctx, path, p, p.i === 0, p.i === n - 1)
-      const run = runs.get(p)
-      if (run) {
-        ctx.anchor = (run.pieces[0].s0 + p.s1) / 2
-        trackwork(ctx, path, run.outline, run.layout, run.plans)
-      }
-      yield
-      for (const m of masts) {
-        if (m.piece === p) {
-          ctx.anchor = m.s
-          mast(ctx, path, m)
-        }
-      }
-      for (const sup of p.supports) if (stands(sup)) drawSupport(ctx, path, seg, sup, sections)
-      yield
-    }
-    if (lod < 2) {
-      ctx.shadow = false
-      wires(ctx, path, seg.pieces, masts)
-      crossoverWires(ctx, path, seg.pieces, masts)
-      ctx.shadow = true
-      yield
-    }
-    ctxs.push(ctx)
-  }
-  return { ctxs, bounds }
-}
 
 export type GameViaduct = {
   mode: ViaductMode
@@ -165,10 +70,19 @@ export type GameViaduct = {
   /** Number of segments still needing to be built around `at`. */
   pending: (at: number) => number
   stats: () => { segments: number; chunks: number; warnings: number }
-  /** Puts another plan in place of this one: the segments that differ are built again, and shown as before until then. */
-  replan: (next: Line6ViaductPlan, sections: RoadSections) => void
-  /** The line itself is another now: segments that still lie where they were stay, the rest are built again and shown as before until then. */
+  /**
+   * Plans over other roads, a part at a time in `update`: the segments that differ are then built again, and shown
+   * as before until then. `made` is that plan when it is at hand.
+   */
+  replan: (input: MetroPlanInput, sections: RoadSections, made?: Line6ViaductPlan) => void
+  /** The line itself is another now, planned a part at a time: segments that still lie where they were stay, the rest are built again and shown as before until then. */
   reline: (input: MetroPlanInput) => void
+  /** A plan is being worked out: `plan` is still the one before. */
+  planning: boolean
+  /** Told when another plan is in place. */
+  onPlanned: (fn: () => void) => void
+  /** Segments are built by this from now on, except where `update` has no budget. */
+  useBuilder: (source: SegmentSource) => void
   /** Plans with other pillars: supports that change are put in place at once, and where the girder changes too the segment is built again. */
   remark: (input: MetroPlanInput) => void
   /** Where a ray in render space first meets the girders, supports or track as they are shown; `s` is the surveyed chainage there. */
@@ -208,6 +122,36 @@ export async function createGameViaduct(
   const _root = new T.Vector3()
   const _ray = new T.Ray()
   let job: { seg: ViaductSegmentPlan; work: Generator<void, BuiltSegment> } | undefined
+  /** A plan under way; `line`: for another line, not only other roads. */
+  let planning: { work: Generator<void, Line6ViaductPlan>; input: MetroPlanInput; sections: RoadSections | undefined; line: boolean } | undefined
+  /** Segments of a new plan still to be set against what is shown, one a step. */
+  let toKeep: { seg: ViaductSegmentPlan; was?: ViaductSegmentPlan }[] = []
+  let planned: () => void = () => {}
+
+  // --- Segments built elsewhere (the Studio's worker) ---
+  let source: SegmentSource | undefined
+  /** By segment: what was asked for and not answered, and what came back. */
+  const asked = new Map<number, string>()
+  const ready = new Map<number, { token: string; line: string; seg: ViaductSegmentPlan; parts: ChunkParts[] | null }>()
+  const tokenOf = (seg: ViaductSegmentPlan) => `${line6.sign()} ${segmentKey(seg)}`
+  function forget(id: number) {
+    asked.delete(id)
+    ready.delete(id)
+  }
+  /** Asks for one segment; false when the builder takes no more now. */
+  function ask(seg: ViaductSegmentPlan) {
+    const token = tokenOf(seg),
+      line = line6.sign()
+    const taken = source!(seg, sections, `viaduct ${seg.id}`, segmentKey(seg), (parts) => {
+      if (asked.get(seg.id) !== token) return
+      asked.delete(seg.id)
+      const now = plan.segments.find((v) => v.id === seg.id)
+      // (null: the builder could not; it is then built here, once)
+      if (now && (tokenOf(now) === token || (line === line6.sign() && sameDeck(seg, now)))) ready.set(seg.id, { token, line, seg, parts })
+    })
+    if (taken) asked.set(seg.id, token)
+    return taken
+  }
 
   let debugOn = false
   const near = (seg: ViaductSegmentPlan, at: number, slack = 0) => {
@@ -261,7 +205,10 @@ export async function createGameViaduct(
     if (alike(b.shape, lineStretch(seg.start, seg.end)) && alike(deckShape(b.plan), deckShape(seg))) {
       refit(b, seg, SAME)
       stale.delete(seg.id)
-    } else stale.add(seg.id)
+    } else {
+      stale.add(seg.id)
+      left.delete(seg.id)
+    }
   }
 
   // --- Segments kept from an earlier page load (the Studio only) ---
@@ -282,14 +229,19 @@ export async function createGameViaduct(
   }
   if (keeper && start !== undefined) await Promise.all(plan.segments.filter((seg) => near(seg, start, 0)).map(lookUp))
 
-  function* buildSegment(seg: ViaductSegmentPlan): Generator<void, BuiltSegment> {
-    const sign = keeper ? signFor(seg) : ''
+  /** `built`: what the builder sent for it; the builder keeps that itself. */
+  function* buildSegment(seg: ViaductSegmentPlan, built?: ChunkParts[] | null): Generator<void, BuiltSegment> {
     const shape = lineStretch(seg.start, seg.end)
-    const had = left.get(seg.id)
-    // Used once: its arrays are the segment's now.
-    if (had) left.set(seg.id, { sign: '', parts: [] })
-    const chunks = had && had.sign === sign && had.parts.length ? yield* chunksFrom(had.parts, materials) : yield* drawSegment(seg)
-    if (keeper && !(had && had.sign === sign)) keeper.put(slotOf(seg), sign, partsOf(chunks))
+    let chunks: LineChunk[]
+    if (built) chunks = yield* chunksFrom(built, materials)
+    else {
+      const sign = keeper ? signFor(seg) : ''
+      const had = left.get(seg.id)
+      // Used once: its arrays are the segment's now.
+      if (had) left.set(seg.id, { sign: '', parts: [] })
+      chunks = had && had.sign === sign && had.parts.length ? yield* chunksFrom(had.parts, materials) : yield* drawSegment(seg)
+      if (keeper && !(had && had.sign === sign)) keeper.put(slotOf(seg), sign, partsOf(chunks))
+    }
     const startWorld = lineToWorld(seg.start, 0)
     const origin = new T.Vector3(startWorld.x, 0, startWorld.z)
     const group = new T.Group()
@@ -309,12 +261,11 @@ export async function createGameViaduct(
     return buildChunks(ctxs, bounds, materials, GROUPS)
   }
 
-  function nextMissing(at: number, wait = false): ViaductSegmentPlan | undefined {
+  function nextMissing(at: number, wait: (seg: ViaductSegmentPlan) => boolean): ViaductSegmentPlan | undefined {
     let best: ViaductSegmentPlan | undefined
     let bestGap = Infinity
     for (const seg of plan.segments) {
-      if ((built.has(seg.id) && !stale.has(seg.id)) || !near(seg, at, 0)) continue
-      if (wait && left.get(seg.id) === null) continue
+      if ((built.has(seg.id) && !stale.has(seg.id)) || !near(seg, at, 0) || wait(seg)) continue
       const gap = Math.max(0, seg.start - at, at - seg.end)
       if (gap < bestGap) {
         bestGap = gap
@@ -324,10 +275,69 @@ export async function createGameViaduct(
     return best
   }
 
+  /** The next segment to be put together here, from what there is for it. */
+  function nextJob(at: number, budgetMs: number) {
+    if (!source || budgetMs <= 0) {
+      const seg = nextMissing(at, (seg) => budgetMs > 0 && left.get(seg.id) === null)
+      return seg && { seg, work: buildSegment(seg) }
+    }
+    // The nearest that is neither here nor on its way is asked for.
+    const wanted = nextMissing(at, (seg) => ready.has(seg.id) || asked.has(seg.id))
+    if (wanted) ask(wanted)
+    for (;;) {
+      const seg = nextMissing(at, (seg) => !ready.has(seg.id))
+      if (!seg) return undefined
+      const had = ready.get(seg.id)!
+      ready.delete(seg.id)
+      if (had.token === tokenOf(seg)) return { seg, work: buildSegment(seg, had.parts) }
+      // The same deck with other supports: put together as it was asked for, and `refit` turns it into this one.
+      if (had.parts && had.line === line6.sign() && sameDeck(had.seg, seg)) return { seg: had.seg, work: buildSegment(had.seg, had.parts) }
+    }
+  }
+
   function pending(at: number) {
-    let n = 0
+    let n = planning || toKeep.length ? 1 : 0
     for (const seg of plan.segments) if ((!built.has(seg.id) || stale.has(seg.id)) && near(seg, at, 0)) n++
     return n
+  }
+
+  /** One step of a new plan: of the planning, or of setting it against what is shown. False when there is none. */
+  function planStep() {
+    if (planning) {
+      const res = planning.work.next()
+      if (!res.done) return true
+      const { line, sections: next } = planning
+      planning = undefined
+      swap(res.value, next, line)
+      return true
+    }
+    const next = toKeep.shift()
+    const one = next && { was: next.was, seg: plan.segments.find((v) => v.id === next.seg.id) ?? next.seg }
+    if (!one) return false
+    if (one.was && segmentKey(one.was) === segmentKey(one.seg)) return true
+    if (job?.seg.id === one.seg.id) job = undefined
+    keep(one.seg)
+    return true
+  }
+
+  function swap(next: Line6ViaductPlan, nextSections: RoadSections | undefined, line: boolean) {
+    const before = plan.segments
+    plan = next
+    sections = nextSections
+    if (line) {
+      job = undefined
+      left.clear()
+      asked.clear()
+      ready.clear()
+    }
+    toKeep = plan.segments.map((seg) => ({ seg, ...(!line && { was: before.find((v) => v.id === seg.id) }) }))
+    planned()
+  }
+
+  function begin(input: MetroPlanInput, next: RoadSections | undefined, line: boolean) {
+    // (what was still to be set against what is shown is left to the plan that comes: all of it)
+    const whole = line || !!planning?.line || toKeep.length > 0
+    planning = { work: planSteps(next, input), input, sections: next, line: whole }
   }
 
   function update(at: number, far: number, budgetMs: number) {
@@ -336,14 +346,15 @@ export async function createGameViaduct(
       if (!near(seg.plan, at, stale.has(seg.plan.id) ? 0 : keep)) disposeSegment(seg)
     }
     if (job && !near(job.seg, at, keep)) job = undefined
-    if (keeper) for (const seg of plan.segments) if (!left.has(seg.id) && !built.has(seg.id) && near(seg, at, keep)) void lookUp(seg)
+    for (const [id, had] of ready) if (!near(had.seg, at, keep)) ready.delete(id)
+    if (keeper && !(source && budgetMs > 0)) for (const seg of plan.segments) if (!left.has(seg.id) && !built.has(seg.id) && near(seg, at, keep)) void lookUp(seg)
 
     const started = performance.now()
     do {
+      if (planStep()) continue
       if (!job) {
-        const seg = nextMissing(at, budgetMs > 0)
-        if (!seg) break
-        job = { seg, work: buildSegment(seg) }
+        job = nextJob(at, budgetMs)
+        if (!job) break
       }
       const res = job.work.next()
       if (res.done) {
@@ -355,9 +366,10 @@ export async function createGameViaduct(
         if (now) refit(seg, now)
         root.add(seg.group)
         built.set(seg.plan.id, seg)
+        stale.delete(seg.plan.id)
         job = undefined
       }
-      if (budgetMs <= 0 && !job) break
+      if (budgetMs <= 0 && !job && !planning && !toKeep.length) break
     } while (budgetMs <= 0 || performance.now() - started < budgetMs)
 
     for (const seg of built.values()) {
@@ -380,31 +392,39 @@ export async function createGameViaduct(
     get plan() {
       return plan
     },
-    replan(next, nextSections) {
-      const before = new Map(plan.segments.map((seg) => [seg.id, segmentKey(seg)]))
-      plan = next
-      sections = nextSections
-      for (const seg of plan.segments) {
-        if (before.get(seg.id) === segmentKey(seg)) continue
-        if (job?.seg.id === seg.id) job = undefined
-        keep(seg)
-      }
+    replan(input, nextSections, made) {
+      if (made) {
+        planning = undefined
+        swap(made, nextSections, toKeep.length > 0)
+      } else begin(input, nextSections, false)
     },
     reline(input) {
-      plan = planLine6(sections, input)
       job = undefined
-      left.clear()
-      for (const seg of plan.segments) keep(seg)
+      begin(input, planning?.sections ?? sections, true)
+    },
+    get planning() {
+      return !!planning
+    },
+    onPlanned(fn) {
+      planned = fn
+    },
+    useBuilder(next) {
+      source = next
     },
     remark(input) {
+      // The plan under way is begun again with these pillars.
+      if (planning) return begin(input, planning.sections, planning.line)
       plan = remarkPlan(plan, sections, input)
       for (const seg of plan.segments) {
         if (job?.seg.id === seg.id && job.seg !== seg && !sameDeck(job.seg, seg)) job = undefined
         const b = built.get(seg.id)
         if (!b || b.plan === seg) continue
         // Another deck is built again; the one shown stands meanwhile.
-        if (!sameDeck(b.plan, seg)) stale.add(seg.id)
-        else {
+        if (!sameDeck(b.plan, seg)) {
+          stale.add(seg.id)
+          forget(seg.id)
+          left.delete(seg.id)
+        } else {
           refit(b, seg)
           stale.delete(seg.id)
         }

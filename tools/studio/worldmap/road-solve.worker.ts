@@ -19,8 +19,8 @@ export type SolveRequest = {
   islands: LayerFile<RoadIsland>
   /** The metro line as edited. */
   line: RouteData
-  /** What the building walls come from; only sent when it changed. */
-  ground?: CorridorLayers
+  /** What the building walls come from, sent when it changed; 'keep' packs the last ones again, along another line. */
+  ground?: CorridorLayers | 'keep'
 }
 export type SolveReply = { id: number; ms: number } & ({ raw: Uint8Array; ignored: string[] } | { error: string; where?: { x: number; z: number }[] })
 
@@ -29,6 +29,7 @@ let cache = createSolveCache() as Record<string, unknown>
 /** Milliseconds of rest before the cache, some 50 MB, is put away. */
 const REST = 6000
 let corridor: Corridor | undefined
+let layers: CorridorLayers | undefined
 /** What the walls of the corridor are, for the cross-sections in the cache. */
 let ground = ''
 const opened = openKeeper('roads')
@@ -58,8 +59,9 @@ async function solve(data: SolveRequest): Promise<Result> {
     cache = createSolveCache() as Record<string, unknown>
     older = undefined
   }
-  if (data.ground) {
-    const { raw } = packCorridor(data.ground)
+  const walls = data.ground === 'keep' ? layers && { ...layers, roads: data.roads, roadNodes: data.roadNodes } : data.ground
+  if (walls) {
+    const { raw } = packCorridor((layers = walls))
     ground = signOf(raw)
     corridor = decodeCorridor(raw.buffer as ArrayBuffer)
   }

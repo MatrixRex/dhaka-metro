@@ -18,6 +18,7 @@ import type { DrawContext, MapLayer, WorldMapView } from './view'
 import type { Change, MapStore } from './store'
 import { deckCorners, junctionShapes, stairMarks } from './footbridge-geom'
 import { PALETTE, RANK_COLOUR } from './palette'
+import { drain } from '../../../src/steps.ts'
 import { createMetroLayers } from './metro-draw'
 
 export const OUTLINE_IDS = [
@@ -299,7 +300,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     walls: new Grid(store, 'walls'),
     landmarks: new Grid(store, 'landmarks'),
   }
-  const metro = createMetroLayers(store, (id) => settings[id])
+  const metro = createMetroLayers(store, (id) => settings[id], () => view.redraw())
   const unsubscribe = store.subscribe((change) => {
     dataRev++
     if (change.reset) metro.reset()
@@ -725,6 +726,8 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
 
   type EdgeCell = { x0: number; z0: number; ranks: Path2D[] }
   let edgeCells: Map<string, EdgeCell> | null = null
+  /** Those of a new network being worked out; the ones of the last are drawn until then. */
+  let edgeJob = 0
 
   const emptyCell = (cx: number, cz: number): EdgeCell => ({ x0: cx * CELL, z0: cz * CELL, ranks: Array.from({ length: 5 }, () => new Path2D()) })
   const edgeCellKeys = new WeakMap<Float32Array, string[]>()
@@ -739,7 +742,8 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     return out
   }
   /** All of them, or `only` some again, without the roads that are being changed. */
-  function buildEdgeCells(only?: Map<string, EdgeCell>, list?: RoadNetwork) {
+  const buildEdgeCells = (only?: Map<string, EdgeCell>, list?: RoadNetwork) => drain(edgeCellSteps(only, list))
+  function* edgeCellSteps(only?: Map<string, EdgeCell>, list?: RoadNetwork): Generator<void, Map<string, EdgeCell>> {
     const map = only ?? new Map<string, EdgeCell>()
     let elsewhere: EdgeCell | undefined
     const cellOf = (x: number, z: number) => {
@@ -756,7 +760,9 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
     if (only && !list) all = all.filter((e) => cellsOf(e.points).some((k) => only.has(k)))
     // Only what is drawn again needs to know which of its medians run on.
     const joints = list ? medianEnds(list) : only ? medianEnds({ edges: all, islands: network.islands }) : gone.size ? medianEnds({ edges: all, islands: [...network.islands.filter((i) => !gone.has(i)), ...retouched.islands] }) : (ends ??= medianEnds(network))
+    let done = 0
     for (const e of all) {
+      if (++done % 50 === 0) yield
       const p = e.points
       const n = p.length / 2
       if (n < 2) continue
@@ -793,6 +799,25 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       }
     }
     return map
+  }
+
+  function cellsAgain() {
+    const next = network,
+      work = edgeCellSteps()
+    window.clearTimeout(edgeJob)
+    const slice = () => {
+      const began = performance.now()
+      let step = work.next()
+      while (!step.done && performance.now() - began < 8) step = work.next()
+      if (!step.done) return void (edgeJob = window.setTimeout(slice))
+      edgeJob = 0
+      if (next !== network) return
+      edgeCells = step.value
+      // Roads taken in hand since it began.
+      patchCells([retouched])
+      view.redraw()
+    }
+    edgeJob = window.setTimeout(slice)
   }
 
   const roadEdges: MapLayer = {
@@ -832,14 +857,19 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
   /** Takes the finished roads it replaces out; only these, and the kerbs in their cells, are drawn anew. */
   function setRetouched(next: Retouched) {
     if (next === retouched || (!next.gone.size && !retouched.gone.size)) return
-    const touched = new Set<string>()
-    for (const r of [retouched, next]) for (const e of [...r.gone, ...r.edges]) if ('points' in e) for (const k of cellsOf(e.points)) touched.add(k)
+    const before = retouched
     retouched = next
     retouchedPieces = buildPieces({ edges: next.edges, islands: next.islands, junctions: [] }, () => medianEnds(next))
-    if (edgeCells) {
-      const again = new Map([...touched].map((k) => [k, emptyCell(...(k.split(',').map(Number) as [number, number]))]))
-      for (const [k, cell] of buildEdgeCells(again)) edgeCells.set(k, cell)
-    }
+    patchCells([before, next])
+  }
+  /** Draws again the cells that any of these has a road in. */
+  function patchCells(changes: Retouched[]) {
+    if (!edgeCells) return
+    const touched = new Set<string>()
+    for (const r of changes) for (const e of [...r.gone, ...r.edges]) if ('points' in e) for (const k of cellsOf(e.points)) touched.add(k)
+    if (!touched.size) return
+    const again = new Map([...touched].map((k) => [k, emptyCell(...(k.split(',').map(Number) as [number, number]))]))
+    for (const [k, cell] of buildEdgeCells(again)) edgeCells.set(k, cell)
   }
   function setInHand(next: RoadNetwork) {
     inHand = next
@@ -1100,7 +1130,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       handKerbs = new Map()
       standRev = ''
       ends = null
-      edgeCells = null
+      if (edgeCells) cellsAgain()
       pieces = null
       gates = null
       view.redraw()
@@ -1115,6 +1145,7 @@ export function createOutlines(view: WorldMapView, store: MapStore, initial: Roa
       view.redraw()
     },
     dispose() {
+      window.clearTimeout(edgeJob)
       unsubscribe()
     },
   }

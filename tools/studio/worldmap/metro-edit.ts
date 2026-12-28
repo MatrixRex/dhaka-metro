@@ -63,7 +63,17 @@ export function metroData(store: MapStore, shown = false): MetroData {
   }
 }
 
+const inputs = new WeakMap<MapStore, { rev: number; input: MetroPlanInput }>()
+
 export function planInput(store: MapStore, shown = false): MetroPlanInput {
+  // What a drag shows is worked out anew each time.
+  if (store.previewCount) return workedOut(store, shown)
+  let held = inputs.get(store)
+  if (held?.rev !== store.metroRev) inputs.set(store, (held = { rev: store.metroRev, input: workedOut(store, shown) }))
+  return held.input
+}
+
+function workedOut(store: MapStore, shown: boolean): MetroPlanInput {
   const d = metroData(store, shown)
   const input = metroPlanInput(d.points, d.spans, d.stations, d.pillars)
   if (!d.points.length || !d.stations.length || !store.state.metroTracks.features.length) return input

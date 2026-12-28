@@ -81,7 +81,7 @@ function arcAt(g: MetroGeometry) {
   return made
 }
 
-export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boolean) {
+export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boolean, redraw: () => void) {
   function build() {
     const { metroPoints, metroSpans } = store.state
     const chain = chainPoints(metroPoints.features, metroSpans.features)
@@ -256,16 +256,33 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
   let stationsRev = -1
   let pillars: ReturnType<typeof buildPillars> | undefined
   let rev = -1
+  type Derived = 'built' | 'pillars' | 'stations' | 'entrances' | 'platforms' | 'masts'
+  /** What no longer fits the data. */
+  const due = new Set<Derived>()
+  let spent = false
+  /**
+   * The derived thing to draw: worked out again when it is due, but only one of them in a draw, so
+   * that no frame does them all. The old one, or nothing, is drawn until then.
+   */
+  function fresh<V>(name: Derived, held: V | undefined, make: () => V): V | undefined {
+    if (held !== undefined && (!due.has(name) || store.previewCount)) return held
+    if (spent) {
+      requestAnimationFrame(redraw)
+      return held
+    }
+    spent = true
+    queueMicrotask(() => (spent = false))
+    due.delete(name)
+    return make()
+  }
   store.subscribe(({ reset, touched }) => {
     // A drag that begins says what it touches too: nothing is worked out again for that.
     if (!reset && store.previewCount) return
-    if (reset || touched.some((t) => t.layer === 'metroPillars')) pillars = undefined
-    if (reset || touched.some((t) => t.layer.startsWith('metro'))) stations = entrances = platforms = masts = undefined
+    if (reset || touched.some((t) => t.layer === 'metroPillars')) due.add('pillars')
+    if (reset || touched.some((t) => t.layer.startsWith('metro'))) for (const name of ['stations', 'entrances', 'platforms', 'masts'] as const) due.add(name)
     // An edit of the line, not a drag of one of its points, which only previews it.
     if (touched.some((t) => t.layer === 'metroPoints' || t.layer === 'metroSpans' || t.layer === 'metroStations')) {
-      built = undefined
-      pillars = undefined
-      masts = undefined
+      for (const name of ['built', 'pillars', 'masts'] as const) due.add(name)
     }
   })
   /** While points are dragged or the line is cut: the new chain, and the stretch of the curve that changes. */
@@ -289,16 +306,15 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     return (dragging = { rev: store.previewRev, chain, control: pathOf(chain.flatMap((p) => [p.x, p.z])), rest: pathOf(b.centre.xz, skip), was: pathOf(change.was), now: pathOf(change.now), shift: change.shift, at: moved })
   }
   let built: ReturnType<typeof build> | null | undefined
-  const get = () => {
-    if (built === undefined)
+  const get = () =>
+    (built = fresh('built', built, () => {
       try {
-        built = build()
+        return build()
       } catch (e) {
         console.warn('The metro line cannot be drawn: ' + (e as Error).message)
-        built = null
+        return null
       }
-    return built
-  }
+    }))
   const inView = (g: DrawContext, x: number, z: number, pad: number) => x >= g.lo.x - pad && x <= g.hi.x + pad && z >= g.lo.z - pad && z <= g.hi.z + pad
   const layer = (id: MetroId, draw: (g: DrawContext, b: NonNullable<ReturnType<typeof build>>) => void): MapLayer => ({
     id,
@@ -368,10 +384,10 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
         ctx.strokeStyle = PALETTE.metro.ground
         ctx.stroke(b.ground)
       }
-      if (stale(platformsRev)) platforms = undefined
+      if (stale(platformsRev)) due.add('platforms')
       if (!store.previewCount) platformsRev = store.previewRev
       if (g.cam.scale >= 0.15)
-        for (const { st, floor, platform, length } of (platforms ??= buildPlatforms())) {
+        for (const { st, floor, platform, length } of (platforms = fresh('platforms', platforms, buildPlatforms)) ?? []) {
           if (!inView(g, st.x, st.z, st.length / 2 + 10)) continue
           ctx.fillStyle = PALETTE.metro.platform.floor
           ctx.fill(floor)
@@ -405,9 +421,9 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       ctx.lineWidth = 1.5 * g.px
       ctx.fillStyle = PALETTE.metro.station.fill
       ctx.strokeStyle = PALETTE.metro.station.stroke
-      if (stale(stationsRev)) stations = undefined
+      if (stale(stationsRev)) due.add('stations')
       if (!store.previewCount) stationsRev = store.previewRev
-      for (const { st, outline } of (stations ??= buildStations())) {
+      for (const { st, outline } of (stations = fresh('stations', stations, buildStations)) ?? []) {
         if (!inView(g, st.x, st.z, 150)) continue
         ctx.fill(outline)
         ctx.stroke(outline)
@@ -417,10 +433,10 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     layer('metroEntrances', (g) => {
       if (g.cam.scale < 0.3) return
       const { ctx } = g
-      if (stale(entrancesRev)) entrances = undefined
+      if (stale(entrancesRev)) due.add('entrances')
       if (!store.previewCount) entrancesRev = store.previewRev
       const colour = PALETTE.metro.entrance
-      for (const { e, spot, bridge, way, marks } of (entrances ??= buildEntrances())) {
+      for (const { e, spot, bridge, way, marks } of (entrances = fresh('entrances', entrances, buildEntrances)) ?? []) {
         if (!inView(g, spot.x, spot.z, 60)) continue
         ctx.lineWidth = 1.5 * g.px
         ctx.strokeStyle = colour.stroke
@@ -445,9 +461,9 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     layer('metroPillars', (g, b) => {
       if (g.cam.scale < 0.15) return
       const { ctx } = g
-      if (stale(rev)) pillars = undefined
+      if (stale(rev)) due.add('pillars')
       if (!store.previewCount) rev = store.previewRev
-      for (const { pillar, x, z, body, beam } of (pillars ??= buildPillars())) {
+      for (const { pillar, x, z, body, beam } of (pillars = fresh('pillars', pillars, buildPillars)) ?? []) {
         if (!inView(g, x, z, 80)) continue
         const colour = PALETTE.metro.pillar[pillar.type]
         ctx.strokeStyle = colour
@@ -462,12 +478,12 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     layer('metroMasts', (g) => {
       if (g.cam.scale < 0.6) return
       const { ctx } = g
-      if (stale(mastsRev)) masts = undefined
+      if (stale(mastsRev)) due.add('masts')
       if (!store.previewCount) mastsRev = store.previewRev
       const booms = new Path2D(),
         poles = new Path2D()
       const r = 3 * g.px
-      for (const m of (masts ??= buildMasts())) {
+      for (const m of (masts = fresh('masts', masts, buildMasts)) ?? []) {
         if (!inView(g, m.x, m.z, 12)) continue
         for (const [a, c] of m.arms) {
           booms.moveTo(a.x, a.z)
@@ -531,12 +547,7 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     layers,
     /** The data was replaced. */
     reset() {
-      built = undefined
-      stations = undefined
-      entrances = undefined
-      pillars = undefined
-      platforms = undefined
-      masts = undefined
+      for (const name of ['built', 'stations', 'entrances', 'pillars', 'platforms', 'masts'] as const) due.add(name)
     },
   }
 }

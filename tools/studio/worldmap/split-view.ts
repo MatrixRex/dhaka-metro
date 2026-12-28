@@ -212,15 +212,15 @@ export function createSplitView(env: {
   /** How often other roads were handed to the 3D view (for the checks). */
   let roadsSent = 0
   function sendRoads() {
-    if (!roads || lineMoved()) return
-    roadsDue = settings.mode === '2d'
+    if (!roads) return
+    // Due: sent once the view is there, and follows the line.
+    roadsDue = settings.mode === '2d' || lineMoved()
     if (roadsDue) return
     roadsSent++
     roads.set(env.network(), marks())
   }
   function sendFootbridges() {
-    if (lineMoved()) return
-    bridgesDue = settings.mode === '2d'
+    bridgesDue = settings.mode === '2d' || lineMoved()
     if (bridgesDue) return
     fillFootbridges()
     world?.refreshFootbridges()
@@ -256,6 +256,7 @@ export function createSplitView(env: {
   let builtLine = '',
     lineFailed = ''
   const lineMoved = () => !!world && builtLine !== line6.sign()
+  const unfollowed = () => lineMoved() && lineFailed === line6.sign()
   /** Puts the edited line into the world: the viaduct and stations where it changed, at once. */
   function followLine() {
     if (!world || !lineMoved() || settings.mode === '2d' || lineFailed === line6.sign() || store.previewCount) return
@@ -284,7 +285,7 @@ export function createSplitView(env: {
           ? progress
           : error
             ? `The 3D view could not be built: ${error}`
-            : lineMoved()
+            : unfollowed()
               ? 'The metro line or a station changed and could not be followed here.'
               : cityStale
               ? 'Landmarks or streets changed since this was built.'
@@ -293,7 +294,7 @@ export function createSplitView(env: {
                 : solving.error
                   ? `The roads here are not up to date: ${solving.error}`
                   : ''
-    const button = loading || settings.mode === '2d' ? '' : error ? 'Try again' : cityStale || lineMoved() ? 'Update 3D' : ''
+    const button = loading || settings.mode === '2d' ? '' : error ? 'Try again' : cityStale || unfollowed() ? 'Update 3D' : ''
     if (text + button === shownNote) return
     shownNote = text + button
     noteText.textContent = text
@@ -350,7 +351,9 @@ export function createSplitView(env: {
   /** The drawn tracks follow every edit: `yardOf` is the same object until a track changes. While one is
    *  dragged its control line is what moves; building it again would hold up the drag. */
   function moveYard() {
-    if (!tracksHeld()) world?.setYard(yardOf(store))
+    if (tracksHeld() || !world) return
+    const { metroTracks, metroPoints, metroSpans } = store.state
+    world.setYard(yardOf(store), { features: metroTracks.features, points: metroPoints.features, spans: metroSpans.features })
   }
 
   // --- Boundary walls ---
@@ -616,7 +619,6 @@ export function createSplitView(env: {
     const viaductTouched = touched('metroPillars') || touched('metroSpans') || touched('metroTracks')
     if (viaductTouched) viaductDue = true
     if (store.previewCount) return
-    followLine()
     if (touched('footbridges')) sendFootbridges()
     if (viaductTouched) sendRoads()
     if (c.reset || c.touched.some((t) => CITY.has(t.layer))) {
@@ -920,7 +922,11 @@ export function createSplitView(env: {
       const c = view.cursor
       mark.visible = settings.mode === 'split' && !!c
       if (c) mark.position.set(c.x, HEIGHT, c.z)
-      if (!lineMoved()) {
+      // The line is followed here, not in the task of the edit; what goes with it comes in later frames.
+      if (lineMoved()) followLine()
+      else {
+        if (roadsDue) sendRoads()
+        if (bridgesDue) sendFootbridges()
         tryRoads()
         moveFootbridges()
         moveViaduct()

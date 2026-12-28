@@ -2,6 +2,7 @@
 // answers "is this spot taken by a building or a road" for the generators in zones.ts and scatter.ts.
 // Pure; the checks of validate.ts and the generators use the same code.
 import { PRESETS } from '../roads/presets.ts'
+import { drain } from '../steps.ts'
 import { line6 } from '../route.ts'
 import { DIMS_SIDE } from '../stationgen/types.ts'
 import { centreS } from '../stationsite.ts'
@@ -161,13 +162,25 @@ export function siteOver(base: Site): Site {
  * frozen streets with a metre either side.
  */
 export function makeSite(state: Layers, extra: Ring[] = []): Site {
+  return drain(siteSteps(state, extra))
+}
+
+/** Features between two places where the work may be left. */
+const PER_STEP = 100
+
+/** `makeSite` a few features at a time. */
+export function* siteSteps(state: Layers, extra: Ring[] = []): Generator<void, Site> {
+  let done = 0
   const buildings = new SpatialHash()
   const rings: Ring[] = []
   const addBuilding = (ring: Ring) => {
     buildings.insert('b' + rings.length, ringBox(ring))
     rings.push(ring)
   }
-  for (const b of state.buildings.features) if (b.rings?.[0]?.length >= 6) addBuilding(b.rings[0])
+  for (const b of state.buildings.features) {
+    if (b.rings?.[0]?.length >= 6) addBuilding(b.rings[0])
+    if (++done % (4 * PER_STEP) === 0) yield
+  }
   for (const r of extra) addBuilding(r)
 
   const segments = new SpatialHash()
@@ -183,8 +196,11 @@ export function makeSite(state: Layers, extra: Ring[] = []): Site {
     })
     data.push([ax, az, bx, bz, half])
   }
+  yield
   const bends = netOf(state.roadNodes.features, state.roads.features)
+  yield
   for (const road of state.roads.features) {
+    if (++done % PER_STEP === 0) yield
     const path = roadPath(bends, road)
     if (!path) continue
     const preset = PRESETS[road.type] ?? PRESETS.residential,

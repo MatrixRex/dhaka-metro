@@ -42,10 +42,13 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
     running = false,
     again = false,
     groundStale = true,
+    handOver = 0,
     sentLine = line6.sign(),
     timer = 0,
     due = Infinity
   const tell = () => on.state(state)
+  /** linesNow as last worked out, until a road or a road node changes. */
+  let lines: Map<string, Ring> | undefined
   /** The line of every road in the network shown, and in the solve that is running. */
   let shownLines = linesNow(),
     sentLines = shownLines
@@ -68,12 +71,13 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
   let replaced = false
 
   function linesNow() {
+    if (lines) return lines
     const out = new Map<string, Ring>()
     for (const r of store.state.roads.features) {
       const line = lineOf(store.net, r)
       if (line) out.set(r.id, line)
     }
-    return out
+    return (lines = out)
   }
   function roadsNow() {
     return new Map<string, Road>(store.state.roads.features.map((r) => [r.id, r]))
@@ -130,8 +134,8 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
     const { roadNodes, streets, areas, trees } = store.state
     const [roads, corners, islands, buildings, zones] = [sound(store.state.roads), sound(store.state.corners), sound(store.state.islands), sound(store.state.buildings), sound(store.state.zones)]
     const request: SolveRequest = { id: ++sent, roads, roadNodes, corners, islands, line: line6.data() }
-    // The corridor is cut into chunks along the line.
-    if (sentLine !== line6.sign()) groundStale = true
+    // The corridor is cut into chunks along the line: the walls stay, the worker packs them again.
+    if (sentLine !== line6.sign()) request.ground = 'keep'
     sentLine = line6.sign()
     if (groundStale) {
       // The solver only wants the walls: no trees and no land cover.
@@ -162,13 +166,19 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
   let first!: () => void
   const ready = new Promise<void>((resolve) => (first = resolve))
   worker.onmessage = ({ data }: MessageEvent<SolveReply>) => {
+    if (!('raw' in data)) return take(data)
+    const net = decodeRoads(data.raw.buffer as ArrayBuffer)
+    // Showing it hands it on to the 3D view: not in the task that decoded it.
+    handOver = window.setTimeout(() => take(data, net))
+  }
+  function take(data: SolveReply, net?: RoadNetwork) {
     running = false
     state.ms = data.ms
     if ('raw' in data) {
       state.error = ''
       state.where = null
       state.ignored = data.ignored
-      show(decodeRoads(data.raw.buffer as ArrayBuffer))
+      show(net!)
     } else {
       state.error = data.error
       state.where = data.where?.[0] ?? null
@@ -190,6 +200,7 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
   }
 
   const unsubscribe = store.subscribe((c) => {
+    if (c.reset || c.touched.some((t) => t.layer === 'roads' || t.layer === 'roadNodes')) lines = undefined
     const ground = c.reset || c.touched.some((t) => GROUND.has(t.layer))
     if (ground) groundStale = true
     if (c.reset) {
@@ -246,6 +257,7 @@ export function createRoadLive(store: MapStore, on: { shown(): RoadNetwork; netw
     },
     dispose() {
       window.clearTimeout(timer)
+      window.clearTimeout(handOver)
       unsubscribe()
       worker.terminate()
     },

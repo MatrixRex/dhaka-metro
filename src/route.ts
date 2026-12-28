@@ -61,7 +61,7 @@ export class Route {
 
   /** A short text that is another for another line. */
   sign() {
-    return (this.signed ||= signOf(this.rawY === undefined ? this.raw : this.raw + this.rawY, this.stations, this.limits))
+    return (this.signed ||= signOf(this.xz, this.y, this.stations, this.limits))
   }
 
   /** For what is worked out from the line once and kept. */

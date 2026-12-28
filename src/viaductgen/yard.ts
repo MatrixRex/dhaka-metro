@@ -2,9 +2,11 @@
 // detail and material. Only the cells whose content changed are built again, within a time budget,
 // the old mesh standing until the new one is ready. Sleepers are one instanced mesh a cell.
 import * as T from 'three'
-import { buildChunks, LineLod, VCtx, type Detail } from './lod'
-import { buildCell, planYard, sleepersOf, type Cell, type YardPlan } from './yard-build'
+import { buildChunks, chunksFrom, LineLod, VCtx, type LineChunk } from './lod'
+import { planYard, type Cell, type YardPlan } from './yard-build'
+import { cellParts, type CellParts } from './build-parts'
 import { handovers, type HandoverSegment } from './yard-handover'
+import type { MetroPoint, MetroSpan, MetroTrack } from '../worldmap/types'
 import { V } from './kit'
 import { GAUGE_HALF } from './track'
 import type { ViaductMaterials } from './materials'
@@ -12,8 +14,10 @@ import type { Yard } from '../metro/yard'
 
 export interface YardView {
   root: T.Group
-  /** The tracks to show; cells that changed are built by `update`. */
-  set(yard: Yard): void
+  /** The tracks to show; cells that changed are built by `update`. `raw`: what they were laid from, for a builder. */
+  set(yard: Yard, raw?: YardRaw): void
+  /** Cells are built by this from now on, except where `update` has no budget. */
+  useBuilder(source: YardSource): void
   /** The viaduct's segments as planned: what of the tracks off the line it draws itself. */
   setPlan(segments: readonly HandoverSegment[]): void
   /** Builds what has changed for up to `budgetMs` (0: all of it). */
@@ -25,6 +29,14 @@ export interface YardView {
   setDebug(on: boolean): void
   dispose(): void
 }
+
+export type YardRaw = { features: readonly MetroTrack[]; points: readonly MetroPoint[]; spans: readonly MetroSpan[] }
+export type YardRequest = YardRaw & { segments: HandoverSegment[]; /** The cells that stand, with their signs. */ have: [string, number][] }
+export type YardCellMade = CellParts & { key: string; sign: number; ox: number; oz: number }
+/** What a builder answers: the cells there are now, then those that differ from `have` one at a time, then done. */
+export type YardAnswer = { keys: [string, number][] } | { cell: YardCellMade } | { done: true } | { failed: true }
+/** Builds cells elsewhere; a later request takes the place of an earlier one. */
+export type YardSource = (request: YardRequest, answer: (a: YardAnswer) => void) => void
 
 type Built = { group: T.Group; origin: T.Vector3; lod: LineLod; sleepers: T.InstancedMesh | null; sign: number }
 
@@ -73,27 +85,18 @@ export function createYard(parent: T.Object3D, materials: ViaductMaterials): Yar
   }
 
   /** The cell being built, a part at a time; the plan may change under it. */
-  let job: { cell: Cell; work: Generator<void, void> } | undefined
+  let job: { key: string; work: Generator<void, void> } | undefined
 
-  function* build(cell: Cell): Generator<void, void> {
-    const of = plan
-    const ctxs: VCtx[] = []
-    for (const L of [0, 1, 2] as Detail[]) {
-      const ctx = new VCtx(L)
-      yield* buildCell(ctx, of, cell)
-      ctxs.push(ctx)
-      yield
-    }
-    const chunks = buildChunks(ctxs, [0, 1], materials, ['girder', 'piers', 'track'])
-    const origin = new T.Vector3(cell.ox, 0, cell.oz)
+  /** Puts a cell's built chunks in place of what stood there. */
+  function place({ key, sign, ox, oz }: Pick<Cell, 'key' | 'sign' | 'ox' | 'oz'>, chunks: LineChunk[], at: ArrayLike<number>) {
+    const origin = new T.Vector3(ox, 0, oz)
     const group = new T.Group()
-    group.name = `yard-${cell.key}`
+    group.name = `yard-${key}`
     group.position.copy(origin)
     group.matrixAutoUpdate = false
     group.updateMatrix()
     for (const c of chunks) group.add(c.group)
 
-    const at = sleepersOf(of, cell)
     let sleepers: T.InstancedMesh | null = null
     if (at.length) {
       sleepers = new T.InstancedMesh(sleeper[0], materials.surface, at.length / 4)
@@ -106,44 +109,110 @@ export function createYard(parent: T.Object3D, materials: ViaductMaterials): Yar
     }
     const lod = new LineLod(chunks, 3)
     if (debug) lod.setDebug(true)
-    drop(cell.key)
+    drop(key)
     root.add(group)
-    built.set(cell.key, { group, origin, lod, sleepers, sign: cell.sign })
+    built.set(key, { group, origin, lod, sleepers, sign })
+  }
+
+  function* build(cell: Cell): Generator<void, void> {
+    const made = yield* cellParts(plan, cell)
+    place(cell, yield* chunksFrom(made.parts, materials), made.sleepers)
+  }
+
+  function* take(made: YardCellMade): Generator<void, void> {
+    place(made, yield* chunksFrom(made.parts, materials), made.sleepers)
+  }
+
+  // --- Cells built elsewhere (the Studio's worker) ---
+  let source: YardSource | undefined
+  let raw: YardRaw | undefined
+  /** To be asked for; asked and not all answered; what came and is not put up yet. */
+  let due = false,
+    waiting = false
+  const arrived: YardCellMade[] = []
+  let version = 0
+
+  function request() {
+    due = false
+    waiting = true
+    arrived.length = 0
+    job = undefined
+    const mine = ++version
+    source!({ ...raw!, segments: segments.map(({ start, branches }) => ({ start, ...(branches && { branches }) })), have: [...built].map(([key, b]) => [key, b.sign]) }, (a) => {
+      if (mine !== version) return
+      if ('cell' in a) arrived.push(a.cell)
+      else if ('keys' in a) {
+        const now = new Set(a.keys.map(([key]) => key))
+        for (const key of [...built.keys()]) if (!now.has(key)) drop(key)
+      } else {
+        waiting = false
+        // It could not: built here instead, once.
+        if ('failed' in a) replan(true)
+      }
+    })
   }
 
   function replan(changed: boolean) {
-      if (!shown) return
-      const gone = handovers(segments, shown)
-      const key = JSON.stringify([...gone.gone, ...gone.seams])
-      if (!changed && key === without) return
-      without = key
-      plan = planYard(shown, gone)
-      for (const key of [...built.keys()]) if (!plan.cells.has(key)) drop(key)
-      dirty.clear()
-      job = undefined
-      for (const cell of plan.cells.values()) if (built.get(cell.key)?.sign !== cell.sign) dirty.add(cell.key)
+    if (!shown) return
+    const gone = handovers(segments, shown)
+    const key = JSON.stringify([...gone.gone, ...gone.seams])
+    if (!changed && key === without) return
+    without = key
+    plan = planYard(shown, gone)
+    for (const key of [...built.keys()]) if (!plan.cells.has(key)) drop(key)
+    dirty.clear()
+    job = undefined
+    for (const cell of plan.cells.values()) if (built.get(cell.key)?.sign !== cell.sign) dirty.add(cell.key)
+  }
+
+  /** Something to plan by has changed: asked of the builder, or planned here. */
+  function changed(yard: boolean) {
+    if (!shown) return
+    if (!source || !raw) return replan(yard)
+    const gone = handovers(segments, shown)
+    const key = JSON.stringify([...gone.gone, ...gone.seams])
+    if (!yard && key === without) return
+    without = key
+    due = true
   }
 
   return {
     root,
-    set(yard) {
+    set(yard, from) {
       if (yard === shown) return
       shown = yard
-      replan(true)
+      raw = from
+      changed(true)
     },
     setPlan(next) {
       segments = next
-      replan(false)
+      changed(false)
+    },
+    useBuilder(next) {
+      source = next
     },
     update(budgetMs = 0) {
       const began = performance.now()
-      while (dirty.size) {
+      const here = !source || budgetMs <= 0
+      if (due) {
+        if (here) {
+          due = false
+          without = ''
+          replan(true)
+        } else request()
+      }
+      while (job || dirty.size || arrived.length) {
         if (!job) {
-          const cell = plan.cells.get(dirty.values().next().value!)!
-          job = { cell, work: build(cell) }
+          if (arrived.length) {
+            const made = arrived.shift()!
+            job = { key: made.key, work: take(made) }
+          } else {
+            const cell = plan.cells.get(dirty.values().next().value!)!
+            job = { key: cell.key, work: build(cell) }
+          }
         }
         if (job.work.next().done) {
-          dirty.delete(job.cell.key)
+          dirty.delete(job.key)
           job = undefined
         }
         if (budgetMs > 0 && performance.now() - began >= budgetMs) return
@@ -158,7 +227,7 @@ export function createYard(parent: T.Object3D, materials: ViaductMaterials): Yar
         if (level < 2) b.sleepers.geometry = sleeper[level]
       }
     },
-    pending: () => dirty.size,
+    pending: () => dirty.size + arrived.length + +due + +waiting + +(!!job && !dirty.has(job.key)),
     pick(rays) {
       root.updateWorldMatrix(true, true)
       const shownMeshes: T.Object3D[] = []

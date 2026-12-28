@@ -1,20 +1,18 @@
 // The stations of the line: the kit of src/stationgen built at each stop and bent onto the route.
 import * as T from 'three'
 import {
-  buildStationSteps,
   createSignAtlas,
   createStationMaterials,
-  stationSpec,
-  kitEntrances,
   CENTRE_X,
   STAIR_X,
   ESC_SPEED,
   STEP_PITCH,
+  type SignNames,
   type StationMaterials,
-  type StationSpec,
 } from './stationgen/index'
-import { centreS, dimsOf, siteOf } from './stationsite'
-import { bendGeometry, bendMoving } from './stationbend'
+import type { MatKey } from './stationgen/geom'
+import { centreS } from './stationsite'
+import { namesOf, specOf, stationRecords, type StationMade, type StationRecord } from './stationmeshes'
 import { LodController } from './lod/index'
 import { line6 } from './route'
 import { stations } from './sim'
@@ -23,7 +21,7 @@ let materials: StationMaterials | undefined
 /** Switches the entrances' levels of detail; every station's are one item. */
 const lods = new LodController()
 const lodCamera = new T.PerspectiveCamera()
-let made = 0
+let madeCount = 0
 
 /** Picks the entrances' levels for an eye in surveyed metres; true while one is still changing. */
 export function presentEntrances(eye: T.Vector3, dt = 0) {
@@ -31,71 +29,41 @@ export function presentEntrances(eye: T.Vector3, dt = 0) {
   return lods.update(lodCamera, undefined, dt)
 }
 
-/** Cuts a mesh into three lengths along the station, so that what is out of view is not drawn. */
-function slabs(g: T.BufferGeometry, length: number) {
-  const index = g.index!,
-    p = g.attributes.position
-  const parts: number[][] = [[], [], []]
-  for (let i = 0; i < index.count; i += 3) {
-    const a = index.getX(i),
-      b = index.getX(i + 1),
-      c = index.getX(i + 2)
-    const z = (p.getZ(a) + p.getZ(b) + p.getZ(c)) / 3
-    parts[T.MathUtils.clamp(Math.floor((z / length + 0.5) * 3), 0, 2)].push(a, b, c)
+type Lettering = { atlas: ReturnType<typeof createSignAtlas>; rec: ReturnType<StationMaterials['withAtlas']>; uses: number }
+/** The signs of each name and its materials: a station built anew takes those of the one still shown. */
+const lettering = new Map<string, Lettering>()
+function takeLettering(mats: StationMaterials, names: SignNames) {
+  const key = JSON.stringify(names)
+  let held = lettering.get(key)
+  if (!held) {
+    const atlas = createSignAtlas(names)
+    const rec = mats.withAtlas(atlas.texture)
+    // Freed here, when the last station that wears them goes (scenery.ts frees a mesh's own).
+    rec.sign.userData.own = rec.glow.userData.own = false
+    lettering.set(key, (held = { atlas, rec, uses: 0 }))
   }
-  const out = parts
-    .filter((part) => part.length)
-    .map((part) => {
-      const used = new Map<number, number>()
-      const local = part.map((v) => {
-        let n = used.get(v)
-        if (n === undefined) used.set(v, (n = used.size))
-        return n
-      })
-      const slab = new T.BufferGeometry()
-      for (const [name, a] of Object.entries(g.attributes)) {
-        const from = a.array as Float32Array,
-          size = a.itemSize,
-          to = new Float32Array(used.size * size)
-        for (const [v, n] of used) for (let k = 0; k < size; k++) to[n * size + k] = from[v * size + k]
-        slab.setAttribute(name, new T.BufferAttribute(to, size))
-      }
-      slab.setIndex(used.size > 65535 ? new T.Uint32BufferAttribute(local, 1) : new T.Uint16BufferAttribute(local, 1))
-      return slab
-    })
-  g.dispose()
-  return out
+  held.uses++
+  const drop = () => {
+    if (--held.uses) return
+    lettering.delete(key)
+    mats.release(held.rec)
+  }
+  return { ...held, drop }
 }
 
-/** Builds the station at `index` into `group`, whose meshes then stand relative to `origin`. */
-export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vector3) {
-  const { en, bn, at, entrances } = stations[index],
-    first = stations[0],
-    last = stations[stations.length - 1],
-    site = siteOf(stations[index])
-  const names = { en, bn, north: { en: first.en, bn: first.bn }, south: { en: last.en, bn: last.bn } }
+/** Builds the station at `index` into `group`, whose meshes then stand relative to `origin`; from `made` when a builder sent that. */
+export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vector3, made?: StationMade) {
+  const { en, at } = stations[index]
   const mats = (materials ??= createStationMaterials())
-  const spec = stationSpec(site.kind, names, dimsOf(stations[index]), site.lifts)
-  spec.roofType = site.roofType
-  spec.roofEdge = site.roofEdge
-  // What the map data has is built as it is (mapdata/metro-stations.json).
-  if (entrances) spec.entrances = kitEntrances(entrances)
-  const atlas = createSignAtlas(names)
-  const rec = mats.withAtlas(atlas.texture)
+  const spec = specOf(index)
+  const { atlas, rec, drop } = takeLettering(mats, namesOf(index))
   let unregister: (() => void) | undefined
   group.userData.release = () => {
     unregister?.()
-    mats.release(rec)
+    drop()
   }
   let done = false
   try {
-    yield
-    const station = yield* buildStationSteps(
-      spec,
-      { ...rec, setTime: mats.setTime },
-      atlas,
-      { ground: false, approach: false, concourse: false, lods: true },
-    )
     yield
     group.position.copy(origin)
     const levels = [0, 1, 2].map((l) => {
@@ -105,35 +73,43 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
       level.userData.noSpot = true
       return level
     })
-    for (const [part, meshes] of station.parts) {
-      const level = part.startsWith('entrances') ? levels[+(part.split('_LOD')[1] ?? 0)] : undefined
-      const into = level ?? group
-      for (const mesh of [...meshes.children] as T.Mesh[]) {
-        if (level) mesh.name = level.name + mesh.name.slice(mesh.name.indexOf(':'))
-        const surface = mesh.material === rec.surface
-        // Reflect the whole station shell (canopy, trusses, facade, entrances, platforms).
-        const shell =
-          surface ||
-          part === 'roof' ||
-          part === 'facade' ||
-          part === 'structure' ||
-          !!level
-        if (shell) mesh.layers.enable(7)
-        if (part === 'roof' || part === 'facade' || part === 'structure' || level) mesh.userData.noSpot = true
-        // Small things that are not missed from far off (scenery.ts).
-        if (part === 'circulation' || (part === 'platform' && !surface)) mesh.userData.detail = true
-        if (mesh.material === rec.move) {
-          bendMoving(mesh.geometry, at, origin)
-          into.add(mesh)
-          yield
-        } else
-          for (const piece of surface ? slabs(mesh.geometry, spec.dims.length) : [mesh.geometry]) {
-            const copy = mesh.clone()
-            copy.geometry = bendGeometry(piece, at, origin)
-            into.add(copy)
-            yield
-          }
+    const add = (r: StationRecord) => {
+      const level = r.part.startsWith('entrances') ? levels[+(r.part.split('_LOD')[1] ?? 0)] : undefined
+      const geometry = new T.BufferGeometry()
+      for (const [name, array, size] of r.attributes) geometry.setAttribute(name, new T.BufferAttribute(array, size))
+      geometry.setIndex(new T.BufferAttribute(r.index, 1))
+      if (r.sphere) geometry.boundingSphere = new T.Sphere(new T.Vector3(r.sphere[0], r.sphere[1], r.sphere[2]), r.sphere[3])
+      const mesh = new T.Mesh(geometry, rec[r.mat])
+      mesh.name = level ? level.name + r.name.slice(r.name.indexOf(':')) : r.name
+      mesh.castShadow = r.cast
+      mesh.receiveShadow = r.receive
+      mesh.renderOrder = r.order
+      mesh.frustumCulled = r.culled
+      const surface = r.mat === 'surface'
+      // Reflect the whole station shell (canopy, trusses, facade, entrances, platforms).
+      const shell = surface || r.part === 'roof' || r.part === 'facade' || r.part === 'structure' || !!level
+      if (shell) mesh.layers.enable(7)
+      if (r.part === 'roof' || r.part === 'facade' || r.part === 'structure' || level) mesh.userData.noSpot = true
+      // Small things that are not missed from far off (scenery.ts).
+      if (r.part === 'circulation' || (r.part === 'platform' && !surface)) mesh.userData.detail = true
+      ;(level ?? group).add(mesh)
+    }
+    let triangles: number[]
+    if (made) {
+      for (const r of made.records) {
+        add(r)
+        yield
       }
+      triangles = made.triangles
+    } else {
+      const work = stationRecords(index, origin, { ...rec, setTime: mats.setTime }, atlas)
+      let next = work.next()
+      while (!next.done) {
+        if (next.value) add(next.value)
+        yield
+        next = work.next()
+      }
+      triangles = next.value
     }
     if (levels[0].children.length) {
       // One box per entrance, in surveyed metres like the eye: the nearest of them sets the level.
@@ -144,8 +120,7 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
         return new T.Box3().setFromCenterAndSize(c, new T.Vector3(30, 14, 30))
       })
       group.add(...levels)
-      const triangles = levels.map((_, l) => station.stats.perGroup[l ? 'entrances_LOD' + l : 'entrances'])
-      unregister = lods.register({ id: en + ' ' + made++, lodClass: 'large', levels, bounds, manageShadows: true, triangles })
+      unregister = lods.register({ id: en + ' ' + madeCount++, lodClass: 'large', levels, bounds, manageShadows: true, triangles })
     }
     done = true
   } finally {

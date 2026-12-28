@@ -41,7 +41,7 @@ const KEPT: Record<string, { from: string[]; files: string[] }> = {
   roads: { from: ['tools/studio/worldmap/road-solve.worker.ts'], files: [] },
   live: { from: ['tools/studio/world3d/live-roads.worker.ts'], files: [] },
   world: {
-    from: ['src/kits.ts', 'src/models.worker.ts', 'src/buildings.worker.ts', 'src/roads/material.ts', 'src/viaductgen/game.ts', 'src/wallgen/chunk.worker.ts'],
+    from: ['src/kits.ts', 'src/models.worker.ts', 'src/buildings.worker.ts', 'src/roads/material.ts', 'src/viaductgen/game.ts', 'src/wallgen/chunk.worker.ts', 'src/viaductgen/build-parts.ts', 'tools/studio/world3d/viaduct-build.worker.ts'],
     files: ['public/trees', 'public/buildings', 'public/materials/road'],
   },
 }

@@ -12,6 +12,7 @@ import type { RoadSections } from '../roads/section'
 import { line6 } from '../route'
 import { stations } from '../sim'
 import { centreS } from '../stationsite'
+import { drain } from '../steps.ts'
 import { DIM } from './kit'
 import { layoutLine, mastReach, type Placed } from './layout'
 import { supportTop } from './piers'
@@ -52,7 +53,6 @@ export type Line6ViaductPlan = {
     piers: number
     portals: number
     heavy: number
-    inJunction: number
     warnSpan: number
     warnHeadroom: number
   }
@@ -293,10 +293,16 @@ function layLine(input: MetroPlanInput): Layout[] {
 }
 
 /** What planning a segment found besides the plan itself, and what it was made from. */
-type SegmentNotes = { key: string; issues: PillarIssue[]; inJunction: number }
+type SegmentNotes = { key: string; issues: PillarIssue[] }
 const notesOf = new WeakMap<ViaductSegmentPlan, SegmentNotes>()
 const layoutKey = (l: Layout) => JSON.stringify([l.start, l.end, l.specs, l.marks.map((p) => p.id), l.issues, ...(l.branches ? [l.branches] : [])])
 const piecesOf = (l: Layout) => layoutLine(l.specs, l.from, l.branches && branchLayout(l.branches, l.end - l.start, zoneClip(l.end - l.start)))
+
+/** The pieces of a planned segment laid again from its specs: a station's marker at its start stands before 0. */
+export function piecesFor({ specs, start, end, branches }: Pick<ViaductSegmentPlan, 'specs' | 'start' | 'end' | 'branches'>): Placed[] {
+  const first = specs[0]
+  return piecesOf({ specs, start, end, branches, from: first?.type === 'station' ? -first.length! : 0 } as Layout)
+}
 
 /** Lays out the pieces of one segment and plans its supports. */
 function planSegment(layout: Layout, sections: RoadSections | undefined): ViaductSegmentPlan {
@@ -304,7 +310,6 @@ function planSegment(layout: Layout, sections: RoadSections | undefined): Viaduc
   const pieces = piecesOf(layout)
   const plans: ViaductSegmentPlan['plans'] = []
   const issues = [...layout.issues]
-  let inJunction = 0
 
   for (const p of pieces) {
     if (p.spec.type === 'station') continue
@@ -317,12 +322,11 @@ function planSegment(layout: Layout, sections: RoadSections | undefined): Viaduc
       // (what stands on a carriageway is checked over the footprints: src/worldmap/pillars.ts)
       for (const w of plan.warnings) if (!w.includes('on the carriageway')) issues.push({ id: pillar, s, msg: w.replace(/^support at s [-\d.]+: /, '') })
       plans.push({ id: pillar, s, localS: sup.s, kind: sup.kind, road, plan })
-      if (sections?.zonesAt(s).junction) inJunction++
     }
   }
 
   const seg = { id, label, start, end, specs, pieces, plans, ...(branches && { branches }) }
-  notesOf.set(seg, { key: layoutKey(layout), issues, inJunction })
+  notesOf.set(seg, { key: layoutKey(layout), issues })
   return seg
 }
 
@@ -331,11 +335,10 @@ function planOf(segments: ViaductSegmentPlan[]): Line6ViaductPlan {
   const footprints: PillarFootprint[] = []
   const warnings: string[] = []
   const issues: PillarIssue[] = []
-  const summary = { piers: 0, portals: 0, heavy: 0, inJunction: 0, warnSpan: 0, warnHeadroom: 0 }
+  const summary = { piers: 0, portals: 0, heavy: 0, warnSpan: 0, warnHeadroom: 0 }
   for (const seg of segments) {
     const notes = notesOf.get(seg)!
     issues.push(...notes.issues)
-    summary.inJunction += notes.inJunction
     for (const { s, plan } of seg.plans) {
       footprints.push(...footprintsOf(s, plan))
       if (plan.type === 'pier') summary.piers++
@@ -358,7 +361,19 @@ export function lineMasts(input: MetroPlanInput): ({ s: number } & ReturnType<ty
 
 /** Plans the entire MRT Line 6 viaduct around the 16 stationgen stations, over these roads. */
 export function planLine6(sections?: RoadSections, input: MetroPlanInput = EMPTY): Line6ViaductPlan {
-  return planOf(layLine(input).map((l) => planSegment(l, sections)))
+  return drain(planSteps(sections, input))
+}
+
+/** `planLine6` a segment at a time. */
+export function* planSteps(sections?: RoadSections, input: MetroPlanInput = EMPTY): Generator<void, Line6ViaductPlan> {
+  const layouts = layLine(input)
+  yield
+  const segments: ViaductSegmentPlan[] = []
+  for (const l of layouts) {
+    segments.push(planSegment(l, sections))
+    yield
+  }
+  return planOf(segments)
 }
 
 /**

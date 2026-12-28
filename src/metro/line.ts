@@ -37,8 +37,20 @@ export function chainPoints(points: readonly MetroPoint[], spans: readonly Metro
   return out
 }
 
-/** The viaduct centre curve through the control points, every FINE metres. */
+/** The last curves worked out: an edit asks for the same one several times over. */
+const curves: { of: string; curve: Sampled }[] = []
+
+/** The viaduct centre curve through the control points, every FINE metres; the same object for the same points. */
 export function centreCurve(chain: readonly MetroPoint[]): Sampled {
+  const of = JSON.stringify(chain.map((p) => [p.x, p.z, p.h]))
+  const held = curves.findIndex((c) => c.of === of)
+  const found = held < 0 ? { of, curve: sampleCentre(chain) } : curves.splice(held, 1)[0]
+  curves.unshift(found)
+  curves.length = Math.min(curves.length, 4)
+  return found.curve
+}
+
+function sampleCentre(chain: readonly MetroPoint[]): Sampled {
   const curve = sampleSpline(chain.map((p) => [p.x, p.z] as Pt), 3, FINE)
   if (chain.some((p) => p.h !== undefined && p.h !== RAIL_HEIGHT)) {
     const heights = chain.map((p) => [p.h ?? RAIL_HEIGHT, 0] as Pt)
@@ -54,8 +66,16 @@ export function pillarPlaces(chain: readonly MetroPoint[], spans: readonly Metro
   return pillars.map((pillar) => ({ pillar, ...frameAt(centre, starts.get(pillar.span)! + pillar.along) }))
 }
 
+const tracks = new WeakMap<Sampled, Sampled>()
+
 /** The southbound track: the centre curve shifted left, sampled evenly again. */
 export function trackCurve(centre: Sampled): Sampled {
+  let track = tracks.get(centre)
+  if (!track) tracks.set(centre, (track = shifted(centre)))
+  return track
+}
+
+function shifted(centre: Sampled): Sampled {
   const n = centre.xz.length / 2
   const pts: Pt[] = []
   for (let i = 0; i < n; i++) {

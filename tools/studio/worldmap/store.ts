@@ -16,7 +16,7 @@ import { LAYERS, LAYER_NAMES } from '../../../src/worldmap/types.ts'
 import type { Footbridge, Layers, LayerName, MetroPoint, MetroSpan, MetroTrack, Ring, Road, RoadNode, Roundabout, Wall } from '../../../src/worldmap/types.ts'
 import { makeSite } from '../../../src/worldmap/site.ts'
 import type { Site } from '../../../src/worldmap/site.ts'
-import { validateAll } from '../../../src/worldmap/validate.ts'
+import { validateAll, validateSteps } from '../../../src/worldmap/validate.ts'
 import { ownEdits } from '../../../src/worldmap/wallfill.ts'
 import type { Issue } from '../../../src/worldmap/validate.ts'
 
@@ -238,6 +238,8 @@ export async function createMapStore() {
   }
   /** Counts the edits of tracks and of the line. */
   let trackRev = 0
+  /** Counts the edits of every metro layer. */
+  let metroRev = 0
 
   /** The walls and footbridges that go along with these edits of roads, and the tracks that go along
    *  with those of a track or of the line, as edits of their own. */
@@ -259,6 +261,10 @@ export async function createMapStore() {
 
   let lineMade = ''
   let checkTimer = 0
+  /** A check of everything, after the line moved: run a slice at a time, the issues swapped at its end. */
+  let checking: Generator<void, Issue[]> | null = null
+  /** How long a slice of it may take, ms. */
+  const CHECK_SLICE = 8
   /** The program's line follows the map's (src/route.ts). True when it changed. */
   function applyLine(): boolean {
     const { metroPoints, metroSpans, metroStations } = state
@@ -291,6 +297,33 @@ export async function createMapStore() {
     [...allIssues()]
       .filter((i) => Number.isFinite(i.x) && Number.isFinite(i.z))
       .sort((a, b) => (a.level === b.level ? a.x - b.x || a.z - b.z : a.level === 'error' ? -1 : 1))
+
+  /** Starts the check of everything, anew when one is under way. */
+  function checkAll(delay = 0) {
+    checking = validateSteps(state)
+    window.clearTimeout(checkTimer)
+    checkTimer = window.setTimeout(checkSlice, delay)
+  }
+  function stopCheck() {
+    checking = null
+    window.clearTimeout(checkTimer)
+  }
+  function checkSlice() {
+    if (!checking) return
+    // A drag has the page to itself.
+    if (previews.size) return void (checkTimer = window.setTimeout(checkSlice, 100))
+    const began = performance.now()
+    do {
+      const next = checking.next()
+      if (next.done) {
+        checking = null
+        issues = next.value
+        emit({ touched: [], reset: false })
+        return
+      }
+    } while (performance.now() - began < CHECK_SLICE)
+    checkTimer = window.setTimeout(checkSlice, 0)
+  }
 
   // --- Applying ---
 
@@ -348,16 +381,13 @@ export async function createMapStore() {
       // A track's join is checked against the others.
       for (const t of state.metroTracks.features) ids.add(t.id)
     }
-    revalidate(ids)
+    if (ops.some((op) => op.layer.startsWith('metro'))) metroRev++
+    // What now stands on the line, anywhere on it, takes a look at every feature: not in this task.
     if (lineMoved) {
       staleSite(true)
-      // What now stands on the line, anywhere on it: a moment later, as every feature is looked at.
-      window.clearTimeout(checkTimer)
-      checkTimer = window.setTimeout(() => {
-        issues = validateAll(state)
-        emit({ touched: [], reset: false })
-      }, 50)
-    }
+      checkAll(50)
+    } else if (checking) checkAll()
+    else revalidate(ids)
     scheduleDraft()
     if (ops.some((op) => SITE_LAYERS.has(op.layer))) staleSite()
     emit({ touched, reset: false })
@@ -487,6 +517,9 @@ export async function createMapStore() {
     get trackRev() {
       return trackRev
     },
+    get metroRev() {
+      return metroRev
+    },
     /** Tells how near an end must be dropped to a track to join it (0: never). */
     snapTracks(by: () => number) {
       trackReach = by
@@ -611,6 +644,7 @@ export async function createMapStore() {
       history.clear()
       lines.clear()
       trackRev++
+      metroRev++
       restoredLayers.clear()
       previews.clear()
       hidden.clear()
@@ -621,6 +655,7 @@ export async function createMapStore() {
       hash.clear()
       fillHash(hash, state)
       applyLine()
+      stopCheck()
       issues = validateAll(state)
       window.clearTimeout(draftTimer)
       writeDraft()

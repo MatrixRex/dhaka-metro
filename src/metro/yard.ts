@@ -89,6 +89,21 @@ export function footOn(c: Sampled, x: number, z: number) {
   return { s, along: (x - f.x) * f.dx + (z - f.z) * f.dz, u: (z - f.z) * f.dx - (x - f.x) * f.dz }
 }
 
+/** Samples either side of the last foot that the next is looked for in. */
+const NEXT = 64
+/** `footOn` for a point beside the one whose foot was at `near`: the whole curve only when that does not hold. */
+function footNear(c: Sampled, x: number, z: number, near: number) {
+  const last = c.xz.length / 2 - 1,
+    mid = Math.round(near / c.step),
+    from = Math.max(0, mid - NEXT),
+    to = Math.min(last, mid + NEXT)
+  const hit = nearest(c, x, z, from, to).s,
+    at = hit / c.step
+  if ((from > 0 && at < from + 1) || (to < last && at > to - 1)) return footOn(c, x, z)
+  const f = frameAt(c, hit)
+  return { s: hit, along: (x - f.x) * f.dx + (z - f.z) * f.dz, u: (z - f.z) * f.dx - (x - f.x) * f.dz }
+}
+
 /** The place `u` metres right of the curve at `s`, `along` metres on. */
 export function placeOn(c: Sampled, s: number, u: number, along = 0): Pt {
   const f = frameAt(c, s)
@@ -539,9 +554,11 @@ export function joinGeometry(yard: Yard, reach = 8): JoinGeometry[] {
       const every = Math.max(1, Math.round(1 / c.step))
       const s: number[] = [],
         u: number[] = []
+      let near: number | undefined
       for (let k = 0; k <= n; k += every) {
         const i = l.end === 'start' ? k : n - k
-        const f = footOn(parent, c.xz[2 * i], c.xz[2 * i + 1])
+        const f = near === undefined ? footOn(parent, c.xz[2 * i], c.xz[2 * i + 1]) : footNear(parent, c.xz[2 * i], c.xz[2 * i + 1], near)
+        near = f.s
         const x = l.dir * (f.s + f.along - l.toe)
         if ((s.length && x <= s[s.length - 1]) || Math.abs(f.u) > reach) break
         s.push(x)

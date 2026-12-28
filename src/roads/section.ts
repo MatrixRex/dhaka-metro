@@ -4,6 +4,7 @@
 // s is chainage along line6 (../route.ts). u is metres square to the route from the LINE CENTRE,
 // which is 2.15 m right of the surveyed track, positive to the right of increasing chainage.
 import { line6 } from '../route.ts'
+import { drain } from '../steps.ts'
 import { type RoadEdge, type RoadNetwork, widthsAlong } from './types.ts'
 
 /** Metres the line centre lies right of the surveyed track (scripts/osm/roads-bake.mjs VIADUCT). */
@@ -87,7 +88,8 @@ const CELL = 32
 const key = (i: number, j: number) => i * 100003 + j
 
 /** Every carriageway, median, footpath and road island of a network as small polygons, found again by place. */
-function groundIndex(network: RoadNetwork) {
+const groundIndex = (network: RoadNetwork) => drain(groundSteps(network))
+function* groundSteps(network: RoadNetwork): Generator<void, Map<number, Poly[]>> {
   const cells = new Map<number, Poly[]>()
   const add = (kind: number, rank: number, junction: number, p: number[]) => {
     const box: Poly['box'] = [Infinity, Infinity, -Infinity, -Infinity]
@@ -159,11 +161,16 @@ function groundIndex(network: RoadNetwork) {
       strip(KIND.footpath, r0 - edge.footRight[i], r0, r1 - edge.footRight[i + 1], r1)
     }
   }
-  network.edges.forEach(addEdge)
-  network.junctions.forEach((junction, j) => {
+  for (let i = 0; i < network.edges.length; i++) {
+    addEdge(network.edges[i])
+    if (i % 10 === 9) yield
+  }
+  for (let j = 0; j < network.junctions.length; j++) {
+    const junction = network.junctions[j]
     add(KIND.carriageway, junction.rank, junction.cap ? -1 : j, Array.from(junction.outline))
     for (const c of junction.corners) add(KIND.footpath, junction.rank, -1, Array.from(c.ring))
-  })
+    if (j % 20 === 19) yield
+  }
   // Only for groundAt: they lie on the asphalt and are no part of the cross-sections.
   for (const island of network.islands ?? []) add(KIND.island, -1, -1, Array.from(island.ring))
   return cells
@@ -344,14 +351,34 @@ const round = (v: number) => Math.round(v * 100) / 100 || 0
 export type RoadSections = ReturnType<typeof createRoadSections>
 
 /** What takes the time in createRoadSections, as plain data: a worker can make it for the main thread. */
-export type RoadSectionTable = { samples: Sample[]; junctionRanges: JunctionRange[] }
+export type RoadSectionTable = { samples: Sample[]; junctionRanges: JunctionRange[]; /** Chainage of the first sample; absent: the line's start. */ start?: number }
+
+/** A table to be handed to a worker or back: the samples as six numbers each. */
+export type PackedTable = { samples: Float64Array; junctionRanges: JunctionRange[]; start?: number }
+const FIELDS = ['l', 'r', 'ml', 'mr', 'footL', 'footR'] as const
+export function packTable({ samples, junctionRanges, start }: RoadSectionTable): PackedTable {
+  const out = new Float64Array(samples.length * FIELDS.length)
+  samples.forEach((v, i) => FIELDS.forEach((f, k) => (out[i * FIELDS.length + k] = v[f])))
+  return { samples: out, junctionRanges, start }
+}
+export function unpackTable({ samples, junctionRanges, start }: PackedTable): RoadSectionTable {
+  return {
+    samples: Array.from({ length: samples.length / FIELDS.length }, (_, i) => {
+      const at = i * FIELDS.length
+      return { l: samples[at], r: samples[at + 1], ml: samples[at + 2], mr: samples[at + 3], footL: samples[at + 4], footR: samples[at + 5] }
+    }),
+    junctionRanges,
+    start,
+  }
+}
 
 /** Works out the whole line once (about half a second; at once from a table made before), then every question is a lookup. */
 export function createRoadSections(network: RoadNetwork, made?: RoadSectionTable) {
-  let index: ReturnType<typeof groundIndex> | undefined
-  const cells = () => (index ??= groundIndex(network))
+  let index: ReturnType<typeof groundIndex> | undefined,
+    steps: ReturnType<typeof groundSteps> | undefined
+  const cells = () => (index ??= drain((steps ??= groundSteps(network))))
   const { samples: table, junctionRanges } = made ?? tableOf(network, cells())
-  const start = line6.start,
+  const start = made?.start ?? line6.start,
     count = table.length
   const sections: (RoadSection | null)[] = table.map(({ l, r, ml, mr }) => {
     if (Number.isNaN(l) || Number.isNaN(r) || r - l <= 0) return null
@@ -373,8 +400,17 @@ export function createRoadSections(network: RoadNetwork, made?: RoadSectionTable
 
   return {
     /** To make the same again from (createRoadSections). */
-    table: { samples: table, junctionRanges } satisfies RoadSectionTable,
+    table: { samples: table, junctionRanges, start } satisfies RoadSectionTable,
     islandAt,
+    /** Makes what zonesAt, groundAt and islandAt look in, a piece at a time; asked sooner, the rest is made at once. */
+    *warm() {
+      steps ??= groundSteps(network)
+      while (!index) {
+        const next = steps.next()
+        if (next.done) index ??= next.value
+        else yield
+      }
+    },
     /** Start and end chainage of the table. */
     from: start,
     to: start + (count - 1) * STEP,
@@ -468,7 +504,7 @@ function tableOf(network: RoadNetwork, cells: ReturnType<typeof groundIndex>): R
     range.open = subtract(range.open, subtract([[-REACH, REACH]], clear[i]))
   }
 
-  return { samples: smooth(raw), junctionRanges }
+  return { samples: smooth(raw), junctionRanges, start }
 }
 
 /** What the ground is at x, z among the polygons of a ground index. */

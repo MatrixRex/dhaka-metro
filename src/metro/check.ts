@@ -1,4 +1,5 @@
 // Checks of the metro layers (mapdata/metro-*.json). Pure.
+import { drain } from '../steps.ts'
 import { dimsFor } from '../stationgen/types.ts'
 import { EXIT_LETTERS, footprint, kitEntrances } from '../stationgen/entrance-shape.ts'
 import { ENTRANCE_TYPES, METRO_LIMITS, METRO_PIERS, PILLAR_TYPES } from '../worldmap/types.ts'
@@ -27,11 +28,31 @@ function inside(x: number, z: number, ring: readonly number[]) {
   return odd
 }
 
-/** Whether any of these station-space rectangles, of a station at arc `mid`, lies in a building. */
-function standsIn(curve: Sampled, mid: number, rects: { x0: number; x1: number; z0: number; z1: number }[], buildings: readonly { rings: readonly (readonly number[])[] }[]) {
-  if (!buildings.length) return false
+type Outline = { ring: readonly number[]; x0: number; z0: number; x1: number; z1: number }
+
+/** The buildings within reach of a station at arc `mid`, each with the box of its outline. */
+function outlinesNear(curve: Sampled, mid: number, buildings: readonly { rings: readonly (readonly number[])[] }[]): Outline[] {
   const c = frameAt(curve, mid)
-  const near = buildings.filter((b) => Math.hypot(b.rings[0][0] - c.x, b.rings[0][1] - c.z) < 300)
+  return buildings.flatMap((b) => {
+    const ring = b.rings[0]
+    if (!(Math.hypot(ring[0] - c.x, ring[1] - c.z) < 300)) return []
+    let x0 = Infinity,
+      z0 = Infinity,
+      x1 = -Infinity,
+      z1 = -Infinity
+    for (let i = 0; i < ring.length; i += 2) {
+      x0 = Math.min(x0, ring[i])
+      x1 = Math.max(x1, ring[i])
+      z0 = Math.min(z0, ring[i + 1])
+      z1 = Math.max(z1, ring[i + 1])
+    }
+    return [{ ring, x0, z0, x1, z1 }]
+  })
+}
+
+/** Whether any of these station-space rectangles, of a station at arc `mid`, lies in a building. */
+function standsIn(curve: Sampled, mid: number, rects: { x0: number; x1: number; z0: number; z1: number }[], near: readonly Outline[]) {
+  if (!near.length) return false
   return rects.some(({ x0, x1, z0, z1 }) => {
     const nx = Math.ceil((x1 - x0) / 0.7),
       nz = Math.ceil((z1 - z0) / 0.7)
@@ -39,7 +60,9 @@ function standsIn(curve: Sampled, mid: number, rects: { x0: number; x1: number; 
       const f = frameAt(curve, mid - (z0 + ((z1 - z0) * k) / nz))
       for (let i = 0; i <= nx; i++) {
         const u = x0 + ((x1 - x0) * i) / nx
-        if (near.some((b) => inside(f.x - f.dz * u, f.z + f.dx * u, b.rings[0]))) return true
+        const x = f.x - f.dz * u,
+          z = f.z + f.dx * u
+        if (near.some((b) => x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1 && inside(x, z, b.ring))) return true
       }
     }
     return false
@@ -53,14 +76,19 @@ export type MetroIssue = { level: 'error' | 'warning'; layer: 'metroPoints' | 'm
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const within = (v: unknown, [lo, hi]: readonly [number, number]) => finite(v) && v >= lo && v <= hi
 
-export function checkMetro(
+export function checkMetro(...of: Parameters<typeof checkMetroSteps>): MetroIssue[] {
+  return drain(checkMetroSteps(...of))
+}
+
+/** `checkMetro` a part at a time: the curve, then a station at a time. */
+export function* checkMetroSteps(
   points: readonly MetroPoint[],
   spans: readonly MetroSpan[],
   stations: readonly MetroStation[],
   pillars: readonly MetroPillar[] = [],
   /** Outlines of buildings, for the entrances that stand in one. */
   buildings: readonly { rings: readonly (readonly number[])[] }[] = [],
-): MetroIssue[] {
+): Generator<void, MetroIssue[]> {
   const issues: MetroIssue[] = []
   const add = (level: MetroIssue['level'], layer: MetroIssue['layer'], id: string, msg: string, x = NaN, z = NaN) => issues.push({ level, layer, id, msg, x, z })
   for (const p of points) {
@@ -126,6 +154,7 @@ export function checkMetro(
     if ((b.x - a.x) * (c.x - b.x) + (b.z - a.z) * (c.z - b.z) <= 0) add('error', 'metroPoints', b.id, 'the control line doubles back here', b.x, b.z)
   }
   const curve = centreCurve(chain)
+  yield
   // Too tight a curve: the worst place of each stretch, at the control point beside it.
   let worst: { r: number; s: number } | null = null
   for (let s = CHORD; s <= curve.length - CHORD + 5; s += 5) {
@@ -155,7 +184,8 @@ export function checkMetro(
     }
   }
   const at =stations.map((st) => ({ st, ...nearest(curve, st.x, st.z) })).sort((p, q) => p.s - q.s)
-  at.forEach(({ st, s, d }, i) => {
+  for (const [i, { st, s, d }] of at.entries()) {
+    yield
     if (d > 5) add('error', 'metroStations', st.id, `${d.toFixed(1)} m off the line`, st.x, st.z)
     else if (d > 0.5) add('warning', 'metroStations', st.id, `${d.toFixed(1)} m off the line`, st.x, st.z)
     const next = at[i + 1]
@@ -170,6 +200,7 @@ export function checkMetro(
     // Entrances are built as they are written: nothing moves them or takes them away, so say what is wrong.
     const dims = dimsFor('side', st.length)
     const taken: { id: string; x0: number; x1: number; z0: number; z1: number }[] = []
+    let near: Outline[] | undefined
     for (const e of st.entrances ?? []) {
       if (!EXIT_LETTERS.includes(e.id)) warn(`entrance ${e.id}: exits are lettered ${EXIT_LETTERS[0]} to ${EXIT_LETTERS.at(-1)}`)
       if (Math.abs(e.along) > st.length / 2 - 2.5) warn(`entrance ${e.id}: its footbridge misses the station`)
@@ -177,9 +208,9 @@ export function checkMetro(
       const other = taken.find((t) => rects.some((r) => r.x0 < t.x1 - 0.2 && r.x1 > t.x0 + 0.2 && r.z0 < t.z1 - 0.2 && r.z1 > t.z0 + 0.2))
       if (other) warn(`entrances ${other.id} and ${e.id} run into each other`)
       taken.push(...rects.map((r) => ({ id: e.id, ...r })))
-      if (standsIn(curve, s, rects, buildings)) warn(`entrance ${e.id} stands in a building`)
+      if (standsIn(curve, s, rects, (near ??= outlinesNear(curve, s, buildings)))) warn(`entrance ${e.id} stands in a building`)
     }
-  })
+  }
   const index = new Map(chain.map((p, i) => [p.id, i]))
   const starts = new Map(spans.map((v) => [v.id, curve.sAt[index.get(v.a)!]]))
   for (const p of pillars) {

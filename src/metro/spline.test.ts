@@ -49,3 +49,29 @@ test('the Shahbagh fit reaches its deviation', () => {
     }
   }
 })
+
+test('evalSpline is exactly de Boor over the whole knot array, for both degrees', () => {
+  const byArray = (pts: readonly Pt[], p: number, u: number): Pt => {
+    const n = pts.length - 1,
+      t: number[] = []
+    for (let i = 0; i <= p; i++) t.push(0)
+    for (let i = 1; i <= n - p; i++) t.push(i)
+    for (let i = 0; i <= p; i++) t.push(n - p + 1)
+    const k = Math.min(Math.max(Math.floor(u), 0), n - p) + p
+    const d: Pt[] = []
+    for (let j = 0; j <= p; j++) d.push([pts[k - p + j][0], pts[k - p + j][1]])
+    for (let r = 1; r <= p; r++)
+      for (let j = p; j >= r; j--) {
+        const i = k - p + j,
+          a = (u - t[i]) / (t[i + p - r + 1] - t[i])
+        d[j] = [d[j - 1][0] + (d[j][0] - d[j - 1][0]) * a, d[j - 1][1] + (d[j][1] - d[j - 1][1]) * a]
+      }
+    return d[p]
+  }
+  for (const degree of [2, 3] as const)
+    for (const count of [degree + 1, degree + 2, 7, 40]) {
+      const pts = Array.from({ length: count }, (_, i): Pt => [i * 37.3 + Math.sin(i * 2.1) * 11, Math.cos(i * 1.3) * 53.7 - i])
+      for (let u = 0; u <= count - degree; u += 0.0731) assert.deepStrictEqual(evalSpline(pts, degree, u), byArray(pts, degree, u))
+      assert.deepStrictEqual(evalSpline(pts, degree, count - degree), byArray(pts, degree, count - degree))
+    }
+})

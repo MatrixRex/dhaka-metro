@@ -20,6 +20,7 @@ import { createYard } from './viaductgen/yard'
 import { night, patch } from './nightlight'
 import { createTerrainMaterial } from './terrain/material'
 import { buildKitStation, updateStations } from './stations'
+import type { StationMade, StationSource } from './stationmeshes'
 import { stationSpan } from './stationsite'
 import { alike, lineStretch } from './linefollow'
 import type { Corridor } from './corridor'
@@ -130,16 +131,20 @@ class Batch {
   }
 }
 const base = -14
-function* station(scene: T.Object3D, index: number) {
+/** What a station's meshes stand relative to. */
+function originOf(index: number) {
+  const centre = bend(2.15, 60 - stations[index].at)
+  return new T.Vector3(centre.x, 0, centre.z)
+}
+function* station(scene: T.Object3D, index: number, made?: StationMade) {
   seed = seedFor(1000 + index)
   const { at } = stations[index],
     z = 60 - at,
-    centre = bend(2.15, z),
-    origin = new T.Vector3(centre.x, 0, centre.z),
+    origin = originOf(index),
     // Small fittings receive shadows but stay out of the shadow pass.
     fittings = new Batch(origin),
     fit = fittings.add.bind(fittings)
-  yield* buildKitStation(scene, index, origin)
+  yield* buildKitStation(scene, index, origin, made)
   for (const s of [-1, 1]) {
     for (let j = 0; j < 23; j++) {
       const px = 2.15 + s * (4.45 + rand() * 0.6),
@@ -205,6 +210,24 @@ type Piece = {
   made?: unknown
   /** Built from a line that has changed since: shown until the new one is ready. */
   stale?: boolean
+  /** Which station, when a builder may make it; what was asked of it, what came back, and whether it could not. */
+  index?: number
+  asked?: unknown
+  got?: { shape: unknown; made: StationMade }
+  failed?: boolean
+}
+
+/** Bytes of a station put up in another's place that go to the graphics card in one frame: all of it at once blocks. */
+const UPLOAD = 3e6
+
+/** Lets a few more of the meshes be uploaded, from `at` on; where it got to. */
+function reveal(meshes: T.Mesh[], at: number) {
+  for (let bytes = 0; at < meshes.length && bytes < UPLOAD; at++) {
+    const { geometry } = (meshes[at].visible = true, meshes[at])
+    for (const a of Object.values(geometry.attributes)) bytes += a.array.byteLength
+    bytes += geometry.index?.array.byteLength ?? 0
+  }
+  return at
 }
 
 /** Builds the line around the train a few milliseconds at a time and drops what falls behind. */
@@ -221,67 +244,115 @@ function stream(scene: T.Object3D, includeLegacyGuideway = true) {
       piece(CHUNK * (j - 1), CHUNK * j, true, (group) => chunk(group, j))
   }
   stations.forEach((st, i) => {
-    piece(...stationSpan(st), false, (group) => station(group, i)).shape = () => {
+    const p = piece(...stationSpan(st), false, (group) => {
+      const made = p.got?.made
+      p.got = undefined
+      return station(group, i, made)
+    })
+    p.index = i
+    p.shape = () => {
       const { at, ...own } = stations[i]
       return [JSON.stringify(own.entrances), own, stations[0].en, stations.at(-1)!.en, lineStretch(...stationSpan(stations[i]))]
     }
   })
 
   const built = new Set<Piece>()
-  let job: { piece: Piece; work: Generator; group: T.Group; made: unknown } | undefined
+  /** `upload`: built, and in the scene with nothing drawn until all of it is on the graphics card. */
+  let job: { piece: Piece; work: Generator; group: T.Group; made: unknown; upload?: { meshes: T.Mesh[]; at: number } } | undefined
+  let source: StationSource | undefined
+  /** Whether p can be started on: with a builder, a station only once that has sent it, which is asked for here. */
+  function ready(p: Piece, budget: number) {
+    if (p.index === undefined || !source || budget <= 0 || p.failed) return true
+    const shape = p.shape!()
+    if (p.got && alike(p.got.shape, shape)) return true
+    p.got = undefined
+    if (p.asked === undefined) {
+      const taken = source(p.index, originOf(p.index), (made) => {
+        const asked = p.asked
+        p.asked = undefined
+        if (!made) p.failed = true
+        else if (alike(asked, p.shape!())) p.got = { shape: asked, made }
+      })
+      if (taken) p.asked = shape
+    }
+    return false
+  }
   const near = (p: Piece, at: number, keep: number) =>
     p.to >= at - BEHIND - keep && p.from <= at + AHEAD + keep
   const wanted = (p: Piece) => !built.has(p) || !!p.stale
-  function next(at: number) {
-    let best: Piece | undefined
+  function next(at: number, budget: number) {
     const gap = (p: Piece) => Math.abs((p.from + p.to) / 2 - at)
-    for (const p of pieces)
-      if (wanted(p) && near(p, at, 0) && (!best || gap(p) < gap(best))) best = p
-    return best
+    const due = pieces.filter((p) => wanted(p) && near(p, at, 0)).sort((a, b) => gap(a) - gap(b))
+    return due.find((p) => ready(p, budget))
+  }
+  function free(group: T.Group) {
+    scene.remove(group)
+    group.userData.release?.()
+    group.traverse((child) => {
+      const mesh = child as T.Mesh<T.BufferGeometry, T.MeshLambertMaterial>
+      if (!mesh.isMesh) return
+      // Materials are shared, apart from each station's banner.
+      if (mesh.material.userData.own) {
+        mesh.material.map!.dispose()
+        mesh.material.dispose()
+      }
+      mesh.geometry.dispose()
+    })
+  }
+  /** Gives up what is being put together, and frees what it took. */
+  function abandon() {
+    if (!job) return
+    if (job.upload) free(job.group)
+    else job.work.return(undefined)
+    job = undefined
   }
   function dispose(p: Piece) {
-    for (const group of p.groups) {
-      scene.remove(group)
-      group.userData.release?.()
-      group.traverse((child) => {
-        const mesh = child as T.Mesh<T.BufferGeometry, T.MeshLambertMaterial>
-        if (!mesh.isMesh) return
-        // Materials are shared, apart from each station's banner.
-        if (mesh.material.userData.own) {
-          mesh.material.map!.dispose()
-          mesh.material.dispose()
-        }
-        mesh.geometry.dispose()
-      })
-    }
+    p.groups.forEach(free)
     built.delete(p)
     p.stale = false
+    p.got = undefined
   }
   function update(at: number, budget: number) {
     for (const p of built) if (!near(p, at, p.stale ? 0 : KEEP)) dispose(p)
-    if (job && !near(job.piece, at, KEEP)) {
-      // Lets a half built station free what it took.
-      job.work.return(undefined)
-      job = undefined
-    }
+    if (job && !near(job.piece, at, KEEP)) abandon()
     const start = performance.now()
     do {
       if (!job) {
-        const p = next(at)
+        const p = next(at, budget)
         if (!p) return
         const group = new T.Group()
         group.userData.layer = p.rail ? 'deck' : 'stations'
         job = { piece: p, group, made: p.shape?.(), work: p.build(group) }
       }
-      if (job.work.next().done) {
-        const { piece: p, group, made } = job
-        if (built.has(p)) dispose(p)
-        p.groups = [group]
-        p.made = made
-        scene.add(group)
-        built.add(p)
-        job = undefined
+      if (job.upload) {
+        const { meshes, at: from } = job.upload
+        // One lot a frame.
+        if (from < meshes.length) return void (job.upload.at = reveal(meshes, from))
+        for (const mesh of meshes) mesh.geometry.setDrawRange(0, Infinity)
+      } else {
+        if (!job.work.next().done) continue
+        // Only one that takes another's place, in the Studio: what stands is shown until then.
+        if (source && budget > 0 && built.has(job.piece)) {
+          const meshes: T.Mesh[] = []
+          job.group.traverse((o) => {
+            const mesh = o as T.Mesh
+            if (!mesh.isMesh || !mesh.visible) return
+            mesh.visible = false
+            mesh.geometry.setDrawRange(0, 0)
+            meshes.push(mesh)
+          })
+          scene.add(job.group)
+          job.upload = { meshes, at: 0 }
+          continue
+        }
       }
+      const { piece: p, group, made } = job
+      if (built.has(p)) dispose(p)
+      p.groups = [group]
+      p.made = made
+      scene.add(group)
+      built.add(p)
+      job = undefined
     } while (performance.now() - start < budget)
   }
   /** The line is another now: the stations that lie elsewhere or are built otherwise are built again. */
@@ -292,14 +363,13 @@ function stream(scene: T.Object3D, includeLegacyGuideway = true) {
       ;[p.from, p.to] = stationSpan(stations[i])
       const now = p.shape()
       p.stale = built.has(p) && !alike(p.made, now)
-      if (job?.piece === p && !alike(job.made, now)) {
-        job.work.return(undefined)
-        job = undefined
-      }
+      if (job?.piece === p && !alike(job.made, now)) abandon()
     }
   }
   const pending = (at: number) => pieces.filter((p) => wanted(p) && near(p, at, 0)).length
-  return { built, update, pending, reline }
+  /** Stations are built by this from now on, except where `update` has no budget. */
+  const useBuilder = (next: StationSource) => void (source = next)
+  return { built, update, pending, reline, useBuilder }
 }
 
 /** An edited map to show in place of the baked one: no traffic, and the roads worked out elsewhere. */
@@ -486,6 +556,7 @@ export async function scenery(
     linePending: line.pending,
     /** The line was edited while the world stands (the Studio). */
     relineStations: line.reline,
+    useStationBuilder: line.useBuilder,
     setStationDebug(on: boolean) {
       if (on === stationDebugOn) return
       stationDebugOn = on

@@ -23,13 +23,15 @@ import { metroPlanData } from '../../../src/metro/pillars.data'
 import { wallSites, type WallSite } from '../../../src/walls.data'
 import type { StudioStage } from '../adapters/types'
 import type { Corridor } from '../../../src/corridor'
-import { planKey, planLine6, type Line6ViaductPlan } from '../../../src/viaductgen/plan'
+import { planKey, type Line6ViaductPlan } from '../../../src/viaductgen/plan'
 import type { Yard } from '../../../src/metro/yard'
 import { yardData } from '../../../src/metro/yard.data'
 import type { MetroPlanInput } from '../../../src/metro/plan-input.ts'
 import { CHUNK as ROAD_CHUNK } from '../../../src/roads/chunks'
 import { leaseKit, markShared } from './kit'
 import type { LiveRoads } from './live-roads'
+import { createViaductBuilder } from './viaduct-build'
+import type { YardRaw } from '../../../src/viaductgen/yard'
 import { createLayerApplier, isLayerShown } from './layers'
 import { createTimings } from './timings'
 
@@ -200,6 +202,7 @@ async function build(
       stationLodCounts,
       linePending,
       relineStations,
+      useStationBuilder,
       trafficDebug,
       trees,
       setLand,
@@ -355,8 +358,6 @@ async function build(
       lastX = Infinity,
       lastZ = Infinity,
       jumping = false,
-      // Set while an edited line is being followed: more of each frame goes to building then.
-      hurry = false,
       qualityNow = stage.getQuality(),
       frameMs = 16.7
     traffic.setQuality(setActiveQuality(qualityNow))
@@ -435,7 +436,6 @@ async function build(
       if (now < left) stage.invalidateShadows()
       left = now
       if (!left) {
-        hurry = false
         allStreamed = performance.now()
         timings.mark('all streamed')
       }
@@ -485,7 +485,7 @@ async function build(
         at = next
       }
       if (Math.hypot(camera.position.x, camera.position.z) > 1000) rebase(sx, sz)
-      stream(hurry ? 120 : 8, dt)
+      stream(8, dt)
       watchStreaming()
     }
 
@@ -509,6 +509,17 @@ async function build(
     let yardShown: Yard | undefined
     /** The viaduct says anew which parts of the tracks off the line it draws. */
     const planned = () => viaduct && yard?.setPlan(viaduct.plan.segments)
+    // What is built after an edit is built in workers, and put up a piece at a time.
+    const builder = createViaductBuilder()
+    cleanups.push(() => builder.dispose())
+    viaduct?.useBuilder(builder.segment)
+    yard?.useBuilder(builder.yard)
+    useStationBuilder(builder.station)
+    viaduct?.onPlanned(() => {
+      planned()
+      left = Math.max(left, 1)
+      stage.invalidateShadows()
+    })
     let supports: { of: Line6ViaductPlan; list: ReturnType<typeof supportsOf> } | undefined
     live?.roads.listen({
       network(next) {
@@ -522,8 +533,8 @@ async function build(
           } else {
             under = next.network
             // The present viaduct may be what the new roads ask for too.
-            const stands = JSON.stringify(marks) === JSON.stringify(next.marks) && next.planKey === planKey(viaduct.plan)
-            viaduct.replan(stands ? viaduct.plan : planLine6(next.sections, marks), next.sections)
+            const stands = !viaduct.planning && JSON.stringify(marks) === JSON.stringify(next.marks) && next.planKey === planKey(viaduct.plan)
+            viaduct.replan(marks, next.sections, stands ? viaduct.plan : undefined)
           }
           planned()
         }
@@ -574,12 +585,10 @@ async function build(
       followLine(marks: MetroPlanInput) {
         marked = marks
         viaduct?.reline(marks)
-        planned()
         relineStations()
         casters.reline()
         // The chainage under the camera is another.
         lastX = Infinity
-        hurry = true
         left = Math.max(left, 1)
         stage.invalidateShadows()
       },
@@ -615,10 +624,10 @@ async function build(
         stage.invalidateShadows()
       },
       /** The drawn tracks are these now, also while one is dragged: the cells that changed are built again. */
-      setYard(next: Yard) {
+      setYard(next: Yard, raw?: YardRaw) {
         if (!yard || next === yardShown) return
         yardShown = next
-        yard.set(next)
+        yard.set(next, raw)
         left = Math.max(left, 1)
         stage.invalidateShadows()
       },

@@ -33,14 +33,45 @@ function spanOf(n: number, p: number, u: number) {
 export function evalSpline(pts: readonly Pt[], degree: Degree, u: number): Pt {
   const n = pts.length - 1,
     p = degree,
-    t = knots(n, p),
-    k = spanOf(n, p, u)
+    k = spanOf(n, p, u),
+    top = n - p + 1
+  // Knot i of `knots`, without the array of them all.
+  const t = (i: number) => (i <= p ? 0 : i > n ? top : i - p)
+  if (p === 3) {
+    const [x0, z0] = pts[k - 3],
+      [x1, z1] = pts[k - 2],
+      [x2, z2] = pts[k - 1],
+      [x3, z3] = pts[k]
+    const t0 = t(k - 2),
+      t1 = t(k - 1),
+      t2 = t(k),
+      t3 = t(k + 1),
+      t4 = t(k + 2),
+      t5 = t(k + 3)
+    const a33 = (u - t2) / (t5 - t2),
+      a32 = (u - t1) / (t4 - t1),
+      a31 = (u - t0) / (t3 - t0)
+    const x33 = x2 + (x3 - x2) * a33,
+      z33 = z2 + (z3 - z2) * a33,
+      x32 = x1 + (x2 - x1) * a32,
+      z32 = z1 + (z2 - z1) * a32,
+      x31 = x0 + (x1 - x0) * a31,
+      z31 = z0 + (z1 - z0) * a31
+    const b33 = (u - t2) / (t4 - t2),
+      b32 = (u - t1) / (t3 - t1)
+    const x23 = x32 + (x33 - x32) * b33,
+      z23 = z32 + (z33 - z32) * b33,
+      x22 = x31 + (x32 - x31) * b32,
+      z22 = z31 + (z32 - z31) * b32
+    const c = (u - t2) / (t3 - t2)
+    return [x22 + (x23 - x22) * c, z22 + (z23 - z22) * c]
+  }
   const d: Pt[] = []
   for (let j = 0; j <= p; j++) d.push([pts[k - p + j][0], pts[k - p + j][1]])
   for (let r = 1; r <= p; r++)
     for (let j = p; j >= r; j--) {
       const i = k - p + j,
-        a = (u - t[i]) / (t[i + p - r + 1] - t[i])
+        a = (u - t(i)) / (t(i + p - r + 1) - t(i))
       d[j] = [d[j - 1][0] + (d[j][0] - d[j - 1][0]) * a, d[j - 1][1] + (d[j][1] - d[j - 1][1]) * a]
     }
   return d[p]
@@ -186,16 +217,22 @@ function boxesOf(xz: readonly number[]): Float64Array {
   return boxes
 }
 
-/** The nearest place on the curve: arc length, distance, and side (+1 right of travel). */
-export function nearest(c: Sampled, x: number, z: number): { s: number; d: number; side: 1 | -1 } {
+/**
+ * The nearest place on the curve: arc length, distance, and side (+1 right of travel). With `from`
+ * and `to`, sample indexes, only the segments between those two are looked at.
+ */
+export function nearest(c: Sampled, x: number, z: number, from?: number, to?: number): { s: number; d: number; side: 1 | -1 } {
   let best = Infinity,
     s = 0,
     side: 1 | -1 = 1
-  const boxes = c.xz.length > 4 * BLOCK ? boxesOf(c.xz) : null
+  const all = from === undefined
+  const first = all ? 0 : 2 * from,
+    end = all ? c.xz.length : Math.min(c.xz.length, 2 * to! + 2)
+  const boxes = all && c.xz.length > 4 * BLOCK ? boxesOf(c.xz) : null
   // No further than this: the nearest of the blocks' first points (squared, with room for rounding).
   let bound = Infinity
   if (boxes) for (let i = 0; i < c.xz.length; i += 2 * BLOCK) bound = Math.min(bound, (c.xz[i] - x) ** 2 + (c.xz[i + 1] - z) ** 2 + 1e-6)
-  for (let i = 0; i + 3 < c.xz.length; i += 2) {
+  for (let i = first; i + 3 < end; i += 2) {
     // A block of segments whose box is no nearer than what was found is passed over whole.
     if (boxes && i % (2 * BLOCK) === 0) {
       const b = (i / (2 * BLOCK)) * 4
