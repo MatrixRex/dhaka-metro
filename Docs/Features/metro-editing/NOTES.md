@@ -235,3 +235,10 @@ a second run: the first run's High day views were noisy (200 m day 35 ms against
 - `benchmark-station.mjs` with `AT=agargaon`, commit b479970 against this phase, one run each. Frame p95 in ms, High: platform 36.2 to 29.4 (day), 20.7 to 26.3 (night); street 60 m 21.8 to 22.9, 20.5 to 24.5; 200 m 22 to 19.2, 22.2 to 23.3; 600 m 18.1 to 17.9, 20.3 to 17.8; run 40.6 to 38.5, 35.7 to 36.5. Auto: every pose within 1 ms of before or faster.
 - Draw calls do not rise in the worst pose; station build time 2469 to 2622 ms (High). JS heap 1218 against 1642 MB on High and 1073 against 1084 on Auto, a single reading each.
 - Train meshes: draws and triangles per LOD unchanged.
+
+## Line-point release time (2026-12-28)
+
+- The offset curves of one centre now share its places, headings and the points where their shift is the same (`offsetCurve`), and the speed-limit merge no longer builds its run list again each pass. Output is identical (560 comparisons with the old code on moved and roughened lines).
+- Node, medians: the three offset curves 14.5 to 11.9 ms (spread over `trackCurve` and both running tracks), `lineData` 8.2 to 3.7 ms.
+- `verify-map-edit-time.mjs`, "line point, no tracks", the release task, three runs before and two after: 214, 197, 242 ms against 194, 146. "Two releases", worst: 294, 339, 241 against 228, 225. Runs are noisy.
+- Splicing only the affected stretch is not possible with identical output: the centre curve is sampled evenly over its whole length, so moving one point shifts every sample of the line. That would need the line sampled span by span, which changes the baked line.

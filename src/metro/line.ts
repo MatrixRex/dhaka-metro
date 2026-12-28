@@ -77,14 +77,27 @@ export function trackCurve(centre: Sampled): Sampled {
   return track
 }
 
-/** The centre curve shifted sideways, `uAt(arc)` metres right of it, sampled evenly again. */
-export function offsetCurve(centre: Sampled, uAt: (arc: number) => number): Sampled {
+/** What every sideways shift of one centre curve starts from: the place and heading at each of its
+ *  samples, and the first shift worked out, for the later ones to take what they share with it. */
+type Frames = {
+  x: Float64Array
+  z: Float64Array
+  dx: Float64Array
+  dz: Float64Array
+  first?: { u: Float64Array; x: Float64Array; z: Float64Array; seg: Float64Array }
+}
+const frames = new WeakMap<Sampled, Frames>()
+
+function framesOf(centre: Sampled): Frames {
+  let made = frames.get(centre)
+  if (made) return made
   const c = centre.xz
   const n = c.length / 2,
     last = n - 1
-  const px = new Float64Array(n),
-    pz = new Float64Array(n),
-    at = new Float64Array(n)
+  const x = new Float64Array(n),
+    z = new Float64Array(n),
+    fx = new Float64Array(n),
+    fz = new Float64Array(n)
   // The heading at each sample of the centre, once for the two segments that meet there.
   const hx = new Float64Array(n),
     hz = new Float64Array(n)
@@ -108,19 +121,49 @@ export function offsetCurve(centre: Sampled, uAt: (arc: number) => number): Samp
     const l = Math.hypot(dx, dz) || 1
     dx /= l
     dz /= l
-    let x = c[j * 2] + (c[j * 2 + 2] - c[j * 2]) * k,
-      z = c[j * 2 + 1] + (c[j * 2 + 3] - c[j * 2 + 1]) * k
+    x[i] = c[j * 2] + (c[j * 2 + 2] - c[j * 2]) * k
+    z[i] = c[j * 2 + 1] + (c[j * 2 + 3] - c[j * 2 + 1]) * k
     if (t !== k) {
       const over = (t - k) * centre.step
-      x += dx * over
-      z += dz * over
+      x[i] += dx * over
+      z[i] += dz * over
     }
-    // Right of travel is (-dz, dx).
-    const u = uAt(i * centre.step)
-    px[i] = x - dz * u
-    pz[i] = z + dx * u
-    if (i) at[i] = at[i - 1] + Math.hypot(px[i] - px[i - 1], pz[i] - pz[i - 1])
+    fx[i] = dx
+    fz[i] = dz
   }
+  made = { x, z, dx: fx, dz: fz }
+  frames.set(centre, made)
+  return made
+}
+
+/** The centre curve shifted sideways, `uAt(arc)` metres right of it, sampled evenly again. */
+export function offsetCurve(centre: Sampled, uAt: (arc: number) => number): Sampled {
+  const f = framesOf(centre),
+    first = f.first
+  const n = f.x.length
+  const px = new Float64Array(n),
+    pz = new Float64Array(n),
+    at = new Float64Array(n)
+  // The first shift of a centre keeps what the later ones take from it.
+  const u = first ? null : new Float64Array(n),
+    seg = first ? null : new Float64Array(n)
+  let shared = false
+  for (let i = 0; i < n; i++) {
+    const off = uAt(i * centre.step),
+      before = shared
+    // Only where this shift differs from the first is anything worked out.
+    shared = first !== undefined && first.u[i] === off
+    // Right of travel is (-dz, dx).
+    px[i] = shared ? first!.x[i] : f.x[i] - f.dz[i] * off
+    pz[i] = shared ? first!.z[i] : f.z[i] + f.dx[i] * off
+    const piece = !i ? 0 : shared && before ? first!.seg[i] : Math.hypot(px[i] - px[i - 1], pz[i] - pz[i - 1])
+    if (i) at[i] = at[i - 1] + piece
+    if (u) {
+      u[i] = off
+      seg![i] = piece
+    }
+  }
+  if (u) f.first = { u, x: px, z: pz, seg: seg! }
   const length = at[n - 1],
     count = Math.round(length / FINE),
     step = length / count
@@ -151,21 +194,24 @@ function curveLimits(samples: readonly Pt[]): number[] {
   // Remove segments shorter than MERGE. Limits are only ever lowered.
   const minimum = Math.ceil(MERGE / STEP)
   for (;;) {
-    const runs: { from: number; to: number; v: number }[] = []
-    for (let i = 0; i < limit.length; i++)
-      if (i && limit[i] === limit[i - 1]) runs[runs.length - 1].to = i + 1
-      else runs.push({ from: i, to: i + 1, v: limit[i] })
-    const short = runs
-      .map((r, i) => ({ ...r, i }))
-      .filter((r) => r.to - r.from < minimum && runs.length > 1)
-      .sort((a, b) => a.to - a.from - (b.to - b.from) || a.from - b.from)[0]
-    if (!short) return limit
-    const near = [runs[short.i - 1]?.v, runs[short.i + 1]?.v].filter((v) => v !== undefined)
-    const lower = near.filter((v) => v < short.v)
-    if (lower.length) limit.fill(Math.max(...lower), short.from, short.to)
+    // The shortest run under it, the earliest of equals; none left, done.
+    let from = -1,
+      length = minimum
+    for (let i = 0, j = 1; i < limit.length; i = j++) {
+      while (j < limit.length && limit[j] === limit[i]) j++
+      if (j - i < length && j - i < limit.length) {
+        from = i
+        length = j - i
+      }
+    }
+    if (from < 0) return limit
+    const to = from + length,
+      v = limit[from]
+    const lower = [limit[from - 1], limit[to]].filter((w) => w !== undefined && w < v)
+    if (lower.length) limit.fill(Math.max(...lower), from, to)
     else {
-      const from = Math.max(0, Math.min(limit.length - minimum, short.from - Math.floor((minimum - short.to + short.from) / 2)))
-      for (let i = from; i < from + minimum; i++) limit[i] = Math.min(limit[i], short.v)
+      const start = Math.max(0, Math.min(limit.length - minimum, from - Math.floor((minimum - length) / 2)))
+      for (let i = start; i < start + minimum; i++) limit[i] = Math.min(limit[i], v)
     }
   }
 }
