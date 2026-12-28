@@ -721,7 +721,7 @@ const greenBottle = (d, o) => d[o + 1] > d[o] * 1.2 && d[o + 1] > d[o + 2] * 1.1
 const redWrap = (d, o) => d[o] > d[o + 1] * 2 && d[o] > d[o + 2] * 1.6 && d[o] > 70
 /** how rough each picture's surface is, by the start of its key */
 const ROUGH = {
-  sign: 0.5, shelves: 0.7, frame: 0.6, stock: 0.3, planks: 0.78, door: 0.75, pillar: 0.7, icebox: 0.35, cooler: 0.35, carton: 0.88, waterpack: 0.2,
+  bit: 0.55, tray_floor: 0.35, shelf_glass: 0.18, case_foot: 0.55, case_alu: 0.4, sign: 0.5, shelves: 0.7, frame: 0.6, stock: 0.3, planks: 0.78, door: 0.75, pillar: 0.7, icebox: 0.35, cooler: 0.35, carton: 0.88, waterpack: 0.2,
   jarwrap: 0.22, jar: 0.22, packet: 0.34, tied: 0.6, jug: 0.18, gas: 0.45,
   'sack-rice': 0.96, 'sack-lentil': 0.6, 'sack-tied': 0.9,
 }
@@ -738,6 +738,52 @@ function detailTile(key, colour) {
     out.d.set([plastic || paint?.(colour.d, o) ? 255 : 0, glass ? 255 : 0, (crate ? (plastic ? 0.45 : glass ? 0.14 : 0.5) : rough) * 255, 255], o)
   }
   return out
+}
+
+/** Packs `list` into one atlas and its detail map in `dir`, with shops.json. */
+function writeAtlas(label, list, dir) {
+  const size = 1024
+  let k = 1, done
+  while (!(done = pack(k, list, size))) k *= 0.92
+  const sheet = image(size, done.height)
+  const items = {}
+  const maps = image(size, done.height)
+  for (let i = 3; i < maps.d.length; i += 4) maps.d[i] = 255
+  for (const e of done.list) {
+    if (e.key !== 'white') {
+      const tile = detailTile(e.key, e.img)
+      // edge-extended into the padding, as the opaque pictures are
+      for (let y = -PAD; y < tile.h + PAD; y++) for (let x = -PAD; x < tile.w + PAD; x++) {
+        const from = (Math.min(tile.h - 1, Math.max(0, y)) * tile.w + Math.min(tile.w - 1, Math.max(0, x))) * 4
+        maps.d.set(tile.d.subarray(from, from + 4), ((e.y + y) * size + e.x + x) * 4)
+      }
+    }
+    if (e.key === 'white') e.img.d.fill(255)
+    const cell = image(e.img.w + PAD * 2, e.img.h + PAD * 2)
+    // opaque pictures are edge-extended into the padding, cutouts only bled
+    const opaque = e.img.d.every((v, i) => i % 4 !== 3 || v === 255)
+    for (let y = 0; y < cell.h; y++) for (let x = 0; x < cell.w; x++) {
+      let sx = x - PAD, sy = y - PAD
+      if (opaque) {
+        sx = Math.min(e.img.w - 1, Math.max(0, sx))
+        sy = Math.min(e.img.h - 1, Math.max(0, sy))
+      } else if (sx < 0 || sy < 0 || sx >= e.img.w || sy >= e.img.h) continue
+      cell.d.set(e.img.d.subarray((sy * e.img.w + sx) * 4, (sy * e.img.w + sx) * 4 + 4), (y * cell.w + x) * 4)
+    }
+    bleed(cell, PAD)
+    for (let y = 0; y < cell.h; y++) sheet.d.set(cell.d.subarray(y * cell.w * 4, (y + 1) * cell.w * 4), ((e.y - PAD + y) * size + e.x - PAD) * 4)
+    items[e.key] = { x: e.x, y: e.y, w: e.img.w, h: e.img.h }
+  }
+  mkdirSync(dir, { recursive: true })
+  const png = join(tmpdir(), `shops-atlas-${process.pid}.png`)
+  writePng(png, sheet)
+  execFileSync('python', ['scripts/shops/webp.py', png, join(dir, 'atlas.webp')])
+  writePng(png, maps)
+  execFileSync('python', ['scripts/shops/webp.py', png, join(dir, 'detail.webp'), 'lossless'])
+  rmSync(png, { force: true })
+  writeFileSync(join(dir, 'shops.json'), JSON.stringify({ atlas: { w: size, h: done.height }, items }, null, 1) + '\n')
+  const kb = (f) => Math.round(statSync(join(dir, f)).size / 1024)
+  console.log(`[shops] ${label} atlas ${size}x${done.height} (scale ${k.toFixed(2)}), ${kb('atlas.webp')} KB + detail ${kb('detail.webp')} KB`)
 }
 
 function packTarget() {
@@ -867,42 +913,10 @@ function packTarget() {
   const jar = [[128, 108, 392, 535], [466, 108, 730, 535], [805, 108, 1070, 535], [1145, 108, 1408, 535], [1482, 108, 1748, 535], [1820, 108, 2086, 535]]
   jar.forEach((r, i) => item(`jar${i}`, small, 2212, r, 0.18))
 
-  const size = 1024
-  let k = 1, done
-  while (!(done = pack(k, list, size))) k *= 0.92
-  const sheet = image(size, done.height)
-  const items = {}
-  const maps = image(size, done.height)
-  for (let i = 3; i < maps.d.length; i += 4) maps.d[i] = 255
-  for (const e of done.list) {
-    if (e.key !== 'white') {
-      const tile = detailTile(e.key, e.img)
-      // edge-extended into the padding, as the opaque pictures are
-      for (let y = -PAD; y < tile.h + PAD; y++) for (let x = -PAD; x < tile.w + PAD; x++) {
-        const from = (Math.min(tile.h - 1, Math.max(0, y)) * tile.w + Math.min(tile.w - 1, Math.max(0, x))) * 4
-        maps.d.set(tile.d.subarray(from, from + 4), ((e.y + y) * size + e.x + x) * 4)
-      }
-    }
-    if (e.key === 'white') e.img.d.fill(255)
-    const cell = image(e.img.w + PAD * 2, e.img.h + PAD * 2)
-    // opaque pictures are edge-extended into the padding, cutouts only bled
-    const opaque = e.img.d.every((v, i) => i % 4 !== 3 || v === 255)
-    for (let y = 0; y < cell.h; y++) for (let x = 0; x < cell.w; x++) {
-      let sx = x - PAD, sy = y - PAD
-      if (opaque) {
-        sx = Math.min(e.img.w - 1, Math.max(0, sx))
-        sy = Math.min(e.img.h - 1, Math.max(0, sy))
-      } else if (sx < 0 || sy < 0 || sx >= e.img.w || sy >= e.img.h) continue
-      cell.d.set(e.img.d.subarray((sy * e.img.w + sx) * 4, (sy * e.img.w + sx) * 4 + 4), (y * cell.w + x) * 4)
-    }
-    bleed(cell, PAD)
-    for (let y = 0; y < cell.h; y++) sheet.d.set(cell.d.subarray(y * cell.w * 4, (y + 1) * cell.w * 4), ((e.y - PAD + y) * size + e.x - PAD) * 4)
-    items[e.key] = { x: e.x, y: e.y, w: e.img.w, h: e.img.h }
-  }
-  mkdirSync(TARGET_OUT, { recursive: true })
-  const png = join(tmpdir(), `shops-target-${process.pid}.png`)
+  writeAtlas('target', list, TARGET_OUT)
   // the goods on sponsors' signboards: drawn onto the boards, so its own small picture and not part of the atlas
   const CELL = 200
+  const png = join(tmpdir(), `shops-sponsors-${process.pid}.png`)
   const shelf = keyed('sponsors')
   const cells = image(CELL * 3, CELL * 2)
   for (let i = 0; i < 6; i++) {
@@ -915,15 +929,66 @@ function packTarget() {
   }
   writePng(png, cells)
   execFileSync('python', ['scripts/shops/webp.py', png, join(TARGET_OUT, 'sponsors.webp')])
-  writePng(png, sheet)
-  execFileSync('python', ['scripts/shops/webp.py', png, join(TARGET_OUT, 'atlas.webp')])
-  writePng(png, maps)
-  execFileSync('python', ['scripts/shops/webp.py', png, join(TARGET_OUT, 'detail.webp'), 'lossless'])
   rmSync(png, { force: true })
-  writeFileSync(join(TARGET_OUT, 'shops.json'), JSON.stringify({ atlas: { w: size, h: done.height }, items }, null, 1) + '\n')
-  const kb = (f) => Math.round(statSync(join(TARGET_OUT, f)).size / 1024)
-  console.log(`[shops] target atlas ${size}x${done.height} (scale ${k.toFixed(2)}), ${kb('atlas.webp')} KB + detail ${kb('detail.webp')} KB`)
+}
+
+// ---------------------------------------------------------------- the food shops (src/shopgen/food.ts)
+
+/** Single snacks from two sheets of nine on magenta, and the drinks cooler's art again. */
+/** Darkens a cut-out's texels within `reach` of what is cut away, to `floor` of their light at the very edge. */
+function rimShade(img, reach, floor) {
+  const open = (x, y) => x < 0 || y < 0 || x >= img.w || y >= img.h || img.d[(y * img.w + x) * 4 + 3] < 128
+  const out = []
+  for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) {
+    if (open(x, y)) continue
+    let near = reach + 1
+    for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) {
+      const d = Math.hypot(dx, dy)
+      if (d < near && open(x + dx, y + dy)) near = d
+    }
+    if (near <= reach) out.push([(y * img.w + x) * 4, floor + (1 - floor) * ((near - 1) / reach)])
+  }
+  for (const [p, k] of out) for (let c = 0; c < 3; c++) img.d[p + c] *= k
+}
+
+function packFood() {
+  const list = []
+  const add = (key, img, w) => list.push({ spec: null, key, item: true, img: resize(img, Math.round(w), Math.round((img.h * w) / img.w)) })
+  const png = join(tmpdir(), `shops-food-${process.pid}.png`)
+  const read = (path) => {
+    execFileSync('python', ['-c', 'import sys; from PIL import Image; Image.open(sys.argv[1]).convert("RGB").save(sys.argv[2])', path, png])
+    const img = readPng(png)
+    rmSync(png, { force: true })
+    return img
+  }
+  // single pieces, three of each kind to a row: [file, the kinds by row, each one's width in texels]
+  for (const [file, rows] of [['pieces-plump', [['singara', 72], ['samosa', 80], ['piyaju', 56]]], ['pieces-flat', [['porota', 128], ['jilapi', 80], ['beguni', 112]]]]) {
+    const sheet = read(`Docs/Features/shopfronts/art/food/${file}.jpeg`)
+    keyMagenta(sheet)
+    // the sheet's shadows are a darker magenta, which the key leaves: no food is bluer than it is green by this much
+    for (let p = 0; p < sheet.d.length; p += 4) if (sheet.d[p] > sheet.d[p + 1] * 1.5 && sheet.d[p + 2] > sheet.d[p + 1] * 1.35) sheet.d[p + 3] = 0
+    rows.forEach(([food, wide], row) => {
+      for (let i = 0; i < 3; i++) {
+        const [w, h] = [sheet.w / 3, sheet.h / 3]
+        add(`bit-${food}${i}`, trim(cut(sheet, Math.round(i * w), Math.round(row * h), Math.round((i + 1) * w), Math.round((row + 1) * h))), wide)
+      }
+    })
+  }
+  // the case's and the trays' surfaces, a quarter of one sheet each
+  const surfaces = read('Docs/Features/shopfronts/art/food/surfaces.jpeg')
+  // each one's rect on the sheet as fractions, inside its rims
+  ;[['tray_floor', 0.045, 0.045, 0.455, 0.455, 160], ['shelf_glass', 0.51, 0.03, 0.99, 0.47, 384], ['case_foot', 0.005, 0.575, 0.49, 0.975, 320], ['case_alu', 0.51, 0.56, 0.99, 0.94, 128]].forEach(([key, x0, y0, x1, y1, wide]) =>
+    add(key, cut(surfaces, Math.round(x0 * surfaces.w), Math.round(y0 * surfaces.h), Math.round(x1 * surfaces.w), Math.round(y1 * surfaces.h)), wide))
+  const front = readJpeg('cooler-front')
+  keyMagenta(front)
+  add('cooler_front', trim(front), 0.66 * PPM_GOODS)
+  add('cooler_inside', readJpeg('cooler-inside'), 0.5 * PPM_GOODS)
+  add('cooler_side', readJpeg('cooler-side'), 0.6 * PPM_GOODS)
+  // each piece darkens toward its outline, so one lying on its like still reads apart
+  for (const e of list) if (e.key.startsWith('bit-')) rimShade(e.img, 4, 0.5)
+  writeAtlas('food', list, join(OUT, 'food'))
 }
 
 packTarget()
+packFood()
 execFileSync('python', ['scripts/shops/surfaces.py'], { stdio: 'inherit' })

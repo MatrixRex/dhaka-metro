@@ -14,6 +14,9 @@ export interface Cooler {
   z1: number
   /** 0 the maker's colour; 4 and 5 recolour the ice cream chest, 6 and 7 the drinks cooler */
   tint: number
+  /** the floor it stands on and, for the drinks cooler, how tall it is */
+  y?: number
+  top?: number
 }
 
 /** The door's opening in the drinks cooler's front picture, as fractions from its left and top. */
@@ -66,9 +69,10 @@ export function icebox(k: Kit, o: Cooler) {
 export function drinksCooler(k: Kit, o: Cooler) {
   const { b, near } = k
   const { x0, x1, z0, z1, tint } = o
-  const [foot, top, deep] = [0.07, 1.86, 0.06]
+  const [y, deep] = [o.y ?? 0, 0.06]
+  const [foot, top] = [y + 0.07, y + (o.top ?? 1.86)]
   const grey: Look = k.flat(GREY, FRONT)
-  b.box(x0 + 0.04, x1 - 0.04, 0, foot, z0 + 0.04, z1 - 0.04, k.flat(DARK, FRONT), ['front', 'left', 'right'])
+  b.box(x0 + 0.04, x1 - 0.04, y, foot, z0 + 0.04, z1 - 0.04, k.flat(DARK, FRONT), ['front', 'left', 'right'])
   b.box(x0, x1, foot, top, z0, z1, k.pic(k.sub('cooler_side'), { ...FRONT, tint }), ['left', 'right'])
   b.box(x0, x1, foot, top, z0, z1, grey, ['top', 'back'])
   const [a, c] = [x0 + (x1 - x0) * DOOR.u0, x0 + (x1 - x0) * DOOR.u1]

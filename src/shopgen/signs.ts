@@ -165,6 +165,27 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
       if (under) text(g, s.line, W / 2, H * 0.77, H * 0.19, W * 0.86, rng.chance(0.5) ? accent : fg, 400)
       break
     }
+    case 'twotone': {
+      // hand-painted: the name in one colour, its last word in another, both edged in yellow
+      const words = s.bn.split(' ')
+      const last = words.length > 1 ? words.pop()! : ''
+      const first = words.join(' ')
+      const y = H * (s.line ? 0.42 : 0.53)
+      g.font = `900 ${H * 0.62}px ${BN}`
+      const gap = last ? H * 0.16 : 0
+      const a = g.measureText(first).width
+      const c = g.measureText(last).width
+      const k = Math.min(1, (W * 0.93 - gap) / (a + c))
+      const size = H * 0.62 * k
+      const from = (W - (a + c) * k - gap) / 2
+      for (const [value, x, room, colour] of [[first, from, a * k, fg], [last, from + a * k + gap, c * k, accent]] as const) {
+        if (!value) continue
+        text(g, value, x + H * 0.016, y + H * 0.02, size, room, '#e8b522', 900, BN, 'left')
+        text(g, value, x, y, size, room, colour, 900, BN, 'left')
+      }
+      if (s.line) text(g, s.line, W / 2, H * 0.83, H * 0.16, W * 0.9, '#2a241c', 700)
+      break
+    }
     case 'huge':
       text(g, s.bn, W / 2, H * 0.55, H * 0.82, W * 0.94, fg, 900)
       if (rng.chance(0.5)) {

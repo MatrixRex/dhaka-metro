@@ -1,6 +1,6 @@
 // Made-up shop names and the words and colours of the signboard layouts. No real brands.
 export const SIGN_LAYOUTS = ['plain', 'huge', 'english', 'emblem', 'split', 'product', 'address', 'cutout', 'sponsor', 'list'] as const
-export type SignLayout = (typeof SIGN_LAYOUTS)[number] | 'vertical' | 'brand'
+export type SignLayout = (typeof SIGN_LAYOUTS)[number] | 'vertical' | 'brand' | 'twotone'
 
 /** Invented sponsors, in the order of their cells in sponsors.webp. */
 export const BRANDS = [
@@ -54,5 +54,6 @@ export const SIGN_COLOURS: Record<SignLayout, [string, string, string][]> = {
   sponsor: [['#f4f2ea', '#8c1812', '#1464a8'], ['#fdf6dc', '#163a6b', '#c8281e'], ['#ffffff', '#145c34', '#d8641a']],
   list: [['#f2f1ea', '#1b2f66', '#a81f1a'], ['#10456e', '#ffffff', '#ffd84a'], ['#fbf4d8', '#5a1a10', '#155c33']],
   brand: [['#f6f1e2', '#1d2f66', '#b3261e']],
+  twotone: [['#efece0', '#1d4e9f', '#c4261d']],
   vertical: [['#c4261d', '#ffffff', '#ffd23a'], ['#f4f2ea', '#1d3f86', '#c4261d'], ['#176a44', '#ffffff', '#ffe27a']],
 }

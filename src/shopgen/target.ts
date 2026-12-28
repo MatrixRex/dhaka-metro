@@ -31,7 +31,7 @@ export const TARGET_LAMPS: Lamp[] = [
 ]
 
 /** The target shop's atlas, in the shape the shared shop material takes. */
-export async function loadTargetArt(anisotropy: number, base = '/shops/target'): Promise<{ art: ShopArt; meta: TargetMeta; sponsors: HTMLImageElement }> {
+export async function loadTargetArt(anisotropy: number, base = '/shops/target', sponsored = true): Promise<{ art: ShopArt; meta: TargetMeta; sponsors: HTMLImageElement | null }> {
   const res = await fetch(`${base}/shops.json`, { cache: 'no-cache' })
   if (!res.ok) throw new Error(`target shop art is not packed (npm run shops:pack): ${res.status}`)
   const meta = (await res.json()) as TargetMeta
@@ -39,7 +39,7 @@ export async function loadTargetArt(anisotropy: number, base = '/shops/target'):
   atlas.flipY = false
   atlas.colorSpace = T.SRGBColorSpace
   atlas.anisotropy = anisotropy
-  const sponsors = await new T.ImageLoader().loadAsync(`${base}/sponsors.webp`)
+  const sponsors = sponsored ? await new T.ImageLoader().loadAsync(`${base}/sponsors.webp`) : null
   const detail = await new T.TextureLoader().loadAsync(`${base}/detail.webp`)
   detail.flipY = false
   detail.anisotropy = anisotropy

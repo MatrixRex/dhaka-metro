@@ -21,6 +21,8 @@ export interface Look {
   tint?: number
   data?: number
   seed?: number
+  /** how bright each corner of a quad is, in its corner order: contact shadow baked into the vertices */
+  shade?: [number, number, number, number]
 }
 
 type Face = 'left' | 'right' | 'bottom' | 'top' | 'back' | 'front'
@@ -71,7 +73,7 @@ export class Builder {
   }
 
   /** One triangle; `uvs` are atlas pixels, `local` metres on the face plus its size. */
-  tri(p: V[], n: V[], uvs: number[][], local: number[][], look: Look, tiles?: number[][]) {
+  tri(p: V[], n: V[], uvs: number[][], local: number[][], look: Look, tiles?: number[][], shades?: number[]) {
     const colour = this.rgb(look.colour ?? '#ffffff')
     for (let i = 0; i < 3; i++) {
       let [x, y, z] = p[i]
@@ -86,7 +88,8 @@ export class Builder {
       this.pos.push(x + this.shift, y, z)
       this.nrm.push(nx, ny, nz)
       this.uv.push(uvs[i][0] / this.atlas.w, uvs[i][1] / this.atlas.h)
-      this.colour.push(colour.r, colour.g, colour.b)
+      const k = shades?.[i] ?? 1
+      this.colour.push(colour.r * k, colour.g * k, colour.b * k)
       this.tile.push(...(tiles ? tiles[i] : [local[i][0], local[i][1]]))
       this.local.push(local[i][0], local[i][1], local[i][2], local[i][3])
       this.data.push(look.kind ?? KIND.paint, look.data ?? look.deep ?? 0, look.tint ?? 0, look.seed ?? this.seed)
@@ -111,7 +114,7 @@ export class Builder {
     const t = look.tile ?? [0, 0, width, height]
     const tiles = [[t[0], t[1]], [t[2], t[1]], [t[2], t[3]], [t[0], t[3]]]
     const corners = [a, b, c, d]
-    for (const f of [[0, 1, 2], [0, 2, 3]]) this.tri(f.map((i) => corners[i]), f.map((i) => normals?.[i] ?? n), f.map((i) => uvs[i]), f.map((i) => local[i]), look, f.map((i) => tiles[i]))
+    for (const f of [[0, 1, 2], [0, 2, 3]]) this.tri(f.map((i) => corners[i]), f.map((i) => normals?.[i] ?? n), f.map((i) => uvs[i]), f.map((i) => local[i]), look, f.map((i) => tiles[i]), look.shade && f.map((i) => look.shade![i]))
   }
 
   /** A flat card facing the street. */

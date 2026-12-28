@@ -176,3 +176,30 @@ Studio: Assets > "Shopfront: target copy" (`?adapter=shopfront-target`). Code `s
 - Boards are the shared `planks` layer (art/target/planks.jpeg, Flow: five boards in pale paint), one card per panel,
   tinted by `frame.boards` to the frame's colour. Do not make boards out of a wall or frame surface: it read wrong.
 - Hanging packets are shaded by how far in they hang and dusted (kit/hanging.ts); at full brightness they read as a layer pasted over the shop.
+
+## Food shops (decisions, 2026-12-28)
+
+- One food shop type, own atlas, three kinds: **biryani house** (only dekchi in front), **snack shop** (porota, singara, peyaju etc. on metal trays on a bench, or on glass shelves), **rice (bhat) hotel** (usually only a cash counter in front).
+- **No sweet shops** (they are glass-door stores now). No kitchen tools or stoves in front of any shop.
+- The main thing is the **presentation**: glass shelves with different foods. Some have a cash counter, some a grill machine. A cold drinks case or cooler is possible.
+- Food pictures are shot from **above at an angle** (upper third), not front on, to match the game camera.
+- `art/food/target-biryani.jpeg` and `target-sweets.jpeg` are **rejected** as targets: they mix shop types.
+- Modelling in kit code, Flow textures, auto UV.
+- Target pictures approved (`art/food/target-{snack,biryani-v2,ricehotel}.jpeg`) with changes: the **blue tarp awning on bamboo poles to the ground** is wanted (not every awning is tin); **biryani dekchi are huge**; **no red stools outside the snack shop**.
+- Snack shop copy: `src/shopgen/food.ts`, atlas `public/shops/food/`, adapter `shopfront-food`.
+
+### Snack shop copy (built, awaiting review)
+- 2,662 tris LOD0 / 648 LOD1, food atlas 1024x316. Modules in `kit/food.ts` (heap, tray, glassCase, trestle).
+- Food heaps: one Flow sheet shot from 35° (`art/food/heaps.jpeg`), projected back onto low mounds along that direction.
+- Walls inside, step and case are plain paint (the shared plaster peels too much for them).
+- Next after review: biryani dekchi + tarp awning on bamboo (`target-biryani-v3.jpeg`), rice hotel cash counter, grill machine, then the seeded kit.
+
+### Review of the snack shop copy (2026-12-28)
+- **Snacks are never stored neatly.** Glass case: pieces lie **directly on the shelves**. Bench: **large rectangular trays**, pieces scattered. Porota and most snacks lie loose, **not stacked**, not in round heaps.
+- Biryani picture (`target-biryani-v3`) approved, with: the bin is **plastic**, **no second sign** under the dekchi, a **red cloth covers that table**.
+
+### Shelves, blending and contact shadows (after review)
+
+- Case and tray surfaces come from one Flow sheet (art/food/surfaces.jpeg): tray floor, shelf glass, case foot, aluminium.
+- Food is tinted dusty and shaded like the hanging packets; further back is darker.
+- No shadow grid (not worth its triangles from above): each shelf and tray is one quad, darker at the back. Pieces have dark bottom verts, slight tint differences, and a darkened outline baked in pack.mjs.
