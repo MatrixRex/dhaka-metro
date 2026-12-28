@@ -93,6 +93,7 @@ vec3 sGlow = vec3(0.0);
 float sRough = 0.85;
 vec3 sRelief = vec3(0.5, 0.5, 0.85);
 float sSlat = 0.0, sSlatFade = 0.0;
+bool sPainted = false;
 
 vec4 art = texture2D(map, vMapUv);
 float itemId = floor(texture2D(uIds, vMapUv).r * 255.0 + 0.5);
@@ -156,6 +157,42 @@ if (kind == 1) {
   albedo *= 1.0 - weather * 0.3 * smoothstep(0.45, 0.85, dirt);
   albedo = mix(albedo, vec3(0.17, 0.08, 0.03), rust * weather * 0.6);
   sRough = 0.55;
+} else if (kind == 4 && vData.z > 1.5) {
+  // painted straight onto the wall, and left out in years of weather: where the paint is gone the wall behind shows
+  sPainted = true;
+  vec2 p = vLocal.xy, size = vLocal.zw, q = p / size;
+  vec2 at = p + vec2(seed * 7.31, seed * 3.17);
+  float old = clamp(weather / 0.35 * (0.55 + 0.6 * vData.y), 0.0, 1.0);
+  float big = sNoise(at * 3.2), mid = sNoise(at * 13.0 + 7.1), fine = sNoise(at * 55.0 + 3.3);
+  vec2 wobble = (vec2(mid, sNoise(at * 17.0)) - 0.5) * 4.0 / vec2(textureSize(uSigns, 0));
+  vec4 paint = textureGrad(uSigns, vTile + wobble, dFdx(vTile) * 1.2, dFdy(vTile) * 1.2);
+  // the wall's own plaster, read through the paint: its relief and its blotches
+  vec2 st = vShopPos.xy * 0.5;
+  float grain = sLum(texture(uSurfColor, vec3(st, 0.0)).rgb);
+  sRelief = texture(uSurfRelief, vec3(st, 0.0)).rgb;
+  albedo = paint.rgb * clamp(0.3 + grain * 1.35, 0.55, 1.1);
+  // sun-bleached and chalky
+  float bleach = old * smoothstep(0.2, 0.8, big * 0.6 + q.y * 0.4);
+  albedo = mix(albedo, vec3(sLum(albedo)) * vec3(0.55, 0.52, 0.46) + vec3(0.22, 0.2, 0.16), 0.2 + bleach * 0.45);
+  // brown damp in patches, and dirty water run down from the ledge
+  float damp = smoothstep(0.42, 0.78, sNoise(at * vec2(1.4, 2.6) + 11.0));
+  albedo = mix(albedo, albedo * vec3(0.46, 0.38, 0.27), damp * old * 0.8);
+  float run = smoothstep(0.5, 0.86, sNoise(vec2(at.x * 17.0, p.y * 1.1))) * (0.25 + 0.75 * q.y);
+  albedo *= 1.0 - run * old * 0.55;
+  // the same streaks that cross the wall either side of it
+  vec3 gn = normalize(vShopNormal);
+  vec4 g = texture2D(uGrunge, vec2(dot(vShopPos.xz, normalize(vec2(gn.z, -gn.x))), vShopPos.y) / 2.3 + vec2(vSeed * 7.31, vSeed * 3.17));
+  albedo *= 1.0 - weather * 0.9 * (g.a * 2.0 - 1.0);
+  // flaked away in patches, worse low down and at the ends, and pitted all over
+  float side = 1.0 - smoothstep(0.0, 0.3, min(p.x, size.x - p.x));
+  float gone = big * 0.45 + mid * 0.35 + fine * 0.2 + (1.0 - q.y) * 0.07 + side * 0.08;
+  float keep = 1.0 - step(0.775 - old * 0.065, gone);
+  keep *= 1.0 - step(0.9 - old * 0.05, fine * 0.7 + mid * 0.3);
+  // thinned to the plaster's own pale where it has not yet come away
+  albedo = mix(albedo, vec3(0.42, 0.38, 0.3) * (0.4 + grain), smoothstep(0.56, 0.74, gone) * old * 0.6);
+  diffuseColor.a *= paint.a * keep;
+  sRough = 0.92;
+  sGlow = albedo * uBounce * (1.0 - uWindows);
 } else if (kind == 4) {
   vec2 p = vLocal.xy, size = vLocal.zw, q = p / size;
   // the grunge in metres of the board, each board from its own place in it
@@ -278,7 +315,7 @@ if (kind == 8 || (kind == 2 && vData.y < 0.3)) {
 // near the camera only
 float sNear = uDetailAmount * (1.0 - smoothstep(18.0, 24.0, length(vViewPosition)));
 // exaggerated: true to the height it barely reads from the train
-vec2 sTilt = kind == 8 || kind == 9 ? clamp((sRelief.rg * 2.0 - 1.0) * 1.8, -0.8, 0.8) * sNear : vec2(0.0);
+vec2 sTilt = kind == 8 || kind == 9 || sPainted ? clamp((sRelief.rg * 2.0 - 1.0) * 1.8, -0.8, 0.8) * sNear : vec2(0.0);
 // the lamps see the relief too (a shop's vertices are already in world space)
 vec3 sN = normalize(vShopNormal);
 if (kind == 8 || kind == 9) {
@@ -304,8 +341,9 @@ diffuseColor.rgb *= albedo;
 `
 
 const NORMAL = /* glsl */ `#include <normal_fragment_maps>
-if (kind == 8 || kind == 9) {
-  mat3 frame = sFrame(-vViewPosition, normal, vTile);
+if (kind == 8 || kind == 9 || sPainted) {
+  // a painted sign's own tile is its place in the atlas, so it takes the wall's bearings
+  mat3 frame = sFrame(-vViewPosition, normal, sPainted ? vShopPos.xy : vTile);
   normal = normalize(frame * vec3(sTilt, sqrt(max(1.0 - dot(sTilt, sTilt), 0.0))));
 }
 if (kind == 3) {

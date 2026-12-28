@@ -241,3 +241,18 @@ Studio: Assets > "Shopfront: target copy" (`?adapter=shopfront-target`). Code `s
 
 - Coolers (2026-12-28): pictures tinted a little below full (`OUT` / `INSIDE` in `src/shopgen/kit/coolers.ts`); the first, darker pass was rejected as too dark.
 - Night light from within: `Look.inner` ('cool' for cooler interiors, 'warm' yellow for the food case's shelves and goods) adds glow by the night factor only, encoded as 16 / 32 over the kind.
+
+## Pharmacy (2026-12-28)
+- User: reuse the grocery kit, retexture (Google Flow, auto UV). No green cross box, no posters. Counter wooden or aluminium, mostly opaque, fully closed (read as: solid, the whole width of the opening).
+- Targets for review: art/pharmacy/target-alu.jpeg, target-wood.jpeg.
+- User: the first targets were too clean; add grime, and stickers and posters on the front face of the counter (replaces "no posters"). v2 targets: target-alu-v2.jpeg, target-wood-v2.jpeg. Flow garbles the small Bangla on posters, so draw poster words with our own canvas text.
+
+- Built: src/shopgen/kit/pharmacyplan.ts + pharmacyrow.ts (grocery shell and front), Studio adapter shopfront-pharmacy-kit, atlas public/shops/pharmacy. Posters are lettered by scripts/shops/posters.mjs before packing. About 360 tris a shop (LOD1 114).
+
+- User review 1: back shelves too even and empty (they are mostly full, uneven boxes, not stacks); side cabinets are good, keep them. No bottles or blister strips on the counter; only a few 3D medicine boxes at the two ends, some on a cardboard carton, middle left empty.
+
+Done: back wall pictures replaced with crammed, uneven cartons (art/pharmacy/shelves-*.jpeg); side cabinets keep the old tidy pictures (cabinet-*.jpeg). Counter holds only 3D medicine boxes (faces from boxes.jpeg) and brown cases, at one or both ends, clear of the cabinets; middle empty. Fridge top uses the same boxes.
+
+Signs (user rule: never text only). Pharmacy signs use the `pharmacy` layout: four designs with vector graphics (cross, syrup bottles, capsules, tablet strip, mortar, heart trace). About 45% are painted straight on the wall (`SignPlan.painted`: washed panel or bare lettering; shader branch tint 2, no frame or board). Shelf crops keep the picture's own scale. Still text only: grocery layouts plain, huge, english, address, cutout, and the hand-laid food shops' fixed boards.
+
+Sign rework after the user's eight photos of Dhaka pharmacy boards: six crowded printed designs (huge name, address and mobile strip, licence line, `মডেল মেডিসিন শপ` plate, capsule heaps, crosses); made-up names and numbers, pharmacy boards 28% taller. Painted wall signs are heavily weathered: paint flaked off to the real wall, damp, run-off, the wall's own streaks and relief.

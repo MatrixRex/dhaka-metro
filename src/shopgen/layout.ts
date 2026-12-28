@@ -115,6 +115,8 @@ export interface SignPlan {
   fg: string
   accent: string
   lightbox: boolean
+  /** painted straight on the plaster, with no board: on a washed panel, or the bare lettering */
+  painted?: 'panel' | 'bare'
   /** the invented brands that would pay for this trade's board; any when left out */
   brands?: number[]
   /** the dishes a food board may picture, see signs.ts */

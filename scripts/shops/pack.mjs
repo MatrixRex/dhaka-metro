@@ -721,7 +721,7 @@ const greenBottle = (d, o) => d[o + 1] > d[o] * 1.2 && d[o + 1] > d[o + 2] * 1.1
 const redWrap = (d, o) => d[o] > d[o + 1] * 2 && d[o] > d[o + 2] * 1.6 && d[o] > 70
 /** how rough each picture's surface is, by the start of its key */
 const ROUGH = {
-  bit: 0.55, tray_floor: 0.35, shelf_glass: 0.18, case_foot: 0.55, case_alu: 0.4, awning_tarp: 0.4, red_cloth: 0.95, wall_tiles: 0.25, bamboo: 0.5, check_cloth: 0.9, chicken: 0.35, mosaic: 0.25, calendar: 0.85, sign: 0.5, shelves: 0.7, frame: 0.6, stock: 0.3, planks: 0.78, door: 0.75, pillar: 0.7, icebox: 0.35, cooler: 0.35, carton: 0.88, waterpack: 0.2,
+  counter: 0.45, poster: 0.85, scrap: 0.9, fridge: 0.35, med: 0.6, cabinet: 0.5, saline: 0.85, bit: 0.55, tray_floor: 0.35, shelf_glass: 0.18, case_foot: 0.55, case_alu: 0.4, awning_tarp: 0.4, red_cloth: 0.95, wall_tiles: 0.25, bamboo: 0.5, check_cloth: 0.9, chicken: 0.35, mosaic: 0.25, calendar: 0.85, sign: 0.5, shelves: 0.7, frame: 0.6, stock: 0.3, planks: 0.78, door: 0.75, pillar: 0.7, icebox: 0.35, cooler: 0.35, carton: 0.88, waterpack: 0.2,
   jarwrap: 0.22, jar: 0.22, packet: 0.34, tied: 0.6, jug: 0.18, gas: 0.45,
   'sack-rice': 0.96, 'sack-lentil': 0.6, 'sack-tied': 0.9,
 }
@@ -1007,6 +1007,44 @@ function packFood() {
   writeAtlas('food', list, join(OUT, 'food'), 2048)
 }
 
+// ---------------------------------------------------------------- the pharmacy (src/shopgen/kit/pharmacyrow.ts)
+
+function packPharmacy() {
+  const list = []
+  const add = (key, img, w) => list.push({ spec: null, key, item: true, img: resize(img, Math.round(w), Math.round((img.h * w) / img.w)) })
+  const png = join(tmpdir(), `shops-pharmacy-${process.pid}.png`)
+  const read = (file) => {
+    execFileSync('python', ['-c', 'import sys; from PIL import Image; Image.open(sys.argv[1]).convert("RGB").save(sys.argv[2])', `Docs/Features/shopfronts/art/pharmacy/${file}`, png])
+    const img = readPng(png)
+    rmSync(png, { force: true })
+    return img
+  }
+  add('shelves_wood', read('shelves-wood.jpeg'), 768)
+  add('shelves_pale', read('shelves-pale.jpeg'), 768)
+  add('cabinet_wood', read('cabinet-wood.jpeg'), 384)
+  add('cabinet_pale', read('cabinet-pale.jpeg'), 384)
+  add('counter_alu', read('counter-alu.jpeg'), 768)
+  add('counter_wood', read('counter-wood.jpeg'), 768)
+  /** six things on magenta, three by two, each trimmed to itself */
+  const six = (file, keys) => {
+    const sheet = read(file)
+    keyMagenta(sheet)
+    const [w, h] = [sheet.w / 3, sheet.h / 2]
+    keys.forEach((entry, i) => {
+      if (!entry) return
+      const [key, wide] = entry
+      const [col, row] = [i % 3, Math.floor(i / 3)]
+      add(key, trim(cut(sheet, Math.round(col * w), Math.round(row * h), Math.round((col + 1) * w), Math.round((row + 1) * h))), wide)
+    })
+  }
+  six('posters-lettered.png', [['poster0', 144], ['poster1', 144], ['poster2', 144], ['poster3', 128], ['scrap0', 112], ['scrap1', 128]])
+  // only the fridge and the brown case are used from this sheet
+  six('items.jpeg', [['fridge', 128], null, null, null, null, ['saline', 96]])
+  six('boxes.jpeg', Array.from({ length: 6 }, (_, i) => [`med${i}`, 96]))
+  writeAtlas('pharmacy', list, join(OUT, 'pharmacy'), 2048)
+}
+
 packTarget()
 packFood()
+packPharmacy()
 execFileSync('python', ['scripts/shops/surfaces.py'], { stdio: 'inherit' })

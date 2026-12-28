@@ -18,7 +18,7 @@ export type SignRect = [number, number, number, number]
 const BACK = -5
 
 /** Walls, step and what closes the volume; `left` and `right` are the neighbours' heights, 0 for none. */
-function shell(k: Kit, s: KitShop, left: number, right: number) {
+export function shell(k: Kit, s: KitShop, left: number, right: number) {
   const { b, flat, block, sheet } = k
   const [x0, x1, H] = [-s.width / 2, s.width / 2, s.height]
   const mid = s.sign.y + s.sign.h
@@ -32,15 +32,15 @@ function shell(k: Kit, s: KitShop, left: number, right: number) {
   block(x0, x1, 0, s.step, -0.9, STEP_FRONT, 'plaster', '#d2d0cb', {}, `ft${left ? '' : 'l'}${right ? '' : 'r'}`)
 }
 
-function front(k: Kit, s: KitShop, rect: SignRect) {
+export function front(k: Kit, s: KitShop, rect: SignRect) {
   const { sign, openL, openR, openTop, step } = s
   const half = s.width / 2
   const [u0, v0, u1, v1] = rect
-  signboard(k, {
-    x0: sign.x - sign.w / 2, x1: sign.x + sign.w / 2, y0: sign.y, y1: sign.y + sign.h, z: 0.09,
-    face: { kind: KIND.sign, tile: [u0, v1, u1, v0], data: sign.fade, tint: sign.lightbox ? 1 : 0, seed: (sign.seed % 991) / 991 },
-    sides: k.flat('#4b4d50'),
-  })
+  const [sx0, sx1, sy0, sy1] = [sign.x - sign.w / 2, sign.x + sign.w / 2, sign.y, sign.y + sign.h]
+  const face = { kind: KIND.sign, tile: [u0, v1, u1, v0] as [number, number, number, number], data: sign.fade, tint: sign.painted ? 2 : sign.lightbox ? 1 : 0, seed: (sign.seed % 991) / 991 }
+  // paint on the wall itself: nothing stands off it, and it keeps the wall's own seed so the same runs cross both
+  if (sign.painted) k.b.card(sx0, sx1, sy0, sy1, 0.004, { ...face, seed: undefined })
+  else signboard(k, { x0: sx0, x1: sx1, y0: sy0, y1: sy1, z: 0.09, face, sides: k.flat('#4b4d50') })
   frame(k, {
     lintel: { x0: openL - 0.05, x1: openR + 0.05, y0: openTop, y1: openTop + 0.06 },
     jambs: [{ x0: openL, x1: openL + 0.07 }, { x0: openR - 0.07, x1: openR }],
