@@ -474,7 +474,7 @@ function slats(img) {
 
 const WHITE = 16
 
-function pack(scale, source = entries, size = ATLAS_MAX) {
+function pack(scale, source = entries, size = ATLAS_MAX, tall = size) {
   const list = source.map((e) => ({ ...e, img: scale === 1 ? e.img : resize(e.img, Math.round(e.img.w * scale), Math.round(e.img.h * scale)) }))
   const white = image(WHITE, WHITE)
   white.d.fill(255)
@@ -491,7 +491,7 @@ function pack(scale, source = entries, size = ATLAS_MAX) {
       for (let i = x; i < x + cw && y < by; i++) if (sky[i] > y) y = sky[i]
       if (y < by) { by = y; bx = x }
     }
-    if (bx < 0 || by + ch > size) return null
+    if (bx < 0 || by + ch > tall) return null
     sky.fill(by + ch, bx, bx + cw)
     e.x = bx + PAD
     e.y = by + PAD
@@ -721,7 +721,7 @@ const greenBottle = (d, o) => d[o + 1] > d[o] * 1.2 && d[o + 1] > d[o + 2] * 1.1
 const redWrap = (d, o) => d[o] > d[o + 1] * 2 && d[o] > d[o + 2] * 1.6 && d[o] > 70
 /** how rough each picture's surface is, by the start of its key */
 const ROUGH = {
-  bit: 0.55, tray_floor: 0.35, shelf_glass: 0.18, case_foot: 0.55, case_alu: 0.4, awning_tarp: 0.4, red_cloth: 0.95, wall_tiles: 0.25, bamboo: 0.5, sign: 0.5, shelves: 0.7, frame: 0.6, stock: 0.3, planks: 0.78, door: 0.75, pillar: 0.7, icebox: 0.35, cooler: 0.35, carton: 0.88, waterpack: 0.2,
+  bit: 0.55, tray_floor: 0.35, shelf_glass: 0.18, case_foot: 0.55, case_alu: 0.4, awning_tarp: 0.4, red_cloth: 0.95, wall_tiles: 0.25, bamboo: 0.5, check_cloth: 0.9, mosaic: 0.25, calendar: 0.85, sign: 0.5, shelves: 0.7, frame: 0.6, stock: 0.3, planks: 0.78, door: 0.75, pillar: 0.7, icebox: 0.35, cooler: 0.35, carton: 0.88, waterpack: 0.2,
   jarwrap: 0.22, jar: 0.22, packet: 0.34, tied: 0.6, jug: 0.18, gas: 0.45,
   'sack-rice': 0.96, 'sack-lentil': 0.6, 'sack-tied': 0.9,
 }
@@ -741,10 +741,10 @@ function detailTile(key, colour) {
 }
 
 /** Packs `list` into one atlas and its detail map in `dir`, with shops.json. */
-function writeAtlas(label, list, dir) {
+function writeAtlas(label, list, dir, tall = 1024) {
   const size = 1024
   let k = 1, done
-  while (!(done = pack(k, list, size))) k *= 0.92
+  while (!(done = pack(k, list, size, tall))) k *= 0.92
   const sheet = image(size, done.height)
   const items = {}
   const maps = image(size, done.height)
@@ -988,6 +988,11 @@ function packFood() {
   const walls = read('Docs/Features/shopfronts/art/food/biryani-walls.jpeg')
   ;[['wall_picture', 0.002, 0.004, 0.493, 0.996, 96], ['wall_menu', 0.522, 0.11, 0.983, 0.9, 192]].forEach(([key, x0, y0, x1, y1, wide]) =>
     add(key, cut(walls, Math.round(x0 * walls.w), Math.round(y0 * walls.h), Math.round(x1 * walls.w), Math.round(y1 * walls.h)), wide))
+  // the rice hotel's checked cloth and tiles, and its calendar
+  const hotel = read('Docs/Features/shopfronts/art/food/rice-surfaces.jpeg')
+  ;[['check_cloth', 0.01, 0.01, 0.49, 0.49, 192], ['mosaic', 0.51, 0.01, 0.99, 0.49, 384]].forEach(([key, x0, y0, x1, y1, wide]) =>
+    add(key, cut(hotel, Math.round(x0 * hotel.w), Math.round(y0 * hotel.h), Math.round(x1 * hotel.w), Math.round(y1 * hotel.h)), wide))
+  add('calendar', read('Docs/Features/shopfronts/art/food/rice-calendar.jpeg'), 96)
   const front = readJpeg('cooler-front')
   keyMagenta(front)
   add('cooler_front', trim(front), 0.66 * PPM_GOODS)
@@ -995,7 +1000,7 @@ function packFood() {
   add('cooler_side', readJpeg('cooler-side'), 0.6 * PPM_GOODS)
   // each piece darkens toward its outline, so one lying on its like still reads apart
   for (const e of list) if (e.key.startsWith('bit-')) rimShade(e.img, 4, 0.5)
-  writeAtlas('food', list, join(OUT, 'food'))
+  writeAtlas('food', list, join(OUT, 'food'), 2048)
 }
 
 packTarget()

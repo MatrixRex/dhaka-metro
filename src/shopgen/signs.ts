@@ -167,9 +167,13 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
     }
     case 'twotone': {
       // hand-painted: the name in one colour, its last word in another, both edged in yellow
-      const words = s.bn.split(' ')
-      const last = words.length > 1 ? words.pop()! : ''
-      const first = words.join(' ')
+      // a '|' in the name says where the second colour starts; without one it is the last word
+      let [first, last = ''] = s.bn.split('|')
+      if (!s.bn.includes('|')) {
+        const words = s.bn.split(' ')
+        last = words.length > 1 ? words.pop()! : ''
+        first = words.join(' ')
+      }
       const y = H * (s.line ? 0.42 : 0.53)
       g.font = `900 ${H * 0.62}px ${BN}`
       const gap = last ? H * 0.16 : 0
@@ -329,7 +333,8 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
   }
 
   const frame = rng.pick(['none', 'thin', 'double', 'none'])
-  if (frame !== 'none' && !['cutout', 'brand', 'address', 'banner'].includes(s.layout)) {
+  // a painted board with small print along its foot has no frame to run through it
+  if (frame !== 'none' && !['cutout', 'brand', 'address', 'banner'].includes(s.layout) && !(s.layout === 'twotone' && s.line)) {
     g.strokeStyle = rng.chance(0.5) ? fg : accent
     g.lineWidth = 2
     g.strokeRect(2.5, 2.5, W - 5, H - 5)

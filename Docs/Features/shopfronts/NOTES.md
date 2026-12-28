@@ -216,3 +216,10 @@ Studio: Assets > "Shopfront: target copy" (`?adapter=shopfront-target`). Code `s
 - Table widened and rounded; pot lids are one smooth 24-sided piece with a rounded rim and no join. 2,828 tris (LOD1 462).
 
 - Tarp support: two bamboos only, each leaning out from the foot of the wall to one outer corner; no wall struts, middle pole or lip rail, and no bamboo above the tarp. Colour and height pictures redrawn for a tarp tied at four corners.
+
+## Rice hotel
+
+- Hand-laid from `art/food/target-ricehotel.jpeg` (`src/shopgen/rice.ts`, `kit/rice.ts`): only the cash counter outside, with a bare checked cloth (user: no cash box or bowl on it); inside, tables with steel jugs, benches, plastic stools, hand basin, calendar, mismatched tile dado, folded grille gates, tin awning.
+- Sign: `twotone`, with `|` in the name marking where the second colour starts; a twotone with small print gets no frame.
+- Food atlas may now be 2048 tall, so nothing in it is scaled down.
+- Flow can hand back the wrong tile: look at every downloaded picture before packing it.
