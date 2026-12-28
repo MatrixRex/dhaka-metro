@@ -362,7 +362,7 @@ function trackChecks(f: any, r: Report) {
   for (const key of ['start', 'end'] as const) {
     const j = f[key]
     if (j === undefined) continue
-    if (!(j && (j.to === 0 || j.to === 1 || (typeof j.to === 'string' && j.to !== id)) && (j.dir === 1 || j.dir === -1))) r.error(id, `${key}: not a track and a direction`, x, z)
+    if (!(j && (j.to === 0 || j.to === 1 || (typeof j.to === 'string' && j.to !== id)) && (j.dir === 1 || j.dir === -1) && (j.side === undefined || ((j.side === 1 || j.side === -1) && typeof j.to === 'string')))) r.error(id, `${key}: not a track and a direction`, x, z)
   }
 }
 

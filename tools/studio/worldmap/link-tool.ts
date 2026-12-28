@@ -39,7 +39,7 @@ export function createLinkTool(kind: MetroLink['kind'], env: { store: MapStore; 
   let held: MetroLink | null = null
 
   const made = (link: MetroLink): { laid: LaidLink; yard: Yard; why: string } => {
-    const yard = layYard(store.state.metroTracks.features, yardOf(store), store.trackLine(), false, [...store.state.metroLinks.features, link])
+    const yard = layYard(store.state.metroTracks.features, yardOf(store), store.trackLine(), false, [...store.state.metroLinks.features, link], store.trackPorts())
     return { laid: yard.links.get(link.id)!, yard, why: yard.warnings.filter((w) => w.id === link.id).map((w) => w.text).join(', ') }
   }
   const under = (at: Point): MetroLink | null => {

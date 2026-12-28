@@ -42,6 +42,9 @@ export interface StationLook {
 export const STEP_PITCH = 0.4
 export const ESC_SPEED = 0.5
 
+/** The materials one station's meshes wear. */
+export type AtlasMaterials = Record<MatKey | 'surfaceBevel', T.Material>
+
 export interface StationMaterials extends Record<MatKey, T.Material> {
   surface: T.MeshStandardMaterial
   /** `surface` with the bevel sub shader, for geometry run through bakeBevel() (Uttara North LOD0) */
@@ -57,9 +60,9 @@ export interface StationMaterials extends Record<MatKey, T.Material> {
   setTime(seconds: number): void
   setAtlas(t: T.Texture): void
   /** These materials with their own sign atlas: the sign and glow materials are cloned. */
-  withAtlas(t: T.Texture): Record<MatKey, T.Material>
+  withAtlas(t: T.Texture): AtlasMaterials
   /** Frees what `withAtlas` cloned. */
-  release(rec: Record<MatKey, T.Material>): void
+  release(rec: AtlasMaterials): void
   dispose(): void
 }
 
@@ -436,7 +439,7 @@ diffuseColor.rgb *= sFaceShade(sRound.y) / sFaceShade(sWas.y);`,
     polygonOffsetUnits: -2,
   })
 
-  const clones = new Set<Record<MatKey, T.Material>>()
+  const clones = new Set<AtlasMaterials>()
   const lit = (s: T.MeshStandardMaterial, g: T.MeshBasicMaterial, v: number) => {
     s.emissiveIntensity = 0.12 + 0.6 * v
     g.color.setScalar(0.85 + 0.35 * v)
@@ -474,7 +477,7 @@ diffuseColor.rgb *= sFaceShade(sRound.y) / sFaceShade(sWas.y);`,
       s.map = s.emissiveMap = g.map = t
       s.userData.own = g.userData.own = true
       lit(s, g, look.night.value)
-      const rec = { surface, glass, move, sign: s, glow: g }
+      const rec = { surface, surfaceBevel, glass, move, sign: s, glow: g }
       clones.add(rec)
       return rec
     },

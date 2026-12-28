@@ -4,6 +4,7 @@
 // made in the same step. Pure.
 import type { MetroPoint, MetroSpan, MetroTrack, TrackJoin } from '../worldmap/types.ts'
 import { centreCurve, chainPoints, OFFSET } from './line.ts'
+import { portCurve, type Port } from './ports.ts'
 import { frameAt, type Pt, type Sampled } from './spline.ts'
 import { footOn, layYard, placeOn, type Yard } from './yard.ts'
 
@@ -16,7 +17,7 @@ export type TrackEdit = { id: string; after: MetroTrack | null }
 
 /** The last lays, so that a drag lays only what it changes: as saved, and as edited. */
 const lays: (Yard | undefined)[] = []
-const laid = (slot: number, tracks: Iterable<MetroTrack>, line: Sampled | undefined) => (lays[slot] = layYard([...tracks], lays[slot], line, true))
+const laid = (slot: number, tracks: Iterable<MetroTrack>, line: Sampled | undefined, ports: readonly Port[]) => (lays[slot] = layYard([...tracks], lays[slot], line, true, [], ports))
 
 const r2 = (v: number) => Math.round(v * 100) / 100
 
@@ -39,10 +40,10 @@ export function lineCurve(points: readonly MetroPoint[], spans: readonly MetroSp
   return made.curve
 }
 
-export type Snap = { to: TrackJoin['to']; x: number; z: number; s: number; tx: number; tz: number; d: number }
+export type Snap = { to: TrackJoin['to']; x: number; z: number; s: number; tx: number; tz: number; d: number; port?: Port }
 
-/** The nearest track within `reach` of (x, z), a drawn one or a running track of the line. */
-export function snapTrack(yard: Yard, line: Sampled | undefined, x: number, z: number, reach: number, skip?: (id: string) => boolean): Snap | null {
+/** The nearest track within `reach` of (x, z): a drawn one, a running track of the line, or a station's port. */
+export function snapTrack(yard: Yard, line: Sampled | undefined, x: number, z: number, reach: number, skip?: (id: string) => boolean, ports: readonly Port[] = []): Snap | null {
   let best: Snap | null = null
   const look = (to: TrackJoin['to'], c: Sampled, u0: number) => {
     const f = footOn(c, x, z)
@@ -57,6 +58,10 @@ export function snapTrack(yard: Yard, line: Sampled | undefined, x: number, z: n
     look(0, line, -OFFSET)
     look(1, line, OFFSET)
   }
+  for (const port of ports) {
+    const d = Math.hypot(port.x - x, port.z - z)
+    if (d <= ((best as Snap | null)?.d ?? reach) && !skip?.(port.to)) best = { to: port.to, x: port.x, z: port.z, s: 0, tx: port.tx, tz: port.tz, d, port }
+  }
   return best
 }
 
@@ -64,6 +69,9 @@ export function snapTrack(yard: Yard, line: Sampled | undefined, x: number, z: n
 export function joinDir(snap: { x: number; z: number; tx: number; tz: number }, next: Pt): 1 | -1 {
   return (next[0] - snap.x) * snap.tx + (next[1] - snap.z) * snap.tz < 0 ? -1 : 1
 }
+
+/** The join of an end put on what `snap` found, leaving towards `next`. */
+export const joinOf = (snap: Snap, next: Pt): TrackJoin => (snap.port ? { to: snap.to, dir: snap.port.dir, side: snap.port.side } : { to: snap.to, dir: joinDir(snap, next) })
 
 const pointOf = (t: MetroTrack, i: number): Pt => [t.line[2 * i], t.line[2 * i + 1]]
 const samePoint = (a: Pt, b: Pt) => Math.abs(a[0] - b[0]) < 1e-3 && Math.abs(a[1] - b[1]) < 1e-3
@@ -90,7 +98,7 @@ function applied(before: readonly MetroTrack[], edits: readonly TrackEdit[]) {
  * within `reach` of it (and put on it), or to nothing; an end whose next point moved leaves towards
  * it. New tracks and copies are left as they are.
  */
-export function rejoin(before: readonly MetroTrack[], edits: readonly TrackEdit[], line: Sampled | undefined, reach = SNAP): TrackEdit[] {
+export function rejoin(before: readonly MetroTrack[], edits: readonly TrackEdit[], line: Sampled | undefined, reach = SNAP, ports: readonly Port[] = []): TrackEdit[] {
   const olds = new Map(before.map((t) => [t.id, t]))
   const after = applied(before, edits)
   let yard: Yard | undefined
@@ -107,12 +115,14 @@ export function rejoin(before: readonly MetroTrack[], edits: readonly TrackEdit[
       const moved = !samePoint(pointOf(t, i), pointOf(old, j))
       const next = end === 'start' ? 1 : n - 2
       if (!moved && (!t[end] || samePoint(pointOf(t, next), pointOf(old, end === 'start' ? 1 : m - 2)))) continue
-      yard ??= laid(1, after.values(), line)
+      yard ??= laid(1, after.values(), line, ports)
       const at = pointOf(t, i)
       const skip = (id: string) => joins(after, id, e.id)
       let snap: Snap | null = null
       const to = t[end]?.to
       if (!moved) {
+        // A port is left one way only.
+        if (t[end]!.side) continue
         // Only the way it leaves may have turned round.
         const only = to === 0 || to === 1 ? undefined : yard.tracks.get(to!)
         const c = only ? only.curve : line
@@ -126,13 +136,13 @@ export function rejoin(before: readonly MetroTrack[], edits: readonly TrackEdit[
       }
       if (reach > 0) {
         // The track it was on goes first.
-        const held = to === undefined ? null : snapTrack(yard, line, at[0], at[1], reach, (id) => id !== to || skip(id))
-        snap = held && held.to === to ? held : snapTrack(yard, line, at[0], at[1], reach, skip)
+        const held = to === undefined ? null : snapTrack(yard, line, at[0], at[1], reach, (id) => id !== to || skip(id), ports)
+        snap = held && held.to === to ? held : snapTrack(yard, line, at[0], at[1], reach, skip, ports)
       }
       if (snap) {
         t.line[2 * i] = r2(snap.x)
         t.line[2 * i + 1] = r2(snap.z)
-        t[end] = { to: snap.to, dir: joinDir(snap, pointOf(t, next)) }
+        t[end] = joinOf(snap, pointOf(t, next))
         changed = true
       } else if (t[end]) {
         delete t[end]
@@ -148,17 +158,18 @@ export function rejoin(before: readonly MetroTrack[], edits: readonly TrackEdit[
  * changed, keeps the arc place and offset of its joined end and of its points within 15 m of the
  * parent; so on down. A deleted parent leaves its branches joined to nothing. `lineBefore` and
  * `lineAfter` are the line's centre curve as it was and as it will be (the same object when it is
- * not edited). Tracks edited themselves are left as the edit has them.
+ * not edited). Tracks edited themselves are left as the edit has them. An end on a station's port
+ * goes with the port (`portsBefore`, `portsAfter`).
  */
-export function followTracks(before: readonly MetroTrack[], edits: readonly TrackEdit[], lineBefore: Sampled | undefined, lineAfter: Sampled | undefined): TrackEdit[] {
+export function followTracks(before: readonly MetroTrack[], edits: readonly TrackEdit[], lineBefore: Sampled | undefined, lineAfter: Sampled | undefined, portsBefore: readonly Port[] = [], portsAfter: readonly Port[] = portsBefore): TrackEdit[] {
   const lineMoved = lineBefore !== lineAfter
-  if (!edits.length && !lineMoved) return []
-  const was = laid(0, before, lineBefore)
+  if (!edits.length && !lineMoved && JSON.stringify(portsBefore) === JSON.stringify(portsAfter)) return []
+  const was = laid(0, before, lineBefore, portsBefore)
   const after = applied(before, edits)
   const own = new Set(edits.map((e) => e.id))
   const changed = new Set(own)
   const out: TrackEdit[] = []
-  let now = laid(1, after.values(), lineAfter)
+  let now = laid(1, after.values(), lineAfter, portsAfter)
   // Parents first, as laid.
   for (const id of [...was.tracks.keys()]) {
     const t = after.get(id)
@@ -169,7 +180,13 @@ export function followTracks(before: readonly MetroTrack[], edits: readonly Trac
     for (const end of ['start', 'end'] as const) {
       const j = t[end]
       if (!j) continue
-      if (j.to === 0 || j.to === 1) {
+      if (j.side) {
+        const at = (p: Port) => p.to === j.to && p.dir === j.dir && p.side === j.side
+        const from = portsBefore.find(at),
+          to = portsAfter.find(at)
+        if (from && !to) delete next[end]
+        else if (from && to && JSON.stringify(from) !== JSON.stringify(to)) parents.push({ from: portCurve(from), to: portCurve(to), u0: 0, end })
+      } else if (j.to === 0 || j.to === 1) {
         if (lineMoved && lineBefore && lineAfter) parents.push({ from: lineBefore, to: lineAfter, u0: j.to ? OFFSET : -OFFSET, end })
       } else if (changed.has(j.to)) {
         const from = was.tracks.get(j.to)?.curve,
@@ -215,7 +232,7 @@ export function followTracks(before: readonly MetroTrack[], edits: readonly Trac
     // Its curve may have changed with its parents though its points have not.
     if (moved || parents.length) {
       changed.add(id)
-      now = laid(1, after.values(), lineAfter)
+      now = laid(1, after.values(), lineAfter, portsAfter)
     }
   }
   return out

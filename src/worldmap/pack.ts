@@ -10,7 +10,7 @@ import { scatterTrees } from './scatter.ts'
 import { makeSite } from './site.ts'
 import { WALL_TYPES } from './types.ts'
 import type { MetroPlanInput } from '../metro/plan-input.ts'
-import type { Area, Building, Footbridge, Landmark, LayerFile, Layers, MetroLink, MetroTrack, Ring, Road, RoadNode, Street, Tree, Wall, Zone, MetroPoint, MetroSpan } from './types.ts'
+import type { Area, Building, Footbridge, Landmark, LayerFile, Layers, MetroLink, MetroTrack, Ring, Road, RoadNode, Street, Tree, Wall, Zone, MetroPoint, MetroSpan, MetroStation } from './types.ts'
 import { planJoints, type WallEnd } from './walls.ts'
 import { zoneLots } from './zones.ts'
 
@@ -286,8 +286,11 @@ export function metroPlanModule({ pillars, spans, tracks, links }: MetroPlanInpu
 
 /** The text of src/metro/yard.data.ts: the drawn tracks, as the game lays them, with the line's
  *  control points when one of them joins it. */
-export function yardModule(tracks: readonly MetroTrack[], points: readonly MetroPoint[] = [], spans: readonly MetroSpan[] = [], links: readonly MetroLink[] = []): string {
-  const joined = tracks.some((t) => typeof t.start?.to === 'number' || typeof t.end?.to === 'number')
+export function yardModule(tracks: readonly MetroTrack[], points: readonly MetroPoint[] = [], spans: readonly MetroSpan[] = [], links: readonly MetroLink[] = [], stations: readonly MetroStation[] = []): string {
+  // Only the stations whose port a track starts from.
+  const used = new Set(tracks.flatMap((t) => [t.start, t.end].flatMap((j) => (j?.side ? [j.to] : []))))
+  const ports = stations.filter((s) => used.has(s.id)).map(({ id, x, z, length, model }) => ({ id, x, z, length, model }))
+  const joined = !!ports.length || tracks.some((t) => typeof t.start?.to === 'number' || typeof t.end?.to === 'number')
   // Links with an end on the line are the planner's.
   const drawn = links.filter((l) => typeof l.from === 'string' && typeof l.to === 'string')
   const list = (name: string, all: readonly object[]) => ['  ' + name + ': [', ...all.map((f) => '    ' + JSON.stringify(f) + ','), '  ],']
@@ -297,10 +300,11 @@ export function yardModule(tracks: readonly MetroTrack[], points: readonly Metro
     'export const yardData: MetroTrack[] = [',
     ...tracks.map((t) => '  ' + JSON.stringify(t) + ','),
     ']',
-    `export const yardLine: { points: MetroPoint[]; spans: MetroSpan[]${drawn.length ? '; links?: MetroLink[]' : '; links?: never'} } = {`,
+    `export const yardLine: { points: MetroPoint[]; spans: MetroSpan[]${drawn.length ? '; links?: MetroLink[]' : '; links?: never'}${ports.length ? "; stations?: import('../metro/ports').PortStation[]" : ''} } = {`,
     ...list('points', joined ? points : []),
     ...list('spans', joined ? spans : []),
     ...(drawn.length ? list('links', drawn) : []),
+    ...(ports.length ? list('stations', ports) : []),
     '}',
     '',
   ].join('\n')

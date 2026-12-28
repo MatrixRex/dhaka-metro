@@ -302,6 +302,8 @@ export type MetroStation = {
   z: number
   length: number
   kind: 'side' | 'island'
+  /** A station with a structure of its own (stationgen/types.ts StationModel). */
+  model?: 'uttara'
   roof: 'vault' | 'shells'
   edge: 'red' | 'green'
   lifts: number
@@ -311,8 +313,12 @@ export type MetroStation = {
   entrances: MetroEntrance[]
 }
 
-/** Where a track leaves another: the running tracks of the line (0 southbound, 1 northbound) or a drawn track; dir is the way the branch leaves along it. */
-export type TrackJoin = { to: 0 | 1 | Id; dir: 1 | -1 }
+/**
+ * Where a track leaves another: the running tracks of the line (0 southbound, 1 northbound) or a drawn
+ * track; dir is the way the branch leaves along it. With `side` it is a station's port (metro/ports.ts):
+ * `to` is the station, `dir` its end (+1 with chainage) and `side` the service line (+1 right of travel).
+ */
+export type TrackJoin = { to: 0 | 1 | Id; dir: 1 | -1; side?: -1 | 1 }
 /**
  * A hand-drawn metro track: control points of a cubic B-spline [x0,z0,x1,z1,...], drawn data is the truth.
  * `h`, per point, is the rail's height above the ground, null where it follows its neighbours.

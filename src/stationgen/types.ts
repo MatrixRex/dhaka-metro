@@ -78,8 +78,29 @@ export const DIMS_SIDE: StationDims = {
   eave: 12.7,
 }
 
+/** A station with a structure of its own: 'uttara', the four-track Uttara North (uttara.ts). */
+export type StationModel = 'uttara'
+
+/** Uttara North: 35 m across the structure (the user's figure). */
+export const DIMS_UTTARA: StationDims = {
+  ...DIMS,
+  length: DIMS_SIDE.length,
+  bay: DIMS_SIDE.bay,
+  half: 17.5,
+  eave: 19,
+  yEave: 7.8,
+  yCrest: 11.6,
+}
+
 /** The dimensions of a station; another length has as many bays as fit it, with the joints a quarter in. */
-export function dimsFor(kind: PlatformKind, length?: number): StationDims {
+export function dimsFor(kind: PlatformKind, length?: number, model?: StationModel): StationDims {
+  if (model === 'uttara') {
+    const long = length ?? DIMS_UTTARA.length
+    // an even number of bays, so that both ends have a column
+    const bays = 2 * Math.round(long / DIMS_UTTARA.bay / 2),
+      end = Math.round(bays / 4)
+    return { ...DIMS_UTTARA, length: long, bay: long / bays, joints: [end, bays - end], platformHalf: Math.min(DIMS_UTTARA.platformHalf, long / 2 - 1.5) }
+  }
   const base = kind === 'island' ? DIMS : DIMS_SIDE
   if (length === undefined || length === base.length) return base
   const bays = Math.round(length / base.bay),
@@ -160,6 +181,8 @@ export interface StationSpec {
   /** x' of the inner column rows under the concourse (default INNER_COLUMNS; moved off a road) */
   columns?: number[]
   /** a station with its own structure and roof (uttara.ts) */
-  variant?: 'uttara'
+  variant?: StationModel
   uttara?: { outer: number }
+  /** x' of the wall the footbridges meet, where that is not the box's face */
+  doorAt?: number
 }

@@ -137,6 +137,8 @@ export interface StationPiece {
   kind: 'island' | 'side'
   /** roof length (stationgen dimsFor(kind).length) */
   length: number
+  /** half the width of its box, where that is not the kind's (a station with its own model) */
+  half?: number
   /** road under the station (overrides the line's road for its column and stair fit) */
   road?: RoadSection
 }

@@ -10,7 +10,7 @@ import { chainPoints } from '../../../src/metro/line.ts'
 import { frameAt, nearest } from '../../../src/metro/spline.ts'
 import { PILLAR_FROM } from '../../../src/metro/height.ts'
 import { editStation, stationArc, type StationEdit } from '../../../src/metro/station-edit.ts'
-import { STATION_HALF } from '../../../src/stationsite.ts'
+import { halfOf } from '../../../src/stationsite.ts'
 import { EXIT_LETTERS, LANDING, STAIR_X, footprint, kitEntrances, snapAlong } from '../../../src/stationgen/entrance-shape.ts'
 import { dimsFor } from '../../../src/stationgen/types.ts'
 import { createRoadSections, type RoadSections } from '../../../src/roads/section.ts'
@@ -44,8 +44,8 @@ export function yardOf(store: MapStore, shown = false): Yard {
   const which = shown && [...store.previews.values()].some((p) => p.target.layer === 'metroTracks' || p.target.layer === 'metroLinks') ? 'shown' : 'saved'
   const of = which === 'shown' ? `${store.trackRev} ${store.previewRev}` : `${store.trackRev}`
   if (held[which]?.of === of) return held[which].yard
-  const { features, line, links } = which === 'shown' ? store.shownTracks() : { features: store.state.metroTracks.features, line: store.trackLine(), links: store.state.metroLinks.features }
-  const yard = layYard(features, held[which]?.yard ?? held.saved?.yard, line, which === 'shown', links)
+  const { features, line, links, ports } = which === 'shown' ? store.shownTracks() : { features: store.state.metroTracks.features, line: store.trackLine(), links: store.state.metroLinks.features, ports: store.trackPorts() }
+  const yard = layYard(features, held[which]?.yard ?? held.saved?.yard, line, which === 'shown', links, ports)
   held[which] = { of, yard }
   return yard
 }
@@ -151,7 +151,7 @@ export function spanLines(g: MetroGeometry, id: string, half = DECK_HALF): Ring[
 export function stationOutline(g: MetroGeometry, st: MetroStation): Ring {
   const mid = stationArc(g, st)
   const n = Math.ceil(st.length / 5)
-  const [a, b] = [-STATION_HALF, STATION_HALF].map((u) => Array.from({ length: n + 1 }, (_, i) => beside(frameAt(g.centre, mid + st.length * (i / n - 0.5)), u)))
+  const [a, b] = [-halfOf(st), halfOf(st)].map((u) => Array.from({ length: n + 1 }, (_, i) => beside(frameAt(g.centre, mid + st.length * (i / n - 0.5)), u)))
   return [...a, ...b.reverse()].flatMap((p) => [p.x, p.z])
 }
 
@@ -160,11 +160,12 @@ export function stationAt(d: MetroData, at: Point): string | null {
   if (!d.stations.length) return null
   const g = geometryOf(d)
   const hit = nearest(g.centre, at.x, at.z)
-  if (hit.d > STATION_HALF) return null
-  return d.stations.find((st) => Math.abs(stationArc(g, st) - hit.s) <= st.length / 2)?.id ?? null
+  return d.stations.find((st) => hit.d <= halfOf(st) && Math.abs(stationArc(g, st) - hit.s) <= st.length / 2)?.id ?? null
 }
 
 // --- Entrances: they live in station space (`along` from the middle, `out` to one side), bent with the line ---
+
+const dimsAt = (st: MetroStation) => dimsFor('side', st.length, st.model)
 
 /** The place `along` metres from a station's middle, u right of the line. */
 const inStation = (g: MetroGeometry, mid: number, along: number, u: number) => beside(frameAt(g.centre, mid + along), u)
@@ -172,7 +173,7 @@ const inStation = (g: MetroGeometry, mid: number, along: number, u: number) => b
 /** The rectangles an entrance takes, as rings on the map: the footbridge and the ways up. */
 export function entranceRings(g: MetroGeometry, st: MetroStation, e: MetroEntrance): { ring: Ring; part: 'way' | 'bridge' }[] {
   const mid = stationArc(g, st)
-  return footprint(kitEntrances([e])[0], dimsFor('side', st.length)).map(({ x0, x1, z0, z1, part }) => {
+  return footprint(kitEntrances([e])[0], dimsAt(st)).map(({ x0, x1, z0, z1, part }) => {
     const n = Math.max(1, Math.ceil((z1 - z0) / 4))
     // station z runs against the line
     const run = (u: number) => Array.from({ length: n + 1 }, (_, i) => inStation(g, mid, -(z0 + ((z1 - z0) * i) / n), u))
@@ -194,7 +195,7 @@ export function entranceAt(d: MetroData, at: Point, tol: number): { id: string; 
   for (const st of d.stations) {
     const along = hit.s - stationArc(g, st)
     if (Math.abs(along) > st.length / 2 + 40) continue
-    const dims = dimsFor('side', st.length)
+    const dims = dimsAt(st)
     for (const e of st.entrances)
       if (footprint(kitEntrances([e])[0], dims).some((r) => u >= r.x0 - tol && u <= r.x1 + tol && -along >= r.z0 - tol && -along <= r.z1 + tol)) return { id: st.id, arm: e.id }
   }
@@ -203,6 +204,14 @@ export function entranceAt(d: MetroData, at: Point, tol: number): { id: string; 
 
 const clampOut = (v: number) => Math.round(Math.max(METRO_LIMITS.out[0], Math.min(METRO_LIMITS.out[1], v)) * 10) / 10
 
+/** Taken out far enough that the ways up of a station with its own model stand outside its box. */
+function clearOfBox(st: MetroStation, e: MetroEntrance): MetroEntrance {
+  if (!st.model) return e
+  const dims = dimsAt(st)
+  const inner = Math.min(...footprint(kitEntrances([e])[0], dims).flatMap((r) => (r.part === 'way' ? [e.side > 0 ? r.x0 : -r.x1] : [])))
+  return inner >= dims.half ? e : { ...e, out: clampOut(Math.ceil((e.out + dims.half - inner) * 10) / 10) }
+}
+
 /** The station with one entrance changed. A new `along` goes to the middle of its bay. */
 export function withEntrance(st: MetroStation, letter: string, patch: Partial<MetroEntrance>): MetroStation {
   return {
@@ -210,9 +219,9 @@ export function withEntrance(st: MetroStation, letter: string, patch: Partial<Me
     entrances: st.entrances.map((e) => {
       if (e.id !== letter) return e
       const next = { ...e, ...patch }
-      if (patch.along !== undefined && patch.along !== e.along) next.along = snapAlong(patch.along, st.length)
+      if (patch.along !== undefined && patch.along !== e.along) next.along = snapAlong(patch.along, st.length, st.model)
       if (patch.out !== undefined) next.out = clampOut(patch.out)
-      return next
+      return clearOfBox(st, next)
     }),
   }
 }
@@ -224,7 +233,7 @@ export function draggedEntrance(store: MapStore, id: string, letter: string, to:
   if (!st) return null
   const g = geometryOf(d)
   const hit = nearest(g.centre, to.x, to.z)
-  const along = snapAlong(hit.s - stationArc(g, st), st.length)
+  const along = snapAlong(hit.s - stationArc(g, st), st.length, st.model)
   return withEntrance(st, letter, { along, side: hit.side < 0 ? -1 : 1, out: hit.d })
 }
 
@@ -237,17 +246,17 @@ export function entranceText(st: MetroStation, letter: string): string {
 export function newEntrance(st: MetroStation, side: -1 | 1): MetroEntrance | string {
   const id = [...EXIT_LETTERS].find((c) => !st.entrances.some((e) => e.id === c))
   if (!id) return `There are signs for ${EXIT_LETTERS.length} exits only.`
-  const dims = dimsFor('side', st.length)
+  const dims = dimsAt(st)
   const taken = st.entrances.flatMap((e) => footprint(kitEntrances([e])[0], dims))
   const places: MetroEntrance[] = []
   for (let along = -st.length / 2 + dims.bay / 2; along < st.length / 2; along += dims.bay)
-    for (const dir of [along < 0 ? -1 : 1, along < 0 ? 1 : -1] as const) places.push({ id, side, along: snapAlong(along, st.length), out: STAIR_X, dir, type: 'stair', lifts: 0 })
+    for (const dir of [along < 0 ? -1 : 1, along < 0 ? 1 : -1] as const) places.push(clearOfBox(st, { id, side, along: snapAlong(along, st.length, st.model), out: STAIR_X, dir, type: 'stair', lifts: 0 }))
   // the stair coming down towards the middle of the station goes first
   places.sort((a, b) => Math.abs(a.along) - Math.abs(b.along))
   return (
     places.find((p) => footprint(kitEntrances([p])[0], dims).every((r) => taken.every((t) => r.x1 <= t.x0 || r.x0 >= t.x1 || r.z1 <= t.z0 || r.z0 >= t.z1))) ??
     // nowhere free: beside the middle, to be dragged where it belongs
-    { id, side, along: snapAlong(LANDING, st.length), out: STAIR_X, dir: 1, type: 'stair', lifts: 0 }
+    clearOfBox(st, { id, side, along: snapAlong(LANDING, st.length, st.model), out: STAIR_X, dir: 1, type: 'stair', lifts: 0 })
   )
 }
 

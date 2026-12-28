@@ -9,7 +9,7 @@ import { curveChange } from '../../../src/metro/line-edit.ts'
 import { chainPoints } from '../../../src/metro/line.ts'
 import { frameAt, nearest, type Sampled } from '../../../src/metro/spline.ts'
 import { GROUND } from '../../../src/placement.ts'
-import { STATION_HALF } from '../../../src/stationsite.ts'
+import { halfOf } from '../../../src/stationsite.ts'
 import type { MetroPillar, MetroPoint, MetroSpan, MetroStation, Ring } from '../../../src/worldmap/types.ts'
 import { DECK_HALF, beside, metroData, stationOutline } from './metro-edit'
 import { fatLine, fatLines, overlay } from './scene-handles'
@@ -88,7 +88,7 @@ export function createMetroGhost(store: MapStore) {
     for (const st of d.stations) {
       if (!moved(st.x, st.z)) continue
       const at = nearest(along, st.x, st.z).s
-      const [a, b] = [-STATION_HALF, STATION_HALF].map((u) => frames.map((f) => ({ ...beside(f, u), at: nearest(along, f.x, f.z).s })).filter((q) => Math.abs(q.at - at) <= st.length / 2))
+      const [a, b] = [-halfOf(st), halfOf(st)].map((u) => frames.map((f) => ({ ...beside(f, u), at: nearest(along, f.x, f.z).s })).filter((q) => Math.abs(q.at - at) <= st.length / 2))
       if (a.length > 1) box(parts, [...a, ...b.reverse()].flatMap((q) => [q.x, q.z]))
     }
   }

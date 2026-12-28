@@ -93,8 +93,8 @@ gets a band on every facet and reads as twisted rope. The train uses it; the def
 The bake copies attributes by raw value, so normalized integer attributes (vertex colour, AO)
 survive on the copied vertices; `getComponent()` would have zeroed them.
 
-- The Uttara North station variant at LOD0 (`surfaceBevel` in `src/stationgen/materials.ts`), with the
-  shared `width`. It is baked once per master piece (below), so it costs no more than about 0.3 s of
+- The Uttara North station variant at LOD0 (`surfaceBevel` in `src/stationgen/materials.ts`), in the Studio
+  and the game (`BEVEL` in `src/stations.ts` turns it off), with the shared `width`. It is baked once per master piece (below), so it costs no more than about 0.3 s of
   extra build time when nothing is cached and the geometry is smaller than before the bevel.
 
 The station material adds two things of its own (`compileBevelled` in `materials.ts`): the baked face

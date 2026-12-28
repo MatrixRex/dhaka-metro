@@ -1,7 +1,7 @@
 // The Track tool: hand-drawn metro tracks (depot, sidings). Clicks place the control points of the
 // curve; see ../../../src/metro/yard.ts for what they make. A first or last point on a track, drawn or
 // the line's, joins it (Alt: draws free).
-import { joinDir, SNAP, snapTrack, type Snap } from '../../../src/metro/yard-edit.ts'
+import { joinOf, SNAP, snapTrack, type Snap } from '../../../src/metro/yard-edit.ts'
 import { layYard, YARD_RADIUS } from '../../../src/metro/yard.ts'
 import type { MetroTrack } from '../../../src/worldmap/types.ts'
 import { yardOf } from './metro-edit'
@@ -17,6 +17,7 @@ const ON_PX = 8
 const SNAP_PX = 10,
   FAR = 10
 const nameOf = (to: Snap['to']) => (to === 0 ? 'the southbound line' : to === 1 ? 'the northbound line' : to)
+const portName = (station: Snap['to']) => `a service line of ${station}`
 
 export function createTrackTool(env: { view: WorldMapView; store: MapStore; select: SelectTool; say(text: string, bad?: boolean): void }): EditorTool {
   const { view, store, select } = env
@@ -29,7 +30,7 @@ export function createTrackTool(env: { view: WorldMapView; store: MapStore; sele
   const reach = () => Math.max(SNAP, Math.min(FAR, SNAP_PX / view.cam.scale))
   // Ends of finished tracks dragged onto a track join it in the same way.
   store.snapTracks(() => (alt ? 0 : reach()))
-  const snapOf = (p: Placed) => (p.free ? null : snapTrack(yardOf(store), store.trackLine(), p.x, p.z, reach()))
+  const snapOf = (p: Placed) => (p.free ? null : snapTrack(yardOf(store), store.trackLine(), p.x, p.z, reach(), undefined, store.trackPorts()))
   /** The track these points make, its ends joined where they are on one. */
   function trackOf(id: string, list: readonly Placed[]): MetroTrack {
     const points: Point[] = list.map((p) => ({ x: p.x, z: p.z }))
@@ -40,12 +41,12 @@ export function createTrackTool(env: { view: WorldMapView; store: MapStore; sele
       if (!snap) continue
       const next = points[end === 'start' ? 1 : list.length - 2]
       points[i] = { x: snap.x, z: snap.z }
-      track[end] = { to: snap.to, dir: joinDir(snap, [next.x, next.z]) }
+      track[end] = joinOf(snap, [next.x, next.z])
     }
     track.line = lineOf(points)
     return track
   }
-  const laidOf = (track: MetroTrack) => layYard([...store.state.metroTracks.features, track], yardOf(store), store.trackLine()).tracks.get(track.id)
+  const laidOf = (track: MetroTrack) => layYard([...store.state.metroTracks.features, track], yardOf(store), store.trackLine(), false, [], store.trackPorts()).tracks.get(track.id)
   const near = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z) * view.cam.scale <= ON_PX
   const lineOf = (list: readonly Point[]) => list.flatMap((p) => [r2(p.x), r2(p.z)])
   const refused = () => {
@@ -58,7 +59,7 @@ export function createTrackTool(env: { view: WorldMapView; store: MapStore; sele
     if (pts.length !== 1 || !hover) return false
     const a = snapOf(pts[0]),
       b = snapOf(hover)
-    return !!a && !!b && a.to !== b.to && Math.abs(a.tx * b.tx + a.tz * b.tz) > 0.98 && Math.abs((b.x - a.x) * a.tz - (b.z - a.z) * a.tx) < 40
+    return !!a && !!b && !a.port && !b.port && a.to !== b.to && Math.abs(a.tx * b.tx + a.tz * b.tz) > 0.98 && Math.abs((b.x - a.x) * a.tz - (b.z - a.z) * a.tx) < 40
   }
   const reset = () => {
     pts = []
@@ -75,7 +76,7 @@ export function createTrackTool(env: { view: WorldMapView; store: MapStore; sele
     if (!store.commit('Draw track', [{ layer: 'metroTracks', id, after: track }])) return
     reset()
     select.select({ layer: 'metroTracks', id })
-    const to = laid.leads.map((l) => nameOf(l.to))
+    const to = [...laid.leads.map((l) => nameOf(l.to)), ...(laid.ports ?? []).map((p) => portName(p.to))]
     env.say(laid.faults.length ? `Drew ${id}: ${laid.faults.join(', ')}.` : to.length ? `Drew ${id}, joined to ${to.join(' and ')}.` : `Drew ${id}.`, laid.faults.length > 0)
   }
   return {
@@ -115,7 +116,7 @@ export function createTrackTool(env: { view: WorldMapView; store: MapStore; sele
         ctx.lineWidth = 1.8 * g.px
         ctx.strokeStyle = '#7ee0ff'
         ctx.stroke()
-        g.label(`joins ${nameOf(snap.to)}`, snap.x, snap.z, { dy: 18, size: 11, fill: '#bfefff' })
+        g.label(`joins ${snap.port ? portName(snap.to) : nameOf(snap.to)}`, snap.x, snap.z, { dy: 18, size: 11, fill: '#bfefff' })
       }
       if (!pts.length) return void (hover && mark(hover))
       const all = hover && !near(pts[pts.length - 1], hover) ? [...pts, hover] : pts

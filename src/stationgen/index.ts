@@ -26,6 +26,7 @@ import { uttaraSteps } from './uttara'
 import { surfaceMeshes } from './instancing'
 
 export * from './types'
+export { type AtlasMaterials } from './materials'
 export { stationSpec } from './layout'
 export { uttaraSpec, UTTARA, type UttaraParams } from './uttara'
 export * from './entrance-shape'
@@ -125,7 +126,7 @@ export function* buildStationSteps(
   if (repeats) {
     yield
     const buffers = new Map([...ctx.buffers].flatMap(([name, m]) => (m.get('surface')?.idx.length ? [[name, m.get('surface')!] as const] : [])))
-    for (const [name, meshes] of surfaceMeshes(buffers, bevel ? materials.surfaceBevel! : materials.surface, { bevel, copies })) {
+    for (const [name, meshes] of yield* surfaceMeshes(buffers, bevel ? materials.surfaceBevel! : materials.surface, { bevel, copies })) {
       const g = parts.get(name)!
       // surface first, as finish() orders them
       const others = [...g.children]

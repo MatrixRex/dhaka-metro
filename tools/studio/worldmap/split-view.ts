@@ -354,8 +354,8 @@ export function createSplitView(env: {
    *  dragged its control line is what moves; building it again would hold up the drag. */
   function moveYard() {
     if (tracksHeld() || !world) return
-    const { metroTracks, metroPoints, metroSpans, metroLinks } = store.state
-    world.setYard(yardOf(store), { features: metroTracks.features, points: metroPoints.features, spans: metroSpans.features, links: metroLinks.features })
+    const { metroTracks, metroPoints, metroSpans, metroLinks, metroStations } = store.state
+    world.setYard(yardOf(store), { features: metroTracks.features, points: metroPoints.features, spans: metroSpans.features, links: metroLinks.features, stations: metroStations.features })
   }
 
   // --- Boundary walls ---

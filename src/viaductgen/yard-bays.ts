@@ -285,6 +285,8 @@ function piersOf(yard: Yard, bays: readonly DeckBay[]): DeckPier[] {
       [bay.a, 1],
       [bay.b, -1],
     ] as const) {
+      // Where it goes on from a station's service line the station carries the deck.
+      if (t.ports?.some((p) => (p.end === 'start' ? s < 0.5 : s > t.curve.length - 0.5))) continue
       const c = crossAt(bay, s)
       const end: End = { bay, t, s, dir, ...world(t, s, (c.l + c.r) / 2), h: heightAt(t.curve, s) }
       if (onRamp.some((r) => Math.abs(r.h - end.h) < 1 && Math.hypot(r.x - world(t, s, 0).x, r.z - world(t, s, 0).z) < 1)) continue

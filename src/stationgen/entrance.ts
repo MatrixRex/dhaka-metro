@@ -304,7 +304,7 @@ function entrance(ctx: Ctx, spec: StationSpec, atlas: SignAtlas, e: Entrance, lo
   const X = s * out
   // flat roofs over the landing and the footbridge, just over the facade doors
   const roofY = DOOR_TOP + 0.15 - d.yGround
-  const from = s * (d.half + 0.06)
+  const from = s * ((spec.doorAt ?? d.half) + 0.06)
 
   if (e.type === 'lift') {
     ctx.push().translate(X, d.yGround, e.z)

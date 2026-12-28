@@ -109,7 +109,7 @@ async function rereadBaked() {
   Object.assign(metroPlanData, metro.metroPlanData)
   wallSites.splice(0, wallSites.length, ...walls.wallSites)
   yardData.splice(0, yardData.length, ...yard.yardData)
-  yardLine.links = yard.yardLine.links
+  Object.assign(yardLine, { stations: undefined }, yard.yardLine)
 }
 
 /** Two worlds are never built at the same time: scenery() has state of its own. */

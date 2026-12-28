@@ -228,16 +228,21 @@ export interface SurfaceOptions {
   copies: boolean
 }
 
-/** The surface meshes of every group of a station. */
-export function surfaceMeshes(
+/** Work between two pauses, ms. */
+const SLICE = 8
+
+/** The surface meshes of every group of a station, pausing between the bakes and the merges. */
+export function* surfaceMeshes(
   buffers: Map<string, Buffer>,
   material: T.Material,
   { bevel, copies }: SurfaceOptions,
-): Map<string, T.Mesh[]> {
-  const found = [...buffers].map(([group, b]) => {
+): Generator<void, Map<string, T.Mesh[]>> {
+  const found: { group: string; b: Buffer; axis: Uint8Array; masters: Solid[][] }[] = []
+  for (const [group, b] of buffers) {
     const { masters, axis } = findRepeats(b)
-    return { group, b, axis, masters }
-  })
+    found.push({ group, b, axis, masters })
+    yield
+  }
   const triangles = (list: Solid[]) => (list[0].i1 - list[0].i0) / 3
   const drawn = new Set<Solid[]>(
     copies
@@ -257,7 +262,12 @@ export function surfaceMeshes(
   for (const { group, b, axis, masters } of found) {
     const meshes: T.Mesh[] = []
     const pieces: { g: T.BufferGeometry; at: Solid['at'] }[] = []
+    let since = performance.now()
     for (const list of masters) {
+      if (performance.now() - since > SLICE) {
+        yield
+        since = performance.now()
+      }
       const g = master(b, list, axis, list[0].id!, bevel)
       if (!drawn.has(list)) {
         for (const s of list) pieces.push({ g, at: s.at })
@@ -270,12 +280,14 @@ export function surfaceMeshes(
       mesh.computeBoundingSphere()
       meshes.push(made(group + ':surface:copies', mesh))
     }
+    yield
     const rest = loose(b)
     if (rest) {
       let g = cut(b, rest, axis)
       if (bevel) g = bevelled(g)
       pieces.push({ g, at: rest.at })
     }
+    yield
     if (pieces.length) meshes.unshift(made(group + ':surface', new T.Mesh(merge(pieces), material)))
     out.set(group, meshes)
   }

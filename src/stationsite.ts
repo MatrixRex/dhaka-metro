@@ -2,18 +2,19 @@
 // Station space is the kit's: x' across from the centre line (2.15 m right of the surveyed track),
 // z along the line about the middle of the platform, z = -chainage.
 import { line6, type Station } from './route.ts'
-import { dimsFor, type Entrance, type PlatformKind, type RoofEdge, type RoofType, type StationDims } from './stationgen/types.ts'
+import { dimsFor, DIMS_UTTARA, type Entrance, type PlatformKind, type RoofEdge, type RoofType, type StationDims, type StationModel } from './stationgen/types.ts'
 import { STAIR_X, footprint, kitEntrances } from './stationgen/entrance-shape.ts'
 
-export type Site = { kind: PlatformKind; roofType: RoofType; roofEdge: RoofEdge; lifts: number }
+export type Site = { kind: PlatformKind; roofType: RoofType; roofEdge: RoofEdge; lifts: number; model?: StationModel }
 
 /** How the station of a stop is built, as the line has it. Only side platforms are built so far. */
-export const siteOf = ({ roof, edge, lifts }: Station): Site => ({ kind: 'side', roofType: roof, roofEdge: edge, lifts })
+export const siteOf = ({ roof, edge, lifts, model }: Station): Site => ({ kind: 'side', roofType: roof, roofEdge: edge, lifts, ...(model && { model }) })
 
-export const dimsOf = ({ length }: Pick<Station, 'length'>) => dimsFor('side', length)
+export const dimsOf = ({ length, model }: Pick<Station, 'length' | 'model'>) => dimsFor('side', length, model)
 
 /** Half the width of the station box. */
 export const STATION_HALF = 10.65
+export const halfOf = ({ model }: { model?: StationModel }) => (model === 'uttara' ? DIMS_UTTARA.half : STATION_HALF)
 
 /** Chainage of the middle of the station at `at`. */
 export const centreS = (at: number) => at - 60
@@ -22,6 +23,33 @@ export const centreS = (at: number) => at - 60
 export function stationSpan({ at, length }: Pick<Station, 'at' | 'length'>): [number, number] {
   const half = length / 2 + 0.2
   return [centreS(at) - half, centreS(at) + half]
+}
+
+/** Half the width of the station that covers chainage s; the usual one between stations. */
+export function stationHalfAt(s: number) {
+  const st = line6.stations.find((v) => {
+    const [a, b] = stationSpan(v)
+    return s >= a && s <= b
+  })
+  return st ? halfOf(st) : STATION_HALF
+}
+
+/**
+ * The columns of a station that has its own structure, on the ground (stationgen/uttara.ts): a row
+ * under each facade on every frame, and one in the middle on every second. Null for the kit's stations,
+ * whose piers are worked out from their spec.
+ */
+export function stationFootprints(st: Pick<Station, 'at' | 'length' | 'model'>): { s: number; u: number; width: number; length: number }[] | null {
+  if (st.model !== 'uttara') return null
+  const { length, bay } = dimsOf(st)
+  const out: { s: number; u: number; width: number; length: number }[] = []
+  for (let n = 0; n <= Math.round(length / bay); n++) {
+    // station z runs against the chainage
+    const s = centreS(st.at) - (n * bay - length / 2)
+    for (const u of [-16.2, 16.2]) out.push({ s, u, width: 1.3, length: 1.4 })
+    if (n % 2 === 0) out.push({ s, u: 0, width: 1.4, length: 1.4 })
+  }
+  return out
 }
 
 /** The row of lamps over each platform edge. */
@@ -68,8 +96,8 @@ export function stationHeadroom(s: number, gap: number) {
     const z = centreS(at) - s
     if (Math.abs(z) > length / 2 + 40) return
     if (Math.abs(z) <= length / 2 + 0.2) {
-      if (gap <= STATION_HALF + 0.5) room = Math.min(room, 4)
-      else if (gap <= eave + 0.5) room = Math.min(room, 22)
+      if (gap <= halfOf(st) + 0.5) room = Math.min(room, 4)
+      else if (gap <= eave + 0.5) room = Math.min(room, Math.floor(dims.yEave - dims.yGround))
     }
     for (const e of entrancesOf(st, dims)) {
       const out = e.x ?? STAIR_X

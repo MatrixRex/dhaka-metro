@@ -6,6 +6,7 @@ import { routeData } from '../../../src/metro/line.ts'
 import { followTracks, lineCurve, rejoin, SNAP, type TrackEdit } from '../../../src/metro/yard-edit.ts'
 import { followLinks } from '../../../src/metro/link-edit.ts'
 import { layYard, type Yard } from '../../../src/metro/yard.ts'
+import { portsOf } from '../../../src/metro/ports.ts'
 import { line6 } from '../../../src/route.ts'
 import { History, applyDraft, applyEdits, applyOps, diffSinceSave, invertOps, mendRoads } from '../../../src/worldmap/edits.ts'
 import type { Draft, Op } from '../../../src/worldmap/edits.ts'
@@ -15,7 +16,7 @@ import type { Box as NetBox, RoadEdit, RoadNet } from '../../../src/worldmap/roa
 import { SpatialHash, boxOf, fillHash, key } from '../../../src/worldmap/spatial.ts'
 import type { Box, Target } from '../../../src/worldmap/spatial.ts'
 import { LAYERS, LAYER_NAMES } from '../../../src/worldmap/types.ts'
-import type { Footbridge, Layers, LayerName, MetroLink, MetroPoint, MetroSpan, MetroTrack, Ring, Road, RoadNode, Roundabout, Wall } from '../../../src/worldmap/types.ts'
+import type { Footbridge, Layers, LayerName, MetroLink, MetroPoint, MetroSpan, MetroStation, MetroTrack, Ring, Road, RoadNode, Roundabout, Wall } from '../../../src/worldmap/types.ts'
 import { makeSite } from '../../../src/worldmap/site.ts'
 import type { Site } from '../../../src/worldmap/site.ts'
 import { validateAll, validateSteps } from '../../../src/worldmap/validate.ts'
@@ -223,20 +224,29 @@ export async function createMapStore() {
     }
     return lineCurve(of<MetroPoint>('metroPoints', state.metroPoints.features), of<MetroSpan>('metroSpans', state.metroSpans.features))
   }
+  /** The station ports with these edits made. */
+  function portsWith(edits: readonly Edit[] = []) {
+    const map = new Map(state.metroStations.features.map((f) => [f.id, f]))
+    for (const e of edits)
+      if (e.layer !== 'metroStations') continue
+      else if (e.after) map.set(e.id, e.after as unknown as MetroStation)
+      else map.delete(e.id)
+    return portsOf([...map.values()], lineWith(edits))
+  }
   const isTrack = (e: Edit) => e.layer === 'metroTracks'
   const asTracks = (edits: readonly Edit[]) => edits.filter(isTrack) as unknown as TrackEdit[]
   /** The edits with the joins of the track ends they move put right. */
   function joinTracks(edits: readonly Edit[]): Edit[] {
     const mine = asTracks(edits)
     if (!mine.length) return [...edits]
-    const put = new Map(rejoin(state.metroTracks.features, mine, lineWith(edits), trackReach()).map((e) => [e.id, e.after]))
+    const put = new Map(rejoin(state.metroTracks.features, mine, lineWith(edits), trackReach(), portsWith(edits)).map((e) => [e.id, e.after]))
     return edits.map((e) => (isTrack(e) ? { ...e, after: put.get(e.id) as unknown as AnyFeature | null } : e))
   }
   /** The tracks that go along with these edits of tracks or of the line, and the links with those. */
   function followOfTracks(edits: readonly Edit[]): Edit[] {
     if (!edits.some((e) => isTrack(e) || LINE_LAYERS.has(e.layer))) return []
     if (!state.metroTracks.features.length && !state.metroLinks.features.length) return []
-    const moved = followTracks(state.metroTracks.features, asTracks(edits), lineWith(), lineWith(edits))
+    const moved = followTracks(state.metroTracks.features, asTracks(edits), lineWith(), lineWith(edits), portsWith(), portsWith(edits))
     return [...moved.map((e): Edit => ({ layer: 'metroTracks', id: e.id, after: e.after as unknown as AnyFeature })), ...followOfLinks(edits, moved)]
   }
   /** The tracks laid as saved and as edited, to take the links along. */
@@ -250,8 +260,8 @@ export async function createMapStore() {
     for (const e of tracks)
       if (e.after) after.set(e.id, e.after)
       else after.delete(e.id)
-    const lay = (slot: number, list: MetroTrack[], line: ReturnType<typeof lineWith>) => ({ yard: (forLinks[slot] = layYard(list, forLinks[slot], line, true)), line })
-    const by = followLinks(links, tracks, lay(0, state.metroTracks.features, lineWith()), lay(1, [...after.values()], lineWith(edits)))
+    const lay = (slot: number, list: MetroTrack[], line: ReturnType<typeof lineWith>, ports = portsWith()) => ({ yard: (forLinks[slot] = layYard(list, forLinks[slot], line, true, [], ports)), line })
+    const by = followLinks(links, tracks, lay(0, state.metroTracks.features, lineWith()), lay(1, [...after.values()], lineWith(edits), portsWith(edits)))
     return by.map((e): Edit => ({ layer: 'metroLinks', id: e.id, after: e.after as unknown as AnyFeature | null }))
   }
   /** Counts the edits of tracks and of the line. */
@@ -286,7 +296,7 @@ export async function createMapStore() {
   /** The program's line follows the map's (src/route.ts). True when it changed. */
   function applyLine(): boolean {
     const { metroPoints, metroSpans, metroStations } = state
-    const from = JSON.stringify([metroPoints.features, metroSpans.features.map((s) => [s.a, s.b, s.limit]), metroStations.features.map((s) => [s.en, s.bn, s.x, s.z, s.length, s.roof, s.edge, s.lifts, s.entrances])])
+    const from = JSON.stringify([metroPoints.features, metroSpans.features.map((s) => [s.a, s.b, s.limit]), metroStations.features.map((s) => [s.en, s.bn, s.x, s.z, s.length, s.roof, s.edge, s.lifts, s.entrances, s.model])])
     if (from === lineMade || !metroPoints.features.length || !metroStations.features.length) return false
     lineMade = from
     try {
@@ -534,10 +544,12 @@ export async function createMapStore() {
         if (e.layer !== 'metroLinks') continue
         else if (e.after) links.set(e.id, e.after as unknown as MetroLink)
         else links.delete(e.id)
-      return { features: [...map.values()], line: lineWith(put), links: [...links.values()] }
+      return { features: [...map.values()], line: lineWith(put), links: [...links.values()], ports: portsWith(put) }
     },
     /** The line's centre curve as saved edits have it, for joins to the line. */
     trackLine: () => lineWith(),
+    /** The station ports as saved edits have them. */
+    trackPorts: () => portsWith(),
     get trackRev() {
       return trackRev
     },

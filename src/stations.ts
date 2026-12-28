@@ -11,19 +11,25 @@ import {
   type StationMaterials,
 } from './stationgen/index'
 import type { MatKey } from './stationgen/geom'
-import { centreS } from './stationsite'
+import { centreS, dimsOf, halfOf } from './stationsite'
 import { namesOf, specOf, stationRecords, type StationMade, type StationRecord } from './stationmeshes'
 import { LodController } from './lod/index'
 import { line6 } from './route'
 import { stations } from './sim'
 
+/** The bevel on the stations that have their own model; off builds them with the plain surface (the benchmark). */
+const BEVEL = true
+
 let materials: StationMaterials | undefined
-/** Switches the entrances' levels of detail; every station's are one item. */
+/** Switches the levels of detail: of the entrances, and of a station with its own model, the whole of it. */
 const lods = new LodController()
 const lodCamera = new T.PerspectiveCamera()
 let madeCount = 0
 
-/** Picks the entrances' levels for an eye in surveyed metres; true while one is still changing. */
+/** The parts of such a station that are only seen from near: its second item, with nothing further off. */
+const INSIDE = ['platform', 'circulation', 'concourse']
+
+/** Picks the levels for an eye in surveyed metres; true while one is still changing. */
 export function presentEntrances(eye: T.Vector3, dt = 0) {
   lodCamera.position.copy(eye)
   return lods.update(lodCamera, undefined, dt)
@@ -53,75 +59,98 @@ function takeLettering(mats: StationMaterials, names: SignNames) {
 
 /** Builds the station at `index` into `group`, whose meshes then stand relative to `origin`; from `made` when a builder sent that. */
 export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vector3, made?: StationMade) {
-  const { en, at } = stations[index]
+  const { en, at, model } = stations[index]
   const mats = (materials ??= createStationMaterials())
   const spec = specOf(index)
   const { atlas, rec, drop } = takeLettering(mats, namesOf(index))
-  let unregister: (() => void) | undefined
+  const unregister: (() => void)[] = []
   group.userData.release = () => {
-    unregister?.()
+    for (const undo of unregister) undo()
     drop()
   }
   let done = false
   try {
     yield
     group.position.copy(origin)
-    const levels = [0, 1, 2].map((l) => {
-      const level = new T.Group()
-      level.name = 'entrances_LOD' + l
-      level.visible = l === 0
-      level.userData.noSpot = true
-      return level
-    })
+    /** The three levels of one item, the far ones hidden until the eye says so. */
+    const levelsOf = (name: string, spot: boolean) =>
+      [0, 1, 2].map((l) => {
+        const level = new T.Group()
+        level.name = name + '_LOD' + l
+        level.visible = l === 0
+        // the pass of the station's own lights reads this on the station's children (lights.ts)
+        if (!spot) level.userData.noSpot = true
+        return level
+      })
+    const shell = levelsOf(model ? 'uttara' : 'entrances', false)
+    const inside = model ? levelsOf('uttara_inside', true) : []
+    const triangles = [shell, inside].map(() => [0, 0, 0])
     const add = (r: StationRecord) => {
-      const level = r.part.startsWith('entrances') ? levels[+(r.part.split('_LOD')[1] ?? 0)] : undefined
+      const lod = +(r.part.split('_LOD')[1] ?? 0)
+      const near = !!model && INSIDE.includes(r.part)
+      const entrance = !model && r.part.startsWith('entrances')
       const geometry = new T.BufferGeometry()
-      for (const [name, array, size] of r.attributes) geometry.setAttribute(name, new T.BufferAttribute(array, size))
+      for (const [name, array, size, normalized] of r.attributes) geometry.setAttribute(name, new T.BufferAttribute(array, size, normalized))
       geometry.setIndex(new T.BufferAttribute(r.index, 1))
       if (r.sphere) geometry.boundingSphere = new T.Sphere(new T.Vector3(r.sphere[0], r.sphere[1], r.sphere[2]), r.sphere[3])
       const mesh = new T.Mesh(geometry, rec[r.mat])
-      mesh.name = level ? level.name + r.name.slice(r.name.indexOf(':')) : r.name
+      mesh.name = entrance ? 'entrances_LOD' + lod + r.name.slice(r.name.indexOf(':')) : r.name
       mesh.castShadow = r.cast
       mesh.receiveShadow = r.receive
       mesh.renderOrder = r.order
       mesh.frustumCulled = r.culled
-      const surface = r.mat === 'surface'
+      const surface = r.mat === 'surface' || r.mat === 'surfaceBevel'
+      const solid = model ? !near : r.part === 'roof' || r.part === 'facade' || r.part === 'structure' || entrance
       // Reflect the whole station shell (canopy, trusses, facade, entrances, platforms).
-      const shell = surface || r.part === 'roof' || r.part === 'facade' || r.part === 'structure' || !!level
-      if (shell) mesh.layers.enable(7)
-      if (r.part === 'roof' || r.part === 'facade' || r.part === 'structure' || level) mesh.userData.noSpot = true
+      if (surface || solid) mesh.layers.enable(7)
+      if (solid) mesh.userData.noSpot = true
       // Small things that are not missed from far off (scenery.ts).
       if (r.part === 'circulation' || (r.part === 'platform' && !surface)) mesh.userData.detail = true
-      ;(level ?? group).add(mesh)
+      triangles[near ? 1 : 0][lod] += r.index.length / 3
+      ;(near ? inside[lod] : model || entrance ? shell[lod] : group).add(mesh)
     }
-    let triangles: number[]
+    let entranceTriangles: number[]
     if (made) {
       for (const r of made.records) {
         add(r)
         yield
       }
-      triangles = made.triangles
+      entranceTriangles = made.triangles
     } else {
-      const work = stationRecords(index, origin, { ...rec, setTime: mats.setTime }, atlas)
+      const work = stationRecords(index, origin, { ...rec, surfaceBevel: BEVEL ? rec.surfaceBevel : undefined, setTime: mats.setTime }, atlas)
       let next = work.next()
       while (!next.done) {
         if (next.value) add(next.value)
         yield
         next = work.next()
       }
-      triangles = next.value
+      entranceTriangles = next.value
     }
-    if (levels[0].children.length) {
-      // One box per entrance, in surveyed metres like the eye: the nearest of them sets the level.
-      const bounds = spec.entrances.map((e) => {
-        const f = line6.frame(centreS(at) + -e.z),
-          u = CENTRE_X + e.side * (e.x ?? STAIR_X)
-        const c = new T.Vector3(f.x - f.dirZ * u, (spec.dims.yGround + spec.dims.yConcourse) / 2, f.z + f.dirX * u)
-        return new T.Box3().setFromCenterAndSize(c, new T.Vector3(30, 14, 30))
-      })
+    // One box, or several, in surveyed metres like the eye: the nearest of them sets the level.
+    const box = (along: number, u: number, width: number, long: number, height = 14) => {
+      const f = line6.frame(centreS(at) + along)
+      const c = new T.Vector3(f.x - f.dirZ * u, (spec.dims.yGround + spec.dims.yConcourse) / 2, f.z + f.dirX * u)
+      return new T.Box3().setFromCenterAndSize(c, new T.Vector3(width, height, long))
+    }
+    const ways = () => spec.entrances.map((e) => box(-e.z, CENTRE_X + e.side * (e.x ?? STAIR_X), 30, 30))
+    const item = (levels: T.Group[], bounds: T.Box3[], counts: number[]) => {
       group.add(...levels)
-      unregister = lods.register({ id: en + ' ' + madeCount++, lodClass: 'large', levels, bounds, manageShadows: true, triangles })
+      unregister.push(lods.register({ id: en + ' ' + madeCount++, lodClass: 'large', levels, bounds, manageShadows: true, triangles: counts }))
     }
+    if (model) {
+      // Boxes along the line, which is not square to the world, one to each quarter.
+      const { length } = dimsOf(stations[index]),
+        wide = 2 * halfOf(stations[index])
+      const bounds = [-1.5, -0.5, 0.5, 1.5].map((k) => {
+        const b = box((k * length) / 4, CENTRE_X, wide, length / 4)
+        b.min.y = spec.dims.yGround
+        b.max.y = spec.dims.yCrest
+        return b
+      })
+      bounds.push(...ways())
+      item(shell, bounds, triangles[0])
+      item(inside, bounds, triangles[1])
+    } else if (shell[0].children.length) item(shell, ways(), entranceTriangles)
     done = true
   } finally {
     if (!done) group.userData.release()

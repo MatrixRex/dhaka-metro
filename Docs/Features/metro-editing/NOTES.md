@@ -89,7 +89,7 @@ Studio, Stations adapter: pick the station "Uttara North". Code: `src/stationgen
 - The viaduct girder and the station girder share one outer face (GIRDER_FACE in uttara.ts); change them together. The end bays of the concourse wall have no windows.
 - Roof (user, 2026-12-27): no posts along the eaves; round painted columns on every frame line with cantilever arms, lattice over the middle only, lamp gantry over the walkway strip. Smooth paint and ribbed soffit are station shader parts coated/soffit, used by this variant only.
 - Assumed, not seen: where the doorways through the platform wall are (z = +-3.81 and +-49.56); outer tracks at +-13.5 m (UTTARA.outer; slider in the panel, 12.2 to 14.5). The demo track preset has +-11.3 m.
-- Studio only: the game, map data and the other stations are unchanged.
+- In the game and the World Map since phase 3 (`model: "uttara"` in `mapdata/metro-stations.json`).
 
 ## Line height and the Diabari depot (2026-12-27)
 User: the line comes down to the ground at the Diabari depot; the map did not load there. Screenshot shows the descent between the viaduct north of Uttara North and the depot entrance.
@@ -103,7 +103,7 @@ User: "studio is about edit time performance. and game is about runtime performa
 - Game: keep merged meshes, bend once at load, split long stations into sections for culling. Use instancing only if measured faster.
 - Measure frame time, draw calls, triangles and load time before and after on the user's machine.
 - Station detail levels today: the game has LOD0/1/2 for entrances only; the station body is always full detail (surfaces are split into slabs, small things hidden far off). No HLOD. In Studio only Uttara North has LOD0/1/2 for the body. AGENTS.md asks for LODs: the body needs them, and an HLOD per station (one merged far mesh), when this goes into the game.
-- Uttara North (`src/stationgen/uttara.ts`) is not used by the game, demo editor or World Map yet.
+- Uttara North is in the game and the World Map since phase 3 (below); the body LOD point above no longer holds for it.
 
 ## Station LOD and HLOD (later; user, 2026-12-27: "we build the LOD later")
 Today: see the levels line above. A station body is about 280-290k triangles at any distance (Uttara North 417k, with 21k and 6k far levels in Studio only).
@@ -164,3 +164,58 @@ Studio on port 5173, long tasks (over 50 ms) from the browser's observer; `verif
 - Before and after shots of both scissors (near, mid, far, low sun) match; the parapet has joints in other places, since the deck under a link is now ordinary spans.
 - `crossovercheck.mjs`: the link cases pass. Its 18 failures in the demo layouts are the same without this change.
 - Not measured: frame time in the game.
+
+## The real Uttara North, phase 3: measurements (2026-12-28)
+
+`tools/train/benchmark-station.mjs` (own dev server, headless Chrome, d3d11, RTX 3060 laptop, 1600x900, vsync off),
+fixed places round the station. Each cell: frame p50 / p95 ms, draws, triangles. High and Auto "bevel on" are
+a second run: the first run's High day views were noisy (200 m day 35 ms against 16 ms in the second).
+
+| View | Before (side station) | Uttara, bevel on | Uttara, bevel off |
+|---|---|---|---|
+| Low platform day | 22 / 32.3, 308, 2.15M | 14.2 / 23, 326, 2.67M | 15 / 26.5, 278, 2.10M |
+| Low platform night | 13.2 / 21.5, 285, 1.76M | 11.9 / 15.7, 340, 2.70M | 12.9 / 17, 289, 2.11M |
+| Low street 60 m day | 13.2 / 19.7, 334, 1.95M | 12.6 / 16.7, 334, 2.46M | 13.6 / 17.6, 282, 1.93M |
+| Low 200 m day | 13.2 / 16.8, 325, 1.46M | 11.3 / 15.1, 283, 1.03M | 12 / 15.6, 283, 1.04M |
+| Low 600 m day | 12.5 / 20.8, 216, 0.96M | 10.4 / 15.1, 189, 0.73M | 11.7 / 15, 178, 0.68M |
+| Low run day | 28.3 / 40.4, 194, 1.11M | 25.3 / 35.4, 195, 1.27M | 27.9 / 43.3, 195, 1.20M |
+| Low run night | 25 / 29.4, 222, 1.10M | 29.3 / 36.6, 231, 1.20M | 24.3 / 29.9, 228, 1.28M |
+| Balanced platform day | 28.2 / 44.1, 402, 3.15M | 27.3 / 39.9, 401, 3.74M | 28.3 / 53.6, 383, 3.72M |
+| Balanced platform night | 14.8 / 17.4, 441, 3.44M | 14.3 / 16.6, 435, 4.03M | 14.2 / 20.2, 435, 4.03M |
+| Balanced street 60 m day | 16.2 / 23.1, 389, 2.99M | 19.2 / 34.1, 390, 3.52M | 13.8 / 17, 387, 3.51M |
+| Balanced 200 m day | 17 / 22.6, 402, 2.40M | 17.9 / 24.3, 407, 2.75M | 14 / 16.8, 406, 2.74M |
+| Balanced 600 m day | 15.7 / 21.8, 291, 1.37M | 12 / 14.9, 263, 1.19M | 11.7 / 14.4, 263, 1.20M |
+| Balanced run day | 30 / 41, 324, 2.38M | 27.7 / 38.7, 330, 2.90M | 27.2 / 36.8, 324, 2.89M |
+| Balanced run night | 29.9 / 40.1, 384, 2.62M | 30.3 / 39.4, 386, 3.06M | 28.8 / 32.3, 385, 3.05M |
+| High platform day | 35.4 / 48.5, 432, 3.44M | 29.5 / 42.3, 513, 4.90M | 23.7 / 34.8, 505, 4.89M |
+| High platform night | 16.6 / 33.8, 600, 4.50M | 17.7 / 22.2, 605, 5.19M | 16.2 / 21.4, 605, 5.18M |
+| High street 60 m day | 15.3 / 19, 425, 3.25M | 16.5 / 21.2, 430, 3.92M | 15.6 / 19.6, 547, 4.72M |
+| High 200 m day | 14.7 / 17.4, 547, 3.42M | 16 / 19.6, 545, 3.91M | 15.2 / 18.3, 545, 3.92M |
+| High 600 m day | 13.4 / 15.5, 353, 1.79M | 13.6 / 16.3, 420, 1.97M | 13 / 15.7, 420, 1.98M |
+| High run day | 29.3 / 38, 450, 3.18M | 30.2 / 43.1, 469, 3.61M | 30 / 40.6, 464, 3.59M |
+| High run night | 31.2 / 41.7, 505, 3.34M | 38.3 / 52.4, 449, 3.60M | 30.7 / 35.5, 510, 3.63M |
+| Auto platform day | 14.4 / 26.6, 402, 3.16M | 22.3 / 31.6, 391, 3.73M | 20 / 34.9, 401, 3.75M |
+| Auto platform night | 13.4 / 16.3, 415, 3.19M | 14.3 / 19.7, 409, 3.78M | 13.8 / 16.1, 409, 3.78M |
+| Auto street 60 m day | 13.3 / 19.2, 392, 3.01M | 15.7 / 25.7, 380, 3.50M | 15.7 / 21.2, 387, 3.51M |
+| Auto 200 m day | 14.7 / 21.8, 402, 2.40M | 14.4 / 18.4, 401, 2.70M | 13.7 / 17.4, 407, 2.79M |
+| Auto 600 m day | 11.8 / 16.8, 291, 1.39M | 12 / 17.4, 263, 1.20M | 11.6 / 14.5, 263, 1.20M |
+| Auto run day | 26.2 / 35.1, 310, 2.35M | 27.5 / 38.6, 314, 2.87M | 27.2 / 37.4, 315, 2.92M |
+| Auto run night | 27.3 / 31.9, 362, 2.58M | 32.1 / 40.3, 359, 2.92M | 28.7 / 36.2, 369, 2.97M |
+
+| Level | Load, JS heap before | bevel on | bevel off |
+|---|---|---|---|
+| Low | 63 s, 1388 MB | 66 s, 1434 MB | 59 s, 1371 MB |
+| Balanced | 64 s, 1278 MB | 80 s, 1455 MB | 60 s, 1351 MB |
+| High | 71 s, 1332 MB | 70 s, 1268 MB | 71 s, 1250 MB |
+| Auto | 29 s, 1251 MB | 73 s, 1388 MB | 30 s, 1320 MB |
+
+- A warm second load at Auto: station stage 1.3 s before, 2.7 s after; whole load 26.7 s before, 32.6 s after; heap 779 to 1043 MB. Load times vary by several seconds between runs.
+- Station alone, per level: LOD0 430,968 triangles in 28 meshes, LOD1 51,104 in 2, LOD2 20,600 in 1
+  (before: 264,524 in 29 meshes, with entrance levels of 4,048 and 1,628). Attributes 58 MB against 18 MB.
+- Longest build step in node: about 270 ms (side stations 60-100 ms): cutting and bending the large roof and
+  platform meshes. In the Studio this runs in the worker; in the game it is part of loading or streaming.
+- World Map: 3D view at the station 43 s before, 56 s after (41 s without bevel); rebuild after an entrance edit
+  1.6 s before, 3.7 s after.
+- `verify-map-edit-time.mjs` near Agargaon: still 9 cases with a task over 50 ms, as before; worst tasks over two
+  runs are in the same range (shader link about 190-220 ms).
+- Columns against the baked roads: 1 of 63 stands on a carriageway (u -16.2, 91 m before the middle).

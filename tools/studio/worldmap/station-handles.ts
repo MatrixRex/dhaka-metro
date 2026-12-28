@@ -10,7 +10,7 @@ import { GROUND } from '../../../src/placement.ts'
 import { geometryOf } from '../../../src/metro/edit.ts'
 import { stationArc } from '../../../src/metro/station-edit.ts'
 import { frameAt } from '../../../src/metro/spline.ts'
-import { STATION_HALF } from '../../../src/stationsite.ts'
+import { halfOf } from '../../../src/stationsite.ts'
 import type { Target } from '../../../src/worldmap/spatial.ts'
 import type { World3d } from '../world3d/world'
 import { entranceRings, entranceSpot, metroData, shownStation, stationHandles } from './metro-edit'
@@ -107,12 +107,12 @@ export function createStationHandles(env: { store: MapStore; select: SelectTool;
         const mid = stationArc(g, st)
         const f0 = frameAt(g.centre, mid)
         if (Math.hypot(f0.x - world.origin.x - aim.rays.ray.origin.x, f0.z - world.origin.z - aim.rays.ray.origin.z) > 900) continue
-        const dims = dimsFor('side', st.length)
+        const dims = dimsFor('side', st.length, st.model)
         for (const e of st.entrances)
           // station z runs against the line
           for (const r of footprint(kitEntrances([e])[0], dims)) test(mid - (r.z0 + r.z1) / 2, r.x0, r.x1, EXIT_BOX, (r.z1 - r.z0) / 2, { layer: 'metroStations', id: st.id, arm: e.id })
         const n = Math.ceil(st.length / PIECE)
-        for (let i = 0; i < n; i++) test(mid + st.length * ((i + 0.5) / n - 0.5), -STATION_HALF, STATION_HALF, BOX, st.length / n / 2, { layer: 'metroStations', id: st.id })
+        for (let i = 0; i < n; i++) test(mid + st.length * ((i + 0.5) / n - 0.5), -halfOf(st), halfOf(st), BOX, st.length / n / 2, { layer: 'metroStations', id: st.id })
       }
       return best
     },

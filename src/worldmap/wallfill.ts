@@ -19,6 +19,8 @@ import { footbridgeSpan, junctionLandings, lineDistance } from './spatial.ts'
 import type { Area, Layers, Ring, Wall, WallGate, WallType } from './types.ts'
 import { WALL_LIMITS } from './types.ts'
 import { stationRanges } from './viaduct.ts'
+import { line6 } from '../route.ts'
+import { STAIR_X } from '../stationgen/entrance-shape.ts'
 import { GATE_END, gateFits } from './wall-edit.ts'
 import { lineLength, turnsDeg, vertexS } from './walls.ts'
 import { zoneLots } from './zones.ts'
@@ -272,7 +274,12 @@ export function fillWalls(state: Layers, network: RoadNetwork, opts: FillOptions
   const buildings = new RingIndex<{ ring: Ring }>()
   for (const ring of buildingRings(state)) buildings.add({ ring })
   const lands = landIndex(state)
-  const stations = stationRanges().map(([a, b]) => [a - STATION_PAD, b + STATION_PAD])
+  // A station with its own box keeps walls as much further off as its entrances stand out.
+  const stations = stationRanges().map(([a, b], i) => {
+    const { model, entrances } = line6.stations[i]
+    const reach = model ? Math.max(STATION_HALF, ...(entrances?.map((e) => e.out) ?? [30]).map((out) => out + STATION_HALF - STAIR_X)) : STATION_HALF
+    return [a - STATION_PAD, b + STATION_PAD, reach]
+  })
 
   const keepouts: Obstacle[] = [...(opts.obstacles ?? [])]
   for (const f of state.footbridges.features) {
@@ -333,7 +340,7 @@ export function fillWalls(state: Layers, network: RoadNetwork, opts: FillOptions
     if (near.d < 60) {
       const across = Math.abs(near.u - VIADUCT)
       if (across < CLEAR + 1) return 'viaduct'
-      if (across < STATION_HALF && stations.some(([a, b]) => near.s > a && near.s < b)) return 'station'
+      if (stations.some(([a, b, reach]) => across < reach && near.s > a && near.s < b)) return 'station'
     }
     for (const k of keepGrid.around(x, z, 0)) if (Math.hypot(k.o.x - x, k.o.z - z) < k.o.r) return 'keepout'
     if (landAt(lands, x, z) === 'water') return 'water'

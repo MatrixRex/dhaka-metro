@@ -5,7 +5,7 @@ import { PRESETS } from '../roads/presets.ts'
 import { drain } from '../steps.ts'
 import { line6 } from '../route.ts'
 import { DIMS_SIDE } from '../stationgen/types.ts'
-import { centreS } from '../stationsite.ts'
+import { centreS, halfOf } from '../stationsite.ts'
 import { CLEAR, START, STATION_REACH, STEP, VIADUCT, centroid, inside, nearTrack, samples } from './layout.ts'
 import { netOf, roadPath } from './bend.ts'
 import { SpatialHash, lineDistance } from './spatial.ts'
@@ -38,7 +38,7 @@ export function crosses(ring: Ring): boolean {
   return false
 }
 
-type StationBand = { at: number; length: number }
+type StationBand = { at: number; length: number; model?: 'uttara' }
 const stations: StationBand[] = line6.stations
 
 /** Whether a building outline stands on the line or in a station: the clearance rules of the old bake. */
@@ -62,7 +62,7 @@ export function clearance(outer: Ring, tall: number): { onLine: boolean; inStati
         const q = nearTrack(ax + ((bx - ax) * k) / m, az + ((bz - az) * k) / m, 64)
         const across = Math.abs(q.u - VIADUCT)
         if (q.d < 40 && across < CLEAR - SLACK) onLine = true
-        if (q.d < 40 && across < STATION_REACH - SLACK && tall > 10 && stations.some((s) => Math.abs(q.s - centreS(s.at)) < 72 + (s.length - DIMS_SIDE.length) / 2))
+        if (q.d < 40 && tall > 10 && stations.some((s) => across < (s.model ? halfOf(s) : STATION_REACH) - SLACK && Math.abs(q.s - centreS(s.at)) < 72 + (s.length - DIMS_SIDE.length) / 2))
           inStation = true
       }
     }

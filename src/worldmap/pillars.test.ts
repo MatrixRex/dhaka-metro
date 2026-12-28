@@ -3,6 +3,8 @@ import test from 'node:test'
 import { createGroundLookup, lineToWorld } from '../roads/section.ts'
 import type { RoadEdge } from '../roads/types.ts'
 import { type Pillar, pillarsOnRoad, stationPillars } from './pillars.ts'
+import { line6 } from '../route.ts'
+import { halfOf } from '../stationsite.ts'
 
 // A road along the line: a 4 m median between carriageways of 7 m, footpaths of 3 m.
 const spots = Array.from({ length: 21 }, (_, i) => lineToWorld(6000 + 5 * i))
@@ -29,5 +31,5 @@ test('a pillar with any part on a carriageway is found; on the median, footpath 
 test('every station has its facade piers and inner columns', () => {
   const list = stationPillars()
   assert.ok(list.length > 16 * 4)
-  assert.ok(list.every((p) => p.kind === 'station pier' && Math.abs(p.u) < 12))
+  assert.ok(list.every((p) => p.kind === 'station pier' && Math.abs(p.u) < halfOf(line6.stations.find((st) => st.en === p.station)!)))
 })

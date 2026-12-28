@@ -122,6 +122,7 @@ export function* checkMetroSteps(
     if (!finite(st.x) || !finite(st.z)) bad('x or z is not a finite number')
     if (!within(st.length, METRO_LIMITS.length)) bad(`length ${st.length} is outside ${METRO_LIMITS.length.join('-')} m`)
     if (st.kind !== 'side' && st.kind !== 'island') bad(`unknown kind ${JSON.stringify(st.kind)}`)
+    if (st.model !== undefined && st.model !== 'uttara') bad(`unknown model ${JSON.stringify(st.model)}`)
     if (st.roof !== 'vault' && st.roof !== 'shells') bad(`unknown roof ${JSON.stringify(st.roof)}`)
     if (st.edge !== 'red' && st.edge !== 'green') bad(`unknown roof edge ${JSON.stringify(st.edge)}`)
     if (!Number.isInteger(st.lifts) || st.lifts < 0) bad(`lifts ${st.lifts} is not a whole number`)
@@ -193,17 +194,18 @@ export function* checkMetroSteps(
     if ([-0.5, -0.25, 0, 0.25, 0.5].some((k) => Math.abs(heightAt(curve, s + k * st.length) - RAIL_HEIGHT) > 0.2))
       warn(`the line is not ${RAIL_HEIGHT} m high here: stations are built at that height only`)
     if (s - st.length / 2 < -0.5 || s + st.length / 2 > curve.length + 0.5) warn('reaches past the end of the line')
-    const platform = 2 * dimsFor('side', st.length).platformHalf
+    const platform = 2 * dimsFor('side', st.length, st.model).platformHalf
     if (platform < TRAIN) warn(`its platforms are ${Math.round(platform)} m, shorter than the ${TRAIN} m train`)
     if (st.kind === 'island') warn('island platforms are not built yet: it gets side platforms')
     // Entrances are built as they are written: nothing moves them or takes them away, so say what is wrong.
-    const dims = dimsFor('side', st.length)
+    const dims = dimsFor('side', st.length, st.model)
     const taken: { id: string; x0: number; x1: number; z0: number; z1: number }[] = []
     let near: Outline[] | undefined
     for (const e of st.entrances ?? []) {
       if (!EXIT_LETTERS.includes(e.id)) warn(`entrance ${e.id}: exits are lettered ${EXIT_LETTERS[0]} to ${EXIT_LETTERS.at(-1)}`)
       if (Math.abs(e.along) > st.length / 2 - 2.5) warn(`entrance ${e.id}: its footbridge misses the station`)
       const rects = footprint(kitEntrances([e])[0], dims)
+      if (rects.some((r) => r.part === 'way' && Math.min(Math.abs(r.x0), Math.abs(r.x1)) < dims.half)) warn(`entrance ${e.id} stands in the station box`)
       const other = taken.find((t) => rects.some((r) => r.x0 < t.x1 - 0.2 && r.x1 > t.x0 + 0.2 && r.z0 < t.z1 - 0.2 && r.z1 > t.z0 + 0.2))
       if (other) warn(`entrances ${other.id} and ${e.id} run into each other`)
       taken.push(...rects.map((r) => ({ id: e.id, ...r })))

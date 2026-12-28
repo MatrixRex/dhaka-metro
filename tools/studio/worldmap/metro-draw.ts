@@ -8,6 +8,7 @@ import type { YardTrack } from '../../../src/metro/yard.ts'
 import { geometryOf, pillarParts, placeOf } from '../../../src/metro/edit.ts'
 import { stationArc } from '../../../src/metro/station-edit.ts'
 import { stationSpec } from '../../../src/stationgen/layout.ts'
+import { UTTARA, uttaraSpec } from '../../../src/stationgen/uttara.ts'
 import { dimsFor } from '../../../src/stationgen/types.ts'
 import { DIM } from '../../../src/viaductgen/kit.ts'
 import { lineMasts } from '../../../src/viaductgen/plan.ts'
@@ -134,9 +135,10 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
     const g = geometryOf(metroData(store))
     return store.state.metroStations.features.map((f) => {
       const st = shownStation(store, f.id)!
-      const dims = dimsFor('side', st.length)
       const names = { en: st.en, bn: st.bn }
-      const spec = stationSpec('side', { ...names, north: names, south: names }, dims)
+      const signs = { ...names, north: names, south: names }
+      const spec = st.model ? uttaraSpec(signs, UTTARA, st.length) : stationSpec('side', signs, dimsFor('side', st.length))
+      const dims = spec.dims
       const mid = stationArc(g, st)
       /** The part of the platforms `half` metres either side of the middle. */
       const slabs = (half: number) => {
@@ -149,8 +151,19 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
         }
         return path
       }
+      // The lines behind the platform walls of a station with its own model.
+      let service: Path2D | undefined
+      if (st.model) {
+        service = new Path2D()
+        const n = Math.ceil(st.length / 4)
+        for (const u of [-UTTARA.outer, UTTARA.outer])
+          for (let i = 0; i <= n; i++) {
+            const q = beside(frameAt(g.centre, mid + st.length * (i / n - 0.5)), u)
+            service[i ? 'lineTo' : 'moveTo'](q.x, q.z)
+          }
+      }
       // The floor runs the length of the box; the public part is where the doors are.
-      return { st, floor: slabs(st.length / 2 - 0.3), platform: slabs(dims.platformHalf), length: 2 * dims.platformHalf }
+      return { st, floor: slabs(st.length / 2 - 0.3), platform: slabs(dims.platformHalf), service, length: 2 * dims.platformHalf }
     })
   }
   /** Every catenary mast as shown: its place, its booms and its poles. */
@@ -387,7 +400,7 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
       if (stale(platformsRev)) due.add('platforms')
       if (!store.previewCount) platformsRev = store.previewRev
       if (g.cam.scale >= 0.15)
-        for (const { st, floor, platform, length } of (platforms = fresh('platforms', platforms, buildPlatforms)) ?? []) {
+        for (const { st, floor, platform, service, length } of (platforms = fresh('platforms', platforms, buildPlatforms)) ?? []) {
           if (!inView(g, st.x, st.z, st.length / 2 + 10)) continue
           ctx.fillStyle = PALETTE.metro.platform.floor
           ctx.fill(floor)
@@ -396,6 +409,11 @@ export function createMetroLayers(store: MapStore, shown: (id: MetroId) => boole
           ctx.strokeStyle = PALETTE.metro.platform.stroke
           ctx.lineWidth = g.px
           ctx.stroke(platform)
+          if (service) {
+            ctx.strokeStyle = PALETTE.metro.track
+            ctx.lineWidth = 2 * g.px
+            ctx.stroke(service)
+          }
           if (g.cam.scale >= 1.5) g.label(`platforms ${length} m`, st.x, st.z, { fill: PALETTE.metro.platform.stroke, size: 10, dy: 32 })
         }
       if (d) return

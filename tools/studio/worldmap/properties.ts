@@ -1142,8 +1142,12 @@ export function createProperties(panel: FolderApi, store: MapStore, select: Sele
     addNumber('length m', st.length, 1, (v) => {
       if (!refused(['metroStations'])) metro.station(st.id, `Set the length of ${st.en}`, { length: v })
     }, `${short} to ${long} m, the middle stays. The platforms stay as long as the six-car train needs.`)
-    addChoice('roof', st.roof, { 'Green vault': 'vault', 'Green and red shells': 'shells' }, (roof) => set({ roof: roof as MetroStation['roof'] }))
-    addChoice('roof edge', st.edge, { Red: 'red', Green: 'green' }, (edge) => set({ edge: edge as MetroStation['edge'] }))
+    // a station with its own model brings its roof with it
+    if (st.model) folder.addBinding({ model: st.model }, 'model', { readonly: true })
+    else {
+      addChoice('roof', st.roof, { 'Green vault': 'vault', 'Green and red shells': 'shells' }, (roof) => set({ roof: roof as MetroStation['roof'] }))
+      addChoice('roof edge', st.edge, { Red: 'red', Green: 'green' }, (edge) => set({ edge: edge as MetroStation['edge'] }))
+    }
     folder.addBinding({ at: `x ${st.x.toFixed(1)}, z ${st.z.toFixed(1)}` }, 'at', { label: 'middle', readonly: true })
     for (const e of st.entrances)
       folder.addButton({ title: `Exit ${e.id}: ${ENTRANCE_NAME[entranceKind(e)]}, ${e.side < 0 ? 'west' : 'east'}` }).on('click', () => select.select({ layer: 'metroStations', id: st.id, arm: e.id }))

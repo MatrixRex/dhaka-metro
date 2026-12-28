@@ -49,6 +49,8 @@ Tool with preview and length (drag or metres). Convert the two existing scissors
 - Tracks end at ±13.5 m (demo used ±11.3). Write the layout into map files once; no preset button.
 - Measure frame time, draws, triangles, load before and after (417k triangles near).
 
+Status 2026-12-28: built (`PHASE3-PLAN.md`): Uttara North is its real model in the game and the World Map, drawn tracks join its four service-line ports, open ports have buffer stops. The line and the entrances were not moved. Measurements in `NOTES.md`. Waiting for the user's test; the service tracks are the user's to draw.
+
 ### 4. Background rebuild (M)
 `world3d/viaduct-build.worker.ts`, replan only changed gaps, station bending in a worker. Move it right after phase 1 if an edit there blocks over 100 ms. Target: no block over 50 ms.
 

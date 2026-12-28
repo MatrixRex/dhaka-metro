@@ -106,6 +106,8 @@ function slice(line: BendLine, g: T.BufferGeometry, chainage: (i: number) => num
   const names = Object.keys(g.attributes)
   const sizes = names.map((n) => g.attributes[n].itemSize)
   const data = names.map((n) => Array.from(g.attributes[n].array as ArrayLike<number>))
+  // each keeps its kind of array: the bevel's angles are bytes read as fractions
+  const kinds = names.map((n) => g.attributes[n] as T.BufferAttribute)
   const count = g.attributes.position.count
   const s: number[] = []
   for (let i = 0; i < count; i++) s.push(chainage(i))
@@ -160,7 +162,11 @@ function slice(line: BendLine, g: T.BufferGeometry, chainage: (i: number) => num
     fan(poly)
   }
   const out = new T.BufferGeometry()
-  names.forEach((n, i) => out.setAttribute(n, new T.Float32BufferAttribute(data[i], sizes[i])))
+  names.forEach((n, i) => {
+    const Kind = kinds[i].array.constructor as new (values: ArrayLike<number>) => T.TypedArray
+    const values = Kind === (Float32Array as unknown) ? data[i] : data[i].map(Math.round)
+    out.setAttribute(n, new T.BufferAttribute(new Kind(values), sizes[i], kinds[i].normalized))
+  })
   out.setIndex(s.length > 65535 ? new T.Uint32BufferAttribute(index, 1) : new T.Uint16BufferAttribute(index, 1))
   return { geometry: out, chainage: s }
 }

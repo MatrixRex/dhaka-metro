@@ -8,6 +8,7 @@ import { heightAt, MAX_GRADE } from './height.ts'
 import { OFFSET } from './line.ts'
 import { evalSpline, frameAt, nearest, sampleSpline, type Degree, type Pt, type Sampled } from './spline.ts'
 import { fitLead, lead, leadAt, linkLead } from './turnout.ts'
+import { portCurve, type Port } from './ports.ts'
 import { CLEAR } from './tracks.ts'
 
 /** Samples of a laid track are about this far apart, metres. */
@@ -48,6 +49,8 @@ export type YardTrack = {
   /** The least radius anywhere on it, metres (Infinity when straight). */
   radius: number
   leads: YardLead[]
+  /** ends that go on from a station's service line: no turnout */
+  ports?: PortEnd[]
   /** What it was laid from: an unchanged track is kept from the last lay. */
   of: string
   /** The curves it was laid on, and why an end could not be joined. */
@@ -56,6 +59,7 @@ export type YardTrack = {
   /** a link's way, drawn as a track (viaductgen/yard-build.ts): the link's id */
   link?: string
 }
+export type PortEnd = { end: YardLead['end']; to: string; dir: 1 | -1; side: -1 | 1 }
 export type YardWarning = { id: string; x: number; z: number; text: string }
 
 /** One way through a link: the curve that leaves `from` at its toe and joins `to` at the far end. */
@@ -189,7 +193,16 @@ function ownRange(c: Sampled, leads: readonly YardLead[]): [number, number] {
 export type YardParent = { curve: Sampled; u0: number }
 
 /** One end's lead, worked out on its parent: points from the toe, the heading at its end. */
-type Laid = { info: YardLead; parent: Sampled; pts: Pt[]; h: number[]; e: Pt; t: Pt; toeH: number }
+type Laid = { info: YardLead; parent: Sampled; pts: Pt[]; h: number[]; e: Pt; t: Pt; toeH: number; port?: PortEnd }
+
+const isPort = (p: YardParent | Port | string | null | undefined): p is Port => typeof p === 'object' && !!p && 'side' in p
+
+/** A port as a lead of no length: half a metre straight out of the station. */
+function layPort(end: 'start' | 'end', p: Port): Laid {
+  const e: Pt = [p.x + p.tx * 0.5, p.z + p.tz * 0.5]
+  const info: YardLead = { end, to: p.to, dir: p.dir, toe: 0, u0: 0, sigma: 1, length: 0 }
+  return { info, parent: portCurve(p), pts: [[p.x, p.z], e], h: [p.h, p.h], e, t: [p.tx, p.tz], toeH: p.h, port: { end, to: p.to, dir: p.dir, side: p.side } }
+}
 
 function layLead(t: MetroTrack, end: 'start' | 'end', parent: YardParent): Laid {
   const join = t[end]!,
@@ -423,13 +436,14 @@ function resample(pts: Pt[], h: number[]): Sampled {
 
 /** The curve of a track with its ends on these parents; null for an end that is not joined. A
  *  string says why a joined curve cannot be laid. */
-function layCurve(t: MetroTrack, start: YardParent | null, end: YardParent | null): { curve: Sampled; leads: YardLead[] } | string {
+function layCurve(t: MetroTrack, start: YardParent | Port | null, end: YardParent | Port | null): { curve: Sampled; leads: YardLead[]; ports?: PortEnd[] } | string {
   const n = t.line.length / 2
   const points = Array.from({ length: n }, (_, i): Pt => [t.line[2 * i], t.line[2 * i + 1]])
-  const across = start && end && crossover(t, start, end)
+  const across = start && end && !isPort(start) && !isPort(end) && crossover(t, start, end)
   if (across) return across
-  const a = start && layLead(t, 'start', start),
-    b = end && layLead(t, 'end', end)
+  const laidEnd = (at: 'start' | 'end', p: YardParent | Port) => (isPort(p) ? layPort(at, p) : layLead(t, at, p))
+  const a = start && laidEnd('start', start),
+    b = end && laidEnd('end', end)
   const h = t.h ? t.h.slice() : undefined
   let heights: (number | null)[] | undefined = h
   if (a || b) {
@@ -498,7 +512,7 @@ function layCurve(t: MetroTrack, start: YardParent | null, end: YardParent | nul
   for (const l of [a, b]) if (l && typeof l.info.to === 'number') holdLevel(curve, l)
   // Level with the parent through each turnout zone, then easing to its own height.
   for (const l of [a, b]) {
-    if (!l || typeof l.info.to === 'number') continue
+    if (!l || l.port || typeof l.info.to === 'number') continue
     const zone = l.info.length + ZONE_PAD
     for (let k = 0; k < curve.h!.length; k++) {
       const x = l.info.end === 'start' ? k * curve.step : curve.length - k * curve.step
@@ -508,7 +522,9 @@ function layCurve(t: MetroTrack, start: YardParent | null, end: YardParent | nul
       curve.h![k] += (heightAt(l.parent, l.info.toe + l.info.dir * x) - curve.h![k]) * keep
     }
   }
-  return { curve, leads: [a, b].filter((l): l is Laid => !!l).map((l) => l.info) }
+  const ends = [a, b].filter((l): l is Laid => !!l)
+  const ports = ends.flatMap((l) => l.port ?? [])
+  return { curve, leads: ends.filter((l) => !l.port).map((l) => l.info), ...(ports.length && { ports }) }
 }
 
 function holdLevel(curve: Sampled, l: Laid) {
@@ -539,7 +555,7 @@ function holdLevel(curve: Sampled, l: Laid) {
 
 /** One track's curve on the parents its ends join, or null when its points do not make one. A join
  *  that cannot be made leaves that end plain, with a fault. */
-export function layTrack(t: MetroTrack, parents: { start?: YardParent | string; end?: YardParent | string } = {}): YardTrack | null {
+export function layTrack(t: MetroTrack, parents: { start?: YardParent | Port | string; end?: YardParent | Port | string } = {}): YardTrack | null {
   const n = t.line.length / 2
   if (!(n >= 2) || !t.line.every(Number.isFinite)) return null
   const faults: string[] = []
@@ -556,19 +572,21 @@ export function layTrack(t: MetroTrack, parents: { start?: YardParent | string; 
     laid = layCurve(t, null, null)
   }
   if (typeof laid === 'string') return null
-  const { curve, leads } = laid
+  const { curve, leads, ports } = laid
   curve.sAt = Array.from({ length: n }, (_, i) => nearest(curve, t.line[2 * i], t.line[2 * i + 1]).s)
-  return { id: t.id, curve, radius: radiusOf(curve, ...ownRange(curve, leads)).radius, leads, of: trackKey(t), on: [start?.curve ?? null, end?.curve ?? null], faults }
+  return { id: t.id, curve, radius: radiusOf(curve, ...ownRange(curve, leads)).radius, leads, ...(ports && { ports }), of: trackKey(t, [parents.start, parents.end]), on: [curveOf(parents.start), curveOf(parents.end)], faults }
 }
 
-const trackKey = (t: MetroTrack) => JSON.stringify([t.line, t.h ?? null, t.start ?? null, t.end ?? null])
+const curveOf = (p: YardParent | Port | string | undefined) => (typeof p === 'object' && !isPort(p) ? p.curve : null)
+const trackKey = (t: MetroTrack, parents: readonly (YardParent | Port | string | undefined)[]) =>
+  JSON.stringify([t.line, t.h ?? null, t.start ?? null, t.end ?? null, ...parents.filter(isPort)])
 
 /**
  * All tracks laid, parents before children (the order of `tracks`), with the warnings. `prev` lends
  * the tracks that have not changed; `line` is the line's centre curve, for joins to its tracks;
  * `quiet` leaves the warnings out.
  */
-export function layYard(features: readonly MetroTrack[], prev?: Yard, line?: Sampled, quiet = false, linkFeatures: readonly MetroLink[] = []): Yard {
+export function layYard(features: readonly MetroTrack[], prev?: Yard, line?: Sampled, quiet = false, linkFeatures: readonly MetroLink[] = [], ports: readonly Port[] = []): Yard {
   const byId = new Map(features.map((t) => [t.id, t]))
   const tracks = new Map<string, YardTrack>()
   const failed = new Set<string>()
@@ -578,11 +596,12 @@ export function layYard(features: readonly MetroTrack[], prev?: Yard, line?: Sam
     const done = tracks.get(t.id)
     if (done || failed.has(t.id)) return done ?? null
     busy.add(t.id)
-    const parents: { start?: YardParent | string; end?: YardParent | string } = {}
+    const parents: { start?: YardParent | Port | string; end?: YardParent | Port | string } = {}
     for (const end of ['start', 'end'] as const) {
       const join = t[end]
       if (!join) continue
-      if (join.to === 0 || join.to === 1) parents[end] = line ? { curve: line, u0: join.to ? OFFSET : -OFFSET } : 'no line to join'
+      if (join.side) parents[end] = ports.find((p) => p.to === join.to && p.dir === join.dir && p.side === join.side) ?? `no station ${join.to} to join`
+      else if (join.to === 0 || join.to === 1) parents[end] = line ? { curve: line, u0: join.to ? OFFSET : -OFFSET } : 'no line to join'
       else if (busy.has(join.to)) parents[end] = `not joined: ${join.to} joins it in turn`
       else {
         const p = byId.get(join.to)
@@ -591,8 +610,7 @@ export function layYard(features: readonly MetroTrack[], prev?: Yard, line?: Sam
       }
     }
     const old = prev?.tracks.get(t.id)
-    const on = (p: YardParent | string | undefined) => (typeof p === 'object' ? p.curve : null)
-    const same = old && old.of === trackKey(t) && old.on[0] === on(parents.start) && old.on[1] === on(parents.end)
+    const same = old && old.of === trackKey(t, [parents.start, parents.end]) && old.on[0] === curveOf(parents.start) && old.on[1] === curveOf(parents.end)
     const laid = same ? old : layTrack(t, parents)
     busy.delete(t.id)
     if (laid) tracks.set(t.id, laid)

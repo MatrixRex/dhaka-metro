@@ -7,7 +7,7 @@ import { stations } from '../sim.ts'
 import { stationSpec } from '../stationgen/layout'
 import { INNER_COLUMNS } from '../stationgen/types.ts'
 import { frameLines, pierLines } from '../stationgen/structure'
-import { centreS, dimsOf, siteOf, stationSpan } from '../stationsite.ts'
+import { centreS, dimsOf, siteOf, stationFootprints, stationSpan } from '../stationsite.ts'
 import { placeDecals, type Decal } from './decals.ts'
 import { alongLine, crossbeams, pillarIslands, roadIslands, type Island, type PillarFootprint } from './islands.ts'
 import { buildRoadGeometry, splitRoads, type Lod, type RoadGeometry, type RoadPart } from './mesh.ts'
@@ -37,6 +37,8 @@ export function collectPillarFootprints(viaductFootprints?: PillarFootprint[]): 
   const first = stations[0]
   const last = stations[stations.length - 1]
   stations.forEach((st) => {
+    const own = stationFootprints(st)
+    if (own) return void pillars.push(...own)
     const site = siteOf(st)
     const spec = stationSpec(
       site.kind,

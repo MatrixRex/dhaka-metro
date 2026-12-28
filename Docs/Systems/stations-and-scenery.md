@@ -20,7 +20,8 @@ Geometry is authored straight (x across, z = −chainage) and `bend()` maps it o
 - Street level is −14 m from rail datum. Deck half width 5.125 m, station half width 10.65 m, deck underside 10.6 m above street.
 - The deck centre is 2.15 m to the right of the surveyed track. Right of travel is (−dirZ, dirX).
 - A station covers chainage `at − 151.7` to `at + 31.7` (`stationSpan`). The guideway's deck, track and wires stop there, and it has no sleepers, droppers, piers or masts inside; the kit brings its own deck and track (no overhead wire).
-- Every stop uses the side-platform layout. Bijoy Shoroni has the shell roof, Agargaon the green roof edge. Agargaon's island layout waits until the game's tracks can split.
+- A station with `model: "uttara"` (Uttara North) is built by `stationgen/uttara.ts`: half width 17.5 m, its own columns (`stationFootprints`), LOD0/1/2 for the whole body through `LodController`, merged meshes with the bevel. Its service lines at 13.5 m from the centre end in four ports (`metro/ports.ts`); a drawn track can start at one, and an unused one has a buffer stop (`viaductgen/yard-build.ts`).
+- Every other stop uses the side-platform layout. Bijoy Shoroni has the shell roof, Agargaon the green roof edge. Agargaon's island layout waits until the game's tracks can split.
 - Street entrances move outwards (19.6, 21.5 or 23.5 m) to miss buildings, or are dropped; the console says which.
 - Stations are bent along the track; a straight platform would clip the train at some curves.
 - Flat layers do not write depth and the ground is polygon-offset, so they do not z-fight.

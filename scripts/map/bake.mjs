@@ -15,6 +15,7 @@ import { buildTrafficGraph, nearestJunction, onRoad } from '../../src/traffic/gr
 import { formatLayer, parseLayer } from '../../src/worldmap/format.ts'
 import { branchTracks, planLinks } from '../../src/metro/branch-input.ts'
 import { layYard } from '../../src/metro/yard.ts'
+import { portsOf } from '../../src/metro/ports.ts'
 import { lineCurve } from '../../src/metro/yard-edit.ts'
 import { footbridgesModule, landmarksModule, packCorridor, metroPlanModule, wallsModule, yardModule } from '../../src/worldmap/pack.ts'
 import { metroGeometry, metroPlanInput } from '../../src/metro/plan-input.ts'
@@ -147,7 +148,8 @@ say('footbridges:', state.footbridges.features.length, 'sites,', report.footbrid
 // ---- viaduct --------------------------------------------------------------------------------------
 const plan = metroPlanInput(state.metroPoints.features, state.metroSpans.features, state.metroStations.features, state.metroPillars.features)
 if (state.metroPoints.features.length && state.metroStations.features.length) {
-  const yard = layYard(state.metroTracks.features, undefined, lineCurve(state.metroPoints.features, state.metroSpans.features), true, state.metroLinks.features)
+  const curve = lineCurve(state.metroPoints.features, state.metroSpans.features)
+  const yard = layYard(state.metroTracks.features, undefined, curve, true, state.metroLinks.features, portsOf(state.metroStations.features, curve))
   const g = metroGeometry(state.metroPoints.features, state.metroSpans.features, state.metroStations.features)
   const branches = branchTracks(yard, g),
     links = planLinks(yard, g)
@@ -164,7 +166,7 @@ report.walls.changed = !existsSync(WALLS) || readFileSync(WALLS, 'utf8') !== wal
 say('walls:', state.walls.features.length, 'walls,', report.walls.changed ? 'CHANGED' : 'unchanged')
 
 // ---- drawn tracks ---------------------------------------------------------------------------------
-const yardText = yardModule(state.metroTracks.features, state.metroPoints.features, state.metroSpans.features, state.metroLinks.features)
+const yardText = yardModule(state.metroTracks.features, state.metroPoints.features, state.metroSpans.features, state.metroLinks.features, state.metroStations.features)
 report.yard.changed = !existsSync(YARD) || readFileSync(YARD, 'utf8') !== yardText
 say('tracks:', state.metroTracks.features.length, 'drawn,', report.yard.changed ? 'CHANGED' : 'unchanged')
 

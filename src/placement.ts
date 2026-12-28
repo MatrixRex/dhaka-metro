@@ -1,6 +1,6 @@
 // Where things stand relative to the viaduct and the stations. Pure, so that tests can load it.
 import { line6 } from './route.ts'
-import { STATION_HALF, stationHeadroom, stationSpan } from './stationsite.ts'
+import { STATION_HALF, stationHalfAt, stationHeadroom, stationSpan } from './stationsite.ts'
 
 /** Street level, in metres below the running rails' datum. */
 export const GROUND = -14
@@ -231,7 +231,7 @@ export function streetLamps(
           return d < 14 || (d < gap - 0.5 && o.dx * dx + o.dz * dz > 0.5)
         })
         if (crowded) continue
-        if (at.lateral < DECK_HALF + 1 || (inStation(at.s) && at.lateral < STATION_HALF + 1)) continue
+        if (at.lateral < DECK_HALF + 1 || (inStation(at.s) && at.lateral < stationHalfAt(at.s) + 1)) continue
         if (stationHeadroom(at.s, at.lateral) < 12) continue
         if (houses.some(x, z, (ring) => inside(x, z, ring))) continue
         if (blocked) {

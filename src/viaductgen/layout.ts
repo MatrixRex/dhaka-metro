@@ -351,7 +351,7 @@ export function layoutLine(specs: PieceSpec[], start = 0, tracks?: TrackLayout):
     ] as const) {
       if (!near) continue
       const station = out[p.i + (face === p.s0 ? -1 : 1)].spec
-      const half = dimsFor(station.type === 'station' ? station.kind : 'side').half
+      const half = (station.type === 'station' ? station.half : undefined) ?? dimsFor(station.type === 'station' ? station.kind : 'side').half
       for (const g of p.girders) {
         const bp = g.params(face)
         if (Math.abs(bp.c) + bp.e <= half + 0.01) continue

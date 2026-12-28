@@ -5,6 +5,7 @@ import * as T from 'three'
 import { keeperNow, keepIn, signOf } from '../../../src/keep.ts'
 import { lineCurve } from '../../../src/metro/yard-edit.ts'
 import { layYard, type Yard } from '../../../src/metro/yard.ts'
+import { portsOf } from '../../../src/metro/ports.ts'
 import { createRoadSections, unpackTable, type PackedTable, type RoadSections } from '../../../src/roads/section.ts'
 import { line6, type RouteData } from '../../../src/route.ts'
 import type { MatKey } from '../../../src/stationgen/geom'
@@ -58,8 +59,8 @@ async function segment({ token, wire, slot, key }: Extract<BuildRequest, { kind:
 }
 
 /** The meshes only stand for their keys. */
-const materials: Record<MatKey, T.Material> & { setTime(): void } = {
-  ...(Object.fromEntries((['surface', 'glass', 'sign', 'glow', 'move'] as const).map((k) => [k, new T.MeshBasicMaterial({ name: k })])) as Record<MatKey, T.MeshBasicMaterial>),
+const materials: Record<MatKey | 'surfaceBevel', T.Material> & { setTime(): void } = {
+  ...(Object.fromEntries((['surface', 'surfaceBevel', 'glass', 'sign', 'glow', 'move'] as const).map((k) => [k, new T.MeshBasicMaterial({ name: k })])) as Record<MatKey | 'surfaceBevel', T.MeshBasicMaterial>),
   setTime() {},
 }
 
@@ -76,8 +77,9 @@ function station({ token, index, origin }: Extract<BuildRequest, { kind: 'statio
 }
 
 async function cells(request: Extract<BuildRequest, { kind: 'yard' }>) {
-  const { token, features, points, spans, links, segments, have } = request
-  yard = layYard(features, yard, lineCurve(points, spans), false, links)
+  const { token, features, points, spans, links, stations = [], segments, have } = request
+  const curve = lineCurve(points, spans)
+  yard = layYard(features, yard, curve, false, links, portsOf(stations, curve))
   const plan = planYard(yard, handovers(segments, yard))
   const answer = (a: YardAnswer, transfer?: ArrayBufferLike[]) => send({ kind: 'yard', token, answer: a }, transfer)
   answer({ keys: [...plan.cells.values()].map((c) => [c.key, c.sign]) })

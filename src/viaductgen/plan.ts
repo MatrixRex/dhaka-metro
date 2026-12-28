@@ -11,7 +11,7 @@ import type { PillarFootprint } from '../roads/islands'
 import type { RoadSections } from '../roads/section'
 import { line6 } from '../route'
 import { stations } from '../sim'
-import { centreS } from '../stationsite'
+import { centreS, halfOf } from '../stationsite'
 import { drain } from '../steps.ts'
 import { DIM } from './kit'
 import { layoutLine, mastReach, type Placed } from './layout'
@@ -261,11 +261,11 @@ function layLine(input: MetroPlanInput): Layout[] {
   const ends = stations.map(({ at, length }) => [centreS(at) - length / 2, centreS(at) + length / 2])
   const first = stations[0],
     last = stations.at(-1)!
-  // `before`, `after`: the lengths of the stations at the two ends of a gap.
+  // `before`, `after`: the stations at the two ends of a gap.
   const gaps = [
-    { label: 'Run-in -> ' + first.en, a: -Infinity, b: ends[0][0], before: 0, after: first.length },
-    ...stations.slice(1).map((st, i) => ({ label: `${stations[i].en} -> ${st.en}`, a: ends[i][1], b: ends[i + 1][0], before: stations[i].length, after: st.length })),
-    { label: last.en + ' -> Run-out', a: ends.at(-1)![1], b: Infinity, before: last.length, after: 0 },
+    { label: 'Run-in -> ' + first.en, a: -Infinity, b: ends[0][0], before: undefined, after: first },
+    ...stations.slice(1).map((st, i) => ({ label: `${stations[i].en} -> ${st.en}`, a: ends[i][1], b: ends[i + 1][0], before: stations[i], after: st })),
+    { label: last.en + ' -> Run-out', a: ends.at(-1)![1], b: Infinity, before: last, after: undefined },
   ]
   const loose = new Set(input.pillars)
   const adrift = new Set(input.tracks)
@@ -294,9 +294,9 @@ function layLine(input: MetroPlanInput): Layout[] {
     const { specs, branches, links } = layPieces(input, single, start, end, stStart, stEnd, issues)
     // Zero-drawn station markers at the ends next to a station, so that layoutLine insets the
     // trackway 0.2 m and draws no support of its own at the station end.
-    const marker = (length: number): PieceSpec => ({ type: 'station', kind: 'side', length })
-    if (stStart) specs.unshift(marker(before))
-    if (stEnd) specs.push(marker(after))
+    const marker = (st: (typeof stations)[number]): PieceSpec => ({ type: 'station', kind: 'side', length: st.length, ...(st.model && { half: halfOf(st) }) })
+    if (stStart) specs.unshift(marker(before!))
+    if (stEnd) specs.push(marker(after!))
     // pillars nothing builds are reported with the last segment
     if (id === gaps.length - 1)
       for (const p of loose) {
@@ -305,7 +305,7 @@ function layLine(input: MetroPlanInput): Layout[] {
       }
     if (id === gaps.length - 1) for (const t of adrift) issues.push({ id: t.id, s: t.s[0], msg: 'leaves the line in a station or off the viaduct: not built' })
     if (id === gaps.length - 1) for (const l of unlaid) issues.push({ id: l.id, s: l.s0, msg: 'lies in a station or off the viaduct: not built' })
-    return { id, label, start, end, specs, ...(branches && { branches }), ...(links && { links }), from: stStart ? -before : 0, marks: single, issues }
+    return { id, label, start, end, specs, ...(branches && { branches }), ...(links && { links }), from: stStart ? -before!.length : 0, marks: single, issues }
   })
 }
 

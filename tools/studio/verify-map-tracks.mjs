@@ -304,7 +304,7 @@ try {
     const yard = layYard(many)
     const lay = performance.now() - t0
     const { createYard } = await import('/src/viaductgen/yard.ts')
-    const mine = createYard(new (root.constructor)(), root.children[0].children.find((c) => c.isInstancedMesh).material && { surface: root.children[0].children.find((c) => c.isInstancedMesh).material, glass: null, sign: null, glow: null, move: null })
+    const mine = createYard(new (root.constructor)(), root.children.flatMap((g) => g.children).find((c) => c.isInstancedMesh).material && { surface: root.children.flatMap((g) => g.children).find((c) => c.isInstancedMesh).material, glass: null, sign: null, glow: null, move: null })
     t0 = performance.now()
     mine.set(yard)
     mine.update()

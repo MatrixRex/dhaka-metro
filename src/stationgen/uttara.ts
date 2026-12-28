@@ -14,7 +14,7 @@
 import * as T from 'three'
 import { Ctx, rectMinus, v3, lit, PART, style } from './geom'
 import { C } from './kit'
-import { DIMS, type StationNames, type StationSpec } from './types.ts'
+import { DIMS, dimsFor, type StationNames, type StationSpec } from './types.ts'
 import { stationSpec } from './layout.ts'
 import type { SignAtlas } from './signs'
 import { arc, overheadLine } from './roof'
@@ -33,8 +33,6 @@ export interface UttaraParams {
 
 export const UTTARA: UttaraParams = { outer: 13.5 }
 
-/** Half the width across the structure (the user's figure: 35 m). */
-const HALF = 17.5
 const RUN = 2.15
 /** Facade plane of the concourse, behind the columns. */
 const FX = 16.5
@@ -61,8 +59,8 @@ const NODE = 5.0
 const ARM = 0.42
 /** The wall between a boarding platform and its service strip: centre line, half thickness. */
 const WALL = { x: 9.45, half: 0.08, base: 1.25, top: 2.55 }
-/** Doorways through that wall, clear of the columns, lifts and stair wells (z of the middle). */
-const DOORWAYS = [-49.56, -3.81, 3.81, 49.56]
+/** Doorways through that wall, clear of the columns, lifts and stair wells (bays from the middle). */
+const DOORWAYS = [-6.5, -0.5, 0.5, 6.5]
 const DOORWAY_HALF = 1
 
 const S = {
@@ -81,8 +79,7 @@ const S = {
 }
 
 export function uttaraSpec(names: StationNames, params: UttaraParams = UTTARA, length = 183): StationSpec {
-  const bay = length / 24
-  const dims = { ...DIMS, length, bay, joints: [6, 18], half: HALF, eave: 19, yEave: 7.8, yCrest: 11.6 }
+  const dims = dimsFor('side', length, 'uttara')
   const e = dims.edge
   // the boarding platforms, between the running tracks and the wall
   const inner = RUN + e,
@@ -114,6 +111,7 @@ export function uttaraSpec(names: StationNames, params: UttaraParams = UTTARA, l
     platformGlazing: false,
     trainTrack: 1,
     columns: [0],
+    doorAt: FX,
   }
 }
 
@@ -627,7 +625,7 @@ function serviceSides(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
   const edge = outer - d.edge
   const face = WALL.x + WALL.half
   // the wall's runs between the doorways
-  const cuts = [-L2, ...DOORWAYS.flatMap((z) => [z - DOORWAY_HALF, z + DOORWAY_HALF]), L2]
+  const cuts = [-L2, ...DOORWAYS.flatMap((k) => [k * d.bay - DOORWAY_HALF, k * d.bay + DOORWAY_HALF]), L2]
   for (const s of [-1, 1]) {
     const box = (a: number, b: number, y0: number, y1: number, z0: number, z1: number, st: ReturnType<typeof style>, skip = '') => ctx.box(s * a, s * b, y0, y1, z0, z1, st, skip)
     // the strip itself (the wall stands on its inner edge)

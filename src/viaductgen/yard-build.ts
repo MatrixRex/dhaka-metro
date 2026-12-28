@@ -23,9 +23,17 @@ import { planStructures, subtract, type Interval, type StructurePart, type Struc
 import { handedOver, seamed, type Handovers, type Seam } from './yard-handover.ts'
 import { heightAt, RAIL_HEIGHT } from '../metro/height'
 import { frameAt } from '../metro/spline'
+import { PORT_GAP, PORT_U } from '../metro/ports'
+import { line6 } from '../route'
+import { frameAt as lineAt } from '../stationbend'
+import { centreS } from '../stationsite'
 import { footOn, placeOn, ZONE_PAD, type LinkRoute, type Yard, type YardLead, type YardTrack } from '../metro/yard'
 
 export const CELL = 64
+/** An open port's buffer stop stands this far inside the station's end. */
+const STOP_IN = 1.2
+/** The line's centre, right of the surveyed track. */
+const CENTRE = 2.15
 /** Length of the pieces a track is cut into, along it. */
 const PIECE = 16
 export const SLEEPER_GAP = 0.65
@@ -38,7 +46,9 @@ const APART = 3.6
 const GROUND = -RAIL_HEIGHT
 
 type Piece = { t: YardTrack; order: number; a: number; b: number }
-export type Cell = { key: string; ox: number; oz: number; pieces: Piece[]; turnouts: Turnout[]; parts: StructurePart[]; sign: number }
+export type Cell = { key: string; ox: number; oz: number; pieces: Piece[]; turnouts: Turnout[]; parts: StructurePart[]; stops: Stop[]; sign: number }
+/** A buffer stop on a station's service line with no track drawn on from it; `dx`, `dz`: out of the station. */
+type Stop = { x: number; z: number; dx: number; dz: number }
 /** Where a track's plain rail gives way to a turnout zone. `cutA`, `cutB`: that end is the zone's
  *  end plane at `x` of its frame, where the track's left and right rail stand `u` across. */
 type Cut = { x: number; u: [number, number] }
@@ -258,6 +268,28 @@ function withLinks(yard: Yard, gone: Handovers['gone']): Yard {
 }
 
 /** Which cells there are, what is in each, and a number that changes when what it shows changes. */
+/** The ports of the line's stations that no track starts from. */
+function openPorts(yard: Yard): Stop[] {
+  const used = [...yard.tracks.values()].flatMap((t) =>
+    (t.ports ?? []).map((p) => {
+      const i = p.end === 'start' ? 0 : t.curve.xz.length - 2
+      return [t.curve.xz[i], t.curve.xz[i + 1]]
+    }),
+  )
+  return line6.stations.flatMap((st) => {
+    if (!st.model) return []
+    return [-1, 1].flatMap((dir) => {
+      const f = lineAt(centreS(st.at) + dir * (st.length / 2 + PORT_GAP))
+      return [-1, 1].flatMap((side) => {
+        const u = CENTRE + side * PORT_U
+        const x = f.x - f.dz * u,
+          z = f.z + f.dx * u
+        return used.some(([a, b]) => Math.hypot(a - x, b - z) < 3) ? [] : [{ x, z, dx: f.dx * dir, dz: f.dz * dir }]
+      })
+    })
+  })
+}
+
 export function planYard(laid: Yard, { gone, seams }: Handovers = { gone: new Map(), seams: new Map() }): YardPlan {
   const yard = withLinks(laid, gone)
   const near = new Near(),
@@ -268,7 +300,7 @@ export function planYard(laid: Yard, { gone, seams }: Handovers = { gone: new Ma
       cz = Math.floor(z / CELL),
       key = cx + ',' + cz
     let cell = cells.get(key)
-    if (!cell) cells.set(key, (cell = { key, ox: (cx + 0.5) * CELL, oz: (cz + 0.5) * CELL, pieces: [], turnouts: [], parts: [], sign: 0 }))
+    if (!cell) cells.set(key, (cell = { key, ox: (cx + 0.5) * CELL, oz: (cz + 0.5) * CELL, pieces: [], turnouts: [], parts: [], stops: [], sign: 0 }))
     return cell
   }
   const gaps = new Map<string, Gap[]>()
@@ -306,6 +338,7 @@ export function planYard(laid: Yard, { gone, seams }: Handovers = { gone: new Ma
     seams,
   )
   for (const part of structures.parts) cellAt(part.x, part.z).parts.push(part)
+  for (const stop of openPorts(yard)) cellAt(stop.x, stop.z).stops.push(stop)
   // Signed by every sample near the cell: a piece reaches half its length out, and a neighbour a bed further.
   const sign = new Map<string, number>()
   const margin = PIECE / 2 + APART + 1
@@ -340,6 +373,7 @@ export function planYard(laid: Yard, { gone, seams }: Handovers = { gone: new Ma
     }
     for (const t of cell.turnouts) h = hash(hash(h, t.sign), +onDeck(structures, t))
     for (const part of cell.parts) h = hash(h, part.sign)
+    for (const s of cell.stops) for (const v of [s.x, s.z, s.dx, s.dz]) h = hash(h, Math.round(v * 1000))
     cell.sign = h
   }
   return { cells, near, gaps, turnouts, structures, seams }
@@ -491,6 +525,13 @@ export function* buildCell(ctx: VCtx, plan: YardPlan, cell: Cell) {
     part.draw(ctx, cell.ox, cell.oz)
     yield
   }
+  for (const s of cell.stops) {
+    ctx.group = 'track'
+    // Station rail level, on the end of the station's own track bed.
+    const path: Path = { frame: (at) => ({ x: s.x - cell.ox + s.dx * (at - STOP_IN), y: 0, z: s.z - cell.oz + s.dz * (at - STOP_IN), dx: s.dx, dz: s.dz }) }
+    bufferStop(ctx, path, 0, 0, 1)
+    yield
+  }
   ctx.anchor = 0
   for (const t of cell.turnouts) {
     ctx.group = 'track'
@@ -549,7 +590,8 @@ export function* buildCell(ctx: VCtx, plan: YardPlan, cell: Cell) {
       [caps[1], t.curve.length, 1],
     ] as const) {
       if (!end) continue
-      const joined = t.leads.some((l) => l.end === (dir > 0 ? 'end' : 'start'))
+      const at = dir > 0 ? 'end' : 'start'
+      const joined = t.leads.some((l) => l.end === at) || !!t.ports?.some((l) => l.end === at)
       const f = frameAt(t.curve, s)
       if (!joined && crowded(plan.near, p.order, f.x, f.z, 1.5, false)) continue
       const deck = plan.structures.onDeck(t.id, s)

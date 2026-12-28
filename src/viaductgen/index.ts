@@ -234,7 +234,8 @@ export function buildLine(specs: PieceSpec[], path: Path, materials: Record<MatK
       const s = (p.s0 + p.s1) / 2
       const f = path.frame(s)
       const kind = p.spec.type === 'station' ? p.spec.kind : 'side'
-      const fit = stationFit(roadFor(p, s), dimsFor(kind).half, s)
+      const half = (p.spec.type === 'station' ? p.spec.half : undefined) ?? dimsFor(kind).half
+      const fit = stationFit(roadFor(p, s), half, s)
       warnings.push(...fit.warnings)
       return { piece: p, s, position: new T.Vector3(f.x, f.y, f.z), heading: heading(f), fit }
     })
