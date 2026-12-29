@@ -144,6 +144,14 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/sound.ts'),
   },
   {
+    id: 'soundscape',
+    group: 'World & Infra',
+    label: 'Soundscape',
+    summary: 'City sound placed in the world, along a test loop with a station, junctions and a lake',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/soundscape.ts'),
+  },
+  {
     id: 'building',
     group: 'Assets',
     label: 'Buildings',

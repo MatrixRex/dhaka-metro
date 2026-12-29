@@ -116,3 +116,93 @@ Inside the train the platform beeps are faint and dull while the doors are shut,
 are open. In the Studio, open doors also let the station, street and environment into the car
 (`inside.doorsOpen`).
 
+
+## City soundscape
+
+Street sound that has a place in the world, so that it moves past the train and turns with the
+camera. Try it in the Studio's **Soundscape** panel: a 2.4 km loop with a station, roads and two
+junctions, a building site, a lake, empty land and built-up streets, heard from a train that stops at
+the station. **It is not wired into the game yet.**
+
+It is three things mixed, so that it does not repeat:
+
+- **Layers**: long pre-mixed takes, played as overlapping pieces 8-16 s long with a 3 s crossfade,
+  each from a random take, place and speed, two such runs to a layer from two directions. `street`,
+  `people` and `quiet` surround the listener, as loud as the area calls for; `junction` sits at each
+  junction; a crowd stands on each platform; birds and wind join the quiet layer.
+- **Vehicles** (`src/sound/traffic.ts`): at most 10 heard, of 14 driving the roads round the
+  listener. Trucks, buses, cars, bikes, CNGs and rickshaws come from out of earshot, keep left, slow
+  and queue at junctions' lights, and have an engine loop, tyre noise and a Doppler shift. Horns and
+  rickshaw bells come only from them, more often in a queue.
+- **Scattered one-offs** (`src/sound/soundscape.ts`): crows, birds and dogs, and construction at the
+  building sites only, in bursts with long pauses.
+
+`src/sound/horns.ts` makes each horn and bell as it is needed (a single, double, triple or long
+blast on the vehicle's own notes), or cuts a recording to a random length and speed.
+`src/sound/ambience.ts` plays it all, and loads a kind of recording when it is first needed.
+`soundscape.ts`, `traffic.ts` and the horn patterns have no Web Audio and are unit tested.
+
+### Recordings
+
+Under `public/audio/city/`, listed in `index.json`; a missing one is left out without complaint.
+
+| Files | What |
+| --- | --- |
+| `beds/<junction, street, people, quiet>-<n>.ogg` | 30 s takes, any number of each, all -24 LUFS |
+| `engines/<truck, bus, car, bike, cng>.ogg` | 14 s seamless loops, -23 LUFS |
+| `<car, bus, bike, bell, crow, bird, build, dog>-<n>.ogg` | one-offs |
+
+`python tools/audio/city.py <takes folder>` makes the beds and engines from `<name>/take.wav`, keeps
+the takes as FLAC in `source/city/`, and rewrites `index.json`. With no folder it only rewrites the
+list, after files are added or removed.
+
+### Putting it in the game
+
+```ts
+const ambience = createAmbience(ctx, output, {
+  junctions, // { x, z, size }: size 0..1, how busy
+  stations,  // { x, z, dirX, dirZ, length, y? }: middle of each, track direction, platform height
+  roads,     // { pts: [x, z, x, z, ...], traffic }: middle lines; traffic 0..1
+  sites,     // { x, z }: buildings under construction
+  water,     // flat rings [x, z, x, z, ...]
+  open,      // flat rings of empty land
+})
+// every frame; it does its work about twenty times a second
+ambience.update({ x, y, z, fx, fz, inside, doors }, getConfig('soundMix').ambience)
+ambience.dispose()
+```
+
+World metres; `fx, fz` is where the listener faces. All lists must be in the same coordinates as the
+listener, and are read once, when it is made.
+
+For a listener **inside the train** the game should pass `inside: true` and `doors` (0 shut to 1
+open), and nothing else: the player muffles the city itself, so do not add the Sound Mix page's
+`inside.outsideMuffle` and `inside.street`, which leave almost nothing. The levels are in
+`ambience` in `src/sound/mix.json`:
+
+| Setting | Value | What it does |
+| --- | --- | --- |
+| `insideLevel`, `insideMuffle` | 0.35, 1200 Hz | the layers, creatures and light vehicles |
+| `insideLoud`, `insideLoudMuffle` | 0.55, 2500 Hz | horns, bells, trucks and buses, which come through better |
+
+As the doors open (`inside.doorsOpen`) the city comes back towards its outside level. At the test
+page's busy junction, with the train standing, the city alone is 10 dB quieter from the seat than
+with these set to let everything through.
+
+The train's own sounds in the panel are the Sound Mix panel's (`tools/studio/adapters/soundscape-train.ts`);
+the game has its own and takes nothing from there.
+
+### What it costs
+
+Measured with `node tools/audio/bench-ambience.mjs <dev server>` (headless Chrome, this Windows PC):
+
+| | |
+| --- | --- |
+| Scheduler, one update (20 a second), city of 120 junctions, 201 roads and 160 areas | 0.12 ms on average, 4 ms at worst |
+| Audio thread at worst: 14 layer chains, 10 vehicles, 5 horns at once, inside for half | 6.3% of real time |
+| The panel's train sounds, for comparison | 3.8% |
+| Decoded, everything loaded (mono) | 94 MB: beds 54, engines 13, the rest 27 |
+
+Listener and panner positions must be set, not eased: with `setTargetAtTime` on them an earlier
+version took six times as long. Moving a vehicle in 20 steps a second leaves clicks at -59 dB of full
+scale. Phones and Firefox are not measured.

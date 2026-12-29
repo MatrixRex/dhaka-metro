@@ -7,5 +7,6 @@
   "street": { "low": 1, "mid": 1, "heavy": 1 },
   "environment": { "wind": 0.8, "birds": 0.8, "night": 0.8 },
   "inside": { "motors": 0.5, "rumble": 0.2, "rolling": 0.1, "rattle": 0.7, "mechanical": 1, "joints": 1.25, "hum": 0.26, "aircon": 1, "wind": 0, "whoosh": 0, "pantograph": 0, "station": 0.45, "street": 0.1, "environment": 0, "trainMuffle": 300, "outsideMuffle": 400, "doorsOpen": 0.7, "platformBeeps": 0.25 },
-  "space": { "reverb": 0.35, "reverbTime": 1.8 }
+  "space": { "reverb": 0.35, "reverbTime": 1.8 },
+  "ambience": { "master": 1, "bed": 1, "oneOffs": 1, "traffic": 0.8, "crowd": 0.8, "vehicles": 1, "horns": 1, "insideLevel": 0.35, "insideMuffle": 1200, "insideLoud": 0.55, "insideLoudMuffle": 2500 }
 }
