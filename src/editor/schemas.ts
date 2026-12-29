@@ -808,6 +808,7 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
     params: (
       [
         ['master', 'Master', undefined, 0, 1.5, 0.01],
+        ['announce', 'Announcements', undefined, 0, 2, 0.01],
         ['train.p1', 'Power 1 layer', 'Train levels', 0, 2, 0.01],
         ['train.p2', 'Power 2 layer', 'Train levels', 0, 2, 0.01],
         ['train.p3', 'Power 3 layer', 'Train levels', 0, 2, 0.01],

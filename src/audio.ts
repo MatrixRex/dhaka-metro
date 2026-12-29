@@ -1,4 +1,7 @@
-import type { Sim } from './sim'
+import { stations, type Sim } from './sim'
+import mix from './sound/mix.json' with { type: 'json' }
+import { createAnnouncer } from './sound/announcer'
+import { createWatch } from './sound/lines'
 
 const HORN_VOLUMES = [0.17, 0.14, 0.058, 0.04]
 
@@ -87,6 +90,9 @@ function createSound(ctx: AudioContext, output: AudioNode) {
 export class TrainAudio {
   private context?: AudioContext
   private sound?: ReturnType<typeof createSound>
+  private announcer?: ReturnType<typeof createAnnouncer>
+  private watched?: Sim
+  private watch = createWatch()
   private hornHeld = false
   private previousPosition?: number
   private previousDoor = 0
@@ -109,6 +115,7 @@ export class TrainAudio {
     if (!this.context) {
       this.context = new AudioContext()
       this.sound = createSound(this.context, this.context.destination)
+      this.announcer = createAnnouncer(this.context, this.context.destination)
     }
     if (this.context.state === 'suspended') void this.context.resume().catch(() => {})
   }
@@ -122,6 +129,17 @@ export class TrainAudio {
     if (!audio || this.context?.state !== 'running') return
     const now = this.context.currentTime
     const silent = paused || muted
+    if (this.announcer) {
+      if (this.watched !== sim) {
+        this.watched = sim
+        this.watch = createWatch()
+        this.announcer.clear()
+      }
+      // Nothing is queued while the run is held, such as the train driving itself behind the menu.
+      for (const group of this.watch(sim))
+        if (!paused) this.announcer.say(group.map(({ cue, station }) => ({ cue, station: stations[station].en })))
+      this.announcer.hear(muted ? 0 : mix.announce, cab, paused)
+    }
     const speed = sim.speed / 80
     const rolling = Math.sqrt(speed)
     const load = sim.notch > 0 ? sim.notch / 4 : -sim.notch / 12

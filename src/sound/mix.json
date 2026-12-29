@@ -1,5 +1,6 @@
 {
   "master": 0.8,
+  "announce": 1,
   "train": { "p1": 1, "p2": 1, "p3": 1, "p4": 1, "rumble": 0.8, "rolling": 1, "rattle": 1, "wind": 0.7, "whoosh": 0.4, "mechanical": 1.5, "pantograph": 0.1, "joints": 0.5, "hum": 1, "fan": 1, "aircon": 0.8, "doors": 0.8, "synth": 1 },
   "station": { "low": 1, "mid": 1, "heavy": 1 },
   "street": { "low": 1, "mid": 1, "heavy": 1 },

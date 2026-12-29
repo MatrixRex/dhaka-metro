@@ -76,3 +76,20 @@ world outside are muffled.
 
 Mix them in the Studio's Sound Mix panel (its random mix plays cross-faded pieces from random
 places in each loop); its levels are in `src/sound/mix.json`.
+
+## Announcements
+
+The game speaks each group of announcements in Bangla and then in English, through a small speaker effect
+(`src/sound/announcer.ts`; its tone and
+reverb are `speaker.wav`, matched to a real train's announcements by `tools/audio/speaker.py`): clear from the cab and saloon views, faint and muffled from outside.
+`src/sound/lines.ts` holds what is said and when:
+
+| Moment | Said together |
+|---|---|
+| Just after leaving a station | the train is bound for the last station; the next station |
+| 350 m before a stop | the station's name; the doors will open on the left (every platform is a side platform); mind the gap; at the last station, thank you at the end |
+| Doors fully open, before they close | stand clear (not at the last station) |
+
+`python tools/audio/announcements.py` builds `public/audio/announce/` from the clips in
+`source/announcements/` (`bn`, `en`, and `shared` station names used by both). Level: `announce` in
+`src/sound/mix.json`. Try any line from Sound Mix, under **Announcements**.

@@ -5,6 +5,9 @@
 import { buildConfigFolder } from '../../../src/editor/panel'
 import { registerLiveHandler } from '../../../src/editor/live'
 import { getConfig } from '../../../src/editor/store'
+import { createAnnouncer } from '../../../src/sound/announcer'
+import { CUES, type Cue } from '../../../src/sound/lines'
+import { stations } from '../../../src/sim'
 import { createScene, listen, nearness, PRESETS } from './sound-space'
 import { createDrive, createRunning, createSynth, DOOR_CLIPS, METAL_SOUNDS, motorStages, RUN_CLIPS, SCREECH_LOOP, SURGE_LOOP, TRAIN_LOOPS, trainLoops } from './sound-train'
 import type { StudioAdapter } from './types'
@@ -181,6 +184,7 @@ export const adapter: StudioAdapter = {
       }, 3000)
     }
     const doors = gain(master)
+    const announcer = createAnnouncer(ctx, master)
     const synthGain = gain(heardTrack)
     const running = createRunning(ctx, { track: trainMuffle, wind: heardWind, pass: heardPass, hum: heardRoof, fan: heardFan, collector: heardCollector }, {
       air: buffers.get(METAL_SOUNDS.air)!,
@@ -336,6 +340,8 @@ export const adapter: StudioAdapter = {
         ramp(node.gain, heard[name as keyof typeof groups] * share, 0.15)
       }
       ramp(master.gain, mix.master)
+      // The same speaker the game uses; without the camera it is heard as from inside.
+      announcer.hear(mix.announce, state.camera ? heard.inside : true)
       ramp(muffle.frequency, heard.inside ? mix.inside.outsideMuffle : 20000)
       ramp(wet.gain, mix.space.reverb)
       if (reverbTime !== mix.space.reverbTime) {
@@ -472,6 +478,28 @@ export const adapter: StudioAdapter = {
     train.addButton({ title: 'Play motor start-up' }).on('click', () => playRun(RUN_CLIPS.startup))
     train.addButton({ title: 'Stop' }).on('click', stopClip)
 
+    const call = { cue: 'next-station' as Cue, station: stations[1].en, side: 'left' as 'left' | 'right' }
+    const speech = panel.addFolder({ title: 'Announcements' })
+    const options = (names: string[]) => Object.fromEntries(names.map((name) => [name, name]))
+    speech.addBinding(call, 'cue', { options: options(CUES) })
+    speech.addBinding(call, 'station', { options: options(stations.map((s) => s.en)) })
+    speech.addBinding(call, 'side', { label: 'doors on the', options: options(['left', 'right']) })
+    speech.addButton({ title: 'Announce' }).on('click', () => {
+      void ctx.resume()
+      announcer.say([call], call.side)
+    })
+    // The groups the game says together, for the chosen station and side.
+    const group = (title: string, cues: Cue[]) =>
+      speech.addButton({ title }).on('click', () => {
+        void ctx.resume()
+        announcer.say(cues.map((cue) => ({ cue, station: cue === 'destination' ? stations.at(-1)!.en : call.station })), call.side)
+      })
+    group('Departing', ['destination', 'next-station'])
+    group('Arriving', ['station', 'doors', 'mind-gap'])
+    group('Arriving at the last stop', ['station', 'doors', 'mind-gap', 'thank-you'])
+    group('Before the doors close', ['stand-clear'])
+    speech.addButton({ title: 'Stop announcing' }).on('click', () => announcer.clear())
+
     for (const [layer, title] of [['station', 'Station crowd'], ['street', 'Street']] as const) {
       const folder = panel.addFolder({ title })
       toggle(folder, layer, 'on')
@@ -510,6 +538,7 @@ export const adapter: StudioAdapter = {
       },
       dispose() {
         clearInterval(timer)
+        announcer.clear()
         window.removeEventListener('keydown', onKey)
         clearTimeout(hornOff)
         clearTimeout(screechOff)
