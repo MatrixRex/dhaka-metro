@@ -1,10 +1,11 @@
 {
   "master": 0.8,
   "announce": 1,
+  "thumpSpeed": 22,
   "train": { "p1": 1, "p2": 1, "p3": 1, "p4": 1, "rumble": 0.8, "rolling": 1, "rattle": 1, "wind": 0.7, "whoosh": 0.4, "mechanical": 1.5, "pantograph": 0.1, "joints": 0.5, "hum": 1, "fan": 1, "aircon": 0.8, "doors": 0.8, "synth": 1 },
   "station": { "low": 1, "mid": 1, "heavy": 1 },
   "street": { "low": 1, "mid": 1, "heavy": 1 },
   "environment": { "wind": 0.8, "birds": 0.8, "night": 0.8 },
-  "inside": { "motors": 0.5, "rumble": 0.2, "rolling": 0.1, "rattle": 0.7, "mechanical": 1, "joints": 1.25, "hum": 0.26, "aircon": 1, "wind": 0, "whoosh": 0, "pantograph": 0, "station": 0.45, "street": 0.1, "environment": 0, "trainMuffle": 300, "outsideMuffle": 400 },
+  "inside": { "motors": 0.5, "rumble": 0.2, "rolling": 0.1, "rattle": 0.7, "mechanical": 1, "joints": 1.25, "hum": 0.26, "aircon": 1, "wind": 0, "whoosh": 0, "pantograph": 0, "station": 0.45, "street": 0.1, "environment": 0, "trainMuffle": 300, "outsideMuffle": 400, "doorsOpen": 0.7, "platformBeeps": 0.25 },
   "space": { "reverb": 0.35, "reverbTime": 1.8 }
 }

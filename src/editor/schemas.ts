@@ -809,6 +809,7 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       [
         ['master', 'Master', undefined, 0, 1.5, 0.01],
         ['announce', 'Announcements', undefined, 0, 2, 0.01],
+        ['thumpSpeed', 'Departure thump speed km/h', undefined, 3, 60, 1],
         ['train.p1', 'Power 1 layer', 'Train levels', 0, 2, 0.01],
         ['train.p2', 'Power 2 layer', 'Train levels', 0, 2, 0.01],
         ['train.p3', 'Power 3 layer', 'Train levels', 0, 2, 0.01],
@@ -840,6 +841,8 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
         ['inside.station', 'Station crowd', 'Inside the train (times outside)', 0, 2, 0.01],
         ['inside.street', 'Street', 'Inside the train (times outside)', 0, 2, 0.01],
         ['inside.environment', 'Environment', 'Inside the train (times outside)', 0, 2, 0.01],
+        ['inside.doorsOpen', 'Open doors let in the outside', 'Inside the train (times outside)', 0, 1, 0.01],
+        ['inside.platformBeeps', 'Platform beeps, doors shut', 'Inside the train (times outside)', 0, 1, 0.01],
         ['inside.trainMuffle', 'Muffle: train sounds (Hz)', 'Inside the train (times outside)', 200, 20000, 100],
         ['inside.outsideMuffle', 'Muffle: outside world (Hz)', 'Inside the train (times outside)', 200, 20000, 100],
         ['station.low', 'Low', 'Station levels', 0, 2, 0.01],

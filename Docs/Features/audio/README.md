@@ -93,3 +93,26 @@ reverb are `speaker.wav`, matched to a real train's announcements by `tools/audi
 `python tools/audio/announcements.py` builds `public/audio/announce/` from the clips in
 `source/announcements/` (`bn`, `en`, and `shared` station names used by both). Level: `announce` in
 `src/sound/mix.json`. Try any line from Sound Mix, under **Announcements**.
+
+## Doors and departure
+
+Built by `tools/audio/doors.py` from `Docs/Features/audio/source/doors/`: clean tones at the
+pitches and times of a recording inside a train, generated takes of the doors' slide and air, and
+the thump cut from the recording. The game plays them from `src/sound/clips.ts`.
+
+| Clip | What is heard | When |
+| --- | --- | --- |
+| `train/platform-open.ogg` | two beeps, from the platform's doors | the doors are asked to open |
+| `train/door-open.ogg` | air let out, the slide with a warble, then four notes | with it |
+| `train/platform-close.ogg` | four short beeps, from the platform's doors | the doors are asked to close |
+| `train/door-close.ogg` | the slide, the thump and the seals pulling tight | with it |
+| `train/departure-thump.ogg` | a low two-part "tuum" | inside the train only, once each time it pulls away from a stand, at the thump speed (`mix.json`, 22 km/h) |
+
+The doors beep for 1.3 s and slide open in 3.7 s; closing is 0.9 s and 1.5 s. A stop lasts 9 s once
+they are open, so that the warning to stand clear fits after the four notes. These times are in
+`src/sim.ts`, and `doors.py` builds the clips to them.
+
+Inside the train the platform beeps are faint and dull while the doors are shut, and clear once they
+are open. In the Studio, open doors also let the station, street and environment into the car
+(`inside.doorsOpen`).
+

@@ -120,11 +120,13 @@ test('both passenger stops, door interlocks, dwell, completion and restart', () 
     const stoppedAt = s.position
     s.toggleDoors()
     s.setNotch(4)
-    s.step(2.2)
+    s.step(1.3)
+    assert.equal(s.doors, 0)
+    s.step(3.7)
     assert.equal(s.doors, 1)
-    assert.equal(s.dwell, 5)
+    assert.equal(s.dwell, 9)
     s.toggleDoors()
-    s.step(5)
+    s.step(9)
     assert.equal(s.dwell, 0)
     assert.equal(s.doors, 1)
     s.toggleDoors()
@@ -132,7 +134,7 @@ test('both passenger stops, door interlocks, dwell, completion and restart', () 
     s.setNotch(4)
     assert.equal(s.next, i)
     assert.equal(s.complete, false)
-    s.step(1.2)
+    s.step(1.5)
     assert.equal(s.position, stoppedAt)
     assert.equal(s.doors, 0)
   }
@@ -200,9 +202,9 @@ test('Timetable targets can be met with manual braking on every leg of the line'
       step()
     }
     s.toggleDoors()
-    for (let i = 0; i < 8 / dt; i++) step()
+    for (let i = 0; i < 15 / dt; i++) step()
     s.toggleDoors()
-    for (let i = 0; i < 2.3 / dt; i++) step()
+    for (let i = 0; i < 2.5 / dt; i++) step()
   }
   assert.equal(s.complete, true)
   assert.equal(run.results.length, to)
@@ -219,7 +221,8 @@ test('Missed stops, emergencies, and speeding cost points. Dwell cannot earn a s
   s.speed = 0
   s.position = stations[1].at
   s.toggleDoors()
-  for (let i = 0; i < 10; i++) {
+  // Long enough for the doors to beep and start to slide.
+  for (let i = 0; i < 20; i++) {
     s.step(0.1)
     run.step(s, 0.1)
   }

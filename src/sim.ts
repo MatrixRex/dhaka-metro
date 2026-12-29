@@ -3,8 +3,15 @@ import { line6 } from './route.ts'
 /** Southbound, with chainages in metres along the track. */
 export const stations = line6.stations
 
-const DOOR_TIME = 2.2
-const DWELL_TIME = 5
+// The doors beep before they move: seconds of that, then of sliding. The door sounds are built to
+// the same timing (tools/audio/doors.py).
+const OPEN_WAIT = 1.3
+const OPEN_TIME = 3.7
+const CLOSE_WAIT = 0.9
+const CLOSE_TIME = 1.5
+export const DOOR_TIMING = { openWait: OPEN_WAIT, openTime: OPEN_TIME, closeWait: CLOSE_WAIT, closeTime: CLOSE_TIME }
+/** Seconds the doors stay fully open before they may be closed. */
+export const DWELL_TIME = 9
 const STOP_TOLERANCE = 6
 const TRAIN_LENGTH = 120
 const BRAKE_STEP = 0.15 // m/s² per service brake notch
@@ -26,13 +33,14 @@ export class Sim {
   reverser = 1
   doors = 0
   dwell = 0
+  doorWait = 0
   next: number
   complete = false
   assisted = true
   message = ''
 
   private effort = 0 // signed motor/brake acceleration before resistance
-  private openRequested = false
+  openRequested = false
   private messageTime = 0
   private speedProtection = false
 
@@ -131,11 +139,13 @@ export class Sim {
       if (this.doors < 1) return this.alert('Doors opening')
       if (this.dwell > 0) return this.alert('Passengers boarding', 1)
       this.openRequested = false
-      this.alert('Doors closing', DOOR_TIME)
+      this.doorWait = CLOSE_WAIT
+      this.alert('Doors closing', CLOSE_WAIT + CLOSE_TIME)
     } else {
       this.openRequested = true
       this.dwell = DWELL_TIME
-      this.alert('Doors opening', DOOR_TIME)
+      this.doorWait = OPEN_WAIT
+      this.alert('Doors opening', OPEN_WAIT + OPEN_TIME)
     }
   }
 
@@ -156,7 +166,11 @@ export class Sim {
         this.dwell = approach(this.dwell, 0, dt)
         if (!this.dwell) this.alert('Boarding complete · Close doors')
       }
-      this.doors = approach(this.doors, this.openRequested ? 1 : 0, dt / DOOR_TIME)
+      if (this.doorWait > 0) {
+        this.doorWait = approach(this.doorWait, 0, dt)
+        return
+      }
+      this.doors = approach(this.doors, this.openRequested ? 1 : 0, dt / (this.openRequested ? OPEN_TIME : CLOSE_TIME))
       if (this.doors === 0) {
         if (this.next === this.to) {
           this.complete = true

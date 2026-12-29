@@ -7,9 +7,10 @@ import { registerLiveHandler } from '../../../src/editor/live'
 import { getConfig } from '../../../src/editor/store'
 import { createAnnouncer } from '../../../src/sound/announcer'
 import { CUES, type Cue } from '../../../src/sound/lines'
-import { stations } from '../../../src/sim'
+import { createClips, THUMP_CLIP } from '../../../src/sound/clips'
+import { DOOR_TIMING, stations } from '../../../src/sim'
 import { createScene, listen, nearness, PRESETS } from './sound-space'
-import { createDrive, createRunning, createSynth, DOOR_CLIPS, METAL_SOUNDS, motorStages, RUN_CLIPS, SCREECH_LOOP, SURGE_LOOP, TRAIN_LOOPS, trainLoops } from './sound-train'
+import { createDrive, createRunning, createSynth, METAL_SOUNDS, motorStages, RUN_CLIPS, SCREECH_LOOP, SURGE_LOOP, TRAIN_LOOPS, trainLoops } from './sound-train'
 import type { StudioAdapter } from './types'
 
 /** Loops by layer. Station and street go from quiet to busy; environment sounds are separate. */
@@ -50,7 +51,7 @@ export const adapter: StudioAdapter = {
     const ctx = new AudioContext()
     const buffers = new Map<string, AudioBuffer>()
     await Promise.all(
-      [...Object.values(LAYERS), TRAIN_LOOPS, DOOR_CLIPS, RUN_CLIPS, METAL_SOUNDS, { surge: SURGE_LOOP, screech: SCREECH_LOOP }]
+      [...Object.values(LAYERS), TRAIN_LOOPS, RUN_CLIPS, METAL_SOUNDS, { surge: SURGE_LOOP, screech: SCREECH_LOOP }]
         .flatMap((layer) => Object.values(layer))
         .map(async (url) => {
           const res = await fetch(url)
@@ -183,7 +184,20 @@ export const adapter: StudioAdapter = {
         apply()
       }, 3000)
     }
-    const doors = gain(master)
+    const clips = createClips(ctx, master)
+    /** The last door button pressed, so that open doors let the outside in as they would in the game. */
+    let door = { opening: false, at: -Infinity }
+    /** How far the doors are open, 0 to 1. */
+    function doorsOpen() {
+      const since = ctx.currentTime - door.at
+      const moved = (wait: number, time: number) => Math.min(1, Math.max(0, (since - wait) / time))
+      return door.opening ? moved(DOOR_TIMING.openWait, DOOR_TIMING.openTime) : 1 - (door.at < 0 ? 1 : moved(DOOR_TIMING.closeWait, DOOR_TIMING.closeTime))
+    }
+    function moveDoors(opening: boolean) {
+      void ctx.resume()
+      door = { opening, at: ctx.currentTime }
+      clips.doors(opening)
+    }
     const announcer = createAnnouncer(ctx, master)
     const synthGain = gain(heardTrack)
     const running = createRunning(ctx, { track: trainMuffle, wind: heardWind, pass: heardPass, hum: heardRoof, fan: heardFan, collector: heardCollector }, {
@@ -298,8 +312,16 @@ export const adapter: StudioAdapter = {
         ? listen(stage.camera.position)
         : { inside: false, track: 1, collector: 0, roof: 1, fan: 0, wind: 1, pass: 0.7, deck: 1, station: 1, street: 1 }
       state.inside = heard.inside
+      // Open doors let the outside world into the car.
+      const open = doorsOpen()
+      const leak = mix.inside.doorsOpen * open
+      const through = (cutoff: number) => (heard.inside ? cutoff * (20000 / cutoff) ** leak : 20000)
       /** How loud a sound is inside the car, as a share of its level outside. */
-      const within = (id: Exclude<keyof typeof mix.inside, 'trainMuffle' | 'outsideMuffle'>) => (heard.inside ? mix.inside[id] : 1)
+      const within = (id: Exclude<keyof typeof mix.inside, 'trainMuffle' | 'outsideMuffle' | 'doorsOpen' | 'platformBeeps'>) => {
+        if (!heard.inside) return 1
+        const share = mix.inside[id]
+        return id === 'station' || id === 'street' || id === 'environment' ? share + Math.max(0, 1 - share) * leak : share
+      }
       for (const layer of ['station', 'street'] as const) {
         const w = weights(state[`${layer}Busy`])
         for (const id of ['low', 'mid', 'heavy'] as const) set(`${layer}.${id}`, state[layer] ? w[id] * mix[layer][id] : 0)
@@ -320,8 +342,9 @@ export const adapter: StudioAdapter = {
         ramp(gains.get(`train.${id}`)!.gain, level * within(family), BLEND)
         ramp(trainSources.get(id)!.playbackRate, rate, 0.15)
       }
-      for (const filter of [trainMuffle, rumbleMuffle, outer]) ramp(filter.frequency, heard.inside ? mix.inside.trainMuffle : 20000)
-      ramp(doors.gain, mix.train.doors)
+      for (const filter of [trainMuffle, rumbleMuffle]) ramp(filter.frequency, heard.inside ? mix.inside.trainMuffle : 20000)
+      ramp(outer.frequency, through(mix.inside.trainMuffle))
+      clips.hear(mix.train.doors, heard.inside, open, mix.inside.platformBeeps)
       ramp(synthGain.gain, mix.train.synth * within('motors'))
       const levels = { ...mix.train }
       for (const id of ['rolling', 'rattle', 'mechanical', 'joints', 'hum', 'wind', 'whoosh', 'pantograph'] as const) levels[id] *= within(id)
@@ -342,7 +365,7 @@ export const adapter: StudioAdapter = {
       ramp(master.gain, mix.master)
       // The same speaker the game uses; without the camera it is heard as from inside.
       announcer.hear(mix.announce, state.camera ? heard.inside : true)
-      ramp(muffle.frequency, heard.inside ? mix.inside.outsideMuffle : 20000)
+      ramp(muffle.frequency, through(mix.inside.outsideMuffle))
       ramp(wet.gain, mix.space.reverb)
       if (reverbTime !== mix.space.reverbTime) {
         reverbTime = mix.space.reverbTime
@@ -364,6 +387,7 @@ export const adapter: StudioAdapter = {
 
     /** +1 while departing, -1 while arriving, 0 when the power level is set by hand. */
     let drive = 0
+    let standing = false
     let shownNotch = 0
     function start(direction: 1 | -1) {
       void ctx.resume()
@@ -381,6 +405,11 @@ export const adapter: StudioAdapter = {
         state.notch = -5
       }
       state.speed = physics.step(Math.min(dt, 0.1), state.notch)
+      if (!state.speed) standing = true
+      else if (standing && state.notch > 0 && state.speed >= getConfig('soundMix').thumpSpeed) {
+        standing = false
+        if (state.train && state.inside) clips.play(THUMP_CLIP)
+      }
       if (drive < 0 && state.speed === 0) [drive, state.notch] = [0, 0]
       apply()
       if (drive || state.notch !== shownNotch) panel.refresh()
@@ -401,13 +430,6 @@ export const adapter: StudioAdapter = {
     }
     window.addEventListener('keydown', onKey)
 
-    function door(url: string) {
-      void ctx.resume()
-      const source = ctx.createBufferSource()
-      source.buffer = buffers.get(url)!
-      source.connect(doors)
-      source.start()
-    }
     let clip: AudioBufferSourceNode | null = null
     function stopClip() {
       clip?.stop()
@@ -470,8 +492,12 @@ export const adapter: StudioAdapter = {
     train.addBinding(state, 'speed', { label: 'speed km/h', readonly: true, format: (v: number) => v.toFixed(0) })
     train.addButton({ title: 'Depart' }).on('click', () => start(1))
     train.addButton({ title: 'Approach and stop' }).on('click', () => start(-1))
-    train.addButton({ title: 'Open doors' }).on('click', () => door(DOOR_CLIPS.open))
-    train.addButton({ title: 'Close doors' }).on('click', () => door(DOOR_CLIPS.close))
+    train.addButton({ title: 'Open doors' }).on('click', () => moveDoors(true))
+    train.addButton({ title: 'Close doors' }).on('click', () => moveDoors(false))
+    train.addButton({ title: 'Departure thump' }).on('click', () => {
+      void ctx.resume()
+      clips.play(THUMP_CLIP)
+    })
     train.addButton({ title: 'Horn' }).on('click', horn)
     train.addButton({ title: 'Emergency screech' }).on('click', tryScreech)
     toggle(train, 'oldNoise', 'old synth rumble')

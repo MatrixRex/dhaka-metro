@@ -55,10 +55,6 @@ export const RUN_CLIPS = {
   startup: '/audio/train/startup.ogg',
 }
 export const SCREECH_LOOP = '/audio/train/screech.ogg'
-export const DOOR_CLIPS = {
-  open: '/audio/train/door-open.ogg',
-  close: '/audio/train/door-close.ogg',
-}
 
 export type TrainState = { train: boolean; speed: number; notch: number; inside: boolean; oldNoise: boolean }
 

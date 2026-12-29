@@ -31,16 +31,18 @@ export function sentences(lines: Line[], side: 'left' | 'right' = 'left'): strin
 }
 
 /** What of a running train the announcements follow. */
-export type Run = { from: number; to: number; next: number; speed: number; distance: number; doors: number; complete: boolean }
+export type Run = { from: number; to: number; next: number; speed: number; distance: number; doors: number; dwell: number; complete: boolean }
 
 /** How far before the stop the train says which doors will open, m. */
 const DOORS_AHEAD = 350
+/** The warning to stand clear starts with this much of the stop left, after the doors' own tune, s. */
+const WARN_AT = 6.2
 
 /** Watches a run, and gives the announcements that have just come due, each group said together. */
 export function createWatch() {
   let departed = -1
   let arriving = -1
-  let doors = 0
+  let warned = false
   return (run: Run): { cue: Cue; station: number }[][] => {
     const due: { cue: Cue; station: number }[][] = []
     const line = (cue: Cue, station = run.next) => ({ cue, station })
@@ -53,9 +55,12 @@ export function createWatch() {
       // Everything for the arrival is said before it, with thanks at the end of the line.
       due.push([line('station'), line('doors'), line('mind-gap'), ...(run.next === run.to ? [line('thank-you')] : [])])
     }
-    // Once they are fully open, so that it is heard before they close; not at the end of the line.
-    if (run.doors === 1 && doors < 1 && run.next !== run.to) due.push([line('stand-clear')])
-    doors = run.doors
+    // Late in the stop, so that it is heard just before they close; not at the end of the line.
+    if (run.doors < 1) warned = false
+    else if (!warned && run.dwell <= WARN_AT && run.next !== run.to) {
+      warned = true
+      due.push([line('stand-clear')])
+    }
     return due
   }
 }
