@@ -17,6 +17,7 @@ export type ConfigName =
   | 'wallgen'
   | 'shopgen'
   | 'soundMix'
+  | 'horizon'
 
 interface BaseParam {
   path: string

@@ -28,6 +28,7 @@ const ALL_CONFIGS: ConfigName[] = [
   'sedan',
   'rickshaw',
   'wallgen',
+  'horizon',
   'shopgen',
 ]
 
