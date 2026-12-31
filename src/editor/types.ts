@@ -18,6 +18,8 @@ interface BaseParam {
   folder?: string
   description?: string
   unit?: string
+  /** Validated and saved, but edited somewhere other than the config's folder. */
+  hidden?: boolean
 }
 
 export interface NumberParam extends BaseParam {

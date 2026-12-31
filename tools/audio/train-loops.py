@@ -125,9 +125,14 @@ loops['surge'] = surge * np.sqrt(np.mean(loops['motor-35'] ** 2) / np.mean(surge
 # One gain for all, so their levels against each other stay as recorded.
 gain = 0.9 / max(np.abs(y).max() for y in loops.values())
 
-# The main motor, heavier than the layers above it: the tones with an octave under them and a low
-# growl that throbs with that octave, driven a little so small speakers still get its harmonics.
+# The growl under the first motor layer, with a mixer channel of its own: an octave under the motor
+# tones and a low growl that throbs with that octave, driven together with the tones a little so small
+# speakers still get its harmonics. What is kept is the driven sum less the plain motor loop, so the
+# two played together are the driven sum again. FIRST is MOTOR_WITH_GROWL in sound-train.ts.
 # Made after the gain is set, so the other loops stay as they are.
+FIRST = 1.064
+
+
 def unit(y):
     return y / np.sqrt(np.mean(y ** 2))
 
@@ -143,8 +148,8 @@ for speed in SPEEDS:
     # The rumble: low noise that shakes unevenly, many times a second.
     growl = np.fft.irfft(band * np.exp(2j * np.pi * rng.random(len(hz))), n) * np.clip(1 + 0.6 * drift(n, 18), 0.1, None)
     main = unit(unit(loops[f'motor-{speed}']) + 0.6 * unit(deep) + 0.8 * unit(growl))
-    loops[f'main-{speed}'] = unit(np.tanh(main / 1.8)) * wanted
-    assert np.abs(loops[f'main-{speed}']).max() * gain < 1
+    loops[f'growl-{speed}'] = unit(np.tanh(main / 1.8)) * wanted - FIRST * loops[f'motor-{speed}']
+    assert np.abs(loops[f'growl-{speed}']).max() * gain < 1
 os.makedirs(out, exist_ok=True)
 with tempfile.TemporaryDirectory() as tmp:
     for name, y in loops.items():

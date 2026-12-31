@@ -1,4 +1,4 @@
-// Horns and rickshaw bells made as they are needed, so that no two are alike: a random pattern of
+// Horns made as they are needed, so that no two are alike: a random pattern of
 // blasts on a vehicle's own pair of notes, or a random cut of a recording.
 import { mulberry32 } from '../vehiclegen/specs.ts'
 import type { VehicleKind } from './traffic.ts'
@@ -105,36 +105,4 @@ export function playCut(ctx: BaseAudioContext, to: AudioNode, buffer: AudioBuffe
   source.start(now, offset)
   source.stop(now + length)
   return length
-}
-
-/** A rickshaw's bell: two to five strikes of three ringing partials. Returns its seconds. */
-export function playBell(ctx: BaseAudioContext, to: AudioNode, voice: number, seed: number, level: number, rate = 1) {
-  const random = mulberry32(seed)
-  const now = ctx.currentTime + 0.01
-  const pitch = (1700 + 700 * voice) * rate * (0.98 + 0.04 * random())
-  const strikes: number[] = []
-  for (let i = 0, at = 0, count = 2 + Math.floor(random() * 4); i < count; i++) {
-    strikes.push(at)
-    at += random() < 0.3 ? 0.22 + 0.2 * random() : 0.07 + 0.05 * random()
-  }
-  const seconds = strikes.at(-1)! + 0.6
-  const bus = ctx.createGain()
-  bus.gain.value = 0.22 * level
-  bus.connect(to)
-  const partials = [[1, 1], [2.76, 0.5], [5.4, 0.2]].filter(([ratio]) => pitch * ratio < ctx.sampleRate / 2)
-  partials.forEach(([ratio, size], i) => {
-    const osc = ctx.createOscillator()
-    osc.frequency.value = pitch * ratio
-    const ring = ctx.createGain()
-    ring.gain.value = 0
-    for (const at of strikes) {
-      ring.gain.setTargetAtTime(size * (0.6 + 0.4 * random()), now + at, 0.001)
-      ring.gain.setTargetAtTime(0, now + at + 0.006, 0.11 / ratio ** 0.5)
-    }
-    osc.connect(ring).connect(bus)
-    osc.start(now)
-    osc.stop(now + seconds)
-    if (!i) osc.onended = () => bus.disconnect()
-  })
-  return seconds
 }

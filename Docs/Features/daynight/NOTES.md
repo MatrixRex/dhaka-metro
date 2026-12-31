@@ -1,7 +1,7 @@
 # Day night cycle
 
 ## Decisions (user, 2026-12-18)
-- Running clock, about 24 real minutes per day. Settings: start hour, speed, freeze.
+- Running clock, about 96 real minutes per day (4 per hour). Settings: start hour, speed, freeze.
 - Night scope: sky, sun, moon, fog and reflections, plus lit building windows, station lamps, cab and saloon lights, train headlights, vehicle head/tail lights. Glow, very few real light sources.
 - Not in this pass: street lamp light pools, shop signs, headlight beams.
 - Remove the WebGPU path first; build the cycle on WebGL 2 only.

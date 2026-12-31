@@ -4,10 +4,11 @@
  * speed alone, and the machinery hum is always there.
  *
  * Motor and rumble loops are rebuilt from a phone video of a Dhaka Metro train
- * (tools/audio/train-loops.py); rolling, rattle, wind and hum are made here and in generated metal clips; the
- * horn comes from the game's synth (src/audio.ts).
+ * (tools/audio/train-loops.py); the wheels on the rail are a generated loop (tools/audio/wheels.py); rattle, wind and hum are
+ * made here and in generated metal clips; the horn comes from the game's synth (src/audio.ts).
  */
 import { TrainAudio } from '../../../src/audio'
+import { sounding } from '../../../src/sound/now-playing'
 import { BOGIES } from '../../../src/consist'
 import { MAST_AT, MAST_GAP } from './sound-space'
 import type { Sim } from '../../../src/sim'
@@ -20,8 +21,8 @@ const LAYERS = { motor: 1, second: 1.5, third: 2, heavy: 0.5 }
 export const TRAIN_LOOPS: Record<string, string> = {
   ...Object.fromEntries(
     SPEEDS.flatMap((v) => [
-      // The first layer is the big motor, with its own heavier loop.
-      ...Object.keys(LAYERS).map((layer) => [`${layer}-${v}`, `/audio/train/${layer === 'motor' ? 'main' : 'motor'}-${v}.ogg`]),
+      ...Object.keys(LAYERS).map((layer) => [`${layer}-${v}`, `/audio/train/motor-${v}.ogg`]),
+      [`growl-${v}`, `/audio/train/growl-${v}.ogg`],
       [`rumble-${v}`, `/audio/train/rumble-${v}.ogg`],
     ]),
   ),
@@ -29,6 +30,8 @@ export const TRAIN_LOOPS: Record<string, string> = {
 }
 export const SURGE_LOOP = '/audio/train/surge.ogg'
 
+/** The first motor layer's level against its loop, to go with the growl (tools/audio/train-loops.py). */
+const MOTOR_WITH_GROWL = 1.064
 /** The first motor layer's volume when no power or brake is on. */
 const HUM = 0.16
 
@@ -90,6 +93,9 @@ export function trainLoops(state: TrainState, level: { p1: number; p2: number; p
     for (const [layer, pitch] of Object.entries(LAYERS)) {
       out[`${layer}-${v}`] = { gain: weight * gains[layer as keyof typeof LAYERS], rate: rate * pitch }
     }
+    // The growl goes with the first motor layer, which is the big motor.
+    out[`growl-${v}`] = { gain: weight * gains.motor, rate }
+    out[`motor-${v}`].gain *= MOTOR_WITH_GROWL
     // The rumble's pitch follows the speed less than the motor's.
     out[`rumble-${v}`] = { gain: rolling * weight * weightOfRumble, rate: Math.sqrt(rate) }
   })
@@ -143,6 +149,7 @@ export function createDrive() {
 
 /** The generated wind and metal sounds that createRunning plays. */
 export const METAL_SOUNDS = {
+  rolling: '/audio/train/wheels.ogg',
   air: '/audio/train/wind-air.ogg',
   buffet: '/audio/train/wind-buffet.ogg',
   rattle: '/audio/train/rattle.ogg',
@@ -156,7 +163,7 @@ export const METAL_SOUNDS = {
   whoosh3: '/audio/train/whoosh-3.ogg',
   whoosh4: '/audio/train/whoosh-4.ogg',
 }
-type RunningSounds = { air: AudioBuffer; buffet: AudioBuffer; rattle: AudioBuffer; bogie: AudioBuffer; joints: AudioBuffer[]; whooshes: AudioBuffer[] }
+type RunningSounds = { rolling: AudioBuffer; air: AudioBuffer; buffet: AudioBuffer; rattle: AudioBuffer; bogie: AudioBuffer; joints: AudioBuffer[]; whooshes: AudioBuffer[] }
 
 type RunningLevels = { rolling: number; rattle: number; wind: number; hum: number; mechanical: number; pantograph: number; joints: number; fan: number; whoosh: number }
 
@@ -188,7 +195,12 @@ function onsets(buffer: AudioBuffer) {
   return found.length ? found : [0]
 }
 
-export function createRunning(ctx: AudioContext, out: Record<'track' | 'wind' | 'pass' | 'hum' | 'fan' | 'collector', AudioNode>, sounds: RunningSounds) {
+export function createRunning(
+  ctx: AudioContext,
+  // Everything on the track goes to `track`, unless it is given an output of its own.
+  out: Record<'track' | 'wind' | 'pass' | 'hum' | 'fan' | 'collector', AudioNode> & Partial<Record<'rolling' | 'joints' | 'mechanical' | 'rattle', AudioNode>>,
+  sounds: RunningSounds,
+) {
   const rate = ctx.sampleRate
   function play(seconds: number, fill: (data: Float32Array) => void) {
     const buffer = ctx.createBuffer(1, seconds * rate, rate)
@@ -216,15 +228,13 @@ export function createRunning(ctx: AudioContext, out: Record<'track' | 'wind' | 
   const white = play(11, (data) => {
     for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1
   })
-  const brown = play(13, (data) => {
-    let y = 0
-    for (let i = 0; i < data.length; i++) data[i] = y = (y + 0.02 * (Math.random() * 2 - 1)) / 1.02
-  })
-  const wheels = volume(out.track)
-  brown.connect(filter('lowpass', 420)).connect(wheels)
-  const roarTone = filter('bandpass', 700, 0.8)
-  const roar = volume(out.track)
-  white.connect(roarTone).connect(roar)
+  // Steel wheels on the rail (tools/audio/wheels.py), without the joints.
+  const wheels = volume(out.rolling ?? out.track)
+  const rail = ctx.createBufferSource()
+  rail.buffer = sounds.rolling
+  rail.loop = true
+  rail.connect(wheels)
+  rail.start(0, Math.random() * sounds.rolling.duration)
   // Wind at speed: a clean rush along the train, and over it pieces of a rough buffeting wind, taken
   // from random places at random strengths so it never repeats. Both generated.
   const wind = volume(out.wind)
@@ -265,6 +275,7 @@ export function createRunning(ctx: AudioContext, out: Record<'track' | 'wind' | 
     level.gain.value = loud
     source.connect(level).connect(out.pass)
     source.start()
+    if (loud > 0) sounding(source.buffer, ctx.currentTime, ctx.currentTime + source.buffer!.duration / source.playbackRate.value)
     source.onended = () => level.disconnect()
   }
 
@@ -297,17 +308,18 @@ export function createRunning(ctx: AudioContext, out: Record<'track' | 'wind' | 
       const level = ctx.createGain()
       // Harder, and so louder, the faster the wheel meets it.
       level.gain.value = loud * near * 0.8 * (0.15 + 0.85 * Math.min(1, speed / 70))
-      source.connect(level).connect(out.track)
+      source.connect(level).connect(out.joints ?? out.track)
       source.start()
+      if (level.gain.value > 0) sounding(source.buffer, ctx.currentTime, ctx.currentTime + source.buffer!.duration)
     }
   }
   // The bogies and the steel body on them, and loose parts rattling: a quiet bed of each clip, and
   // over it single blows cut from the same clip, which come faster the faster the train goes. So the
   // beat follows the speed without the metal changing its pitch.
-  function blows(buffer: AudioBuffer) {
-    const bed = volume(out.track)
+  function blows(buffer: AudioBuffer, to = out.track) {
+    const bed = volume(to)
     const source = loop(buffer, bed)
-    const hits = volume(out.track)
+    const hits = volume(to)
     const starts = onsets(buffer)
     let next = 0
     return (perSecond: number, level: number, pace: number) => {
@@ -315,6 +327,7 @@ export function createRunning(ctx: AudioContext, out: Record<'track' | 'wind' | 
       source.playbackRate.setTargetAtTime(pace, now, 0.1)
       bed.gain.setTargetAtTime(level * 0.45, now, 0.1)
       hits.gain.setTargetAtTime(level, now, 0.1)
+      if (level > 0) sounding(buffer, now)
       if (next < now) next = now
       while (perSecond > 0 && level > 0 && next < now + 0.12) {
         const hit = ctx.createBufferSource()
@@ -333,21 +346,8 @@ export function createRunning(ctx: AudioContext, out: Record<'track' | 'wind' | 
       }
     }
   }
-  const bogies = blows(sounds.bogie)
-  const chatter = blows(sounds.rattle)
-  // The car riding up and down on its springs: a low swell that comes and goes.
-  const bounce = ctx.createGain()
-  bounce.gain.value = 0.6
-  for (const [hz, size] of [[1.3, 0.22], [2.1, 0.15]]) {
-    const sway = ctx.createOscillator()
-    sway.frequency.value = hz
-    const depth = ctx.createGain()
-    depth.gain.value = size
-    sway.connect(depth).connect(bounce.gain)
-    sway.start()
-  }
-  const ride = volume(out.track)
-  brown.connect(filter('lowpass', 160)).connect(bounce).connect(ride)
+  const bogies = blows(sounds.bogie, out.mechanical)
+  const chatter = blows(sounds.rattle, out.rattle)
 
   // The pantograph's carbon strip on the contact wire: a gritty scrape that catches unevenly, with
   // the odd spark, and the wire singing faintly.
@@ -406,13 +406,17 @@ export function createRunning(ctx: AudioContext, out: Record<'track' | 'wind' | 
   return (speed: number, on: boolean, level: RunningLevels, nearness: (z: number) => number = () => 0.35, listener = 30) => {
     const s = on ? Math.min(1.25, speed / 80) : 0
     const set = (param: AudioParam, value: number) => param.setTargetAtTime(value, ctx.currentTime, 0.1)
-    set(wheels.gain, level.rolling * 1.1 * s ** 0.65)
-    set(roar.gain, level.rolling * 0.045 * s ** 1.5)
-    set(roarTone.frequency, 500 + 500 * s)
+    set(wheels.gain, level.rolling * 0.8 * s ** 0.65)
+    set(rail.playbackRate, 0.8 + 0.3 * s)
+    if (level.rolling * s > 0) sounding(sounds.rolling, ctx.currentTime)
     set(wind.gain, level.wind * 1.15 * s ** 1.5)
     set(air.playbackRate, 0.9 + 0.2 * s)
     // The buffeting comes in more the faster the train goes.
     set(buffet.gain, level.wind * s ** 2.2)
+    if (level.wind * s > 0) {
+      sounding(sounds.air, ctx.currentTime)
+      sounding(sounds.buffet, ctx.currentTime)
+    }
     mixBuffet()
     const before = travelled
     crossJoints(on ? speed : 0, level.joints, nearness)
@@ -424,12 +428,17 @@ export function createRunning(ctx: AudioContext, out: Record<'track' | 'wind' | 
     const moving = Math.min(1, speed / 6) * (on ? 1 : 0)
     bogies(on ? speed && 0.8 + speed / 9 : 0, level.mechanical * moving * (0.3 + 0.3 * s), 0.75 + 0.5 * s)
     chatter(on ? speed && 1.5 + speed / 5 : 0, level.rattle * moving * (0.22 + 0.3 * s), 0.8 + 0.45 * s)
-    set(ride.gain, level.mechanical * s ** 0.65 * 0.7)
     set(grit.playbackRate, 0.8 + 0.35 * s)
     set(scrape.gain, level.pantograph * moving * (0.35 + 0.48 * s))
     set(sing.gain, level.pantograph * moving * (0.48 + 0.8 * s))
     set(machines.gain, on ? level.hum : 0)
     set(roofFan.gain, on ? level.fan : 0)
+    for (const [key, loud] of [
+      ['pantograph', level.pantograph * moving],
+      ['fan', on ? level.fan : 0],
+      ['hum', on ? level.hum : 0],
+    ] as const)
+      if (loud > 0) sounding(`code:${key}`, ctx.currentTime)
     return travelled
   }
 }

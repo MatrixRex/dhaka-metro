@@ -27,6 +27,11 @@ ENGINES = ['truck', 'bus', 'car', 'bike', 'cng']
 BED_LOUDNESS = -24
 ENGINE_LOUDNESS = -23
 ENGINE_SECONDS = 14
+# Moments that jump out of a bed, turned down: (from, to, dB), in seconds of the finished file.
+SOFTEN = {
+    'street-2': [(0.2, 0.75, -16)],  # a shout
+    'people-1': [(9.45, 10.0, -16)],  # a bicycle bell
+}
 
 
 def ffmpeg(*args, samples=None):
@@ -44,6 +49,14 @@ def level(x, sr, target):
     # The few peaks over 0.7 are rounded off, so that nothing clips.
     over = np.abs(x) > 0.7
     x[over] = np.sign(x[over]) * (0.7 + 0.25 * np.tanh((np.abs(x[over]) - 0.7) / 0.25))
+    return x
+
+
+def soften(x, sr, spans, ramp=0.08):
+    t = np.arange(len(x)) / sr
+    for start, end, db in spans:
+        amount = np.clip(np.minimum(t - (start - ramp), (end + ramp) - t) / ramp, 0, 1)
+        x = x * 10 ** (db * amount / 20)
     return x
 
 
@@ -86,7 +99,7 @@ if len(sys.argv) > 1:
         if sort == 'engines':
             x = level(seamless(x[sr:sr * (ENGINE_SECONDS + 2)], sr, 1), sr, ENGINE_LOUDNESS)
         else:
-            x = level(x, sr, BED_LOUDNESS)
+            x = soften(level(x, sr, BED_LOUDNESS), sr, SOFTEN.get(name, []))
         save(x, sr, out / sort / f'{name}.ogg')
         print(f'{sort}/{name}: {len(x) / sr:.1f} s, {loudness(x, sr):.1f} LUFS, peak {np.abs(x).max():.2f}')
 

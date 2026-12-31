@@ -37,7 +37,7 @@ export type Vehicle = {
   honkAt: number
 }
 
-/** A horn (a rickshaw's bell) to sound now; `seed` chooses what it sounds like. */
+/** A horn to sound now; `seed` chooses what it sounds like. */
 export type Honk = { vehicle: Vehicle; seed: number }
 
 export type TrafficOptions = {
@@ -223,8 +223,8 @@ export function createTraffic(roads: CityRoad[], junctions: CityJunction[], opti
     heard.sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))
     heard.length = Math.min(heard.length, audible)
     for (const v of vehicles) {
-      const bell = v.kind === 'rickshaw'
-      const wait = () => (v.queued ? 2 + 8 * random() : bell ? 4 + 12 * random() : 8 + 30 * random()) / honkRate
+      if (v.kind === 'rickshaw') continue
+      const wait = () => (v.queued ? 2 + 8 * random() : 8 + 30 * random()) / honkRate
       // Coming to a queue brings the next one forward.
       if (v.honkAt < 0) v.honkAt = time + wait() * random()
       else if (v.queued) v.honkAt = Math.min(v.honkAt, time + 10 / honkRate)

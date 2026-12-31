@@ -1,19 +1,31 @@
 /**
  * Soundscape: a looped test line with a station, roads and junctions, a building site, a lake and empty
  * land, to hear the city pass by (src/sound/ambience.ts) from a train that stops at the station and
- * has its own sounds (soundscape-train.ts). Boxes are the vehicles heard now; markers flash where a
- * one-off sounds. Only the levels are saved (soundMix); the rest is for this session.
+ * has its own sounds (soundscape-train.ts). Boxes are the vehicles heard now; balls mark where sounds
+ * come from (soundscape-gizmos.ts). Every sound goes through a channel of the mixing desk
+ * (src/sound/mixer.ts). Only the levels and the mix are saved (soundMix); the rest is for this session.
  */
 import * as T from 'three'
 import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js'
 import { buildConfigFolder } from '../../../src/editor/panel'
 import { registerLiveHandler } from '../../../src/editor/live'
 import { getConfig } from '../../../src/editor/store'
-import { DOOR_TIMING } from '../../../src/sim'
+import { DOOR_TIMING, stations } from '../../../src/sim'
 import { createAmbience } from '../../../src/sound/ambience'
+import { createAnnouncer } from '../../../src/sound/announcer'
+import { createAzan, type Prayer } from '../../../src/sound/azan'
+import azanDurations from '../../../src/sound/azan-clips.json'
+import { createAzanPlayer } from '../../../src/sound/azan-player'
+import { CHANNEL_COLOURS, DESK, type ChannelId } from '../../../src/sound/channels'
+import { createWatch } from '../../../src/sound/lines'
+import { createNormaliser } from '../../../src/sound/master'
+import { createMixer } from '../../../src/sound/mixer'
+import { createStationReverb, reverbShare, zoneAmount, type Zone } from '../../../src/sound/station-reverb'
 import type { CityDescription, Firing, Source } from '../../../src/sound/soundscape'
 import type { VehicleKind } from '../../../src/sound/traffic'
+import { createMixerUi } from '../mixer-ui'
 import { createDrive } from './sound-train'
+import { createGizmos } from './soundscape-gizmos'
 import { createTrainSound } from './soundscape-train'
 import type { CameraPreset, StudioAdapter } from './types'
 
@@ -42,6 +54,10 @@ const CITY: CityDescription = {
   water: [rect(-600, -170, -HALF_X - 14, 140)],
   open: [rect(-370, 180, -60, 380)],
 }
+/** The box the station's reverb is heard in: its platforms, up to the canopy. */
+const ZONE: Zone = { x: CITY.stations[0].x, z: CITY.stations[0].z, dirX: 1, dirZ: 0, halfLength: CITY.stations[0].length / 2, halfWidth: 7, bottom: DECK - 0.5, top: DECK + 6 }
+/** Mosques round the loop, for the calls to prayer: only loudspeakers, nothing is built for them. */
+const MOSQUES = [[-200, -340], [110, -140], [290, 110], [-170, 110], [-420, 330]].map(([x, z], i) => ({ id: `test-mosque-${i}`, x, z, at: [[x, 15, z]] }))
 /** Each vehicle's box: length, height, width and colour. */
 const BOXES: Record<VehicleKind, [number, number, number, number]> = {
   truck: [8, 3.2, 2.5, 0x3b6fd4],
@@ -51,9 +67,8 @@ const BOXES: Record<VehicleKind, [number, number, number, number]> = {
   cng: [2.8, 1.8, 1.4, 0x2fbf4a],
   rickshaw: [2.4, 1.6, 1.1, 0xff58b0],
 }
-const MARKS: Record<Source['kind'], number> = { crow: 0x222226, bird: 0x58c470, build: 0x9b7ad8, dog: 0x9a6b42 }
-/** Sources of the layers that stay put: the junctions' traffic and the platforms' crowd. */
-const LAYER_MARK = 0x35b7d6
+/** The mixer channel of each kind of one-off. */
+const MARKS = { crow: 'crows', bird: 'birds', build: 'works', dog: 'dogs' } as const satisfies Record<Source['kind'], ChannelId>
 
 type Point = { x: number; z: number; dirX: number; dirZ: number }
 /** The loop: straights and quarter turns, clockwise seen from above (+x east, +z south). */
@@ -267,36 +282,78 @@ export const adapter: StudioAdapter = {
 
     const ctx = new AudioContext()
     void ctx.suspend()
-    // city, train -> limiter -> meter -> speakers
+    // channels of the mixing desk -> normaliser (src/sound/master.ts) -> speakers, and a meter
+    const normaliser = createNormaliser(ctx, ctx.destination, getConfig('soundMix').normaliser)
     const meter = ctx.createAnalyser()
-    // Loud moments are rounded off rather than clipped, as in the Sound Mix panel.
-    const limiter = ctx.createWaveShaper()
-    limiter.curve = Float32Array.from({ length: 4097 }, (_, i) => {
-      const x = (i / 2048 - 1) * 2
-      return Math.abs(x) <= 0.7 ? x : Math.sign(x) * (0.7 + 0.28 * Math.tanh((Math.abs(x) - 0.7) / 0.28))
-    })
-    const half = ctx.createGain()
-    half.gain.value = 0.5
-    half.connect(limiter).connect(meter).connect(ctx.destination)
-    const cityOut = ctx.createGain()
-    cityOut.connect(half)
-    // The train is placed at its nearest point; how loud it is there is sound-space's to say.
-    const trainPlace = ctx.createPanner()
-    trainPlace.panningModel = 'equalpower'
-    trainPlace.rolloffFactor = 0
-    trainPlace.connect(half)
-    const trainOut = ctx.createGain()
-    trainOut.connect(trainPlace)
+    normaliser.output.connect(meter)
+    const desk = createMixer(ctx, normaliser.input, DESK, normaliser.output)
 
+    // One reverb for the station, fed by the train's, doors' and station's groups.
+    const reverb = createStationReverb(ctx, desk.master)
+    for (const id of ['train', 'door', 'station']) desk.group(id).connect(reverb.input)
+    /** What the mixer's inside and reverb tabs ask for and show. */
+    const listening = { preview: false, inside: false, doors: 0, zone: 0 }
+
+    /** The switches for all the city's sounds and all the train's, before the desk. */
+    const cityGates: GainNode[] = []
+    const trainGates: GainNode[] = []
+    function cityIn(channel: ChannelId) {
+      const gate = ctx.createGain()
+      gate.connect(desk.input(channel))
+      cityGates.push(gate)
+      return gate
+    }
+    // The train is placed at its nearest point; how loud it is there is sound-space's to say. Each of
+    // its channels has a panner of its own, so that the desk hears them apart.
+    const trainPlaces: PannerNode[] = []
+    function trainIn(channel: ChannelId) {
+      const panner = ctx.createPanner()
+      panner.panningModel = 'equalpower'
+      panner.rolloffFactor = 0
+      panner.connect(desk.input(channel))
+      trainPlaces.push(panner)
+      const gate = ctx.createGain()
+      // Always stereo into the panner, so that every channel is placed at the same level.
+      gate.channelCount = 2
+      gate.channelCountMode = 'explicit'
+      gate.connect(panner)
+      trainGates.push(gate)
+      return gate
+    }
+
+    function toggleMix() {
+      void (ctx.state === 'running' ? ctx.suspend() : ctx.resume())
+    }
     const markers = new Map<Source, number>()
     const flashed: number[] = []
-    const ambience = createAmbience(ctx, cityOut, CITY, {
+    let picked: string | null = null
+    const ambience = createAmbience(ctx, desk.input('street'), CITY, {
+      channel: cityIn,
       onFire({ source, seconds }: Firing) {
         const i = markers.get(source)
         if (i !== undefined) flashed[i] = ctx.currentTime + seconds
       },
     })
-    const trainSound = await stage.runBusy('Loading the train\'s sounds…', () => createTrainSound(ctx, trainOut))
+    const trainSound = await stage.runBusy('Loading the train\'s sounds…', () => createTrainSound(ctx, trainIn))
+    // The train's speakers, which also call the stops here.
+    const announcer = createAnnouncer(ctx, desk.input('announce'))
+    let watch = createWatch()
+    /** The station the train is coming to, as announced: round and round the line's names. */
+    let next = 1
+
+    const azan = createAzan(MOSQUES, azanDurations)
+    const azanPlayer = createAzanPlayer(ctx, azan, MOSQUES, {
+      output: (fajr) => desk.input(fajr ? 'azanFajr' : 'azanRegular'),
+      // The desk narrows the stereo itself.
+      width: () => 1,
+      doorsOpen: () => getConfig('soundMix').inside.doorsOpen,
+    })
+    /** Every mosque calls from the beginning, the first of them at once. */
+    function callNow(prayer: Prayer) {
+      void ctx.resume()
+      azan.clear()
+      azan.call(prayer, true)
+    }
 
     const sources = ambience.sourcesIn(-640, -450, 600, 480)
     const dots = new T.InstancedMesh(new T.OctahedronGeometry(1.2), new T.MeshBasicMaterial({ fog: false }), sources.length)
@@ -306,10 +363,13 @@ export const adapter: StudioAdapter = {
       const { x, y, z, kind } = sources[i]
       object.position.set(x, y + 0.5, z)
       object.rotation.set(0, 0, 0)
-      object.scale.setScalar(lit ? 4 : 1)
+      const channel = MARKS[kind]
+      const group = DESK.find((g) => g.channels.some(([id]) => id === channel))!.id
+      const heard = !desk.solo.size || desk.solo.has(channel) || desk.solo.has(group)
+      object.scale.setScalar(heard ? (lit ? 4 : 1) * (picked === channel ? 3 : 1) : 0)
       object.updateMatrix()
       dots.setMatrixAt(i, object.matrix)
-      dots.setColorAt(i, tint.set(lit ? 0xffffff : MARKS[kind]))
+      dots.setColorAt(i, tint.set(CHANNEL_COLOURS[channel]))
     }
     sources.forEach((source, i) => {
       markers.set(source, i)
@@ -317,10 +377,7 @@ export const adapter: StudioAdapter = {
       dot(i, false)
     })
     const lit = new Set<number>()
-    // Where the layers that stay put come from.
-    const along = CITY.stations[0].length / 4
-    for (const [x, y, z] of [...CITY.junctions.map((j) => [j.x, 3, j.z]), [stationX - along, DECK + 2.5, stationZ], [stationX + along, DECK + 2.5, stationZ]])
-      add(new T.SphereGeometry(1.2, 16, 10), LAYER_MARK, x, y, z)
+    let dotsSolo = ''
 
     const boxes = new T.InstancedMesh(new T.BoxGeometry(1, 1, 1), new T.MeshStandardMaterial({ roughness: 0.6, fog: false }), 10)
     boxes.frustumCulled = false
@@ -346,22 +403,45 @@ export const adapter: StudioAdapter = {
       if (boxes.instanceColor) boxes.instanceColor.needsUpdate = true
     }
 
-    const legend = document.createElement('div')
-    legend.style.cssText = 'position:absolute;left:12px;bottom:52px;z-index:5;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.7);color:#fff;font:12px/1.6 sans-serif;pointer-events:none'
-    const swatch = (colour: number, text: string, round = false) =>
-      `<div><span style="display:inline-block;width:10px;height:10px;margin-right:6px;border:1px solid #888;border-radius:${round ? 5 : 0}px;background:#${colour.toString(16).padStart(6, '0')}"></span>${text}</div>`
-    legend.innerHTML = [
-      '<b>Vehicles heard</b>',
-      ...Object.entries(BOXES).map(([kind, box]) => swatch(box[3], kind === 'cng' ? 'CNG' : kind)),
-      '<b>One-offs (flash white)</b>',
-      ...Object.entries(MARKS).map(([kind, colour]) => swatch(colour, kind === 'build' ? 'construction' : kind, true)),
-      swatch(LAYER_MARK, 'junction traffic, platform crowd', true),
-    ].join('')
-    stage.renderer.domElement.parentElement!.append(legend)
+    const gizmos = createGizmos(root, stage.renderer.domElement, stage.camera, desk, (channel) => ui.playing(channel))
+    cars.forEach((_, i) => gizmos.addCar(i, CAR))
+    const along = length / 4
+    for (const x of [-along, along]) gizmos.add('station', stationX + x, DECK + 2.5, stationZ, 'Platform crowd', ['crowd'])
+    for (const side of [-1, 1]) {
+      for (let x = -60; x <= 60; x += 20) gizmos.add('station', stationX + x, DECK + 1.8, stationZ + side * 2.4, 'Platform doors (heard from the train)', ['beeps'])
+      for (const x of [-along, along]) gizmos.add('station', stationX + x, DECK + 4.8, stationZ + side * 3, 'Announcements (the train\'s speakers, heard all round)', ['announce'])
+    }
+    for (const { x, z } of CITY.junctions) gizmos.add('city', x, 3, z, 'Junction traffic', ['junction'])
+    for (const { x, z } of MOSQUES) gizmos.add('azan', x, 15, z, 'Mosque loudspeaker', ['azanRegular', 'azanFajr'])
+    const select = (channel: string | null) => {
+      picked = channel
+      gizmos.select(channel)
+      sources.forEach((_, i) => dot(i, lit.has(i)))
+      dots.instanceMatrix.needsUpdate = dots.instanceColor!.needsUpdate = true
+    }
+    gizmos.addZone(ZONE)
+    const ui = createMixerUi(stage.renderer.domElement.parentElement!, {
+      desk,
+      live: { time: () => (ctx.state === 'running' ? ctx.currentTime : null), toggle: toggleMix },
+      inside: {
+        preview: (on) => (listening.preview = on),
+        status: () => (listening.inside ? `INSIDE the train${listening.preview ? ' (preview)' : ''} · doors ${Math.round(listening.doors * 100)}% open` : 'outside the train'),
+        reverbStatus: () => `listener ${Math.round(listening.zone * 100)}% in the station zone · reverb ${reverb.active() ? 'running' : 'idle'}`,
+      },
+      onSelect: select,
+      toggles: (['train', 'station', 'city', 'azan'] as const).map((kind) => ({
+        label: kind,
+        on: true,
+        set(on: boolean) {
+          gizmos.shown[kind] = on
+          if (kind === 'city') dots.visible = on
+        },
+      })),
+    })
 
     const state = {
       speed: 40, run: true, stops: true, mode: 'follow' as Mode, spot: 'junction' as Spot,
-      city: true, train: true, markers: true, busyness: 0, voices: '0', ms: 0,
+      city: true, train: true, busyness: 0, voices: '0', ms: 0,
     }
     let travelled = START.station
     const physics = createDrive()
@@ -388,6 +468,7 @@ export const adapter: StudioAdapter = {
         }
         drive.notch = 0
         if (drive.stopped >= 13) {
+          next = (next % (stations.length - 1)) + 1
           drive.stopped = -1
           drive.gone = drive.standing = true
         }
@@ -471,22 +552,51 @@ export const adapter: StudioAdapter = {
     }
 
     const forward = new T.Vector3()
+    /** How far is left to the stop, for the announcements; a train just leaving has a whole lap. */
+    function ahead() {
+      const left = (STOP_AT - travelled + LOOP) % LOOP
+      return drive.gone && left < 200 ? LOOP : left
+    }
+    function watched(speed: number, distance: number) {
+      return watch({
+        from: 0, to: stations.length - 1, next, speed, distance,
+        doors: drive.stopped >= 0 ? 1 : 0, dwell: 13 - drive.stopped, complete: false,
+      })
+    }
     function hear() {
       const mix = getConfig('soundMix')
+      desk.set(mix.mixer)
+      normaliser.set(mix.normaliser)
       stage.camera.getWorldDirection(forward)
       const [x, y, z] = state.mode === 'trackside' ? SPOTS[state.spot].eye : stage.camera.position.toArray()
       if (ctx.state !== 'running') return
       const near = beside(x, y, z)
       const open = doorsOpen()
-      cityOut.gain.setTargetAtTime(state.city ? 1 : 0, ctx.currentTime, 0.1)
-      trainOut.gain.setTargetAtTime(state.train ? 1 : 0, ctx.currentTime, 0.1)
+      for (const [gates, on] of [[cityGates, state.city], [trainGates, state.train]] as const)
+        for (const gate of gates) gate.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.1)
+      // Previewing, everything is heard as from a seat, wherever the camera is.
+      if (listening.preview) local.set(0, SPACE_DECK + 2.5, INSIDE)
       const heard = trainSound.update({ train: true, speed: drive.speed, notch: drive.notch, inside: false, oldNoise: false }, local, open)
       // Inside, the train is all round; outside, it is heard from where it is.
       const at = heard.inside ? [x, y, z] : [near.x, DECK + 1.5, near.z]
-      if (trainPlace.positionX) [trainPlace.positionX, trainPlace.positionY, trainPlace.positionZ].forEach((param, i) => {
-        if (param.value !== Math.fround(at[i])) param.setValueAtTime(at[i], ctx.currentTime)
-      })
-      ambience.update({ x, y, z, fx: forward.x, fz: forward.z, inside: heard.inside, doors: open }, mix.ambience)
+      for (const place of trainPlaces) {
+        if (!place.positionX) continue
+        ;[place.positionX, place.positionY, place.positionZ].forEach((param, i) => {
+          if (param.value !== Math.fround(at[i])) param.setValueAtTime(at[i], ctx.currentTime)
+        })
+      }
+      if (state.run && state.stops)
+        for (const group of watched(drive.speed, drive.stopped >= 0 ? 0 : ahead()))
+          announcer.say(group.map(({ cue, station }) => ({ cue, station: stations[station].en })))
+      announcer.hear(mix.announce * (heard.inside ? 1 : heard.track), heard.inside)
+      const listener = { x, y, z, fx: forward.x, fz: forward.z, inside: heard.inside, doors: open }
+      desk.interior(mix.interior, heard.inside, open)
+      listening.inside = heard.inside
+      listening.doors = open
+      listening.zone = zoneAmount(ZONE, x, y, z, mix.stationReverb.fade)
+      reverb.update(mix.stationReverb, listening.zone * reverbShare(heard.inside, open, mix.stationReverb.inside))
+      ambience.update(listener, mix.ambience)
+      azanPlayer.update(listener, mix.azan)
       if (!drive.speed) drive.standing = true
       else if (drive.standing && drive.notch > 0 && drive.speed >= mix.thumpSpeed) {
         drive.standing = false
@@ -500,14 +610,16 @@ export const adapter: StudioAdapter = {
       drive.gone = false
       drive.speed = at === START.station ? state.speed : 0
       physics.reset(drive.speed)
+      announcer.clear()
+      watch = createWatch()
+      // Put down on its way, the train does not say that it has just left.
+      watched(drive.speed, LOOP)
       moveTrain()
       if (state.mode === 'follow' || state.mode === 'inside') view()
     }
 
     const play = panel.addFolder({ title: 'Play' })
-    play.addButton({ title: 'Start / pause' }).on('click', () => {
-      void (ctx.state === 'running' ? ctx.suspend() : ctx.resume())
-    })
+    play.addButton({ title: 'Start / pause' }).on('click', toggleMix)
     play.addBinding(state, 'city', { label: 'city sounds' })
     play.addBinding(state, 'train', { label: 'train sounds' })
     play.addBinding(state, 'speed', { label: 'speed km/h', min: 0, max: 100, step: 1 })
@@ -524,16 +636,19 @@ export const adapter: StudioAdapter = {
       panel.refresh()
       view()
     })
-    play.addBinding(state, 'markers').on('change', () => (dots.visible = state.markers))
     play.addBinding(state, 'busyness', { readonly: true, format: (v: number) => v.toFixed(2) })
     play.addBinding(state, 'voices', { readonly: true })
     play.addBinding(state, 'ms', { label: 'update ms', readonly: true, format: (v: number) => v.toFixed(3) })
+
+    play.addButton({ title: 'Play azan now' }).on('click', () => callNow('dhuhr'))
+    play.addButton({ title: 'Play Fajr azan now' }).on('click', () => callNow('fajr'))
 
     const config = buildConfigFolder(panel, 'soundMix')
     const levels = config.folder.children.find((child: object) => 'title' in child && child.title === 'Ambience')
     if (levels && 'expanded' in levels) levels.expanded = true
     const unregister = registerLiveHandler('soundMix', hear)
 
+    watched(drive.speed, LOOP)
     moveTrain()
     view()
 
@@ -544,7 +659,11 @@ export const adapter: StudioAdapter = {
       pose: { ...stage.getPose(), mode: 'orbit' },
       update(dt) {
         // Paused, the train stands too, so that it starts where it was put.
-        if (ctx.state === 'running') run(Math.min(dt, 0.1))
+        if (ctx.state === 'running') {
+          run(Math.min(dt, 0.1))
+          // No clock of the day here: only the calls asked for, in real time.
+          azan.tick(Math.min(dt, 0.25), { hour: 12, jumps: 0, frozen: true })
+        }
         moveTrain()
         if ((state.mode === 'follow' || state.mode === 'inside') && stage.camera.position.distanceTo(seen) > 80) {
           state.mode = 'free'
@@ -554,6 +673,13 @@ export const adapter: StudioAdapter = {
         seen.copy(stage.camera.position)
         hear()
         moveVehicles()
+        gizmos.zoneFade = getConfig('soundMix').stationReverb.fade
+        gizmos.update(cars, ambience.vehicles())
+        const soloed = [...desk.solo].join()
+        if (soloed !== dotsSolo) {
+          dotsSolo = soloed
+          select(picked)
+        }
         for (const i of lit) {
           if (flashed[i] > ctx.currentTime) continue
           lit.delete(i)
@@ -576,11 +702,16 @@ export const adapter: StudioAdapter = {
         meter.getFloatTimeDomainData(samples)
         const peak = samples.reduce((max, v) => Math.max(max, Math.abs(v)), 0)
         const db = peak > 0 ? (20 * Math.log10(peak)).toFixed(0) : '-∞'
-        return `${drive.speed.toFixed(0)} km/h notch ${drive.notch} · busyness ${heard.busyness.toFixed(2)} · vehicles ${heard.vehicles} · horns ${heard.horns} (${heard.honked}) · layers ${heard.layers} · files ${heard.files}, ${(heard.bytes / 2 ** 20).toFixed(0)} MB · update ${heard.ms.toFixed(2)} ms · peak ${db} dB${peak >= 1 ? ' CLIPPING' : ''}`
+        return `${drive.speed.toFixed(0)} km/h notch ${drive.notch} · busyness ${heard.busyness.toFixed(2)} · mosques ${azanPlayer.stats().voices} · vehicles ${heard.vehicles} · horns ${heard.horns} (${heard.honked}) · layers ${heard.layers} · files ${heard.files}, ${(heard.bytes / 2 ** 20).toFixed(0)} MB · update ${heard.ms.toFixed(2)} ms · peak ${db} dB${peak >= 1 ? ' CLIPPING' : ''} · limiter ${normaliser.reduction().toFixed(1)} dB`
       },
       dispose() {
-        legend.remove()
+        ui.dispose()
+        gizmos.dispose()
+        announcer.clear()
+        azanPlayer.dispose()
         ambience.dispose()
+        reverb.dispose()
+        desk.dispose()
         unregister()
         config.dispose()
         void ctx.close()

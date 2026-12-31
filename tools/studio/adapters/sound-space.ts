@@ -66,16 +66,23 @@ export function listen(camera: T.Vector3): Heard {
   const fan = nearest(fans, FAN_Y)
   // Fades with distance from the nearest part of the train.
   const away = Math.hypot(x, y - 2, z - Math.min(LENGTH, Math.max(0, z)))
-  const far = 1 / (1 + Math.max(0, away - 4) / 14)
+  // Outside, it swells as the train comes and dies as it goes: every car adds, the near ones by far
+  // the most. Level with the middle of the train it is as loud as from the nearest part alone.
+  const along = (at: number) =>
+    cars.reduce((sum, i) => sum + 1 / (1 + (Math.hypot(x, y - 2, Math.max(0, i * CAR - at, at - (i + 1) * CAR)) / 16) ** 4) ** 2, 0)
+  // Made up for what the falloff and the outside shares take off, so that it is as loud as before.
+  // Loudest with the middle of the train level with the listener.
+  const crest = 1 / (1 + ((z - LENGTH / 2) / 100) ** 2)
+  const far = 1.35 * crest * Math.min(1, Math.sqrt(along(z) / along(LENGTH / 2))) / (1 + Math.max(0, Math.hypot(x, y - 2) - 4) / 14)
   const nearBogie = Math.exp(-bogie / 3.5)
   // Inside, how loud each sound is comes from the mix's own inside levels.
   if (inside) return { inside, track: 1, collector: 1, roof: 1, fan: 0, wind: 1, pass: 1, deck: 1, station: 1, street: 1 }
   const above = Math.min(1, Math.max(0, (y - 2.5) / 2))
   // Distance to the viaduct itself: its deck, or the line of piers under it.
-  const along = z - Math.min(LENGTH + 20, Math.max(-20, z))
+  const beyond = z - Math.min(LENGTH + 20, Math.max(-20, z))
   const toViaduct = Math.min(
-    Math.hypot(Math.max(0, Math.abs(x) - 5), y - Math.min(-0.25, Math.max(-1.65, y)), along),
-    Math.hypot(Math.max(0, Math.abs(x) - 1), Math.max(0, y + 1.65), along),
+    Math.hypot(Math.max(0, Math.abs(x) - 5), y - Math.min(-0.25, Math.max(-1.65, y)), beyond),
+    Math.hypot(Math.max(0, Math.abs(x) - 1), Math.max(0, y + 1.65), beyond),
   )
   const below = y < -0.5
   return {

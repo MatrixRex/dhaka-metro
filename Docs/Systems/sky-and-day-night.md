@@ -1,7 +1,7 @@
 # Sun, sky, day and night
 
 ## What it does
-A clock moves the sun over Dhaka (latitude 23.78°, declination 10°: rise about 05:42, set about 18:18). Light, fog, sky, lit windows and lamps follow it. A day is 24 minutes at 1×.
+A clock moves the sun over Dhaka (latitude 23.78°, declination 10°: rise about 05:42, set about 18:18). Light, fog, sky, lit windows and lamps follow it. At 1× an hour is 4 minutes and a day is 96.
 
 ## Key files
 - [sun.ts](../../src/sun.ts): sun position. [daynight.ts](../../src/daynight.ts): clock and keyframes.

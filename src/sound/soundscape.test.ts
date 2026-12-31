@@ -120,7 +120,7 @@ test('they queue at junctions, and sound their horns', () => {
   assert.ok(near.queued > 100, `${near.queued}`)
   assert.ok(near.honks.length > 20)
   assert.ok(near.honks.some((h) => h.queued))
-  assert.ok(near.honks.some((h) => h.kind === 'rickshaw'))
+  assert.ok(!near.honks.some((h) => h.kind === 'rickshaw'))
 })
 
 test('no vehicles away from the roads', () => {

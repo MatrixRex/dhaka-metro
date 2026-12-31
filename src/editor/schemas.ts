@@ -10,6 +10,8 @@ import lodQualityDefaults from '../lod/quality.json' with { type: 'json' }
 import trafficDefaults from '../traffic/params.json' with { type: 'json' }
 import wallgenDefaults from '../wallgen/params.json' with { type: 'json' }
 import soundMixDefaults from '../sound/mix.json' with { type: 'json' }
+import { DESK } from '../sound/channels.ts'
+import { MAX_DB, MIN_DB } from '../sound/mixer.ts'
 import type { WallgenParams as WallgenConfig } from '../wallgen/types.ts'
 import type { TrafficParams } from '../traffic/types.ts'
 import type { LodConfig, LodQualityConfig, QualityName, SkipLod0Key } from '../lod/types.ts'
@@ -542,6 +544,63 @@ function wallgenParams(): ParamSpec[] {
   ]
 }
 
+/** The last stage before the speakers (src/sound/master.ts). */
+function normaliserParams(): ParamSpec[] {
+  const folder = 'Normaliser'
+  const number = (path: string, label: string, min: number, max: number, step: number): ParamSpec => ({ type: 'number', path: `normaliser.${path}`, label, folder, min, max, step })
+  const toggle = (path: string, label: string): ParamSpec => ({ type: 'boolean', path: `normaliser.${path}`, label, folder })
+  return [
+    toggle('on', 'Normaliser on'),
+    number('lowCut', 'Low cut (Hz)', 20, 120, 1),
+    toggle('limiter', 'Limiter on'),
+    number('ceiling', 'Ceiling (dBFS)', -6, -0.1, 0.1),
+    toggle('leveller', 'Leveller on'),
+    number('threshold', 'Leveller threshold (dB)', -40, 0, 1),
+    number('ratio', 'Leveller ratio', 1, 6, 0.1),
+  ]
+}
+
+/** The Studio mixing desk's strips; its own panel edits them (tools/studio/mixer-ui.ts). */
+function mixerParams(): ParamSpec[] {
+  const number = (path: string, min: number, max: number): ParamSpec => ({ type: 'number', path, label: path, min, max, step: 0.01, hidden: true })
+  const strips = [
+    ...DESK.map((group) => `mixer.groups.${group.id}`),
+    ...DESK.flatMap((group) => group.channels.map(([id]) => `mixer.channels.${id}`)),
+  ]
+  return [
+    number('mixer.output.db', MIN_DB, MAX_DB),
+    number('mixer.output.width', 0, 1),
+    number('mixer.output.balance', -1, 1),
+    ...strips.flatMap((strip): ParamSpec[] => [
+      number(`${strip}.db`, MIN_DB, MAX_DB),
+      { type: 'boolean', path: `${strip}.mute`, label: `${strip}.mute`, hidden: true },
+    ]),
+  ]
+}
+
+/** Each mixer group inside the train (src/sound/interior.ts), and the stations' reverb (station-reverb.ts). */
+function interiorParams(): ParamSpec[] {
+  const reverb = (path: string, label: string, min: number, max: number, step: number): ParamSpec => ({ type: 'number', path: `stationReverb.${path}`, label, folder: 'Station reverb', min, max, step })
+  return [
+    ...DESK.flatMap((group): ParamSpec[] =>
+      (
+        [
+          ['db', MIN_DB, MAX_DB, 0.1],
+          ['muffle', 100, 20000, 10],
+          ['open', 0, 1, 0.01],
+        ] as const
+      ).map(([key, min, max, step]) => ({ type: 'number', path: `interior.${group.id}.${key}`, label: `interior.${group.id}.${key}`, min, max, step, hidden: true })),
+    ),
+    { type: 'boolean', path: 'stationReverb.on', label: 'Station reverb on', folder: 'Station reverb' },
+    reverb('amount', 'Amount', 0, 1.5, 0.01),
+    reverb('decay', 'Decay (s)', 0.3, 3, 0.05),
+    reverb('preDelay', 'Pre-delay (ms)', 0, 80, 1),
+    reverb('damping', 'Damping: highs above (Hz)', 500, 16000, 100),
+    reverb('fade', 'Zone fade (m)', 0, 30, 0.5),
+    reverb('inside', 'Heard in the closed train', 0, 1, 0.01),
+  ]
+}
+
 export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } = {
   glass: {
     name: 'glass',
@@ -805,7 +864,7 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
     label: 'Mix levels',
     file: 'src/sound/mix.json',
     defaults: deepClone(soundMixDefaults),
-    params: (
+    params: [...(
       [
         ['master', 'Master', undefined, 0, 1.5, 0.01],
         ['announce', 'Announcements', undefined, 0, 2, 0.01],
@@ -845,6 +904,22 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
         ['inside.platformBeeps', 'Platform beeps, doors shut', 'Inside the train (times outside)', 0, 1, 0.01],
         ['inside.trainMuffle', 'Muffle: train sounds (Hz)', 'Inside the train (times outside)', 200, 20000, 100],
         ['inside.outsideMuffle', 'Muffle: outside world (Hz)', 'Inside the train (times outside)', 200, 20000, 100],
+        ['outside.whine', 'Motor whine', 'Outside the train (times)', 0, 3, 0.01],
+        ['outside.motors', 'Old motor loops', 'Outside the train (times)', 0, 2, 0.01],
+        ['outside.surge', 'Power 4 surge', 'Outside the train (times)', 0, 2, 0.01],
+        ['outside.rumble', 'Rumble', 'Outside the train (times)', 0, 2, 0.01],
+        ['outside.rumbleDip', 'Rumble at 230 Hz (dB)', 'Outside the train (times)', -18, 6, 0.5],
+        ['outside.deck', 'Viaduct rumble (game)', 'Outside the train (times)', 0, 3, 0.01],
+        ['outside.ring', 'Wheel ringing and hiss', 'Outside the train (times)', 0, 3, 0.01],
+        ['outside.rolling', 'Wheel rolling', 'Outside the train (times)', 0, 2, 0.01],
+        ['outside.joints', 'Rail joints', 'Outside the train (times)', 0, 2, 0.01],
+        ['outside.rattle', 'Rattle', 'Outside the train (times)', 0, 2, 0.01],
+        ['outside.mechanical', 'Bogies and body', 'Outside the train (times)', 0, 2, 0.01],
+        ['outside.wind', 'Wind at speed', 'Outside the train (times)', 0, 2, 0.01],
+        ['outside.whoosh', 'Mast whooshes', 'Outside the train (times)', 0, 2, 0.01],
+        ['outside.pantograph', 'Pantograph', 'Outside the train (times)', 0, 2, 0.01],
+        ['outside.hum', 'Machinery hum', 'Outside the train (times)', 0, 2, 0.01],
+        ['outside.aircon', 'Air con', 'Outside the train (times)', 0, 2, 0.01],
         ['station.low', 'Low', 'Station levels', 0, 2, 0.01],
         ['station.mid', 'Mid', 'Station levels', 0, 2, 0.01],
         ['station.heavy', 'Heavy', 'Station levels', 0, 2, 0.01],
@@ -862,13 +937,19 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
         ['ambience.traffic', 'Junction traffic', 'Ambience', 0, 2, 0.01],
         ['ambience.crowd', 'Station crowd', 'Ambience', 0, 2, 0.01],
         ['ambience.vehicles', 'Passing vehicles', 'Ambience', 0, 2, 0.01],
-        ['ambience.horns', 'Horns and bells', 'Ambience', 0, 2, 0.01],
+        ['ambience.horns', 'Horns', 'Ambience', 0, 2, 0.01],
         ['ambience.insideLevel', 'Inside train: city level', 'Ambience', 0, 1, 0.01],
         ['ambience.insideMuffle', 'Inside train: city low-pass (Hz)', 'Ambience', 100, 20000, 10],
         ['ambience.insideLoud', 'Inside train: horns and trucks', 'Ambience', 0, 1, 0.01],
         ['ambience.insideLoudMuffle', 'Inside train: horns low-pass (Hz)', 'Ambience', 100, 20000, 10],
+        ['azan.level', 'Azan', 'Azan', 0, 2, 0.01],
+        ['azan.insideLevel', 'Inside train: azan level', 'Azan', 0, 1, 0.01],
+        ['azan.insideMuffle', 'Inside train: azan low-pass (Hz)', 'Azan', 100, 20000, 10],
+        ['azan.echo', 'Echo off the streets', 'Azan', 0, 1, 0.01],
+        ['azan.ref', 'Full loudness within (m)', 'Azan', 5, 300, 1],
+        ['azan.range', 'Heard up to (m)', 'Azan', 100, 3000, 10],
       ] as const
-    ).map(([path, label, folder, min, max, step]): ParamSpec => ({ type: 'number', path, label, folder, min, max, step })),
+    ).map(([path, label, folder, min, max, step]): ParamSpec => ({ type: 'number', path, label, folder, min, max, step })), ...normaliserParams(), ...mixerParams(), ...interiorParams()],
   },
   wallgen: {
     name: 'wallgen',

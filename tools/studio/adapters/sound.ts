@@ -7,7 +7,10 @@ import { registerLiveHandler } from '../../../src/editor/live'
 import { getConfig } from '../../../src/editor/store'
 import { createAnnouncer } from '../../../src/sound/announcer'
 import { CUES, type Cue } from '../../../src/sound/lines'
+import { createNormaliser } from '../../../src/sound/master'
 import { createClips, THUMP_CLIP } from '../../../src/sound/clips'
+import { createExterior } from '../../../src/sound/exterior'
+import { createWhine } from '../../../src/sound/motor-whine'
 import { DOOR_TIMING, stations } from '../../../src/sim'
 import { createScene, listen, nearness, PRESETS } from './sound-space'
 import { createDrive, createRunning, createSynth, METAL_SOUNDS, motorStages, RUN_CLIPS, SCREECH_LOOP, SURGE_LOOP, TRAIN_LOOPS, trainLoops } from './sound-train'
@@ -60,7 +63,7 @@ export const adapter: StudioAdapter = {
         }),
     )
 
-    // sources -> bus -> muffle -> master -> meter -> speakers
+    // sources -> bus -> muffle -> master -> normaliser (src/sound/master.ts) -> speakers, and a meter
     // The station crowd and test sounds also pass through the station's reverb.
     const bus = ctx.createGain()
     const station = ctx.createGain()
@@ -76,16 +79,9 @@ export const adapter: StudioAdapter = {
     bus.connect(muffle)
     muffle.connect(master)
     station.connect(reverb).connect(wet).connect(bus)
-    // Loud moments are rounded off rather than clipped: untouched up to 0.7, never past 0.98.
-    const limiter = ctx.createWaveShaper()
-    limiter.curve = Float32Array.from({ length: 4097 }, (_, i) => {
-      const x = (i / 2048 - 1) * 2
-      return Math.abs(x) <= 0.7 ? x : Math.sign(x) * (0.7 + 0.28 * Math.tanh((Math.abs(x) - 0.7) / 0.28))
-    })
-    // The shaper reads -1 to 1, so the signal goes in at half size and the curve covers -2 to 2.
-    const half = ctx.createGain()
-    half.gain.value = 0.5
-    master.connect(half).connect(limiter).connect(meter).connect(ctx.destination)
+    const normaliser = createNormaliser(ctx, ctx.destination, getConfig('soundMix').normaliser)
+    master.connect(normaliser.input)
+    normaliser.output.connect(meter)
 
     function gain(to: AudioNode) {
       const node = ctx.createGain()
@@ -136,9 +132,16 @@ export const adapter: StudioAdapter = {
     const rumbleMuffle = ctx.createBiquadFilter()
     rumbleMuffle.type = 'lowpass'
     rumbleMuffle.connect(heardDeck)
+    // Dips the rumble's middle outside; flat inside.
+    const dip = ctx.createBiquadFilter()
+    dip.type = 'peaking'
+    dip.frequency.value = 230
+    dip.Q.value = 0.8
+    dip.gain.value = 0
+    dip.connect(rumbleMuffle)
     const trainSources = new Map<string, AudioBufferSourceNode>()
     for (const [id, url] of Object.entries(TRAIN_LOOPS)) {
-      const node = gain(id === 'aircon' ? heardRoof : id.startsWith('rumble') ? rumbleMuffle : trainMuffle)
+      const node = gain(id === 'aircon' ? heardRoof : id.startsWith('rumble') ? dip : trainMuffle)
       node.gain.value = 0
       gains.set(`train.${id}`, node)
       const source = ctx.createBufferSource()
@@ -201,6 +204,7 @@ export const adapter: StudioAdapter = {
     const announcer = createAnnouncer(ctx, master)
     const synthGain = gain(heardTrack)
     const running = createRunning(ctx, { track: trainMuffle, wind: heardWind, pass: heardPass, hum: heardRoof, fan: heardFan, collector: heardCollector }, {
+      rolling: buffers.get(METAL_SOUNDS.rolling)!,
       air: buffers.get(METAL_SOUNDS.air)!,
       buffet: buffers.get(METAL_SOUNDS.buffet)!,
       rattle: buffers.get(METAL_SOUNDS.rattle)!,
@@ -208,6 +212,8 @@ export const adapter: StudioAdapter = {
       joints: [METAL_SOUNDS.joint1, METAL_SOUNDS.joint2, METAL_SOUNDS.joint3, METAL_SOUNDS.joint4].map((url) => buffers.get(url)!),
       whooshes: [METAL_SOUNDS.whoosh1, METAL_SOUNDS.whoosh2, METAL_SOUNDS.whoosh3, METAL_SOUNDS.whoosh4].map((url) => buffers.get(url)!),
     })
+    const exterior = createExterior(ctx, { rumble: rumbleMuffle, roll: trainMuffle })
+    const whine = createWhine(ctx, trainMuffle)
     const physics = createDrive()
     const synth = createSynth(ctx, synthGain)
 
@@ -318,7 +324,7 @@ export const adapter: StudioAdapter = {
       const through = (cutoff: number) => (heard.inside ? cutoff * (20000 / cutoff) ** leak : 20000)
       /** How loud a sound is inside the car, as a share of its level outside. */
       const within = (id: Exclude<keyof typeof mix.inside, 'trainMuffle' | 'outsideMuffle' | 'doorsOpen' | 'platformBeeps'>) => {
-        if (!heard.inside) return 1
+        if (!heard.inside) return (mix.outside as Partial<Record<string, number>>)[id] ?? 1
         const share = mix.inside[id]
         return id === 'station' || id === 'street' || id === 'environment' ? share + Math.max(0, 1 - share) * leak : share
       }
@@ -335,8 +341,12 @@ export const adapter: StudioAdapter = {
       fourth.set(stages.fourth > 0 && (state.notch > 0 || state.speed > 4))
       // The fourth layer climbs a little with speed, like the others, without leaving its own range.
       ramp(fourth.source.playbackRate, 0.88 + 0.18 * Math.min(1, state.speed / 70))
-      ramp(fourth.level, 2 * stages.fourth * mix.train.p4 * within('motors'))
-      ramp(screech.level, within('motors'))
+      ramp(fourth.level, 2 * stages.fourth * mix.train.p4 * (heard.inside ? mix.inside.motors : mix.outside.surge))
+      ramp(screech.level, heard.inside ? mix.inside.motors : 1)
+      whine.set(state.train ? state.speed : 0, state.notch, heard.inside ? 0 : mix.outside.whine)
+      ramp(dip.gain, heard.inside ? 0 : mix.outside.rumbleDip)
+      // The rumble is from its recorded loops here; the made layer is for the game.
+      exterior.set(state.train ? state.speed : 0, 0, heard.inside ? 0 : mix.outside.ring)
       for (const [id, { gain: level, rate }] of Object.entries(trainLoops(state, mix.train))) {
         const family = id === 'aircon' ? 'aircon' : id.startsWith('rumble') ? 'rumble' : 'motors'
         ramp(gains.get(`train.${id}`)!.gain, level * within(family), BLEND)
@@ -345,7 +355,7 @@ export const adapter: StudioAdapter = {
       for (const filter of [trainMuffle, rumbleMuffle]) ramp(filter.frequency, heard.inside ? mix.inside.trainMuffle : 20000)
       ramp(outer.frequency, through(mix.inside.trainMuffle))
       clips.hear(mix.train.doors, heard.inside, open, mix.inside.platformBeeps)
-      ramp(synthGain.gain, mix.train.synth * within('motors'))
+      ramp(synthGain.gain, mix.train.synth * (heard.inside ? mix.inside.motors : 1))
       const levels = { ...mix.train }
       for (const id of ['rolling', 'rattle', 'mechanical', 'joints', 'hum', 'wind', 'whoosh', 'pantograph'] as const) levels[id] *= within(id)
       const travelled = running(
@@ -363,6 +373,7 @@ export const adapter: StudioAdapter = {
         ramp(node.gain, heard[name as keyof typeof groups] * share, 0.15)
       }
       ramp(master.gain, mix.master)
+      normaliser.set(mix.normaliser)
       // The same speaker the game uses; without the camera it is heard as from inside.
       announcer.hear(mix.announce, state.camera ? heard.inside : true)
       ramp(muffle.frequency, through(mix.inside.outsideMuffle))
@@ -500,7 +511,7 @@ export const adapter: StudioAdapter = {
     })
     train.addButton({ title: 'Horn' }).on('click', horn)
     train.addButton({ title: 'Emergency screech' }).on('click', tryScreech)
-    toggle(train, 'oldNoise', 'old synth rumble')
+    toggle(train, 'oldNoise', 'old synth wind and brakes')
     train.addButton({ title: 'Play motor start-up' }).on('click', () => playRun(RUN_CLIPS.startup))
     train.addButton({ title: 'Stop' }).on('click', stopClip)
 

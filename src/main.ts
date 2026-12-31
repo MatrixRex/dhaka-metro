@@ -372,6 +372,8 @@ function reset() {
 function show(title: string) {
   paused = true
   audio.horn(false)
+  // At once: a hidden tab draws no more frames.
+  audio.hush()
   dialog.classList.toggle('wide', title === 'Map')
   label('title', title)
   document.body.classList.remove('immersive')
@@ -383,7 +385,7 @@ function show(title: string) {
       controls.map(([k, t]) => `<p>${t}<kbd>${k}</kbd></p>`).join('') +
       '</div><p>Stop within 6 m of the marker. Open the doors, wait five seconds, then close them to depart.</p>'
   else if (title === 'Settings')
-    content = `<small>GRAPHICS</small><div class="choices">${levels.map((q) => '<button class="' + (q === quality ? 'selected' : '') + '" data-level="' + q + '">' + q + '</button>').join('')}</div><p>Auto adjusts resolution and view distance to target 60 FPS. A higher level adds its train and station lights when the game is next loaded.</p><small>MOTION BLUR</small><div class="choices">${(['off', 'low', 'high'] as const).map((b) => '<button class="' + (b === world.blur ? 'selected' : '') + '" data-blur="' + b + '">' + b[0].toUpperCase() + b.slice(1) + '</button>').join('')}</div><small>TIME OF DAY</small><p>Now <b id="now">${timeOfDay(world.clock.hour)}</b> · a run starts at <select id="hour">${Array.from({ length: 48 }, (_, i) => `<option value="${i / 2}"${i / 2 === time.hour ? ' selected' : ''}>${timeOfDay(i / 2)}</option>`).join('')}</select></p><div class="choices">${speeds.map(([v, name]) => '<button class="' + (v === (world.clock.frozen ? 0 : world.clock.speed) ? 'selected' : '') + '" data-speed="' + v + '">' + name + '</button>').join('')}</div><p>The clock runs while you drive. At 1× a whole day takes 24 minutes.</p><small>ACTIVE RENDERER</small><p id="gpu"></p><p>${world.stats()}</p><p>On Windows, set your browser to High performance in System → Display → Graphics and restart it to request the dedicated GPU.</p><small>ABOUT</small><p>Map data © OpenStreetMap contributors, available under the <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">Open Database License</a>.</p>`
+    content = `<small>GRAPHICS</small><div class="choices">${levels.map((q) => '<button class="' + (q === quality ? 'selected' : '') + '" data-level="' + q + '">' + q + '</button>').join('')}</div><p>Auto adjusts resolution and view distance to target 60 FPS. A higher level adds its train and station lights when the game is next loaded.</p><small>MOTION BLUR</small><div class="choices">${(['off', 'low', 'high'] as const).map((b) => '<button class="' + (b === world.blur ? 'selected' : '') + '" data-blur="' + b + '">' + b[0].toUpperCase() + b.slice(1) + '</button>').join('')}</div><small>TIME OF DAY</small><p>Now <b id="now">${timeOfDay(world.clock.hour)}</b> · a run starts at <select id="hour">${Array.from({ length: 48 }, (_, i) => `<option value="${i / 2}"${i / 2 === time.hour ? ' selected' : ''}>${timeOfDay(i / 2)}</option>`).join('')}</select></p><div class="choices">${speeds.map(([v, name]) => '<button class="' + (v === (world.clock.frozen ? 0 : world.clock.speed) ? 'selected' : '') + '" data-speed="' + v + '">' + name + '</button>').join('')}</div><p>The clock runs while you drive. At 1× an hour takes 4 minutes.</p><small>ACTIVE RENDERER</small><p id="gpu"></p><p>${world.stats()}</p><p>On Windows, set your browser to High performance in System → Display → Graphics and restart it to request the dedicated GPU.</p><small>ABOUT</small><p>Map data © OpenStreetMap contributors, available under the <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">Open Database License</a>.</p><p>Calls to prayer: recordings by Aaqib Azeez and Adam-synagda (CC0), and at Fajr by Besim Azemi, Islamic Center Malmö (<a href="https://commons.wikimedia.org/wiki/File:Eid_al-Fitr_Fajr_azan_at_Malm%C3%B6_Mosque_-_19_August_2012.webm" target="_blank" rel="noopener">source</a>, <a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>, shortened and mixed down to mono).</p>`
   else if (title === 'Route') {
     const options = (first: number, last: number, chosen: number) =>
       stations
@@ -686,6 +688,10 @@ function frame(t: number) {
     lastPaint = t
   }
   if (!paused) world.draw(sim, dt, started)
+  const inside = !world.flying && (view === 1 || view === 3)
+  const ear = { ...world.ear(), inside, doors: sim.doors }
+  audio.surroundings(ear)
+  audio.prayers(dt, world.clock, paused || !started, muted, ear)
   requestAnimationFrame(frame)
 }
 async function init() {

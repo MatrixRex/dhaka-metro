@@ -1,6 +1,10 @@
 // The train's public address: plays the announcements one after another through a small, boxy
 // speaker. Heard clearly inside the train and only faintly from outside it.
 import { sentences, type Line } from './lines.ts'
+import { named, sounding } from './now-playing.ts'
+
+export const SPEAKER_URL = '/audio/announce/speaker.wav'
+export const announceUrl = (id: string) => `/audio/announce/${id}.ogg`
 
 /**
  * The loudspeaker and the car around it, matched to a recording from a real train (see
@@ -24,7 +28,7 @@ export function createSpeaker(ctx: BaseAudioContext, response: AudioBuffer | Pro
 }
 
 export function createAnnouncer(ctx: AudioContext, output: AudioNode) {
-  const response = fetch('/audio/announce/speaker.wav')
+  const response = fetch(SPEAKER_URL)
     .then(async (res) => (res.ok ? ctx.decodeAudioData(await res.arrayBuffer()) : undefined))
     .catch(() => undefined)
   const speaker = createSpeaker(ctx, response)
@@ -38,8 +42,8 @@ export function createAnnouncer(ctx: AudioContext, output: AudioNode) {
   function load(id: string) {
     let clip = clips.get(id)
     if (!clip) {
-      clip = fetch(`/audio/announce/${id}.ogg`)
-        .then(async (res) => (res.ok ? ctx.decodeAudioData(await res.arrayBuffer()) : undefined))
+      clip = fetch(announceUrl(id))
+        .then(async (res) => (res.ok ? named(await ctx.decodeAudioData(await res.arrayBuffer()), announceUrl(id)) : undefined))
         .catch(() => undefined)
       clips.set(id, clip)
     }
@@ -65,6 +69,8 @@ export function createAnnouncer(ctx: AudioContext, output: AudioNode) {
       source.buffer = buffer
       source.connect(speaker.input)
       source.start(at)
+      sounding(buffer, at, at + buffer.duration)
+      sounding(SPEAKER_URL, at, at + buffer.duration)
       at += buffer.duration + 0.15
       sources.push(source)
     }
