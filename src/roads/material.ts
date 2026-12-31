@@ -3,6 +3,7 @@
 // out in the shader. Decals (./decals.ts) are looked up there too: a grid over the ground,
 // wrapping every DECAL_CELLS cells, lists the decals that reach into each cell.
 import * as T from 'three'
+import { withLodDither } from '../lod/dither.ts'
 import { patch } from '../nightlight'
 import { DECAL_NAMES, PROC_DECAL, decalOrder, type Decal } from './decals'
 import { LAYERS, LAYER_METRES, Layer } from './types'
@@ -168,6 +169,8 @@ export function createRoadMaterial(options: RoadMaterialOptions = {}) {
   }
   // Street lamps and the sky's share of the fill, as for every other surface.
   patch(material, {})
+  // Cross-fades between LOD levels with the shared dither (LodController, fade: true).
+  withLodDither(material)
 
   const loader = new T.ImageLoader()
   const canvas = typeof document === 'undefined' ? null : document.createElement('canvas')

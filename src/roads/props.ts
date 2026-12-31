@@ -9,6 +9,7 @@ import type { Island } from './islands.ts'
 import { BLOCK, ISLAND, KERB, MEDIAN, SLIM, STEP, TREAD, medianRun, type RoadPart } from './mesh.ts'
 import { PropMesh, hash01, shade, type PropGeometry, type Rgb } from './props-kit.ts'
 import {
+  COLOUR,
   GUARD,
   LAMP,
   POLE,
@@ -16,7 +17,10 @@ import {
   RAILING,
   advertBoard,
   bollard,
+  cable,
+  cableCoil,
   drainGrate,
+  isMessyPole,
   guardBay,
   lampPost,
   model,
@@ -76,6 +80,9 @@ export const SPACING = {
   /** Guard rails come in runs of this length, some of them. */
   guardRun: 48,
 }
+
+/** LOD1 wire colour. */
+const MID_WIRE = shade(COLOUR.wire, 0.45)
 
 const NEAR = 1,
   MID = 2
@@ -414,7 +421,7 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
         }
 
       // Utility poles at the back of a wide footpath, or near the kerb of a narrow one, and their wires.
-      const poles: { c: number; m: T.Matrix4 }[] = []
+      const poles: { c: number; m: T.Matrix4; messy: boolean }[] = []
       const poleStep = SPACING.pole[Math.min(2, edge.rank)]
       // Lanes carry one line of poles, on the side with more footpath.
       const lane = edge.rank >= 2
@@ -441,15 +448,15 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
         if (underLine?.(q.x, q.z) && [-0.95, 0.75].some((reach) => { const tip = lateral(a, side * (half + d + reach)); return !clear(tip.x, tip.z, 0, e) })) continue
         const rise = Math.min(1, foot / SLIM)
         const m = frame(q.x, a.y + KERB * rise, q.z, -side * a.tz, side * a.tx)
-        const r = rand(KIND.pole, k, sideKey, 2)
-        const variant = r < 0.15 ? 1 : r < 0.35 ? 2 : 0
-        const bill = Math.floor(rand(KIND.pole, k, sideKey, 3) * PRINTS.bills)
-        const v = variant + bill * 3
+        // Seven in ten poles are messy (posters, coils, bundles), the rest cleaner; then one of their layouts.
+        const messy = rand(KIND.pole, k, sideKey, 2) < 0.7
+        const layout = rand(KIND.pole, k, sideKey, 3)
+        const v = messy ? Math.floor(layout * POLE.messy) : POLE.messy + Math.floor(layout * POLE.clean)
         instance(`pole-near-${v}`, () => utilityPole('near', v), NEAR | MID, a.seg, m, jitter([1, 1, 1], rand(KIND.pole, k, 4)), [
-          `pole-mid-${variant}`,
-          () => utilityPole('mid', variant),
+          `pole-mid-${v}`,
+          () => utilityPole('mid', v),
         ])
-        poles.push({ c, m })
+        poles.push({ c, m, messy: isMessyPole(v) })
         taken.push(c)
       }
       for (let i = 0; i + 1 < poles.length; i++) {
@@ -462,7 +469,8 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
         const span = Math.hypot(bx - ax, bz - az)
         if (span > 55) continue
         // No wire runs through a crossbeam, or across another road under the line.
-        const crosses = [-0.6, 0, 0.8].some((across) => {
+        const xs = POLE.wires.map((w) => w.x)
+        const crosses = [Math.min(...xs), 0, Math.max(...xs)].some((across) => {
           // The outermost wires and the middle, in the frames of the two poles.
           const from = new T.Vector3(across, 0, 0).applyMatrix4(a.m),
             to = new T.Vector3(across, 0, 0).applyMatrix4(b.m)
@@ -472,17 +480,53 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
         })
         if (crosses) continue
         const seg = sampleAt(edge, chain, a.c).seg
-        const loose = 0.7 + rand(KIND.pole, Math.round(a.c), sideKey, 5) * 0.6
-        push(seg, NEAR, (out, _lod, ox, oz) => {
+        const key = Math.round(a.c)
+        const loose = 0.7 + rand(KIND.pole, key, sideKey, 5) * 0.6
+        // The messy poles' extra cables only between two messy poles: both ends have their clamps.
+        const both = a.messy && b.messy
+        const ground = Math.min(a.m.elements[13], b.m.elements[13])
+        // Wires at both levels, so that they do not all vanish where the poles turn simple. LOD1 draws
+        // fewer of them, each one flat ribbon (two triangles a segment) with fewer segments: the power
+        // lines, the bundles as one wider ribbon, and every other thin cable; no coils.
+        push(seg, NEAR | MID, (out, lod, ox, oz) => {
+          const shift = new T.Vector3(ox, 0, oz)
           POLE.wires.forEach((w, j) => {
-            const from = new T.Vector3(w.x, w.y, 0).applyMatrix4(a.m),
-              to = new T.Vector3(w.x, w.y, 0).applyMatrix4(b.m)
-            from.x -= ox
-            from.z -= oz
-            to.x -= ox
-            to.z -= oz
-            const sag = w.sag * loose * (span / 35) * (0.8 + 0.4 * hash01(j, Math.round(a.c)))
-            wire(out, from, to, sag, w.r, j < 5 ? 6 : 8)
+            if (w.messy && !both) return
+            if (lod === 'mid') {
+              const bundle = j >= POLE.power && w.r >= 0.03
+              if (j >= POLE.power && !bundle && j % 2) return
+              const from = new T.Vector3(w.x, w.y, 0).applyMatrix4(a.m).sub(shift),
+                to = new T.Vector3(w.x, w.y, 0).applyMatrix4(b.m).sub(shift)
+              const droop = j >= POLE.power && hash01(j, key, 7) < 0.18 ? 1.7 : 1
+              const sag = Math.min(w.sag * loose * (span / 35) * (0.75 + 0.5 * hash01(j, key)) * droop, Math.min(from.y, to.y) - ground - 3.2)
+              // Darker than the round cables: a flat ribbon catches the sky and the sun and reads brown.
+              wire(out, from, to, Math.max(0, sag), bundle ? w.r * 1.5 : w.r, sag > 1.2 ? 6 : 4, MID_WIRE)
+              return
+            }
+            const from = new T.Vector3(w.x, w.y, 0).applyMatrix4(a.m).sub(shift),
+              to = new T.Vector3(w.x, w.y, 0).applyMatrix4(b.m).sub(shift)
+            // Some cables droop a lot; none comes lower than 3.2 m over the footpath.
+            const droop = j >= POLE.power && hash01(j, key, 7) < 0.18 ? 1.7 : 1
+            const sag = Math.min(w.sag * loose * (span / 35) * (0.75 + 0.5 * hash01(j, key)) * droop, Math.min(from.y, to.y) - ground - 3.2)
+            const segments = Math.round(T.MathUtils.clamp(5 + sag * 2.2, 6, 12))
+            if (j < POLE.power) wire(out, from, to, Math.max(0, sag), w.r, segments)
+            else if (w.r < 0.03) cable(out, from, to, Math.max(0, sag), w.r, segments)
+            else
+              // A bundle: three cables one over another, sagging nearly together.
+              for (let n = 0; n < 3; n++) {
+                const off = new T.Vector3(0, (n - 1) * w.r * 0.9, 0)
+                cable(out, from.clone().add(off), to.clone().add(off), Math.max(0, sag * (1 + (n - 1) * 0.04)), w.r * 0.55, segments)
+              }
+            // Now and then a coil of spare cable hung on a cable mid-span.
+            if (j >= POLE.power && hash01(j, key, 9) < (both ? 0.09 : 0.04)) {
+              const t = 0.3 + hash01(j, key, 10) * 0.4
+              const top = from.clone().lerp(to, t)
+              top.y = from.y + (to.y - from.y) * t - 4 * Math.max(0, sag) * t * (1 - t) - w.r
+              const along = to.clone().sub(from).setY(0).normalize()
+              const turn = (hash01(j, key, 11) < 0.5 ? 1 : -1) * (0.9 + hash01(j, key, 12) * 0.4)
+              const across = along.applyAxisAngle(new T.Vector3(0, 1, 0), turn)
+              cableCoil(out, top, across, new T.Vector3(0, -1, 0), 0.18 + hash01(j, key, 13) * 0.14, 2, 0.012, j * 977 + key)
+            }
           })
         })
       }

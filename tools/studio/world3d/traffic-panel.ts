@@ -122,6 +122,7 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
     sees: 'game' as TrafficDrive['sees'],
     history: true,
     overlay: true,
+    names: true,
     editing: false,
     marks: '',
     overseer: 'Idle',
@@ -154,6 +155,7 @@ export async function createTrafficPanel(stage: StudioStage, panel: FolderApi, w
     .on('change', (ev: { value: TrafficDrive['sees'] }) => (debug.drive.sees = ev.value))
   folder.addBinding(state, 'history', { label: 'Record history' }).on('change', (ev: { value: boolean }) => debug.record(ev.value))
   folder.addBinding(state, 'overlay', { label: 'Overlay & labels' }).on('change', (ev: { value: boolean }) => overlay.showLabels(ev.value))
+  folder.addBinding(state, 'names', { label: 'Junction names' }).on('change', (ev: { value: boolean }) => overlay.showNames(ev.value))
   folder.addButton({ title: 'Restart traffic' }).on('click', () => {
     debug.reset()
     select(-1)

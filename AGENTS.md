@@ -50,7 +50,7 @@ Every generator and model ships with levels of detail, built together with it.
    | `detail` | decals, litter, cracks, bolts, wires' fittings | under 40 | over 40 | none | 80 |
 
 4. **Use the shared LOD system in `src/lod/`.** Register each item with `LodController` under its `lodClass`; its levels, bounds, hysteresis and shadows are handled there. The numbers live in `src/lod/classes.json`, with per-quality scaling in `src/lod/quality.json`. Do not write your own switching code or add another `lod.json`.
-5. **No visible switch.** A level keeps the silhouette, colour, brightness and pivot of the one above, so it cannot jump or shift. Use 10% hysteresis. Fade out small items and decals before removing them.
+5. **No visible switch.** A level keeps the silhouette, colour, brightness and pivot of the one above, so it cannot jump or shift. Use 10% hysteresis. Fade out small items and decals before removing them. Cross-fade levels with the one shared dither, the trees' screen-door noise on the shared timer (`src/lod/dither.ts`): register with `fade: true` and call `withLodDither(material)` last on the material; instanced items carry the value per instance as the trees do.
 6. **Each step is cheaper:** about 40% of the triangles of the level above or fewer. Far levels also drop shadow casting, separate materials and draw calls. Bake what disappears (window frames, markings) into colour or the shader.
 7. **Report** triangles and draw calls for each level.
 

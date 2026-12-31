@@ -2,6 +2,7 @@
 // Wind is injected into the standard materials' vertex shaders (and the matching depth materials),
 // so shadows move with the wind.
 import * as T from 'three'
+import { LOD_DITHER_PARS, lodDitherDiscard } from '../lod/dither.ts'
 import { ALPHA_TEST } from './types'
 
 export interface WindState {
@@ -64,10 +65,8 @@ export function injectWindVertex(shader: T.WebGLProgramParametersWithUniforms, w
     .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + WIND_BODY)
 }
 
-/** Screen-door noise used by both the leaf cut-out and the LOD cross-fade. */
-export const DITHER_PARS = /* glsl */ `
-float treeNoise( vec2 p ) { return fract( 52.9829189 * fract( dot( p, vec2( 0.06711056, 0.00583715 ) ) ) ); }
-`
+/** Screen-door noise used by both the leaf cut-out and the LOD cross-fade: the shared one (src/lod/dither.ts). */
+export const DITHER_PARS = LOD_DITHER_PARS
 /** Per-instance aFade: 0 = solid, t > 0 drops the pixels below t, -t keeps exactly those. */
 export function lodFade(shader: T.WebGLProgramParametersWithUniforms, noFade: { value: number }) {
   shader.uniforms.uNoFade = noFade
@@ -76,9 +75,7 @@ export function lodFade(shader: T.WebGLProgramParametersWithUniforms, noFade: { 
     .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFade = aFade * ( 1.0 - uNoFade );')
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', '#include <common>\nvarying float vFade;\n' + DITHER_PARS)
-    .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
-  if ( vFade > 0.0 && treeNoise( gl_FragCoord.xy ) < vFade ) discard;
-  if ( vFade < 0.0 && treeNoise( gl_FragCoord.xy ) >= -vFade ) discard;`)
+    .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n' + lodDitherDiscard('vFade'))
 }
 
 export interface TreeMaterials {
