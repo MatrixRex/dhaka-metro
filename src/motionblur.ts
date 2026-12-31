@@ -66,13 +66,18 @@ const blur = (samples: number) =>
           return;
         }
         float depth = texture2D(depthBuffer, vUv).r;
+        if (depth <= 0.00001 || depth >= 0.99999) {
+          gl_FragColor = here;
+          return;
+        }
         vec4 view = unprojection * vec4(vec3(vUv, min(depth, 0.999999)) * 2.0 - 1.0, 1.0);
         view.xyz /= view.w;
         // Where this point was in the view a shutter's time ago.
         vec3 then = view.xyz + travel;
-        then.z = min(then.z, -0.3);
+        // Keep points in front of the camera without pushing near pixels back when travel is small.
+        then.z = min(then.z, max(-0.3, view.z));
         vec4 clip = projection * vec4(then, 1.0);
-        vec2 velocity = depth >= 0.99999 ? vec2(0.0) : vUv - (clip.xy / clip.w * 0.5 + 0.5);
+        vec2 velocity = clip.w <= 1e-4 ? vec2(0.0) : vUv - (clip.xy / clip.w * 0.5 + 0.5);
 
         vec2 out_ = vUv - 0.5;
         float edge = smoothstep(0.22, 0.95, length(out_ * vec2(aspect, 1.0)) / length(vec2(aspect, 1.0) * 0.5));
