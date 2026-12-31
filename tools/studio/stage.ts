@@ -521,6 +521,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
   // Draw modes: "roughness" and "normals" are data views (view-modes.ts). "wireframe" draws a single-colour wire overlay on top of the
   // geometry (materials untouched); "solid" swaps every mesh to one plain
   // untextured, opaque material. Both are re-applied idempotently via refreshViewModes().
+  const frameHooks = new Set<() => void>()
   let wireframeOn = false
   let viewMode: ViewMode = 'shaded'
   const originalMaterials = new WeakMap<T.Mesh, T.Material | T.Material[]>()
@@ -889,6 +890,13 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     getSolid: () => viewMode === 'solid',
     refreshViewModes: applyViewModes,
     runBusy,
+    /** Calls `hook` after each drawn frame; returns the way to stop. */
+    onFrame(hook: () => void) {
+      frameHooks.add(hook)
+      return () => void frameHooks.delete(hook)
+    },
+    /** The mesh's own material, also while Solid stands in for it. */
+    originalMaterial: (mesh: T.Mesh) => originalMaterials.get(mesh) ?? mesh.material,
     clearAdapter,
     setOrigin,
     getShadowRange: () => shadows.range,
@@ -969,7 +977,10 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
           }
         }
         // Nothing is drawn while paused: an adapter's 2D view covers the canvas.
-        if (!renderPaused) hdri.around(drawFrame)
+        if (!renderPaused) {
+          for (const hook of frameHooks) hook()
+          hdri.around(drawFrame)
+        }
 
         statsFrames++
         statsAccumTime += dt

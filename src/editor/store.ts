@@ -28,6 +28,7 @@ const savedState: { [K in ConfigName]: ConfigMap[K] } = {
   sedan: deepClone(CONFIG_SCHEMAS.sedan.defaults),
   rickshaw: deepClone(CONFIG_SCHEMAS.rickshaw.defaults),
   wallgen: deepClone(CONFIG_SCHEMAS.wallgen.defaults),
+  shopgen: deepClone(CONFIG_SCHEMAS.shopgen.defaults),
 }
 
 const currentState: { [K in ConfigName]: ConfigMap[K] } = {
@@ -47,6 +48,7 @@ const currentState: { [K in ConfigName]: ConfigMap[K] } = {
   sedan: deepClone(CONFIG_SCHEMAS.sedan.defaults),
   rickshaw: deepClone(CONFIG_SCHEMAS.rickshaw.defaults),
   wallgen: deepClone(CONFIG_SCHEMAS.wallgen.defaults),
+  shopgen: deepClone(CONFIG_SCHEMAS.shopgen.defaults),
 }
 
 const subscribers = new Map<ConfigName, Set<(data: any) => void>>()

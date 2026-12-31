@@ -15,6 +15,7 @@ import type {
   MountedAdapter,
   StudioAdapter,
 } from './adapters/types'
+import { createMeshInspector } from './inspect/inspector'
 import { createStudioStage } from './stage'
 import type { ViewMode } from './view-modes'
 import { requestHomeView } from './world3d/home'
@@ -28,7 +29,7 @@ interface AdapterEntry {
   loader: () => Promise<{ adapter?: StudioAdapter; default?: StudioAdapter }>
 }
 
-const ADAPTER_GROUPS: AdapterGroup[] = ['Shaders', 'World & Infra', 'Assets', 'Nature']
+const ADAPTER_GROUPS: AdapterGroup[] = ['Shaders', 'World & Infra', 'Assets', 'Shopfronts', 'Building kit', 'Nature']
 
 const ADAPTERS: AdapterEntry[] = [
   {
@@ -134,6 +135,118 @@ const ADAPTERS: AdapterEntry[] = [
     summary: 'Procedural Dhaka buildings & street block',
     cameraMode: 'orbit',
     loader: () => import('./adapters/building.ts'),
+  },
+  {
+    id: 'shopfront',
+    group: 'Shopfronts',
+    label: 'Grocery generator',
+    summary: 'Grocery shopfront: open, half-shut and closed, with signboard',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront.ts'),
+  },
+  {
+    id: 'shopfront-target',
+    group: 'Shopfronts',
+    label: 'Grocery copy',
+    summary: 'One hand-laid shop compared against the target picture',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-target.ts'),
+  },
+  {
+    id: 'shopfront-kit',
+    group: 'Shopfronts',
+    label: 'Grocery kit row',
+    summary: 'Seeded grocery shops assembled from the modular kit',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-kit.ts'),
+  },
+  {
+    id: 'shopfront-food',
+    group: 'Shopfronts',
+    label: 'Snack shop copy',
+    summary: 'One hand-laid snack shop compared against the target picture',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-food.ts'),
+  },
+  {
+    id: 'shopfront-biryani',
+    group: 'Shopfronts',
+    label: 'Biryani house copy',
+    summary: 'One hand-laid biryani house compared against the target picture',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-biryani.ts'),
+  },
+  {
+    id: 'shopfront-rice',
+    group: 'Shopfronts',
+    label: 'Rice hotel copy',
+    summary: 'One hand-laid rice hotel compared against the target picture',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-rice.ts'),
+  },
+  {
+    id: 'shopfront-food-kit',
+    group: 'Shopfronts',
+    label: 'Food kit row',
+    summary: 'Seeded snack, biryani and rice shops assembled from the food kit',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-food-kit.ts'),
+  },
+  {
+    id: 'shopfront-pharmacy-kit',
+    group: 'Shopfronts',
+    label: 'Pharmacy kit row',
+    summary: 'Seeded pharmacies with shelves, a solid counter and posters',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-pharmacy-kit.ts'),
+  },
+  {
+    id: 'building-kit',
+    group: 'Building kit',
+    label: 'Buildings',
+    summary: 'Whole buildings assembled from the kit',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/building-kit.ts'),
+  },
+  {
+    id: 'building-floor-bays',
+    group: 'Building kit',
+    label: 'Upper floor bays',
+    summary: 'Upper floor fronts, one by one',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/building-floor-bays.ts'),
+  },
+  {
+    id: 'building-street-bays',
+    group: 'Building kit',
+    label: 'Ground floor bays',
+    summary: 'Gates, passages, stairs and shutters',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/building-street-bays.ts'),
+  },
+  {
+    id: 'shopfront-mobile-kit',
+    group: 'Shopfronts',
+    label: 'Mobile kit row',
+    summary: 'Mobile kit row',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-mobile-kit.ts'),
+  },
+  {
+    id: 'shopfront-hardware-kit',
+    group: 'Shopfronts',
+    label: 'Hardware kit row',
+    summary: 'Hardware kit row',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-hardware-kit.ts'),
+  },
+  {
+    id: 'shopfront-glassfront-kit',
+    group: 'Shopfronts',
+    label: 'Glass front kit row',
+    summary: 'Glass front kit row',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-glassfront-kit.ts'),
   },
   {
     id: 'train',
@@ -403,6 +516,8 @@ const groundBinding = stageFolder.addBinding(stageControlsState, 'ground', { lab
 groundBinding.on('change', (ev: { value: boolean }) => {
   stage.setGroundVisible(ev.value)
 })
+
+const inspector = createMeshInspector(stage, stageFolder)
 
 stageFolder.addButton({ title: 'Reset View' }).on('click', () => {
   resetActiveView()
@@ -677,6 +792,7 @@ async function switchAdapter(id: string): Promise<void> {
     }
     activeAdapter = null
   }
+  inspector.clear()
   stage.clearAdapter()
   stage.setRenderPaused(false)
 
@@ -877,6 +993,12 @@ const PUBLIC_ASSET_ADAPTERS: [string, string[]][] = [
   ['public/materials/road/', ['road']],
   ['public/vehicles/', ['vehicle']],
   ['public/buildings/', ['building', 'fob']],
+  ['public/shops/target/', ['shopfront-target', 'shopfront-kit', 'shopfront-food-kit']],
+  ['public/shops/pharmacy/', ['shopfront-pharmacy-kit']],
+  ['public/shops/food/', ['shopfront-food', 'shopfront-biryani', 'shopfront-rice', 'shopfront-food-kit']],
+  ['public/shops/shared/', ['shopfront-target', 'shopfront-kit', 'shopfront-food', 'shopfront-biryani', 'shopfront-rice', 'shopfront-food-kit', 'shopfront-pharmacy-kit']],
+  ['public/shops/', ['shopfront']],
+  ['public/shops/', ['building-kit', 'building-floor-bays', 'building-street-bays']],
   ['public/route/roads.bin.gz', ['road', 'world3d']],
   ['public/route/corridor.bin.gz', ['road', 'world3d']],
   ['src/landmarks.data.ts', ['world3d']],

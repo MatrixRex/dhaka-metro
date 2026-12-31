@@ -3,6 +3,7 @@ import waterDefaults from '../water/params.json' with { type: 'json' }
 import terrainDefaults from '../terrain/params.json' with { type: 'json' }
 import architectureDefaults from '../architecture/params.json' with { type: 'json' }
 import bevelDefaults from '../bevel/params.json' with { type: 'json' }
+import shopgenDefaults from '../shopgen/params.json' with { type: 'json' }
 import envDefaults from '../env/params.json' with { type: 'json' }
 import reflectionsDefaults from '../reflections/params.json' with { type: 'json' }
 import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
@@ -97,6 +98,8 @@ export interface ArchitectureParams {
   roughMetal: number
 }
 
+export type ShopgenParams = typeof shopgenDefaults
+
 export interface BevelParams {
   width: number
   /** The train's narrower band (exterior, cab and saloon). */
@@ -181,6 +184,7 @@ export interface ConfigMap {
   sedan: SedanParams
   rickshaw: typeof rickshawDefaults
   wallgen: WallgenParams
+  shopgen: ShopgenParams
 }
 
 /** A colour and a weight for each entry of a list in motorcycle-paint.json. */
@@ -924,6 +928,23 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
     defaults: deepClone(wallgenDefaults) as WallgenParams,
     params: wallgenParams(),
   },
+  shopgen: {
+    name: 'shopgen',
+    label: 'Shopfronts',
+    file: 'src/shopgen/params.json',
+    defaults: deepClone(shopgenDefaults) as ShopgenParams,
+    params: [
+      { path: 'interiorDark', label: 'Interior Dark', type: 'number', min: 0, max: 1, step: 0.01, description: 'How much daylight is held back from the recess.' },
+      { path: 'lampDay', label: 'Lamps by Day', type: 'number', min: 0, max: 3, step: 0.01, description: 'Strength of the shop lamps in daylight.' },
+      { path: 'lampNight', label: 'Lamps by Night', type: 'number', min: 0, max: 4, step: 0.01, description: 'Strength of the shop lamps after dark.' },
+      { path: 'lampGlow', label: 'Tube Glow', type: 'number', min: 0, max: 8, step: 0.1, description: 'Brightness of the visible tubes and bulbs.' },
+      { path: 'lightbox', label: 'Lightbox', type: 'number', min: 0, max: 3, step: 0.01, description: 'Glow of back-lit signs at night.' },
+      { path: 'slatRelief', label: 'Slat Relief', type: 'number', min: 0, max: 1.5, step: 0.01, description: 'Shading of the shutter slats.' },
+      { path: 'bakedEdge', label: 'Grime', type: 'number', min: 0, max: 1, step: 0.01, description: 'Dirt rising from the pavement.' },
+      { path: 'targetBounce', label: 'Target: bounce', type: 'number', min: 0, max: 1, step: 0.01, description: 'Daylight thrown up by the pavement, on the target copy only.' },
+      { path: 'kitLod1', label: 'Kit: LOD1 from (m)', type: 'number', min: 5, max: 150, step: 1, description: 'Camera distance at which the modular shop row drops to LOD1.' },
+    ],
+  },
 }
 
 // Accept JSON config edits at this module boundary so saving a config in Studio
@@ -949,6 +970,7 @@ if (import.meta.hot) {
       '../vehiclegen/sedan-paint.json',
       '../vehiclegen/rickshaw-colours.json',
       '../wallgen/params.json',
+      '../shopgen/params.json',
     ],
     () => {},
   )

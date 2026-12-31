@@ -14,6 +14,9 @@ import { assetUrl } from './assets.ts'
 import { createBuildingMaterials } from './buildinggen/materials'
 import { LAYER_COUNT, TEX_SIZE, loadBuildingMaps } from './buildinggen/textures'
 import { buildingWorker } from './buildings'
+import { loadKitAssets } from './buildingkit/game/assets'
+import { useBuildingKit } from './buildingkit/game/flag.ts'
+import { kitWorker } from './buildingkit/game/stream'
 import { GROUND } from './city'
 import { kept, signOf } from './keep.ts'
 import { unpack, type ModelsRequest, type Packed } from './modelpack.ts'
@@ -150,7 +153,11 @@ async function loadBuildings(renderer: T.WebGLRenderer, mark?: Mark) {
   spotless(materials.cutout)
   // Nothing near enough to a lamp is drawn as a far box.
   spotless(materials.far, true)
-  return { materials, builders, offset }
+  // The Studio's live view changes buildings one at a time, which only the earlier ones can do.
+  const assets = useBuildingKit() && !('__studio' in window) ? await loadKitAssets(renderer) : undefined
+  const kit = assets && { assets, workers: [kitWorker(assets), kitWorker(assets)] }
+  mark?.('buildings: kit', true)
+  return { materials, builders, offset, kit }
 }
 
 export async function loadKits(sun: T.Vector3, renderer: T.WebGLRenderer, mark?: Mark) {
@@ -185,6 +192,8 @@ export async function loadKits(sun: T.Vector3, renderer: T.WebGLRenderer, mark?:
     trees,
     buildings: buildings.materials,
     builders: buildings.builders,
+    /** The building kit, unless the address asks for the earlier facades. */
+    buildingKit: buildings.kit,
     /** Building weathering is fixed to the ground, so it follows the drawing origin. */
     setOrigin(origin: T.Vector3) {
       buildings.offset.value.set(origin.x, -GROUND, origin.z)

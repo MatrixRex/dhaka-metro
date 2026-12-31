@@ -55,7 +55,7 @@ export function buildingWorker() {
 const BASE_BUILDINGS = LOD_CONFIG.overrides.buildings
 
 /** The CPU copy of static geometry is dropped once the GPU has it, but for the index where buildings are taken out later. */
-function freeAfterUpload(g: T.BufferGeometry, keepIndex: boolean) {
+export function freeAfterUpload(g: T.BufferGeometry, keepIndex: boolean) {
   const free = function (this: T.BufferAttribute) {
     ;(this as { array: unknown }).array = null
   }
@@ -64,7 +64,7 @@ function freeAfterUpload(g: T.BufferGeometry, keepIndex: boolean) {
   return g
 }
 
-function mesh(geometry: T.BufferGeometry, material: T.Material, name: string) {
+export function mesh(geometry: T.BufferGeometry, material: T.Material, name: string) {
   const m = new T.Mesh(geometry, material)
   m.name = name
   // The shadow maps draw simple blocks instead (shadowproxy.ts).
@@ -74,7 +74,7 @@ function mesh(geometry: T.BufferGeometry, material: T.Material, name: string) {
 }
 
 /** A merged mesh that can leave stretches of itself out, drawing the rest in as few pieces. */
-function pieces(source: T.BufferGeometry, material: T.Material, group: T.Group) {
+export function pieces(source: T.BufferGeometry, material: T.Material, group: T.Group) {
   const total = source.index!.count
   const slots: T.Mesh[] = [mesh(source, material, 'mid')]
   group.add(slots[0])

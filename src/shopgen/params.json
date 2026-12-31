@@ -1,0 +1,11 @@
+{
+  "interiorDark": 0.42,
+  "lampDay": 1.7,
+  "lampNight": 2.6,
+  "lampGlow": 3,
+  "lightbox": 1.1,
+  "slatRelief": 0.55,
+  "bakedEdge": 0.5,
+  "targetBounce": 0.65,
+  "kitLod1": 22
+}

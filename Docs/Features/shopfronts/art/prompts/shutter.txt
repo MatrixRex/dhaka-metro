@@ -1,0 +1,7 @@
+Use your image generation tool to create exactly one image and save it as shutter.png in the current directory. Target size 1024x1024. Do not write any other files.
+
+The attached photos are reference only, of roadside grocery shops in Dhaka, Bangladesh. Redraw in their style and product mix; do not cut out or copy parts of them.
+
+This is a texture for a 3D game, so: photorealistic; perfectly straight-on orthographic view with no perspective, no vanishing lines, no tilt; flat even diffuse daylight with no cast shadows or glare; no people, animals, vehicles or wires; no real brand names or logos, no readable text (packaging uses colour blocks and illegible marks); no watermark, no border.
+
+Subject: a closed corrugated steel rolling shutter filling the whole frame edge to edge: thin horizontal slats perfectly level and evenly spaced, neutral light grey paint (no colour cast, it will be tinted later), mild realistic grime, small scratches and a little rust, heavier grime near the bottom. No frame, no handles, no lettering. Left and right edges should tile seamlessly.

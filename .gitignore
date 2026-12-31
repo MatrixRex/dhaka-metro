@@ -23,3 +23,9 @@ tools/**/.dbg*
 tools/tree-textures/inspect*.mjs
 __pycache__/
 *.blend1
+
+# shopfront source images stay local; only packed game assets (public/shops) are committed
+Docs/Features/shopfronts/references/
+Docs/Features/shopfronts/art/**/*.png
+Docs/Features/shopfronts/art/**/*.jpeg
+Docs/Features/shopfronts/art/**/*.log
