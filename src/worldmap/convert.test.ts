@@ -112,7 +112,7 @@ test('autoArms skips a gap under 25 degrees, uses a measured landing and clamps 
   const measured = autoArms(
     [0, 90, 180, 270].map((a) => ({ angle: (a * Math.PI) / 180, half: 11 })),
     4,
-    () => 500,
+    (angle) => ({ angle, length: 500 }),
   )
   assert.ok(measured.every((a) => a.length === 80))
   assert.deepEqual(autoArms([{ angle: 0, half: 5 }], 4), [])

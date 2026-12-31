@@ -70,6 +70,8 @@ export const C = {
   window: style('#4d6a80', PART.window),
   panelGrey: style('#cfd1ce', PART.paint),
   signWhite: style('#ffffff', PART.paint, 1),
+  signRing: style('#0c3b31', PART.paint, 1),
+  signPost: style('#18221f', PART.paint, 1),
 }
 
 export type S = Style

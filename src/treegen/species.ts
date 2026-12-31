@@ -246,51 +246,212 @@ export const PRESETS: Record<SpeciesId, SpeciesPreset> = {
     midScale: 1.7,
   },
 
+  // Rain tree (Samanea saman): a short, very thick trunk that splits low into a few massive limbs. They rise and
+  // fork again and again into one huge umbrella dome about 1.7x wider than tall, packed with leaves from the
+  // limb tips to well inside, so it reads as a solid volume with cloud-like bunches rather than a thin shell.
   raintree: {
     id: 'raintree',
     bark: 'broad',
-    barkSidesNear: [9, 6, 4, 3, 3, 3],
+    barkSidesNear: [10, 7, 5, 4, 3, 3],
     barkSidesMid: [8, 5, 4, 3, 3, 3],
-    midMinRadius: [0, 0, 0, 0.035, 0.04, 0.045],
-    barkTile: 1.3,
+    midMinRadius: [0, 0, 0.02, 0.04, 0.045, 0.05],
+    barkTile: 1.5,
     broadleaf: {
-      trunk: { length: 3.1, r0: 0.66, steps: 4, bend: 0.2, lean: 0.045 },
-      leader: { count: 3, angle: [12, 32], lenAbs: [4.2, 5.2], radiusRatio: [0.42, 0.52] },
+      trunk: { length: 2.8, r0: 1.2, steps: 4, bend: 0.1, lean: 0.03 },
+      leader: { count: 4, angle: [24, 38], lenAbs: [5.5, 7.0], radiusRatio: [0.56, 0.66] },
+      // every level is pulled toward the same wide dome, so the forks spread out under its surface
       shapes: [
         { steps: 4, bend: 0.03 },
-        { steps: 6, bend: 0.14, slabY: 10.0, slabK: 0.2, out: 0.15, tipLift: 0.04, minDirY: -0.2, maxDirY: 0.7, taper: 0.28 },
-        { steps: 4, bend: 0.14, slabY: 10.0, slabK: 0.22, out: 0.06, tipLift: 0.04, minDirY: -0.34, taper: 0.32 },
-        { steps: 3, bend: 0.14, slabY: 9.8, slabK: 0.22, tipLift: 0.03, minDirY: -0.46, taper: 0.34 },
-        { steps: 2, bend: 0.14, slabY: 9.5, slabK: 0.22, minDirY: -0.52, taper: 0.36 },
+        { steps: 7, bend: 0.1, dome: { y0: 4.8, h: 12.0, r: 13.5, k: 0.14 }, out: 0.2, minDirY: -0.1, maxDirY: 0.8, taper: 0.28 },
+        { steps: 5, bend: 0.14, dome: { y0: 4.8, h: 12.0, r: 13.5, k: 0.2 }, out: 0.08, minDirY: -0.3, maxDirY: 0.7, taper: 0.32 },
+        { steps: 4, bend: 0.14, dome: { y0: 4.8, h: 12.0, r: 13.5, k: 0.26 }, minDirY: -0.4, taper: 0.34 },
+        { steps: 3, bend: 0.14, dome: { y0: 4.8, h: 12.0, r: 13.5, k: 0.3 }, minDirY: -0.5, taper: 0.36 },
       ],
       spawns: [
-        { count: [4, 5], tStart: 0.74, tEnd: 1.0, angle: [66, 88], lenAbs: [7.0, 8.6], radiusRatio: [0.4, 0.52], golden: true, radialBias: 0.18 },
-        { count: [2, 3], tStart: 0.22, tEnd: 0.96, angle: [28, 54], lenRatio: [0.48, 0.64], radiusRatio: [0.5, 0.62], lengthTaper: [1.1, 0.8], radialBias: 0.38, minDirY: -0.36 },
-        { count: [2, 3], tStart: 0.22, tEnd: 0.95, angle: [28, 56], lenRatio: [0.44, 0.6], radiusRatio: [0.5, 0.62], lengthTaper: [1.08, 0.82], radialBias: 0.24, minDirY: -0.46 },
-        { count: [2, 3], tStart: 0.22, tEnd: 0.95, angle: [30, 58], lenRatio: [0.42, 0.56], radiusRatio: [0.52, 0.64], radialBias: 0.12, minDirY: -0.52 },
+        // heavy limbs off the top of the trunk, going out wide
+        { count: [3, 4], tStart: 0.72, tEnd: 1.0, angle: [52, 74], lenAbs: [7.0, 9.0], radiusRatio: [0.5, 0.6], golden: true, radialBias: 0.25 },
+        { count: [3, 4], tStart: 0.22, tEnd: 0.96, angle: [30, 56], lenRatio: [0.5, 0.66], radiusRatio: [0.5, 0.62], lengthTaper: [1.1, 0.8], radialBias: 0.38, minDirY: -0.3 },
+        { count: [3, 4], tStart: 0.22, tEnd: 0.95, angle: [30, 58], lenRatio: [0.46, 0.62], radiusRatio: [0.5, 0.62], lengthTaper: [1.08, 0.82], radialBias: 0.26, minDirY: -0.4 },
+        { count: [2, 3], tStart: 0.22, tEnd: 0.95, angle: [32, 60], lenRatio: [0.44, 0.58], radiusRatio: [0.52, 0.64], radialBias: 0.14, minDirY: -0.5 },
       ],
       anchorLevel: 4,
       anchorSpacing: 0,
       tipAnchors: [1, 2],
-      tipScatter: { xy: 0.46, yLow: -0.16, yHigh: 0.16 },
+      tipScatter: { xy: 0.5, yLow: -0.2, yHigh: 0.2 },
       parentTipAnchors: 1,
-      shell: { count: 520, rMin: 0.5, rMax: 1.0, yMin: -0.7, yMax: 1.0 },
+      // a thick shell of leaf bunches under the dome surface: the volume of the crown
+      domeShell: { count: 1500, r: 13.8, rMin: 0, y0: 4.7, h: 12.4, thick: 6.5, clumps: { n: 90, r: 2.0 } },
     },
     card: {
       cells: [[CELL.leafRaintree, 1]],
-      size: [2.1, 2.8],
+      size: [2.6, 3.4],
       aspect: 1.0,
-      spacing: 1.15,
+      spacing: 1.5,
       droop: 0.45,
       bend: 0.14,
       tipCurl: 0.14,
-      spray: { pitch: 0.3, rimDrop: 0.65, yaw: 0.8, roll: 0.45, view: 'top' },
+      spray: { pitch: 0.3, rimDrop: 0.65, wrap: 0.15, yaw: 0.8, roll: 0.45, view: 'top', layered: true },
       tint: [0.66, 0.72, 0.62],
       tintVar: 0.16,
     },
     aoStrength: 0.09,
-    midCell: 1.2,
+    midCell: 1.4,
     midScale: 1.75,
+  },
+
+  // Mehegani (mahogany, Swietenia mahagoni): a leaning trunk that runs up through the crown and forks into a few
+  // steep limbs, giving an upright egg about 1.3x taller than wide: widest low, rounded on top. It is lopsided, with a
+  // heavy low limb on one side. Leaves stand outward in bunches round every shoot; its own pinnate leaf card (leaf-mehegani).
+  mehegani: {
+    id: 'mehegani',
+    bark: 'broad',
+    barkSidesNear: [10, 7, 5, 4, 3, 3],
+    barkSidesMid: [8, 5, 4, 3, 3, 3],
+    midMinRadius: [0, 0, 0.02, 0.035, 0.04, 0.045],
+    barkTile: 1.2,
+    broadleaf: {
+      trunk: { length: 5.2, r0: 0.78, steps: 6, bend: 0.16, lean: 0.14 },
+      leader: { count: 2, angle: [10, 24], lenAbs: [11.0, 13.5], radiusRatio: [0.55, 0.66] },
+      shapes: [
+        { steps: 6, bend: 0.14 },
+        { steps: 7, bend: 0.1, up: 0.06, minDirY: 0.1, maxDirY: 0.95, taper: 0.28 },
+        { steps: 5, bend: 0.14, up: 0.04, minDirY: -0.1, taper: 0.32 },
+        { steps: 3, bend: 0.14, minDirY: -0.3, taper: 0.34 },
+        { steps: 2, bend: 0.14, minDirY: -0.4, taper: 0.36 },
+      ],
+      spawns: [
+        // a heavy low limb or two off the trunk reaching out to one side, and lighter ones above
+        { count: [3, 4], tStart: 0.5, tEnd: 1.0, angle: [40, 62], lenAbs: [6.0, 12.0], lengthTaper: [1.6, 0.45], radiusRatio: [0.38, 0.5], golden: true, radialBias: 0.2, minDirY: 0 },
+        { count: [5, 6], tStart: 0.2, tEnd: 0.95, angle: [32, 56], lenRatio: [0.46, 0.64], lengthTaper: [1.3, 0.45], radiusRatio: [0.45, 0.58], radialBias: 0.3, minDirY: 0.05 },
+        { count: [3, 4], tStart: 0.22, tEnd: 0.95, angle: [32, 58], lenRatio: [0.42, 0.58], lengthTaper: [1.1, 0.6], radiusRatio: [0.5, 0.62], radialBias: 0.2, minDirY: -0.2 },
+        { count: [2, 3], tStart: 0.22, tEnd: 0.95, angle: [34, 60], lenRatio: [0.42, 0.56], radiusRatio: [0.52, 0.64], radialBias: 0.1, minDirY: -0.3 },
+      ],
+      anchorLevel: 3,
+      anchorSpacing: 0,
+      tipAnchors: [1, 2],
+      tipScatter: { xy: 0.4, yLow: -0.16, yHigh: 0.24 },
+      parentTipAnchors: 1,
+      // fills the egg between the shoots; widened a little below the middle
+      shell: { count: 900, rMin: 0.55, rMax: 1.0, yMin: -0.8, yMax: 1.0 },
+    },
+    card: {
+      cells: [[CELL.leafMehegani, 1]],
+      size: [1.8, 2.3],
+      aspect: 1.0,
+      spacing: 1.2,
+      droop: 0.4,
+      bend: 0.14,
+      tipCurl: 0.14,
+      spray: { pitch: 0.3, rimDrop: 0.5, wrap: 0.15, yaw: 0.8, roll: 0.45, view: 'top' },
+      tint: [0.74, 0.8, 0.72],
+      tintVar: 0.14,
+    },
+    aoStrength: 0.09,
+    midCell: 1.2,
+    midScale: 1.7,
+  },
+
+  // Bush: a shrub about 2 m tall and wider than it is tall. A stub of a base sends up a fan of thin stems that arch
+  // outward under their own weight; long leafy wands come off them and droop at the tips, so the outline is a soft,
+  // ragged mound with a few shoots sticking out. Simple toothed leaves in two rows along the shoots (leaf-bush).
+  bush: {
+    id: 'bush',
+    bark: 'broad',
+    barkSidesNear: [6, 5, 4, 3, 3],
+    barkSidesMid: [5, 4, 3, 3, 3],
+    midMinRadius: [0, 0, 0.012, 0.016, 0.02],
+    barkTile: 0.45,
+    broadleaf: {
+      trunk: { length: 0.14, r0: 0.08, steps: 3, bend: 0, lean: 0.05 },
+      leader: { count: 9, angle: [4, 32], lenAbs: [1.5, 2.1], radiusRatio: [0.42, 0.56] },
+      shapes: [
+        { steps: 3, bend: 0 },
+        // stems: start steep, lean out and arch over
+        { steps: 6, bend: 0.35, out: 0.22, up: -0.16, minDirY: -0.2, taper: 0.32 },
+        // wands: reach out, then droop
+        { steps: 4, bend: 0.45, up: -0.55, minDirY: -0.75, taper: 0.36 },
+        { steps: 2, bend: 0.45, up: -0.3, minDirY: -0.6, taper: 0.4 },
+      ],
+      spawns: [
+        // a few low stems off the stub, more splayed than the leaders
+        { count: [2, 3], tStart: 0.3, tEnd: 1.0, angle: [34, 58], lenAbs: [0.9, 1.3], radiusRatio: [0.36, 0.5], golden: true, radialBias: 0.3 },
+        { count: [6, 8], tStart: 0.25, tEnd: 0.98, angle: [30, 62], lenAbs: [0.45, 0.9], lengthTaper: [1.15, 0.6], radiusRatio: [0.5, 0.65], radialBias: 0.3 },
+        { count: [2, 4], tStart: 0.2, tEnd: 0.95, angle: [30, 56], lenRatio: [0.36, 0.56], radiusRatio: [0.55, 0.7], radialBias: 0.15 },
+      ],
+      anchorLevel: 2,
+      anchorSpacing: 0,
+      tipAnchors: [1, 2],
+      tipScatter: { xy: 0.12, yLow: -0.1, yHigh: 0.08 },
+      parentTipAnchors: 1,
+      heightVar: [0.75, 1.2],
+      shell: { count: 480, rMin: 0.4, rMax: 1.0, yMin: -0.55, yMax: 1.0 },
+    },
+    card: {
+      cells: [[CELL.leafBush, 1]],
+      size: [0.5, 0.68],
+      aspect: 1.0,
+      spacing: 0.22,
+      droop: 0.45,
+      bend: 0.14,
+      tipCurl: 0.14,
+      spray: { pitch: 0.75, rimDrop: 0.5, wrap: 0.2, yaw: 0.9, roll: 0.5, view: 'side' },
+      tint: [0.8, 0.86, 0.76],
+      tintVar: 0.16,
+    },
+    aoStrength: 0.09,
+    midCell: 1.2,
+    midScale: 1.7,
+  },
+
+  // Tall bush: the same shrub grown up instead of out, about 3-3.5 m. Longer, steeper stems that only bend over
+  // near the top give a vase / tall oval outline with leaves down to the ground. Same leaf card (leaf-bush).
+  tallbush: {
+    id: 'tallbush',
+    bark: 'broad',
+    barkSidesNear: [6, 5, 4, 3, 3],
+    barkSidesMid: [5, 4, 3, 3, 3],
+    midMinRadius: [0, 0, 0.012, 0.016, 0.02],
+    barkTile: 0.45,
+    broadleaf: {
+      trunk: { length: 0.14, r0: 0.08, steps: 3, bend: 0, lean: 0.05 },
+      leader: { count: 9, angle: [3, 17], lenAbs: [2.7, 3.3], radiusRatio: [0.46, 0.6] },
+      shapes: [
+        { steps: 3, bend: 0 },
+        // stems: start steep, lean out and arch over
+        { steps: 7, bend: 0.24, out: 0.04, up: -0.03, minDirY: 0.35, taper: 0.3 },
+        // wands: reach out, then droop
+        { steps: 4, bend: 0.45, up: -0.4, minDirY: -0.6, taper: 0.36 },
+        { steps: 2, bend: 0.45, up: -0.3, minDirY: -0.6, taper: 0.4 },
+      ],
+      spawns: [
+        // a few low stems off the stub, more splayed than the leaders
+        { count: [3, 4], tStart: 0.1, tEnd: 1.0, angle: [30, 46], lenAbs: [1.0, 1.4], radiusRatio: [0.34, 0.46], golden: true, radialBias: 0.15 },
+        { count: [8, 10], tStart: 0.05, tEnd: 0.98, angle: [28, 50], lenAbs: [0.35, 0.65], lengthTaper: [1.0, 0.65], radiusRatio: [0.5, 0.65], radialBias: 0.1 },
+        { count: [2, 4], tStart: 0.2, tEnd: 0.95, angle: [30, 56], lenRatio: [0.36, 0.56], radiusRatio: [0.55, 0.7], radialBias: 0.15 },
+      ],
+      anchorLevel: 2,
+      anchorSpacing: 0,
+      tipAnchors: [1, 2],
+      tipScatter: { xy: 0.12, yLow: -0.1, yHigh: 0.08 },
+      parentTipAnchors: 1,
+      heightVar: [0.85, 1.2],
+      shell: { count: 520, rMin: 0.4, rMax: 1.0, yMin: -0.9, yMax: 1.0 },
+    },
+    card: {
+      cells: [[CELL.leafBush, 1]],
+      size: [0.5, 0.68],
+      aspect: 1.0,
+      spacing: 0.22,
+      droop: 0.45,
+      bend: 0.14,
+      tipCurl: 0.14,
+      spray: { pitch: 0.75, rimDrop: 0.5, wrap: 0.2, yaw: 0.9, roll: 0.5, view: 'side' },
+      tint: [0.8, 0.86, 0.76],
+      tintVar: 0.16,
+    },
+    aoStrength: 0.09,
+    midCell: 1.2,
+    midScale: 1.7,
   },
 
   // Tall, narrow, conical tree with a straight trunk and short branches that hang. The same

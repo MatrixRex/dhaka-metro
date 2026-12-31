@@ -14,6 +14,7 @@ export type ConfigName =
   | 'vehicles'
   | 'sedan'
   | 'rickshaw'
+  | 'wallgen'
 
 interface BaseParam {
   path: string

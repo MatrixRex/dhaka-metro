@@ -1,6 +1,6 @@
 // Esri satellite imagery as the bottom layer of the World Map. Tiles come from the Studio dev
 // server (/__editor/tiles/esri/z/x/y), which caches them on disk.
-import { Lru, tileRange, zoomFor } from '../../../src/worldmap/tiles.ts'
+import { Lru, tileRange, tileServed, zoomFor } from '../../../src/worldmap/tiles.ts'
 import { tileRectENU } from '../../../src/worldmap/geo.ts'
 import { line6 } from '../../../src/route'
 import { ATTRIBUTION, type DrawContext, type MapLayer, type WorldMapView } from './view'
@@ -9,8 +9,6 @@ const OFFSET_KEY = 'dhaka-studio.worldmap-offset.v1'
 const MAX_PARALLEL = 8
 const MAX_TILES_DRAWN = 400
 
-/** The dev server only serves imagery within this many metres of the track's bounding box. */
-const TILE_MARGIN = 600
 let trackBox: { x0: number; z0: number; x1: number; z1: number } | null = null
 
 /** Whether the tile lies outside what the server serves, worked out the same way as the server does. */
@@ -26,8 +24,7 @@ export function outsideLine(z: number, x: number, y: number): boolean {
     }
     trackBox = box
   }
-  const t = tileRectENU(z, x, y)
-  return t.x1 < trackBox.x0 - TILE_MARGIN || t.x0 > trackBox.x1 + TILE_MARGIN || t.z1 < trackBox.z0 - TILE_MARGIN || t.z0 > trackBox.z1 + TILE_MARGIN
+  return !tileServed(z, x, y, trackBox)
 }
 
 export type ImagerySettings = { on: boolean; opacity: number; maxZoom: number }

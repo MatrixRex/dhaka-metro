@@ -351,6 +351,8 @@ function rig() {
       b.mesh.geometry = view
     }
     const rear = new T.Matrix4().makeRotationY(Math.PI).setPosition(0, 0, 20)
+    // the side the door leaves open on (train.ts)
+    let doorSide: -1 | 1 = -1
     const matrix = new T.Matrix4(),
       offset = new T.Matrix4()
     function refresh() {
@@ -359,7 +361,8 @@ function rig() {
         for (const { i, car, levels } of items) {
           if (!levels[level].visible) continue
           matrix.copy(car.matrix).multiply(offset.makeTranslation(0, 0, i * 20))
-          if (i === 5 && kind !== 'Leaves' && kind !== 'LeafMetal') matrix.multiply(rear)
+          const leaf = kind === 'Leaves' || kind === 'LeafMetal'
+          if (leaf ? doorSide > 0 : i === 5) matrix.multiply(rear)
           keep.array[mesh.count] = i === 0 || i === 5 ? 0 : 1
           index.array[mesh.count] = i
           mesh.setMatrixAt(mesh.count++, matrix)
@@ -471,8 +474,11 @@ function rig() {
       setNorthbound() {
         northbound = true
       },
-      setDoors(travel: number) {
+      setDoors(travel: number, side: -1 | 1 = -1) {
         uDoors.value = travel
+        if (side === doorSide) return
+        doorSide = side
+        refresh()
       },
       placed(s: number, at: { x: number; z: number }) {
         chainage = s

@@ -40,6 +40,7 @@ function disc(radius: number): Outline {
 const star = (bearings: number[], radius: number, ranks: number[] = [], half = 5): RoadNetwork => ({
   edges: bearings.map((b, i) => arm(i, b, radius, ranks[i] ?? 0, half)),
   junctions: [disc(radius)],
+  islands: [],
 })
 
 const move = (j: Junction, from: number, to: number) => j.moves.find((m) => m.from === from && m.to === to)!
@@ -111,7 +112,7 @@ test('widths: left of travel, shared narrow roads, raised median', () => {
   const narrow = arm(1, 180, 0, 3, 1.75)
   const median = arm(2, 270, 0)
   median.profile = { ...median.profile, median: 4, medianType: 'wall' }
-  const { links } = buildTrafficGraph({ edges: [wide, narrow, median], junctions: [] }, empty, params)
+  const { links } = buildTrafficGraph({ edges: [wide, narrow, median], junctions: [], islands: [] }, empty, params)
   assert.deepEqual([links[0].inner[0], links[0].outer[0], links[1].outer[0]], [0, 7, 6])
   assert.ok(links[2].shared)
   assert.deepEqual([links[2].inner[0], links[2].outer[0]], [-1.75, 1.75])
@@ -125,7 +126,7 @@ test('joints, dead ends, obstacles', () => {
   const a = arm(0, 90, 0),
     b = arm(1, 90, 0)
   b.points = Float32Array.from([200, 0, 100, 0])
-  const graph = buildTrafficGraph({ edges: [a, b], junctions: [] }, empty, params, [{ x: 50, z: -3, radius: 1 }])
+  const graph = buildTrafficGraph({ edges: [a, b], junctions: [], islands: [] }, empty, params, [{ x: 50, z: -3, radius: 1 }])
   assert.deepEqual(graph.links[0].next, [3])
   assert.deepEqual(graph.links[2].next, [1])
   assert.deepEqual(graph.links[1].next, [])
@@ -222,7 +223,13 @@ test('real roads', () => {
   console.log(stats)
   assert.ok(built < 1000, `built in ${built} ms`)
   assert.ok(stats.junctions > 800 && stats.junctions < 1200)
-  assert.equal(stats.roundabouts, 0, 'none without a mark')
+  // The roundabouts are those of the map data, each a junction.
+  const marked = readFileSync(new URL('../../mapdata/road-nodes.json', import.meta.url), 'utf8')
+    .split('\n')
+    .filter((l) => l.includes('"roundabout"'))
+    .map((l) => JSON.parse(l.trim().replace(/,$/, '')) as { id: string; x: number; z: number })
+  assert.equal(stats.roundabouts, marked.length, 'those of the map data, none besides')
+  for (const n of marked) assert.ok(junctions.some((j) => j.roundabout && Math.hypot(j.x - n.x, j.z - n.z) < 5), `roundabout at ${n.id}`)
   assert.ok(stats.largestKmShare > 0.9)
   for (const j of junctions)
     for (const m of j.moves) assert.ok(m.path.every(Number.isFinite) && m.length > 0)
@@ -268,4 +275,36 @@ test('road checks stay right and fast with every pier of the line in the way', (
   for (let i = 0; i < 100000; i++) built((i % 180) - 90, ((i * 7) % 180) - 90)
   const ms = performance.now() - t0
   assert.ok(ms < 400, `100000 road checks took ${ms.toFixed(0)} ms`)
+})
+
+test('an internal road gets no traffic, and the crossing has no arm to it', () => {
+  const network = star([0, 90, 180, 270], 12)
+  const before = buildTrafficGraph(network, empty, params)
+  const lane = network.edges[network.edges.length - 1]
+  lane.profile = { ...lane.profile, internal: true }
+  const g = buildTrafficGraph(network, empty, params)
+  assert.ok(before.links.some((l) => l.edge === lane.id))
+  assert.ok(g.links.every((l) => l.edge !== lane.id))
+  assert.equal(g.junctions[0].arms.length, before.junctions[0].arms.length - 1)
+})
+
+test('nothing crosses a median that is closed at a T', () => {
+  // The main road runs west to east; the side road comes from the south. Traffic keeps left.
+  const net = star([90, 180, 270], 10)
+  for (const i of [0, 2]) Object.assign(net.edges[i].profile, { median: 2, medianType: 'wall' })
+  const points = Float32Array.from([10, 0, 0, 0, -10, 0])
+  net.islands = [{ ring: Float32Array.from([10, 1, 0, 1, -10, 1, -10, -1, 0, -1, 10, -1]), strip: { points, half: Float32Array.from([1, 1, 1]), type: 'wall', painted: false } }]
+  const turns = (n: RoadNetwork) =>
+    buildTrafficGraph(n, empty, params)
+      .junctions[0].moves.filter((m) => m.from !== m.to)
+      .map((m) => `${m.from}-${m.to}`)
+      .sort()
+  // Arms by bearing: 0 east, 1 south, 2 west. In from the east, out to the west; the south joins and leaves on its own side.
+  const all = turns({ ...net, islands: [] }),
+    left = turns(net)
+  assert.equal(all.length, 6)
+  assert.deepEqual(left, ['0-2', '1-2', '2-0', '0-1'].filter((m) => left.includes(m)).sort())
+  assert.equal(left.length, 4)
+  const graph = buildTrafficGraph(net, empty, params).junctions[0]
+  assert.ok(!graph.moves.some((m) => m.from === m.to && m.from !== 1), 'no U-turn over it')
 })

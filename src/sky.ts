@@ -112,5 +112,5 @@ export function createSky(renderer: T.WebGLRenderer, scene: T.Scene) {
     uniforms.stars.value = state.stars
   }
 
-  return { set, refresh }
+  return { set, refresh, mesh: sky }
 }

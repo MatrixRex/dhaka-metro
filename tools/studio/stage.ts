@@ -7,6 +7,8 @@ import { createPost } from '../../src/post'
 import { createShadows } from '../../src/shadows'
 import { createSky } from '../../src/sky'
 import type { CameraMode, CameraPose, CameraPreset, EnvTuning, MountedAdapter } from './adapters/types'
+import { createHdri } from './hdri'
+import { drawDataView, isDataView, type ViewMode } from './view-modes'
 
 export type StudioQuality = 'Low' | 'Balanced' | 'High'
 
@@ -97,6 +99,8 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
   const post = createPost(renderer, scene, camera)
   let gamePost = true
   let renderPaused = false
+  /** Share of the viewport's width, from the left, that something else takes (the World Map beside its 3D view). */
+  let viewLeft = 0
   let quality: StudioQuality = 'Balanced'
 
   // Lights driven by createDayNight + game's cascaded shadow maps (CSM).
@@ -114,6 +118,8 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
 
   // Real game sky dome + live PMREM environment light.
   const sky = createSky(renderer, scene)
+  // Optional made-up HDR surrounding for testing reflections (Stage > Test HDRI).
+  const hdri = createHdri(renderer, scene, sky.mesh)
 
   // Subtle neutral studio ground plane.
   const groundMat = new T.MeshStandardMaterial({ color: 0x77726a, roughness: 0.96, metalness: 0 })
@@ -285,7 +291,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     const w = canvas.clientWidth || 1
     const h = canvas.clientHeight || 1
     if (mode === 'crosshair') {
-      options.onPivot({ visible: true, x: w * 0.5, y: h * 0.5, mode })
+      options.onPivot({ visible: true, x: canvas.offsetLeft + w * 0.5, y: h * 0.5, mode })
       return
     }
     tmpProj.copy(pivot).project(camera)
@@ -295,7 +301,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     }
     options.onPivot({
       visible: true,
-      x: (tmpProj.x * 0.5 + 0.5) * w,
+      x: canvas.offsetLeft + (tmpProj.x * 0.5 + 0.5) * w,
       y: (-tmpProj.y * 0.5 + 0.5) * h,
       mode,
     })
@@ -512,11 +518,11 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     pivot.copy(camera.position).addScaledVector(forward, Math.max(8, orbitDist))
   }
 
-  // View modes: "wireframe" draws a single-colour wire overlay on top of the
+  // Draw modes: "roughness" and "normals" are data views (view-modes.ts). "wireframe" draws a single-colour wire overlay on top of the
   // geometry (materials untouched); "solid" swaps every mesh to one plain
   // untextured, opaque material. Both are re-applied idempotently via refreshViewModes().
   let wireframeOn = false
-  let solidOn = false
+  let viewMode: ViewMode = 'shaded'
   const originalMaterials = new WeakMap<T.Mesh, T.Material | T.Material[]>()
   const wireOverlays = new Set<T.Mesh>()
   let wireMaterial: T.MeshBasicMaterial | null = null
@@ -536,6 +542,8 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
         polygonOffsetUnits: -1,
       })
       wireMaterial.userData.shared = true
+      // Stays a wire overlay in the data views.
+      ;(wireMaterial as T.Material & { defines?: Record<string, string> }).defines = { STUDIO_KEEP: '' }
     }
     return wireMaterial
   }
@@ -593,7 +601,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     adapterRoot.traverse((obj) => {
       if (isOverlay(obj) || !(obj instanceof T.Mesh)) return
       const original = originalMaterials.get(obj)
-      if (solidOn) {
+      if (viewMode === 'solid') {
         if (!original) originalMaterials.set(obj, obj.material)
         obj.material = Array.isArray(obj.material)
           ? obj.material.map(() => getSolidMaterial())
@@ -612,8 +620,8 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     applyViewModes()
   }
 
-  function setSolid(on: boolean) {
-    solidOn = on
+  function setViewMode(mode: ViewMode) {
+    viewMode = mode
     applyViewModes()
   }
 
@@ -774,7 +782,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
 
   function resize() {
     const host = canvas.parentElement
-    const w = Math.max(1, host?.clientWidth || window.innerWidth || 1280)
+    const w = Math.max(1, Math.round((host?.clientWidth || window.innerWidth || 1280) * (1 - viewLeft)))
     const h = Math.max(1, host?.clientHeight || window.innerHeight || 720)
     camera.aspect = w / h
     camera.updateProjectionMatrix()
@@ -782,6 +790,14 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     post.setSize()
   }
   resize()
+
+  /** Leaves that share of the viewport, from the left, to something else. */
+  function setViewLeft(share: number) {
+    viewLeft = Math.min(0.95, Math.max(0, share))
+    canvas.style.marginLeft = viewLeft ? `${viewLeft * 100}%` : ''
+    canvas.style.width = viewLeft ? `${(1 - viewLeft) * 100}%` : ''
+    resize()
+  }
 
   const resizeObserver =
     typeof ResizeObserver !== 'undefined' && canvas.parentElement
@@ -827,6 +843,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     camera,
     fog,
     sky,
+    hdri: hdri.settings,
     sun,
     ambient,
     ground,
@@ -850,6 +867,13 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     setRenderPaused(on: boolean) {
       renderPaused = on
     },
+    setViewLeft,
+    /** Flying or orbiting with the mouse: the keys belong to the camera. */
+    isNavigating: () => dragKind !== 'none',
+    /** Builds the shaders of something that is not in the scene yet, without holding up the page where the browser can. */
+    async prepare(root: T.Object3D) {
+      await post.compile(() => renderer.compileAsync(root, camera, scene))
+    },
     getGamePost: () => gamePost,
     setQuality,
     getQuality: () => quality,
@@ -860,8 +884,9 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
     getDayState,
     setWireframe,
     getWireframe: () => wireframeOn,
-    setSolid,
-    getSolid: () => solidOn,
+    setViewMode,
+    getViewMode: () => viewMode,
+    getSolid: () => viewMode === 'solid',
     refreshViewModes: applyViewModes,
     runBusy,
     clearAdapter,
@@ -920,26 +945,31 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
         fogSky[18] = worldOrigin.x
         fogSky[19] = worldOrigin.z
         if (!renderPaused) shadows.update(camera, worldOrigin, false)
-        if (renderPaused) {
-          // Nothing is drawn: an adapter's 2D view covers the canvas.
-        } else if (gamePost) {
-          forward.set(0, 0, -1).applyQuaternion(camera.quaternion)
-          post.render(
-            dt,
-            {
-              riding: false,
-              inside: false,
-              speed: 0,
-              forward,
-              position: -99999,
-              origin: worldOrigin,
-              fogDensity: fog.density,
-            },
-            [],
-          )
-        } else {
-          renderer.render(scene, camera)
+        const dataView = isDataView(viewMode)
+        const drawFrame = () => {
+          if (dataView) {
+            drawDataView(renderer, scene, sky.mesh, viewMode, () => renderer.render(scene, camera))
+          } else if (gamePost) {
+            forward.set(0, 0, -1).applyQuaternion(camera.quaternion)
+            post.render(
+              dt,
+              {
+                riding: false,
+                inside: false,
+                speed: 0,
+                forward,
+                position: -99999,
+                origin: worldOrigin,
+                fogDensity: fog.density,
+              },
+              [],
+            )
+          } else {
+            renderer.render(scene, camera)
+          }
         }
+        // Nothing is drawn while paused: an adapter's 2D view covers the canvas.
+        if (!renderPaused) hdri.around(drawFrame)
 
         statsFrames++
         statsAccumTime += dt
@@ -947,7 +977,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
           const fps = Math.round(statsFrames / statsAccumTime)
           const extra = adapter?.stats?.()
           const speedNote = dragKind === 'fly' ? ` · fly ${Math.round(flySpeed)} m/s` : ''
-          const drawNote = gamePost
+          const drawNote = gamePost && !dataView
             ? ''
             : ` · ${renderer.info.render.triangles.toLocaleString()} tris · ${renderer.info.render.calls} draws`
           const line = `${fps} fps${drawNote}${extra ? ` · ${extra}` : ''}${speedNote}`
@@ -991,6 +1021,7 @@ export function createStudioStage(canvas: HTMLCanvasElement, options: StudioStag
       skyRefreshTimer = null
     }
     clearAdapter()
+    hdri.dispose()
     ground.geometry.dispose()
     groundMat.dispose()
     renderer.dispose()

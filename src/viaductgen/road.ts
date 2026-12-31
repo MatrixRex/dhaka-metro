@@ -9,6 +9,7 @@
 //                off-centre), a middle leg on the median when there is room, more legs where a
 //                clear span passes MAX_SPAN and the road leaves room, crossbeam depth from the span
 //   heavy pier   a broad block where the median holds it, else a heavier portal
+import { INNER_COLUMNS } from '../stationgen/types.ts'
 import type { RoadInput, RoadSection, Support, SupportChoice } from './types'
 
 export const ROAD_RULES = {
@@ -100,6 +101,8 @@ export interface PierPlan {
   half: number
   /** head extent across the line */
   head: Interval
+  /** an L pillar: one column beside the deck, its head an arm under the girder */
+  l?: boolean
 }
 export interface HeavyPlan {
   type: 'heavy'
@@ -136,6 +139,8 @@ export const PIER = {
   heavyHalf: 2.3,
   portalLeg: 0.95,
   heavyLeg: 1.3,
+  /** an L pillar's column from the line centre, where none is given (Bijoy Sarani photo) */
+  columnOut: 3.5,
   /** the drain pipe beside a portal's right leg */
   pipe: 0.28,
 }
@@ -153,6 +158,35 @@ export function planSupport(sup: Support, road: RoadSection | null, ground: numb
   const warnings: string[] = []
   const where = `support at s ${sup.s.toFixed(1)}`
 
+  const onRoad = (x0: number, x1: number, what: string) => {
+    if (!isClear(carriageways(road), x0, x1)) warnings.push(`${where}: ${what} stands on the carriageway`)
+  }
+  if (choice === 'L') {
+    const st = PIER[sup.pier]
+    const half = st.shaft + st.flute
+    const x = (sup.column?.side ?? 1) * (sup.column?.out ?? PIER.columnOut)
+    const head: Interval = [Math.min(bL - 0.75, x - half), Math.max(bR + 0.75, x + half)]
+    onRoad(x - half, x + half, 'L pillar column')
+    return { type: 'pier', l: true, x, half, head, footprints: [[x - half, x + half]], top: head, warnings }
+  }
+  if (sup.exact && sup.kind === 'common' && choice !== 'portal') {
+    const st = PIER[sup.pier]
+    const half = st.shaft + st.flute
+    const hh = Math.max(st.head, (bR - bL) / 2 + 0.75)
+    const x = sup.x ?? hc
+    const head: Interval = [Math.min(hc - hh, x - st.shaft - 0.4), Math.max(hc + hh, x + st.shaft + 0.4)]
+    onRoad(x - half, x + half, 'pier')
+    return { type: 'pier', x, half, head, footprints: [[x - half, x + half]], top: head, warnings }
+  }
+  // a heavy pillar with its legs given is a frame, below
+  if (sup.exact && sup.kind === 'heavy' && choice !== 'portal' && sup.legsAt?.left === undefined) {
+    const w = sup.width ?? Math.max(2 * PIER.heavyHalf, bR - bL + 1.2)
+    const x = sup.x ?? hc
+    const x0 = x - w / 2,
+      x1 = x + w / 2
+    onRoad(x0, x1, 'heavy pier')
+    return { type: 'heavy', x0, x1, footprints: [[x0, x1]], top: [x0, x1], warnings }
+  }
   if (sup.kind === 'common' && choice !== 'portal') {
     const st = PIER[sup.pier]
     const half = st.shaft + st.flute
@@ -164,7 +198,7 @@ export function planSupport(sup: Support, road: RoadSection | null, ground: numb
     }
     if (choice === 'pier') warnings.push(`${where}: no room for a single pier outside the carriageway, portal frame instead`)
   }
-  if (sup.kind === 'heavy' && choice !== 'portal') {
+  if (sup.kind === 'heavy' && choice !== 'portal' && !sup.exact) {
     // a broad block under the whole girder: needs free ground round the bearings
     const need0 = bL - 0.6,
       need1 = bR + 0.6
@@ -175,7 +209,7 @@ export function planSupport(sup: Support, road: RoadSection | null, ground: numb
       if (x0 + w > g1) x0 = g1 - w
       return { type: 'heavy', x0, x1: x0 + w, footprints: [[x0, x0 + w]], top: [x0, x0 + w], warnings }
     }
-    if (choice === 'pier') warnings.push(`${where}: no room for the heavy pier outside the carriageway, heavy portal instead`)
+    if (choice === 'pier' || choice === 'heavy') warnings.push(`${where}: no room for the heavy pier outside the carriageway, heavy portal instead`)
   }
 
   // ---- portal frame
@@ -184,8 +218,20 @@ export function planSupport(sup: Support, road: RoadSection | null, ground: numb
   const margin = sup.kind === 'portal' ? 2.9 : 1.6 + a
   const pipe = PIER.pipe
   const gapMin = 1.5
-  const xL = nearest(centres(blocked, a, a), bL - margin, -Infinity, bL - 0.5 + a)!
-  const xR = nearest(centres(blocked, a, a + pipe), bR + margin, Math.max(bR + 0.5 - a, xL + 2 * a + gapMin), Infinity)!
+  // a leg placed by hand goes where it is put, as long as the beam still carries the bearings
+  const { left, right, mid: given } = sup.legsAt ?? {}
+  // an exact frame with both legs given stands just these
+  const fixed = sup.exact && left !== undefined && right !== undefined
+  const setL = left === undefined ? null : Math.min(-left, bL - 0.5 + a)
+  const setR = right === undefined ? null : Math.max(right, bR + 0.5 - a)
+  // the other leg stays where the automatic frame has it, unless the two would meet
+  const autoL = nearest(centres(blocked, a, a), bL - margin, -Infinity, bL - 0.5 + a)!
+  const autoR = nearest(centres(blocked, a, a + pipe), bR + margin, Math.max(bR + 0.5 - a, autoL + 2 * a + gapMin), Infinity)!
+  const xL = setL ?? (setR === null ? autoL : Math.min(autoL, setR - 2 * a - gapMin))
+  const xR = setR ?? (setL === null ? autoR : Math.max(autoR, setL + 2 * a + gapMin))
+  const ways = carriageways(road)
+  if (setL !== null && !isClear(ways, xL - a, xL + a)) warnings.push(`${where}: left leg stands on the carriageway`)
+  if (setR !== null && !isClear(ways, xR - a, xR + a + pipe)) warnings.push(`${where}: right leg stands on the carriageway`)
   const legs = [xL, xR]
   const mid = centres(blocked, a, a)
   const insert = (i: number, target: number) => {
@@ -194,10 +240,11 @@ export function planSupport(sup: Support, road: RoadSection | null, ground: numb
     legs.splice(i + 1, 0, x)
     return true
   }
-  if (sup.legs === 3) insert(0, hc)
+  if (fixed) legs.splice(1, 0, ...(given ?? []))
+  else if (sup.legs === 3) insert(0, hc)
   // split clear spans that are too long, where the road leaves room for a leg
   const spans = () => legs.slice(1).map((x, i) => x - a - (legs[i] + a))
-  for (let guard = 0; guard < 16; guard++) {
+  for (let guard = 0; guard < 16 && !fixed; guard++) {
     const sp = spans()
     let done = true
     for (let i = 0; i < sp.length; i++) {
@@ -225,7 +272,7 @@ export function planSupport(sup: Support, road: RoadSection | null, ground: numb
 
 /**
  * Where a stationgen station's ground-level supports and street stairs go over the road:
- * inner column rows (default x' = ±4.5) moved up to 1.5 m to clear the carriageway or dropped,
+ * inner column rows (default x' = INNER_COLUMNS) moved up to 1.5 m to clear the carriageway or dropped,
  * one put on the median if none is left; street stairs (default 19.6 out) moved out past the kerbs. The outer piers are
  * part of the station's facade and cannot move: a road wider than the station gets a warning.
  */
@@ -235,7 +282,7 @@ export function stationFit(road: RoadSection | null, half: number, s = 0) {
   const colHalf = 0.625 + 0.08
   // each row moves up to 1.5 m off the carriageway, or goes
   const cfree = centres(blocked, colHalf, colHalf)
-  let columns = [-4.5, 4.5].map((x) => nearest(cfree, x, x - 1.5, x + 1.5)).filter((x): x is number => x !== null)
+  let columns = INNER_COLUMNS.map((x) => nearest(cfree, x, x - 1.5, x + 1.5)).filter((x): x is number => x !== null)
   if (columns.length === 2 && columns[1] - columns[0] < 2 * colHalf + 2) columns = [(columns[0] + columns[1]) / 2].filter((x) => isClear(blocked, x - colHalf, x + colHalf))
   if (!columns.length) {
     const x = nearest(centres(blocked, colHalf, colHalf), 0, -half + 2, half - 2)

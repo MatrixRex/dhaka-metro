@@ -13,6 +13,8 @@ import motorcycleDefaults from '../vehiclegen/motorcycle-paint.json' with { type
 import vehicleDefaults from '../vehiclegen/params.json' with { type: 'json' }
 import sedanDefaults from '../vehiclegen/sedan-paint.json' with { type: 'json' }
 import rickshawDefaults from '../vehiclegen/rickshaw-colours.json' with { type: 'json' }
+import wallgenDefaults from '../wallgen/params.json' with { type: 'json' }
+import type { WallgenParams as WallgenConfig } from '../wallgen/types.ts'
 import type { TrafficParams } from '../traffic/types.ts'
 import type { LodConfig, LodQualityConfig, QualityName, SkipLod0Key } from '../lod/types.ts'
 import type { ConfigName, ConfigSchema, ParamSpec } from './types.ts'
@@ -55,12 +57,17 @@ export interface TerrainParams {
   soilColor: string
   grassColor: string
   dustColor: string
+  concreteNormal: number
+  concreteTile: number
+  concreteGrain: number
+  concreteColor: string
   normalStrength: number
   normalFadeStart: number
   normalFadeEnd: number
   roughSoil: number
   roughGrass: number
   roughDust: number
+  roughConcrete: number
 }
 
 export interface ArchitectureParams {
@@ -153,6 +160,7 @@ export interface ReflectionsParams {
   lowFacesPerFrame: number
 }
 
+export type WallgenParams = WallgenConfig
 export type LodClassesParams = LodConfig
 export type LodQualityParams = LodQualityConfig
 
@@ -172,6 +180,7 @@ export interface ConfigMap {
   vehicles: VehicleParams
   sedan: SedanParams
   rickshaw: typeof rickshawDefaults
+  wallgen: WallgenParams
 }
 
 /** A colour and a weight for each entry of a list in motorcycle-paint.json. */
@@ -445,6 +454,111 @@ function trafficParams(): ParamSpec[] {
   ]
 }
 
+function wallgenParams(): ParamSpec[] {
+  const num = (path: string, label: string, folder: string, min: number, max: number, step: number, unit?: string): ParamSpec => ({
+    path,
+    label,
+    folder,
+    type: 'number',
+    min,
+    max,
+    step,
+    unit,
+  })
+  const color = (path: string, label: string, folder: string): ParamSpec => ({ path, label, folder, type: 'color' })
+  const t = 'types.plastered-concrete.'
+  const f = 'Plastered concrete'
+  const b = 'types.brick-railing.'
+  const g = 'Brick with railing'
+  const r = 'railings.iron-loop.'
+  const h = 'Railing: iron loop'
+  const c = 'types.chainlink-fence.'
+  const cf = 'Chain-link fence'
+  const k = 'fences.chainlink.'
+  const kf = 'Fence: chain-link'
+  return [
+    num(t + 'postSpacing', 'Post spacing', f, 1.5, 6, 0.1, 'm'),
+    num(t + 'postWidth', 'Post width', f, 0.2, 0.8, 0.01, 'm'),
+    num(t + 'postProud', 'Post proud', f, 0.05, 0.2, 0.005, 'm'),
+    num(t + 'postRise', 'Post rise', f, 0, 0.5, 0.01, 'm'),
+    num(t + 'capHeight', 'Cap height', f, 0.03, 0.2, 0.005, 'm'),
+    num(t + 'capOver', 'Cap overhang', f, 0, 0.1, 0.005, 'm'),
+    num(t + 'plinthHeight', 'Plinth height', f, 0.1, 1, 0.01, 'm'),
+    num(t + 'plinthProud', 'Plinth proud', f, 0, 0.04, 0.005, 'm'),
+    num(t + 'copingHeight', 'Coping height', f, 0.04, 0.25, 0.005, 'm'),
+    num(t + 'copingOver', 'Coping overhang', f, 0, 0.04, 0.005, 'm'),
+    num(t + 'bury', 'Buried depth', f, 0, 0.5, 0.01, 'm'),
+    num(t + 'cornerAngle', 'Corner post above', f, 5, 60, 1, 'deg'),
+    color(t + 'tintA', 'Plaster tint A', f),
+    color(t + 'tintB', 'Plaster tint B', f),
+    color(t + 'tintC', 'Plaster tint C', f),
+    color(t + 'plinthTint', 'Plinth tint', f),
+    color(t + 'copingTint', 'Coping tint', f),
+    num(t + 'tintVar', 'Tint variation', f, 0, 0.2, 0.005),
+    num(b + 'postSpacing', 'Pier spacing', g, 1.5, 6, 0.1, 'm'),
+    num(b + 'postWidth', 'Pier width', g, 0.2, 0.8, 0.01, 'm'),
+    num(b + 'postProud', 'Pier proud', g, 0, 0.05, 0.005, 'm'),
+    num(b + 'plinthHeight', 'Plinth height', g, 0.1, 1, 0.01, 'm'),
+    num(b + 'plinthProud', 'Plinth proud', g, 0, 0.06, 0.005, 'm'),
+    num(b + 'copingHeight', 'Coping height', g, 0.04, 0.25, 0.005, 'm'),
+    num(b + 'copingOver', 'Coping overhang', g, 0, 0.08, 0.005, 'm'),
+    num(b + 'bury', 'Buried depth', g, 0, 0.5, 0.01, 'm'),
+    num(b + 'cornerAngle', 'Corner pier above', g, 5, 60, 1, 'deg'),
+    color(b + 'tintA', 'Brick tint A', g),
+    color(b + 'tintB', 'Brick tint B', g),
+    color(b + 'tintC', 'Brick tint C', g),
+    color(b + 'plinthTint', 'Plinth tint', g),
+    color(b + 'copingTint', 'Coping tint', g),
+    num(b + 'tintVar', 'Tint variation', g, 0, 0.2, 0.005),
+    num(b + 'overlayDensity', 'Overlay density', g, 0, 2, 0.05),
+    num(b + 'paperWeight', 'Paper share', g, 0, 2, 0.05),
+    num(r + 'height', 'Height', h, 0.5, 2, 0.01, 'm'),
+    num(r + 'barSpacing', 'Bar spacing', h, 0.06, 0.25, 0.005, 'm'),
+    num(r + 'barRadius', 'Bar radius', h, 0.004, 0.02, 0.001, 'm'),
+    { path: r + 'loops', label: 'Looped tops', folder: h, type: 'boolean' },
+    num(r + 'railRadius', 'Rail radius', h, 0.005, 0.03, 0.001, 'm'),
+    num(r + 'bottomRail', 'Bottom rail', h, 0.03, 0.4, 0.01, 'm'),
+    num(r + 'topRailDrop', 'Top rail drop', h, 0, 0.3, 0.01, 'm'),
+    num(r + 'postSize', 'Post size', h, 0.02, 0.12, 0.005, 'm'),
+    num(r + 'postRise', 'Post rise', h, 0, 0.2, 0.01, 'm'),
+    color(r + 'tint', 'Paint', h),
+    num(c + 'postSpacing', 'Post spacing', cf, 1.5, 4, 0.1, 'm'),
+    num(c + 'postWidth', 'Post diameter', cf, 0.03, 0.12, 0.005, 'm'),
+    num(c + 'postRise', 'Post rise', cf, 0, 0.2, 0.01, 'm'),
+    num(c + 'capHeight', 'Cap height', cf, 0.005, 0.08, 0.005, 'm'),
+    num(c + 'capOver', 'Cap overhang', cf, 0, 0.03, 0.001, 'm'),
+    num(c + 'plinthHeight', 'Kerb height', cf, 0.05, 0.4, 0.01, 'm'),
+    num(c + 'bury', 'Buried depth', cf, 0, 0.5, 0.01, 'm'),
+    num(c + 'cornerAngle', 'Corner post above', cf, 2, 45, 1, 'deg'),
+    color(c + 'tintA', 'Kerb brick A', cf),
+    color(c + 'tintB', 'Kerb brick B', cf),
+    color(c + 'tintC', 'Kerb brick C', cf),
+    num(c + 'tintVar', 'Tint variation', cf, 0, 0.2, 0.005),
+    num(k + 'frameRadius', 'Frame tube radius', kf, 0.008, 0.04, 0.001, 'm'),
+    num(k + 'frameGap', 'Frame gap to post', kf, 0, 0.15, 0.005, 'm'),
+    num(k + 'bottomGap', 'Gap over kerb', kf, 0, 0.3, 0.01, 'm'),
+    num(k + 'diamond', 'Mesh pitch', kf, 0.02, 0.12, 0.005, 'm'),
+    num(k + 'wire', 'Wire radius', kf, 0.0005, 0.005, 0.0001, 'm'),
+    color(k + 'tint', 'Frame and posts', kf),
+    color(k + 'meshTint', 'Mesh', kf),
+    num(k + 'kerbChamfer', 'Kerb chamfer', kf, 0, 0.05, 0.005, 'm'),
+    num(k + 'kerbEnd', 'Kerb past end post', kf, 0, 0.3, 0.01, 'm'),
+    num('overlays.poster', 'Posters', 'Overlays', 0, 1, 0.01),
+    num('overlays.collage', 'Collages', 'Overlays', 0, 1, 0.01),
+    num('overlays.slogan', 'Slogans', 'Overlays', 0, 1, 0.01),
+    num('overlays.mural', 'Murals', 'Overlays', 0, 1, 0.01),
+    num('overlays.stain', 'Stains', 'Overlays', 0, 1, 0.01),
+    num('overlays.stencil', 'Stencil ads', 'Overlays', 0, 1, 0.01),
+    num('overlays.second', 'Second item', 'Overlays', 0, 2, 0.05),
+    num('overlays.fadeMin', 'Fade min', 'Overlays', 0, 1, 0.01),
+    num('overlays.fadeMax', 'Fade max', 'Overlays', 0, 1, 0.01),
+    num('overlays.tear', 'Torn paper', 'Overlays', 0, 1, 0.01),
+    num('shader.grimeHeight', 'Rising damp height', 'Shader', 0.3, 4, 0.05, 'm'),
+    num('shader.weatherScale', 'Weathering', 'Shader', 0, 2, 0.05),
+    num('maxPiece', 'Longest piece', 'Pieces', 30, 300, 10, 'm'),
+  ]
+}
+
 export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } = {
   glass: {
     name: 'glass',
@@ -483,6 +597,7 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
     defaults: deepClone(terrainDefaults) as TerrainParams,
     params: [
       { path: 'tileSize', label: 'Tile Size', folder: 'Scale & Anti-Tiling', type: 'number', min: 1.5, max: 24, step: 0.25, unit: 'm' },
+      { path: 'concreteTile', label: 'Concrete Tile', folder: 'Scale & Anti-Tiling', type: 'number', min: 1, max: 12, step: 0.25, unit: 'm' },
       { path: 'macroScale', label: 'Macro Mask', folder: 'Scale & Anti-Tiling', type: 'number', min: 30, max: 450, step: 5, unit: 'm' },
       { path: 'midScale', label: 'Mid Mask', folder: 'Scale & Anti-Tiling', type: 'number', min: 10, max: 120, step: 1, unit: 'm' },
       { path: 'detailScale', label: 'Patch Edge Breakup', folder: 'Scale & Anti-Tiling', type: 'number', min: 2, max: 30, step: 0.5, unit: 'm' },
@@ -499,12 +614,16 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'soilColor', label: 'Soil Tint', folder: 'Tints', type: 'color' },
       { path: 'grassColor', label: 'Grass Tint', folder: 'Tints', type: 'color' },
       { path: 'dustColor', label: 'Dust Tint', folder: 'Tints', type: 'color' },
+      { path: 'concreteColor', label: 'Concrete Tint', folder: 'Tints', type: 'color' },
       { path: 'normalStrength', label: 'Normal Strength', folder: 'Surface & Normals', type: 'number', min: 0, max: 2.5, step: 0.05 },
       { path: 'normalFadeStart', label: 'Normal Fade Start', folder: 'Surface & Normals', type: 'number', min: 5, max: 150, step: 1, unit: 'm' },
       { path: 'normalFadeEnd', label: 'Normal Fade End', folder: 'Surface & Normals', type: 'number', min: 15, max: 300, step: 5, unit: 'm' },
       { path: 'roughSoil', label: 'Soil Roughness', folder: 'Surface & Normals', type: 'number', min: 0.5, max: 1, step: 0.01 },
       { path: 'roughGrass', label: 'Grass Roughness', folder: 'Surface & Normals', type: 'number', min: 0.5, max: 1, step: 0.01 },
+      { path: 'concreteGrain', label: 'Concrete Grain', folder: 'Surface & Normals', type: 'number', min: 0, max: 1, step: 0.05 },
+      { path: 'concreteNormal', label: 'Concrete Normal', folder: 'Surface & Normals', type: 'number', min: 0, max: 2.5, step: 0.05 },
       { path: 'roughDust', label: 'Dust Roughness', folder: 'Surface & Normals', type: 'number', min: 0.5, max: 1, step: 0.01 },
+      { path: 'roughConcrete', label: 'Concrete Roughness', folder: 'Surface & Normals', type: 'number', min: 0.5, max: 1, step: 0.01 },
     ],
   },
   architecture: {
@@ -633,6 +752,7 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       ...treeSpeciesParams('raintree', 'Trees: Raintree'),
       ...treeSpeciesParams('coconut', 'Trees: Coconut'),
       ...treeSpeciesParams('debdaru', 'Trees: Debdaru'),
+      ...treeSpeciesParams('kathbadam', 'Trees: Kathbadam'),
     ],
   },
   reflections: {
@@ -796,6 +916,14 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
       { path: 'stains', label: 'Stains & scrapes', folder: 'Board Wear', type: 'number', min: 0, max: 1, step: 0.01 },
     ],
   },
+  wallgen: {
+    name: 'wallgen',
+    label: 'Walls',
+    file: 'src/wallgen/params.json',
+    note: 'Wall shape and overlays rebuild the walls; shader values apply live.',
+    defaults: deepClone(wallgenDefaults) as WallgenParams,
+    params: wallgenParams(),
+  },
 }
 
 // Accept JSON config edits at this module boundary so saving a config in Studio
@@ -820,6 +948,7 @@ if (import.meta.hot) {
       '../vehiclegen/params.json',
       '../vehiclegen/sedan-paint.json',
       '../vehiclegen/rickshaw-colours.json',
+      '../wallgen/params.json',
     ],
     () => {},
   )

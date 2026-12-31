@@ -20,14 +20,19 @@ import { roof } from './roof'
 import { platformLevel } from './platform'
 import { concourse } from './concourse'
 import { circulationSet } from './vertical'
-import { entrances } from './entrance'
+import { entrances, type EntranceLod } from './entrance'
 import { ground, approach } from './ground'
+import { uttaraSteps } from './uttara'
+import { surfaceMeshes } from './instancing'
 
 export * from './types'
+export { type AtlasMaterials } from './materials'
 export { stationSpec } from './layout'
+export { uttaraSpec, UTTARA, type UttaraParams } from './uttara'
+export * from './entrance-shape'
 export { createStationMaterials, STEP_PITCH, ESC_SPEED } from './materials'
 export type { StationMaterials, StationLook } from './materials'
-export { createSignAtlas } from './signs'
+export { createSignAtlas, signRects } from './signs'
 export type { SignAtlas, SignNames } from './signs'
 export { createStationTextures } from './textures'
 export { Ctx, PART, MOVE, style, rectMinus } from './geom'
@@ -55,6 +60,15 @@ export interface BuildOptions {
   approach?: boolean
   entrances?: boolean
   concourse?: boolean
+  /** The entrances' far levels too, as the parts 'entrances_LOD1' and 'entrances_LOD2'; 'entrances' is LOD0. */
+  lods?: boolean
+  /** Which level of detail the part 'entrances' is built at, without `lods`. */
+  entranceLod?: EntranceLod
+  /** Draw the most repeated pieces as InstancedMesh copies of masters shared by all stations
+   *  (instancing.ts). Only for stations that stand straight: a bent one needs its vertices. */
+  copies?: boolean
+  /** The level of detail of a whole 'uttara' variant station. */
+  lod?: EntranceLod
 }
 
 /** The game's centre line between the tracks (src/scenery.ts, src/guideway.ts). */
@@ -70,30 +84,56 @@ export function buildStation(spec: StationSpec, materials: StationMaterials, atl
 /** The same build, pausing between its parts. */
 export function* buildStationSteps(
   spec: StationSpec,
-  materials: Record<MatKey, T.Material> & { setTime(seconds: number): void },
+  materials: Record<MatKey, T.Material> & { setTime(seconds: number): void; surfaceBevel?: T.Material },
   atlas: SignAtlas,
   opts: BuildOptions = {},
 ): Generator<void, BuiltStation> {
   const ctx = new Ctx()
-  structure(ctx, spec)
-  yield
-  facades(ctx, spec, atlas)
-  yield
-  roof(ctx, spec)
-  yield
-  platformLevel(ctx, spec, atlas)
-  yield
-  for (const c of spec.circulation) {
-    ctx.group = 'circulation'
-    circulationSet(ctx, spec, c)
+  if (spec.variant === 'uttara') yield* uttaraSteps(ctx, spec, atlas, opts.lod ?? 0, opts)
+  else {
+    structure(ctx, spec)
     yield
+    facades(ctx, spec, atlas)
+    yield
+    roof(ctx, spec)
+    yield
+    platformLevel(ctx, spec, atlas)
+    yield
+    for (const c of spec.circulation) {
+      ctx.group = 'circulation'
+      circulationSet(ctx, spec, c)
+      yield
+    }
+    if (opts.concourse !== false) concourse(ctx, spec)
+    if (opts.entrances !== false) {
+      entrances(ctx, spec, atlas, opts.entranceLod)
+      yield
+      if (opts.lods)
+        for (const lod of [1, 2] as const) {
+          entrances(ctx, spec, atlas, lod, 'entrances_LOD' + lod)
+          yield
+        }
+    }
+    if (opts.ground !== false) ground(ctx, spec)
+    if (opts.approach !== false) approach(ctx, spec)
   }
-  if (opts.concourse !== false) concourse(ctx, spec)
-  if (opts.entrances !== false) entrances(ctx, spec, atlas)
-  yield
-  if (opts.ground !== false) ground(ctx, spec)
-  if (opts.approach !== false) approach(ctx, spec)
-  const parts = ctx.finish(materials)
+  // the bevel sub shader on the Uttara North variant, up close only
+  const bevel = spec.variant === 'uttara' && !opts.lod && !!materials.surfaceBevel
+  // the far levels are a few thousand triangles: not worth a draw per master
+  const copies = !!opts.copies && !opts.lod
+  const repeats = bevel || copies
+  const parts = ctx.finish(materials, repeats ? 'surface' : undefined)
+  if (repeats) {
+    yield
+    const buffers = new Map([...ctx.buffers].flatMap(([name, m]) => (m.get('surface')?.idx.length ? [[name, m.get('surface')!] as const] : [])))
+    for (const [name, meshes] of yield* surfaceMeshes(buffers, bevel ? materials.surfaceBevel! : materials.surface, { bevel, copies })) {
+      const g = parts.get(name)!
+      // surface first, as finish() orders them
+      const others = [...g.children]
+      g.clear()
+      g.add(...meshes, ...others)
+    }
+  }
   const group = new T.Group()
   group.name = 'station:' + spec.names.en
   group.position.x = CENTRE_X
@@ -102,12 +142,14 @@ export function* buildStationSteps(
   const perGroup: Record<string, number> = {}
   for (const [name, g] of parts) {
     group.add(g)
+    if (spec.variant === 'uttara') for (const m of g.children) m.name = 'uttara_LOD' + (opts.lod ?? 0) + ':' + m.name
     let t = 0
     g.traverse((o) => {
       const m = o as T.Mesh
       if (m.isMesh) {
         meshes++
-        t += (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3
+        const n = (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3
+        t += n * ((m as T.InstancedMesh).isInstancedMesh ? (m as T.InstancedMesh).count : 1)
       }
     })
     perGroup[name] = t
@@ -123,7 +165,10 @@ export function* buildStationSteps(
     dispose() {
       group.traverse((o) => {
         const m = o as T.Mesh
-        if (m.isMesh) m.geometry.dispose()
+        if (!m.isMesh) return
+        // a master stays for the stations still to come; only its places go
+        if ((m as T.InstancedMesh).isInstancedMesh) (m as T.InstancedMesh).dispose()
+        if (!m.geometry.userData.shared) m.geometry.dispose()
       })
     },
   }

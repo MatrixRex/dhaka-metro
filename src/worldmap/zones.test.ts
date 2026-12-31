@@ -17,7 +17,15 @@ const empty = (): Layers => ({
   landmarks: file('landmarks', []),
   zones: file('zones', []),
   footbridges: file('footbridges', []),
-  viaductSections: file('viaduct-sections', []),
+  corners: file('corners', []),
+  islands: file('islands', []),
+  walls: file('walls', []),
+  metroPoints: file('metro-points', []),
+  metroSpans: file('metro-spans', []),
+  metroStations: file('metro-stations', []),
+  metroPillars: file('metro-pillars', []),
+  metroTracks: file('metro-tracks', []),
+  metroLinks: file('metro-links', []),
 })
 function beside(s: number, off: number): [number, number] {
   const f = line6.frame(s)
@@ -69,7 +77,7 @@ test('lots keep off roads and off buildings, and do not overlap each other', () 
     { id: 'n1', x: zx - 60, z: zz },
     { id: 'n2', x: zx + 60, z: zz },
   ]
-  state.roads.features = [{ id: 'r1', a: 'n1', b: 'n2', pts: [], spans: [{ from: 0, type: 'secondary' }] }]
+  state.roads.features = [{ id: 'r1', a: 'n1', b: 'n2', type: 'secondary' }]
   state.buildings.features = [{ id: 'b1', h: 10, style: 0, tint: 0, rings: [square(zx, zz + 25, 6)] }]
   const lots = zoneLots(zone(), makeSite(state))
   assert.ok(lots.length > 5)

@@ -1,5 +1,5 @@
 // Processes raw tree textures (Docs/Features/trees/textures-raw) into runtime assets in public/trees:
-//   foliage-atlas.webp (lossless, needs Python with Pillow) 2048x2560 RGBA atlas (branch cards 1024 and 512, coconut frond 1024x512);
+//   foliage-atlas.webp (lossless, needs Python with Pillow) 2048x3584 RGBA atlas (branch cards 1024 and 512, coconut frond 1024x512);
 //   kathbadam's leaves are a texture of their own, made by kathbadam-sources.py
 //   bark-broadleaf.webp / bark-broadleaf-normal.webp
 //   bark-palm.webp / bark-palm-normal.webp
@@ -16,7 +16,7 @@ const RAW = 'Docs/Features/trees/textures-raw'
 const OUT = 'public/trees'
 mkdirSync(OUT, { recursive: true })
 
-const ATLAS_W = 2048, ATLAS_H = 2560
+const ATLAS_W = 2048, ATLAS_H = 3584
 const RAW_NAMES = [
   'leaf-mango', 'leaf-krishnachura', 'leaf-raintree', 'flower-krishnachura',
   'frond-coconut', 'bark-broadleaf', 'bark-palm', 'bark-kathbadam',
@@ -29,7 +29,7 @@ for (const n of RAW_NAMES) {
 }
 
 // kathbadam has its own leaf texture (kathbadam-sources.py), not a cell here
-for (const n of ['mango', 'krishnachura', 'krishnachura-green', 'raintree', 'debdaru']) {
+for (const n of ['mango', 'krishnachura', 'krishnachura-green', 'raintree', 'debdaru', 'mehegani', 'bush']) {
   present['branch-' + n] = 'data:image/png;base64,' + readFileSync(`Docs/Features/trees/textures-baked/branch-${n}.png`).toString('base64')
 }
 
@@ -243,7 +243,7 @@ const result = await page.evaluate(async ({ present, ATLAS_W, ATLAS_H }) => {
       return { t: +(t * T).toFixed(4), l: +(l / w).toFixed(4), r: +((r + 1) / w).toFixed(4) }
     })
   }
-  for (const [name, x, y, sz = 1024] of [['mango', 0, 0], ['krishnachura', 1024, 0], ['raintree', 0, 1024], ['debdaru', 1024, 1536], ['krishnachura-green', 0, 2048, 512]]) {
+  for (const [name, x, y, sz = 1024] of [['mango', 0, 0], ['krishnachura', 1024, 0], ['raintree', 0, 1024], ['debdaru', 1024, 1536], ['krishnachura-green', 0, 2048, 512], ['mehegani', 0, 2560], ['bush', 1024, 2560]]) {
     const img = await load(present['branch-' + name])
     const canvas = mk(sz, sz)
     canvas.getContext('2d').drawImage(img, 0, 0, sz, sz)

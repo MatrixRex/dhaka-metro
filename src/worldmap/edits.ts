@@ -1,7 +1,7 @@
 // Editing the map data in memory: operations on single features, undo and redo, dirty state per
 // layer and the draft kept between sessions. Pure and independent of the DOM, so it is tested here.
 import { LAYER_NAMES, LAYERS } from './types.ts'
-import type { Layers, LayerName } from './types.ts'
+import type { Layers, LayerName, RoadNode } from './types.ts'
 
 type AnyFeature = { id: string }
 
@@ -134,8 +134,9 @@ export class History {
     return LAYER_NAMES.filter((layer) => this.dirty(layer))
   }
 
-  markSaved(layers: readonly LayerName[]) {
-    for (const layer of layers) this.saved[layer] = this.applied(layer)
+  /** `serial` is what `applied` said when the text was taken, when that was a while ago. */
+  markSaved(layers: readonly LayerName[], serial?: number) {
+    for (const layer of layers) this.saved[layer] = serial ?? this.applied(layer)
   }
 
   /** Forgets everything: the state was replaced by the disk copy. */
@@ -173,8 +174,25 @@ export function diffSinceSave(base: Layers, state: Layers, layers: readonly Laye
 }
 
 /**
- * Applies a draft to the disk copy. A change whose `base` is not what is on disk now is skipped:
- * somebody saved over that feature since the draft was made.
+ * A change of a feature that was saved over since: the fields changed here on top of what is on disk, or null
+ * when there is no telling (one side is gone, or both changed the same field).
+ */
+function merge(disk: unknown, base: unknown, now: unknown): AnyFeature | null {
+  if (!disk || !base || !now) return null
+  const [d, b, n] = [disk, base, now] as Record<string, unknown>[]
+  const out = { ...d }
+  for (const key of new Set([...Object.keys(b), ...Object.keys(n)])) {
+    if (same(b[key], n[key])) continue
+    if (!same(d[key], b[key]) && !same(d[key], n[key])) return null
+    if (key in n) out[key] = n[key]
+    else delete out[key]
+  }
+  return out as unknown as AnyFeature
+}
+
+/**
+ * Applies a draft to the disk copy. Where somebody saved over a feature since the draft was made, the two
+ * changes are merged field by field, and the draft's is skipped only when they clash.
  */
 export function applyDraft(state: Layers, draft: Draft): { applied: number; skipped: number; layers: LayerName[] } {
   let applied = 0,
@@ -190,16 +208,20 @@ export function applyDraft(state: Layers, draft: Draft): { applied: number; skip
     let touched = false
     for (const [id, change] of Object.entries(changes)) {
       const i = at.get(id)
+      let now = change.now
       if (!same(i === undefined ? null : features[i], change.base)) {
-        skipped++
-        continue
+        now = merge(i === undefined ? null : features[i], change.base, now)
+        if (!now) {
+          skipped++
+          continue
+        }
       }
       applied++
       touched = true
-      if (change.now === null) {
+      if (now === null) {
         if (i !== undefined) removed.add(id)
-      } else if (i === undefined) added.push(change.now as AnyFeature)
-      else features[i] = change.now as AnyFeature
+      } else if (i === undefined) added.push(now as AnyFeature)
+      else features[i] = now as AnyFeature
     }
     if (removed.size) {
       const keep = features.filter((f) => !removed.has(f.id))
@@ -215,4 +237,28 @@ export function applyDraft(state: Layers, draft: Draft): { applied: number; skip
     if (touched) layers.push(layer)
   }
   return { applied, skipped, layers }
+}
+
+/**
+ * Gives a road whose end point is gone that point back, where it was (`known`) or else a metre from its other
+ * end; such a road cannot be built or picked. It happens when a draft removes a road and its end, and the
+ * road was changed on disk since, so that only the point goes. Returns the roads that were mended.
+ */
+export function mendRoads(state: Layers, known: readonly RoadNode[] = []): string[] {
+  const nodes = new Map(state.roadNodes.features.map((n) => [n.id, n]))
+  const mended: string[] = []
+  for (const road of state.roads.features) {
+    for (const end of ['a', 'b'] as const) {
+      const id = road[end]
+      if (nodes.has(id)) continue
+      const was = known.find((k) => k.id === id),
+        other = nodes.get(road[end === 'a' ? 'b' : 'a'])
+      if (!was && !other) continue
+      const { gap: _gap, roundabout: _round, ...plain } = was ?? { id, x: Math.round((other!.x + 1) * 1000) / 1000, z: other!.z }
+      state.roadNodes.features.push(plain)
+      nodes.set(id, plain)
+      if (!mended.includes(road.id)) mended.push(road.id)
+    }
+  }
+  return mended
 }

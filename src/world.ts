@@ -6,7 +6,7 @@ import * as T from 'three'
 import { bulbs, scenery } from './scenery'
 import { createCab, driver } from './cab'
 import { createSaloon } from './saloon'
-import { returnDistance, returnFrame, surveyAtReturn } from './return-track'
+import { returnDistance, returnFrame, southbound, surveyAtReturn } from './return-track'
 import { contactLine } from './pantograph'
 import { createTrain } from './train'
 import { type Sim, stations } from './sim'
@@ -16,9 +16,11 @@ import { createDayNight, DEFAULT_HOUR } from './daynight'
 import { createSky } from './sky'
 import { atmosphere, envTuning, setAtmosphere } from './env/atmosphere'
 import { bend } from './guideway'
+import { DIMS_SIDE } from './stationgen/types'
 import { fogSky } from './agx'
 import { night } from './nightlight'
 import { loadKits, type View } from './kits'
+import { platformSide } from './stationsite'
 import { createShadows } from './shadows'
 import { createShadowScene } from './shadowproxy'
 import { createPost } from './post'
@@ -79,7 +81,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   }
   const day = createDayNight(time.hour, time.speed)
   // The vehicle shaders keep this vector, which the clock moves in place.
-  const { updateScene, steel, corridor, roads, viaduct, vehicles, traffic, trees, buildings, setStationDebug, stationLodCounts } = await scenery(
+  const { updateScene, steel, corridor, roads, viaduct, yard, vehicles, traffic, trees, buildings, setStationDebug, stationLodCounts } = await scenery(
     scene,
     worldRoot,
     stations[from].at,
@@ -102,7 +104,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   await stage(68, 'Building the six-car train…', api)
   const train = createTrain(steel, probes.glass, createSaloon())
   const wire = viaduct && contactLine(viaduct.plan)
-  if (wire) train.setWire(wire)
+  if (wire) train.setWire((s, inverse, z, track) => wire(southbound.surveyAt(s), inverse, z, track))
   await stage(76, 'Fitting the cab and passenger cars…', api)
   const cab = createCab(probes.glass.uniforms.onboard)
   const rearCab = cab.group.clone()
@@ -198,7 +200,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       viaduct?.setOrigin(origin)
       lights.invalidate()
     }
-    train.place(frameAt, p, origin)
+    train.place(southbound.frame, southbound.distance(p), origin, p)
     placeHalls(p)
     rig.car.copy(train.cars[0].matrix)
   }
@@ -209,7 +211,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     if (!oncoming) return
     oncoming.group.visible = !!other
     if (!other) return
-    oncoming.setDoors(other.doors)
+    oncoming.setDoors(other.doors, platformSide(other.s))
     oncoming.place(returnFrame, returnDistance(other.s), origin)
   }
   /** Where the northbound train is, or nothing when there is none near. */
@@ -344,7 +346,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     const streamAt = fly.active && devFocus !== null ? devFocus : p
     camera.far = reduced ? 700 : 1000
     fog.density = (reduced ? envTuning.fogDensityReduced : envTuning.fogDensity) * day.state.density
-    train.setDoors(s.doors)
+    train.setDoors(s.doors, platformSide(p))
     if (active) day.advance(dt)
     applyLight()
     refreshSurroundings()
@@ -359,7 +361,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     const ride = rideFeel(p, s.speed, s.reverser < 0 ? -1 : 1)
     if (calm.matches) ride.rush = ride.x = ride.y = ride.pitch = ride.yaw = ride.roll = 0
     const shake = ride.y * 0.5
-    const gap = Math.min(...stations.map(({ at }) => Math.abs(p - (at - 60))))
+    // A longer station's end wall is further out, and the camera comes in that much sooner.
+    const gap = Math.min(...stations.map(({ at, length }) => Math.abs(p - (at - 60)) - (length - DIMS_SIDE.length) / 2))
     const blend = 1 - T.MathUtils.smoothstep(gap, 81, 113)
 
     const mix = (a: number, b: number) => T.MathUtils.lerp(a, b, blend)
@@ -376,7 +379,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       camera.position.set(
         // At a platform the pose is in the track's opening of the station's end wall, and the
         // orbit keeps inside it on the way in.
-        T.MathUtils.clamp(mix(Math.sin(az) * Math.cos(elevation) * r, -1.8), -reach, reach),
+        T.MathUtils.clamp(mix(Math.sin(az) * Math.cos(elevation) * r, 1.8 * platformSide(p)), -reach, reach),
         mix(1.85 + Math.sin(elevation) * r, 4.65),
         z - mix(Math.cos(az) * Math.cos(elevation) * r, 13.6),
       )
@@ -419,6 +422,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     train.updateLod(camera)
     if (oncoming?.group.visible) oncoming.updateLod(camera)
     viaduct?.updateLod(camera, origin)
+    yard?.updateLod(camera, origin)
     const inside = !fly.active && (view === 1 || view === 3)
     probes.update(streamAt, inside, quality === 'Low', reduced)
     if (present(dt)) dirty = true
@@ -541,6 +545,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     traffic.setDebug(on)
     roads?.setDebug(on)
     viaduct?.setDebug(on)
+    yard?.setDebug(on)
     setStationDebug(on)
     dirty = true
   }

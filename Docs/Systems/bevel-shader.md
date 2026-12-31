@@ -93,8 +93,31 @@ gets a band on every facet and reads as twisted rope. The train uses it; the def
 The bake copies attributes by raw value, so normalized integer attributes (vertex colour, AO)
 survive on the copied vertices; `getComponent()` would have zeroed them.
 
+- The Uttara North station variant at LOD0 (`surfaceBevel` in `src/stationgen/materials.ts`), in the Studio
+  and the game (`BEVEL` in `src/stations.ts` turns it off), with the shared `width`. It is baked once per master piece (below), so it costs no more than about 0.3 s of
+  extra build time when nothing is cached and the geometry is smaller than before the bevel.
+
+The station material adds two things of its own (`compileBevelled` in `materials.ts`): the baked face
+shade follows the bevelled normal, and where the bevel turns the normal sideways (vertical edges) the
+surroundings are reflected rougher (0.55), or everything round the horizon shows as stripes in the band.
+
+## Station masters and copies
+
+The station kit marks every closed piece it writes (`Ctx.solid` in `src/stationgen/geom.ts`; the
+primitives do it themselves). `src/stationgen/instancing.ts` keeps pieces that differ only in where
+they stand as one master, bakes it once and caches it for every station after. With
+`BuildOptions.copies` (the Studio's Stations adapter) the masters that save the most triangles
+(`COPIES`: at most 40, at least 1000 triangles saved) are `InstancedMesh` draws that share the cached
+geometry; every other copy is written out from the baked master into its group's merged mesh.
+Copies are only moved, never turned, mirrored or stretched: each mirrored or other-sized piece is its
+own master. The shader moves a copy's world-projected UVs with it (`aAxis`).
+
+Without `copies` the meshes are as before, one merged mesh per group and material. The game
+(`src/stations.ts`) and the Metro Editor's worker need that, because they bend every vertex along the
+line; drawing copies there would mean placing each one on the curve instead.
+
 ## Not done yet
 
-The sub shader is not wired into the building and station generators. Doing it is one
-`bakeBevel` call on each merged LOD0/LOD1 part, plus `withBevel` on the material's compile
-function in `src/buildinggen/materials.ts` and `src/stationgen/materials.ts`.
+The sub shader is not wired into the building generator or the other station layouts. For those it
+is the same two steps: `bakeBevel` on each merged LOD0 part and `withBevel` on the material's compile
+function (`src/buildinggen/materials.ts`; the stations already have `surfaceBevel`).

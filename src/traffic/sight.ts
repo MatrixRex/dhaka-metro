@@ -3,7 +3,7 @@
 // Rays are walked over a coarse height grid of the mapped buildings, and the answers kept.
 import { BUILDING, type Corridor } from '../corridor.ts'
 import { specBasics, nearestDeck } from '../buildingspec.ts'
-import { DECK_HALF, GROUND } from '../placement.ts'
+import { deckHalfAt, GROUND } from '../placement.ts'
 import { line6 } from '../route.ts'
 import type { Link } from './types.ts'
 
@@ -71,7 +71,8 @@ export function createSight(corridor: Corridor, reach: number) {
     const d = Math.hypot(x - ex, z - ez)
     // The deck: where the ray passes its height, it must be beside it.
     const through = (eye - DECK) / (eye - TARGET)
-    if (nearestDeck(ex + (x - ex) * through, ez + (z - ez) * through, s, d + 40).lateral < DECK_HALF) return false
+    const deck = nearestDeck(ex + (x - ex) * through, ez + (z - ez) * through, s, d + 40)
+    if (deck.lateral < deckHalfAt(deck.s)) return false
     for (let a = STEP; a < d - STEP; a += STEP) {
       const t = a / d
       const h = heights.get(key(Math.floor((ex + (x - ex) * t) / CELL), Math.floor((ez + (z - ez) * t) / CELL)))

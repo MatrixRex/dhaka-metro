@@ -175,6 +175,8 @@ export interface BroadleafCfg {
   tipScatter?: { xy: number; yLow: number; yHigh: number }
   /** anchors also at the tips of (anchorLevel - 1) branches (count per tip) */
   parentTipAnchors: number
+  /** per-seed height multiplier range: the grown branches are stretched vertically by a factor picked from it */
+  heightVar?: [number, number]
   /** leaf shell: extra anchors scattered through the outer crown envelope to close gaps */
   shell?: { count: number; rMin: number; rMax: number; yMin: number; yMax: number }
   /** leaf shell laid on a dome instead of an ellipsoid: cards sit up to `thick` m under the surface y0 + h*sqrt(1-(rho/r)^2) */
@@ -424,6 +426,21 @@ export function growBroadleaf(cfg: BroadleafCfg, rng: Rng): Skeleton {
         const child = makeBranch(parentLevel + 1, branches.indexOf(parent), 0, start, dir, L, r0, t, sc.weight ? byHeight(sc.weight) : 1)
         if (slots) child.tier = slots[i].tier
       }
+    }
+  }
+
+  // per-seed height: stretch every branch vertically (widths and leaf cards keep their size)
+  if (cfg.heightVar) {
+    const hs = rng.range(cfg.heightVar[0], cfg.heightVar[1])
+    for (const b of branches) {
+      for (const nd of b.nodes) nd.p.y *= hs
+      for (let k = 0; k < b.nodes.length; k++) {
+        const a = b.nodes[Math.max(0, k - 1)].p, c = b.nodes[Math.min(b.nodes.length - 1, k + 1)].p
+        b.tan[k].copy(c).sub(a).normalize()
+      }
+      let s = 0
+      for (let k = 1; k < b.nodes.length; k++) { s += b.nodes[k].p.distanceTo(b.nodes[k - 1].p); b.nodes[k].s = s }
+      b.length = s
     }
   }
 

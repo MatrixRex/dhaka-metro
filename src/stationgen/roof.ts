@@ -303,7 +303,7 @@ export function roof(ctx: Ctx, spec: StationSpec) {
 }
 
 /** Overhead line: droppers from the roof steel (`top(x)`), messenger and contact wires over each track. */
-function overheadLine(ctx: Ctx, spec: StationSpec, top: (x: number) => number) {
+export function overheadLine(ctx: Ctx, spec: StationSpec, top: (x: number) => number) {
   const d = spec.dims
   const rafterZ = rafterLines(spec)
   for (const t of spec.tracks) {

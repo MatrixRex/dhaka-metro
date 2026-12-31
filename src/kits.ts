@@ -15,6 +15,7 @@ import { createBuildingMaterials } from './buildinggen/materials'
 import { LAYER_COUNT, TEX_SIZE, loadBuildingMaps } from './buildinggen/textures'
 import { buildingWorker } from './buildings'
 import { GROUND } from './city'
+import { kept, signOf } from './keep.ts'
 import { unpack, type ModelsRequest, type Packed } from './modelpack.ts'
 import ModelsWorker from './models.worker.ts?worker&inline'
 
@@ -72,7 +73,7 @@ async function loadTrees(renderer: T.WebGLRenderer, mark?: Mark) {
   const atlas = await (await fetch(file('atlas.json'))).json()
   type Built = Pick<TreeAsset, 'crown' | 'height' | 'drop'> &
     Record<'near' | 'mid', { foliage: Packed; bark: Packed }>
-  const [maps, built] = await Promise.all([textures, build<Built[]>({ kind: 'trees', atlas })])
+  const [maps, built] = await Promise.all([textures, kept('trees', signOf(atlas), () => build<Built[]>({ kind: 'trees', atlas }))])
   mark?.('trees: textures + model worker', true)
   const kit = new TreeKit(renderer, atlas, maps)
   const sizes: TreeSize[] = []
@@ -118,8 +119,6 @@ export type TreeModels = Awaited<ReturnType<typeof loadTrees>>
 async function loadBuildings(renderer: T.WebGLRenderer, mark?: Mark) {
   // Two, so that the start is not held up and close-up detail keeps ahead of the train.
   const builders = [buildingWorker(), buildingWorker()]
-  const { albedo, normal } = await builders[0]({ kind: 'textures' })
-  mark?.('buildings: texture worker', true)
   const array = (data: Uint8Array) => {
     const t = new T.DataArrayTexture(data as Uint8Array<ArrayBuffer>, TEX_SIZE, TEX_SIZE, LAYER_COUNT)
     t.wrapS = t.wrapT = T.RepeatWrapping
@@ -130,9 +129,16 @@ async function loadBuildings(renderer: T.WebGLRenderer, mark?: Mark) {
     t.needsUpdate = true
     return t
   }
-  const textures = { albedo: array(albedo!), normal: array(normal!) }
-  await loadBuildingMaps(textures, (name) => assetUrl('./buildings/' + name + '.png'))
-  mark?.('buildings: image maps', true)
+  const both = (maps: { albedo: Uint8Array; normal: Uint8Array }) => ({ albedo: array(maps.albedo), normal: array(maps.normal) })
+  const textures = both(
+    await kept('building textures', '', async () => {
+      const { albedo, normal } = await builders[0]({ kind: 'textures' })
+      mark?.('buildings: texture worker', true)
+      await loadBuildingMaps(both({ albedo: albedo!, normal: normal! }), (name) => assetUrl('./buildings/' + name + '.png'))
+      return { albedo: albedo!, normal: normal! }
+    }),
+  )
+  mark?.('buildings: textures', true)
   const offset = { value: new T.Vector3(0, -GROUND, 0) }
   const materials = createBuildingMaterials(renderer, {
     textures,
@@ -166,7 +172,7 @@ export async function loadKits(sun: T.Vector3, renderer: T.WebGLRenderer, mark?:
         cng,
       ),
     ),
-    timed('vehicle model worker', build<Vehicle[]>({ kind: 'vehicles', cng })),
+    timed('vehicle model worker', kept('vehicles', signOf(cng), () => build<Vehicle[]>({ kind: 'vehicles', cng }))),
     loadTrees(renderer, mark),
     loadBuildings(renderer, mark),
   ])

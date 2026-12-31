@@ -337,6 +337,16 @@ test('Traffic: real Dhaka Farmgate network speed, flow, and safety', () => {
   assert.ok(sim.count > 200)
 })
 
+// The crossings of Mirpur 10 by where they are: their numbers change with every bake of the roads
+function junctionAt(graph: TrafficGraph, x: number, z: number): number {
+  const j = graph.junctions.find((q) => Math.hypot(q.x - x, q.z - z) < 5)
+  assert.ok(j, `no junction at ${x}, ${z}`)
+  return j.id
+}
+const CIRCLE = [-1511, -2783] as const, // J285 in the names below
+  EAST = [-1450, -2794] as const, // J455
+  PIERS = [-1553, -2953] as const // J456
+
 test('Traffic: big vehicles avoid U-turns and overall U-turns stay rare on real Mirpur 10', () => {
   const bytes = gunzipSync(readFileSync(new URL('../../public/route/roads.bin.gz', import.meta.url)))
   const network = decodeRoads(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer)
@@ -344,6 +354,8 @@ test('Traffic: big vehicles avoid U-turns and overall U-turns stay rare on real 
   const r = resolveRoutes(graph, map, params, params.seed)
   const ctrl = createControl(graph, r, params)
   const sim = createSim(graph, r, ctrl, params, params.seed)
+  const j285 = junctionAt(graph, ...CIRCLE),
+    j455 = junctionAt(graph, ...EAST)
   const f = line6.frame(7008)
   const foc = { x: f.x, z: f.z, radius: 300 }
   const BIG = new Set(['city-bus', 'truck', 'microbus', 'pickup'])
@@ -372,11 +384,11 @@ test('Traffic: big vehicles avoid U-turns and overall U-turns stay rare on real 
             if (BIG.has(v.type)) bigUturns++
           }
         }
-        if (info.junction === 285 && !seen285.has(v.id)) {
+        if (info.junction === j285 && !seen285.has(v.id)) {
           seen285.add(v.id)
           j285Crossed++
         }
-        if (info.junction === 455 && !seen455.has(v.id)) {
+        if (info.junction === j455 && !seen455.has(v.id)) {
           seen455.add(v.id)
           j455Crossed++
         }
@@ -519,6 +531,7 @@ test('Traffic: vehicles stay off the metro piers standing in the Mirpur 10 cross
   const graph = buildTrafficGraph(network, map, params, piers)
   const r = resolveRoutes(graph, map, params, params.seed)
   const sim = createSim(graph, r, createControl(graph, r, params), params, params.seed)
+  const j456 = junctionAt(graph, ...PIERS)
   const f = line6.frame(6862)
   const foc = { x: f.x, z: f.z, radius: 300 }
   let crossing = 0,
@@ -541,7 +554,7 @@ test('Traffic: vehicles stay off the metro piers standing in the Mirpur 10 cross
           side = Math.max(0, Math.abs(dx * c - dz * s) - W / 2)
         return Math.hypot(ahead, side) < p.radius - 0.5
       })
-      const inside = sim.inspect!(v.id)?.junction === 456 && sim.inspect!(v.id)?.mode === 'crossing'
+      const inside = sim.inspect!(v.id)?.junction === j456 && sim.inspect!(v.id)?.mode === 'crossing'
       if (inside) crossing++
       else if (sim.inspect!(v.id)?.mode === 'driving') onRoad++
       if (hit && inside) deep++
@@ -563,9 +576,11 @@ test('Traffic: side by side at the first pier, one makes room for the other inst
   const seeded = { ...params, seed: params.seed + 1 }
   const r = resolveRoutes(graph, map, seeded, seeded.seed)
   const sim = createSim(graph, r, createControl(graph, r, seeded), seeded, seeded.seed)
-  const j = graph.junctions.find((q) => q.id === 456)!
+  const j456 = junctionAt(graph, ...PIERS),
+    j285 = junctionAt(graph, ...CIRCLE)
+  const j = graph.junctions.find((q) => q.id === j456)!
   // Where this road into the crossing narrows to one lane between the piers, 30 m before its end
-  const road = graph.links[1161]
+  const road = graph.links.find((l) => l.from === j285 && l.to === j456)!
   const mid = road.cum.findIndex((s) => s > road.length - 45)
   const [mx, mz] = [road.x[mid], road.z[mid]]
   const still = new Map<number, { x: number; z: number; t: number }>()

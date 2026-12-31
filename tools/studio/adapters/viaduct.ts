@@ -669,7 +669,7 @@ export const adapter: StudioAdapter = {
     cxFolder.addButton({ title: 'Cross right (0→1)' }).on('click', () => setPointPreset('right'))
     cxFolder.addButton({ title: 'Cross left (1→0)' }).on('click', () => setPointPreset('left'))
     cxFolder.addButton({ title: 'All diverging' }).on('click', () => setPointPreset('all'))
-    cxFolder.addBinding(state, 'run', { label: 'Run the train through' }).on('change', (ev) => {
+    cxFolder.addBinding(state, 'run', { label: 'Run the train through' }).on('change', (ev: { value: boolean }) => {
       if (ev.value && trainRoute) trainFront = trainRoute.s0 - 10
     })
 

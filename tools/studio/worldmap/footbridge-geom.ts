@@ -2,6 +2,8 @@
 // finding the road under a point, fitting a footbridge across it, and the drawn marks of its stairs.
 import { widthsAlong } from '../../../src/roads/types.ts'
 import type { RoadEdge, RoadNetwork, Widths } from '../../../src/roads/types.ts'
+import type { Measure } from '../../../src/worldmap/follow.ts'
+import { armTo, type Way } from '../../../src/worldmap/footbridge-edit.ts'
 import { autoArms, defaultArms } from '../../../src/worldmap/junction.ts'
 import type { JunctionRoad } from '../../../src/worldmap/junction.ts'
 import { inside } from '../../../src/worldmap/layout.ts'
@@ -108,6 +110,41 @@ export function createRoadIndex(getNetwork: () => RoadNetwork) {
       if (!w) widths.set(hit.index, (w = widthsAlong(hit.edge)))
       return w[hit.point]
     },
+    /** The roads whose footpath a place is on or by, on a crossing too, where the roads themselves stop short of it. */
+    waysAt(x: number, z: number): Way[] {
+      ensure()
+      const reach = 45
+      const near = new Map<number, { d: number; hit: RoadHit }>()
+      for (const k of hash.query(x - reach, z - reach, x + reach, z + reach)) {
+        const [ei, si] = k.split(':').map(Number)
+        const e = net!.edges[ei],
+          p = e.points
+        const ax = p[si * 2],
+          az = p[si * 2 + 1],
+          dx = p[si * 2 + 2] - ax,
+          dz = p[si * 2 + 3] - az,
+          len = Math.hypot(dx, dz)
+        if (!len) continue
+        const t = clamp(((x - ax) * dx + (z - az) * dz) / (len * len), 0, 1)
+        const px = ax + dx * t,
+          pz = az + dz * t
+        const d = Math.hypot(px - x, pz - z)
+        if (d < (near.get(ei)?.d ?? reach)) near.set(ei, { d, hit: { edge: e, index: ei, x: px, z: pz, tx: dx / len, tz: dz / len, dist: d, point: t > 0.5 ? si + 1 : si } })
+      }
+      const out: Way[] = []
+      for (const { hit } of near.values()) {
+        const right = (x - hit.x) * -hit.tz + (z - hit.z) * hit.tx
+        const beyond = Math.abs((x - hit.x) * hit.tx + (z - hit.z) * hit.tz)
+        const foot = right > 0 ? hit.edge.footRight[hit.point] : hit.edge.footLeft[hit.point]
+        if (beyond > 25 || !(foot > 0.5)) continue
+        const w = api.widthsOf(hit)
+        const mid = w.median / 2 + (right > 0 ? w.right : w.left) + foot / 2 - Math.abs(right)
+        if (Math.abs(mid) > foot / 2 + 6) continue
+        const s = right > 0 ? 1 : -1
+        out.push({ heading: Math.atan2(hit.tz, hit.tx), side: { x: -hit.tz * s, z: hit.tx * s }, mid })
+      }
+      return out
+    },
     /** The fit of a footbridge across the road nearest (x, z), or null when no road is within reach. */
     fitAt(x: number, z: number, reach: number): Fit | null {
       const hit = api.nearest(x, z, reach)
@@ -118,6 +155,22 @@ export function createRoadIndex(getNetwork: () => RoadNetwork) {
 }
 
 export type RoadIndex = ReturnType<typeof createRoadIndex>
+
+/** From the middle of a road to the back of its footpaths as built: looked up at the place, or a little along the road where that is in a crossing. */
+export const measureRoads =
+  (index: RoadIndex): Measure =>
+  (_road, at, dir) => {
+    for (const k of [0, 12, -12, 25, -25]) {
+      const hit = index.nearest(at.x + dir.x * k, at.z + dir.z * k, 6)
+      const same = hit ? hit.tx * dir.x + hit.tz * dir.z : 0
+      if (!hit || Math.abs(same) < 0.9) continue
+      const w = index.widthsOf(hit)
+      const left = w.median / 2 + w.left + hit.edge.footLeft[hit.point],
+        right = w.median / 2 + w.right + hit.edge.footRight[hit.point]
+      return same > 0 ? { left, right } : { left: right, right: left }
+    }
+    return null
+  }
 
 type Spec = Pick<Footbridge, 'x' | 'z' | 'dir' | 'left' | 'right' | 'median' | 'footLeft' | 'footRight' | 'width'>
 
@@ -178,7 +231,7 @@ export type JunctionHit = {
 }
 
 /** What the roads give a junction footbridge: the roads that meet, the footpath, and where the footpath corners are. */
-export type JunctionRoads = { roads: JunctionRoad[]; foot: number; landing(angle: number): number | null }
+export type JunctionRoads = { roads: JunctionRoad[]; foot: number; landing(angle: number): { angle: number; length: number } | null }
 
 const TAU = Math.PI * 2
 
@@ -194,6 +247,8 @@ export function createJunctionIndex(getNetwork: () => RoadNetwork) {
     net = now
     cache.clear()
     centres = now.junctions.map((j) => {
+      // A dead end is no junction: never the nearest.
+      if (j.cap) return { x: Infinity, z: Infinity, radius: 0 }
       let sx = 0,
         sz = 0
       const n = j.outline.length / 2
@@ -251,30 +306,42 @@ export function createJunctionIndex(getNetwork: () => RoadNetwork) {
         }
       }
       const foot = foots.length ? Math.round(Math.max(1, Math.min(8, foots.reduce((a, b) => a + b, 0) / foots.length)) * 10) / 10 : 4
-      const corners = net!.junctions[hit.id].corners
+      const corners = net!.junctions[hit.id].corners.map((c) => Array.from(c.ring))
       // Where a ray from the centre crosses the footpath areas: the middle of the first stretch inside one.
-      const landing = (angle: number): number | null => {
+      const along = (angle: number): number | null => {
         const cx = Math.cos(angle),
           cz = Math.sin(angle)
         let from = -1
-        for (let t = 0; t <= 80; t += 0.5) {
+        for (let t = 0; t <= 80; t += 0.1) {
           const x = hit.x + cx * t,
             z = hit.z + cz * t
-          const on = corners.some((c) => inside(x, z, Array.from(c.ring)))
+          const on = corners.some((c) => inside(x, z, c))
           if (on && from < 0) from = t
-          if (!on && from >= 0) return Math.round(((from + t - 0.5) / 2) * 10) / 10
+          if (!on && from >= 0) return Math.round(((from + t - 0.1) / 2) * 10) / 10
         }
+        return null
+      }
+      // A corner is not always in the middle between its roads: then the nearest way to one, up to 30 degrees aside.
+      const landing = (angle: number) => {
+        for (let off = 0; off < 0.53; off += 0.04)
+          for (const a of off ? [angle - off, angle + off] : [angle]) {
+            const length = along(a)
+            if (length !== null) return { angle: a, length }
+          }
         return null
       }
       const out = { roads, foot, landing }
       cache.set(hit.id, out)
       return out
     },
-    /** The bridge arms for the roads at a junction, or null when fewer than two roads meet there. */
-    armsAt(hit: JunctionHit): { arms: JunctionArm[]; foot: number } | null {
+    /** The bridge arms for the roads at a junction, from a bridge with its middle at `from` to the footpaths; null when fewer than two roads meet there. */
+    armsAt(hit: JunctionHit, from: { x: number; z: number } = hit): { arms: JunctionArm[]; foot: number } | null {
       const { roads, foot, landing } = api.roadsAt(hit)
       const arms = autoArms(roads, foot, landing)
-      return arms.length >= 2 ? { arms, foot } : null
+      if (arms.length < 2) return null
+      if (from === hit) return { arms, foot }
+      const middle = { x: r1(from.x), z: r1(from.z), dir: 0 }
+      return { arms: junctionLandings({ x: hit.x, z: hit.z, dir: 0, arms }).map((l, i) => ({ ...arms[i], ...armTo(middle, l) })), foot }
     },
   }
   return api

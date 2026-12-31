@@ -7,7 +7,8 @@ import { bend } from './guideway'
 import { night } from './nightlight'
 import { emptyMap } from './shadows'
 import { stations } from './sim'
-import { centreS, lightSpots } from './stationsite'
+import { centreS, lightSpots, siteOf } from './stationsite'
+import type { PlatformKind } from './stationgen/types'
 
 export type LightLevel = { head: number; station: number; headShadow: boolean; stationShadows: number }
 const balanced: LightLevel = { head: 2, station: 4, headShadow: false, stationShadows: 2 }
@@ -26,9 +27,9 @@ const HEAD_DAY = 700,
 const FADE = 0.4
 
 /** Where a real light may hang at the station at chainage `at`, in the straight-line layout. */
-export function stationLightSpots(at: number) {
+export function stationLightSpots(at: number, kind?: PlatformKind) {
   const centre = -centreS(at)
-  return lightSpots().map(({ side, x, y, z, aim }) => ({
+  return lightSpots(kind).map(({ side, x, y, z, aim }) => ({
     side,
     x: 2.15 + x,
     y,
@@ -145,12 +146,13 @@ export function createLights(
   let stale = true
 
   // ---------------------------------------------------------------- station lights
-  const halls = stations.map(({ at }) => {
-    const centre = bend(2.15, 60 - at)
-    return { at, x: centre.x, z: centre.z, spots: undefined as Spot[] | undefined }
+  const halls = stations.map((st) => {
+    const { at } = st,
+      centre = bend(2.15, 60 - at)
+    return { at, kind: siteOf(st).kind, x: centre.x, z: centre.z, spots: undefined as Spot[] | undefined }
   })
   function spotsOf(hall: (typeof halls)[number]) {
-    return (hall.spots ??= stationLightSpots(hall.at).map((s, i) => {
+    return (hall.spots ??= stationLightSpots(hall.at, hall.kind).map((s, i) => {
       const here = bend(s.x, s.z),
         aim = bend(s.aim.x, s.z)
       return {

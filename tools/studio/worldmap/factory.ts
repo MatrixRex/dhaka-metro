@@ -1,13 +1,15 @@
 // What the editor can draw: the "New feature" types, their defaults (kept in localStorage) and the
 // features they make from the geometry a tool drew.
-import { AREA_KINDS, BUILDING_FAMILIES, TREE_SPECIES } from '../../../src/worldmap/types.ts'
+import { AREA_KINDS, BUILDING_FAMILIES, TREE_SPECIES, WALL_TYPES } from '../../../src/worldmap/types.ts'
 import type { LayerName } from '../../../src/worldmap/types.ts'
+import { PRESETS } from '../../../src/roads/presets.ts'
+import { INTERNAL } from '../../../src/worldmap/roadedit.ts'
 import { rowPoints } from '../../../src/worldmap/convert.ts'
 import type { Edit, MapStore } from './store'
 
 export const DEFAULTS_KEY = 'dhaka-studio.worldmap-defaults.v1'
 
-export type Shape = 'polygon' | 'point' | 'line'
+export type Shape = 'polygon' | 'point' | 'line' | 'road'
 export type FeatureType = { id: string; label: string; shape: Shape; layer: LayerName; kind?: string }
 
 export const TYPES: readonly FeatureType[] = [
@@ -15,19 +17,22 @@ export const TYPES: readonly FeatureType[] = [
   { id: 'area-green', label: 'Area: green', shape: 'polygon', layer: 'areas', kind: 'green' },
   { id: 'area-bare', label: 'Area: bare ground', shape: 'polygon', layer: 'areas', kind: 'bare' },
   { id: 'area-scrub', label: 'Area: scrub', shape: 'polygon', layer: 'areas', kind: 'scrub' },
-  { id: 'area-paved', label: 'Area: paved', shape: 'polygon', layer: 'areas', kind: 'paved' },
+  { id: 'area-paved', label: 'Area: concrete', shape: 'polygon', layer: 'areas', kind: 'paved' },
   { id: 'area-water', label: 'Area: water', shape: 'polygon', layer: 'areas', kind: 'water' },
   { id: 'tree-region', label: 'Tree region', shape: 'polygon', layer: 'areas', kind: 'green' },
   { id: 'zone', label: 'Building zone', shape: 'polygon', layer: 'zones' },
   { id: 'tree', label: 'Tree', shape: 'point', layer: 'trees' },
   { id: 'tree-row', label: 'Tree row', shape: 'line', layer: 'trees' },
+  { id: 'road', label: 'Road', shape: 'road', layer: 'roads' },
+  { id: 'island', label: 'Island', shape: 'polygon', layer: 'islands' },
+  { id: 'wall', label: 'Wall', shape: 'line', layer: 'walls' },
 ]
+
+/** The corner tool's type, for the layer checks; it is not in the list of drawing types. */
+export const CORNER_TYPE: FeatureType = { id: 'corner', label: 'Corner', shape: 'point', layer: 'corners' }
 
 /** The footbridge tool's type, for the layer checks; it is not in the list of drawing types. */
 export const FOOTBRIDGE_TYPE: FeatureType = { id: 'footbridge', label: 'Footbridge', shape: 'point', layer: 'footbridges' }
-
-/** The viaduct section tool's type, for the layer checks (lock, hidden); it is not in the list of drawing types. */
-export const VIADUCT_SECTION_TYPE: FeatureType = { id: 'viaduct-section', label: 'Viaduct section', shape: 'point', layer: 'viaductSections' }
 
 export type Defaults = {
   type: string
@@ -37,6 +42,9 @@ export type Defaults = {
   zone: { floorsMin: number; floorsMax: number; density: number; lotW: number; lotD: number; gap: number; styles: string }
   tree: { park: boolean; species: string }
   row: { spacing: number }
+  road: { type: string }
+  island: { r: number }
+  wall: { type: string; h: number; t: number; overlays: number }
 }
 
 export const DEFAULT_VALUES: Defaults = {
@@ -47,11 +55,19 @@ export const DEFAULT_VALUES: Defaults = {
   zone: { floorsMin: 3, floorsMax: 6, density: 0.8, lotW: 12, lotD: 16, gap: 1.5, styles: '0,1,2,3' },
   tree: { park: false, species: 'auto' },
   row: { spacing: 8 },
+  road: { type: 'residential' },
+  island: { r: 1 },
+  wall: { type: 'plastered-concrete', h: 2.4, t: 0.25, overlays: 0.4 },
 }
 
 export const SPECIES_OPTIONS: Record<string, string> = { auto: 'auto', ...Object.fromEntries(TREE_SPECIES.map((s) => [s, s])) }
 export const FAMILY_OPTIONS: Record<string, string> = { auto: 'auto', ...Object.fromEntries(BUILDING_FAMILIES.map((s) => [s, s])) }
+export const ROAD_TYPE_OPTIONS: Record<string, string> = {
+  ...Object.fromEntries(Object.keys(PRESETS).map((t) => [t, t])),
+  'internal (no traffic)': INTERNAL,
+}
 export { AREA_KINDS }
+export const WALL_TYPE_OPTIONS: Record<string, string> = Object.fromEntries(WALL_TYPES.map((s) => [s, s]))
 
 const r1 = (v: number) => Math.round(v * 10) / 10
 
@@ -107,7 +123,7 @@ export function createFactory(store: MapStore) {
 
     /**
      * The edits that create what was drawn. ring is a closed polygon (clockwise, rounded), point a
-     * position, line a polyline for a tree row.
+     * position, line a polyline for a tree row or a wall.
      */
     create(typeId: string, geometry: { ring?: number[]; rings?: number[][]; point?: [number, number]; line?: number[] }): Edit[] {
       const type = typeOf(typeId)
@@ -142,10 +158,42 @@ export function createFactory(store: MapStore) {
           }
           return [{ layer: 'zones', id, after: f }]
         }
+        case 'island': {
+          const id = store.newId('islands')
+          return [{ layer: 'islands', id, after: { id, r: d.island.r, ring: geometry.ring! } }]
+        }
+        case 'road':
+          // Roads are made by the road tool.
+          return []
         case 'tree':
           return [tree(geometry.point![0], geometry.point![1])]
         case 'tree-row':
           return rowPoints(geometry.line ?? [], d.row.spacing).map(([x, z]) => tree(x, z))
+        case 'wall': {
+          const id = store.newId('walls')
+          // 0.1 m points, none closer than 0.05 m to the one before.
+          const line: number[] = []
+          const src = geometry.line ?? []
+          for (let i = 0; i + 1 < src.length; i += 2) {
+            const x = r1(src[i]),
+              z = r1(src[i + 1])
+            const n = line.length
+            if (n && Math.hypot(x - line[n - 2], z - line[n - 1]) < 0.05) continue
+            line.push(x, z)
+          }
+          if (line.length < 4) return []
+          const w = d.wall
+          const f = {
+            id,
+            type: (WALL_TYPES as readonly string[]).includes(w.type) ? w.type : WALL_TYPES[0],
+            h: r1(w.h),
+            t: Math.round(w.t * 100) / 100,
+            seed: Number(/(\d+)$/.exec(id)?.[1]) || 1,
+            overlays: Math.round(w.overlays * 100) / 100,
+            line,
+          }
+          return [{ layer: 'walls', id, after: f }]
+        }
         default: {
           const id = store.newId('areas')
           const f: Record<string, unknown> = { id, kind: type.kind }

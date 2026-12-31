@@ -17,7 +17,15 @@ const empty = (): Layers => ({
   landmarks: file('landmarks', []),
   zones: file('zones', []),
   footbridges: file('footbridges', []),
-  viaductSections: file('viaduct-sections', []),
+  corners: file('corners', []),
+  islands: file('islands', []),
+  walls: file('walls', []),
+  metroPoints: file('metro-points', []),
+  metroSpans: file('metro-spans', []),
+  metroStations: file('metro-stations', []),
+  metroPillars: file('metro-pillars', []),
+  metroTracks: file('metro-tracks', []),
+  metroLinks: file('metro-links', []),
 })
 function beside(s: number, off: number): [number, number] {
   const f = line6.frame(s)
@@ -53,7 +61,7 @@ test('no trees without a density, none over a hole or a building, none on a road
     { id: 'n1', x: ax - 100, z: az - 60 },
     { id: 'n2', x: ax + 100, z: az - 60 },
   ]
-  state.roads.features = [{ id: 'r1', a: 'n1', b: 'n2', pts: [], spans: [{ from: 0, type: 'secondary' }] }]
+  state.roads.features = [{ id: 'r1', a: 'n1', b: 'n2', type: 'secondary' }]
   const site = makeSite(state)
   const pts = scatterTrees(park({ rings: [square(ax, az, 100), holey] }), site)
   assert.ok(pts.length > 100)

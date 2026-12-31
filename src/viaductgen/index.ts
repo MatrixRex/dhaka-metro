@@ -19,7 +19,9 @@ import { girders } from './girder'
 import { support } from './piers'
 import { roadAt, stationFit, type SupportPlan } from './road'
 import { trackway } from './track'
-import { crossoverWires, mast, mastPoints, wires } from './ohe'
+import { trackPlans, trackwork } from './trackwork'
+import { crossoverWires, mast, mastPoints, trackWires, wires } from './ohe'
+import type { TrackLayout } from '../metro/tracks'
 import { crossover, type CrossoverPlan } from './crossover'
 import { heading, type Path } from './path'
 import type { PieceSpec, RoadInput, RoadSection } from './types'
@@ -28,6 +30,7 @@ import { LineLod, VCtx, buildChunks, chunkBounds, setGroupVisible, type Detail, 
 export * from './types'
 export * from './path'
 export { DIM, V } from './kit'
+export { trackPlans, type TrackPlans } from './trackwork'
 export { layoutLine, pieceLength, transitionDepth, bridgeDepth, type Placed } from './layout'
 export { CONTACT_Y, MESSENGER_Y, GANTRY } from './ohe'
 export {
@@ -59,6 +62,8 @@ export type LineGroup = (typeof LINE_GROUPS)[number]
 export interface LineOptions {
   /** the road under the line, fixed or by chainage (default: none, the supports stand anywhere) */
   road?: RoadInput
+  /** hand-set extra tracks and crossovers (../metro/tracks.ts); 'deck' pieces need it */
+  tracks?: TrackLayout
   /**
    * Levels of detail and chunking (lod.ts). Default: chunks of about 90 m, three levels (near up to
    * 60 m, mid up to 250 m, far beyond, 10 % dead band). false: one level, one chunk (the old meshes).
@@ -139,18 +144,21 @@ export function pieceLabel(p: PieceSpec) {
       return `portal ${p.legs ?? 2}-leg ×${p.spans}${p.stacked ? ' stacked' : ''}`
     case 'crossover':
       return `${p.kind ?? 'scissors'} crossover 1:9 ×${p.spans ?? 3}`
+    case 'deck':
+      return `deck [${p.girders.map((g) => g.join(' ')).join(' | ')}]`
     case 'station':
       return `station (${p.kind})`
   }
 }
 
 export function buildLine(specs: PieceSpec[], path: Path, materials: Record<MatKey, T.Material>, opts: LineOptions = {}): BuiltLine {
-  const pieces = layoutLine(specs)
+  const pieces = layoutLine(specs, 0, opts.tracks)
+  const plans = opts.tracks && trackPlans(opts.tracks)
   const n = pieces.length
   const perPiece: PieceStats[] = pieces.map((p) => ({ index: p.i, type: p.spec.type, label: pieceLabel(p.spec), s0: p.s0, s1: p.s1, triangles: 0 }))
   const roadFor = (p: Placed, s: number) => (p.spec.road ? roadAt(p.spec.road, s) : roadAt(opts.road, s))
   const supports: SupportInfo[] = []
-  const warnings: string[] = []
+  const warnings: string[] = [...(opts.tracks?.warnings ?? []), ...(plans?.warnings ?? [])]
   const masts = mastPoints(path, pieces)
   const crossovers: BuiltLine['crossovers'] = []
   const lodOpts = opts.lod === false ? null : opts.lod ?? {}
@@ -172,7 +180,7 @@ export function buildLine(specs: PieceSpec[], path: Path, materials: Record<MatK
           crossovers.push({ piece: p, plan })
           warnings.push(...plan.warnings, ...crossoverFit(path, p, pieces))
         }
-      } else trackway(ctx, path, p, p.i === 0, p.i === n - 1)
+      } else if (!opts.tracks) trackway(ctx, path, p, p.i === 0, p.i === n - 1)
       for (const m of masts)
         if (m.piece === p) {
           ctx.anchor = m.s
@@ -188,12 +196,14 @@ export function buildLine(specs: PieceSpec[], path: Path, materials: Record<MatK
       }
       if (first) perPiece[p.i].triangles = ctx.triangles() - t0
     }
+    if (opts.tracks) trackwork(ctx, path, pieces, opts.tracks, plans!)
     // wires: none far away, and they cast no shadow (thin wires break into dashes in a shadow map)
     if (lod < 2) {
       const w0 = ctx.triangles()
       ctx.shadow = false
       wires(ctx, path, pieces, masts)
       crossoverWires(ctx, path, pieces, masts)
+      if (opts.tracks) trackWires(ctx, path, opts.tracks, masts)
       ctx.shadow = true
       if (first) wireTris = ctx.triangles() - w0
     }
@@ -224,7 +234,8 @@ export function buildLine(specs: PieceSpec[], path: Path, materials: Record<MatK
       const s = (p.s0 + p.s1) / 2
       const f = path.frame(s)
       const kind = p.spec.type === 'station' ? p.spec.kind : 'side'
-      const fit = stationFit(roadFor(p, s), dimsFor(kind).half, s)
+      const half = (p.spec.type === 'station' ? p.spec.half : undefined) ?? dimsFor(kind).half
+      const fit = stationFit(roadFor(p, s), half, s)
       warnings.push(...fit.warnings)
       return { piece: p, s, position: new T.Vector3(f.x, f.y, f.z), heading: heading(f), fit }
     })

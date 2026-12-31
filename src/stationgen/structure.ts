@@ -2,7 +2,7 @@
 // inner columns, the concourse slab on its beam grid (ext021), and the platform-level deck.
 import { Ctx, rectMinus, v3 } from './geom'
 import { C } from './kit'
-import type { StationSpec } from './types'
+import { INNER_COLUMNS, type StationSpec } from './types'
 import { wellRects } from './vertical'
 
 export function frameLines(spec: StationSpec) {
@@ -78,7 +78,7 @@ export function structure(ctx: Ctx, spec: StationSpec) {
   // Outer piers rise from the street to the platform parapet as the facade pilasters, doubled at
   // the expansion joints.
   for (const p of pierLines(spec)) for (const s of [-1, 1]) pier(ctx, s * (d.half - 0.2), p.z, 1.2, p.half * 2, d.yGround, pierTop(spec), { fluteTop: d.ySoffit - 1.4 })
-  const cols = spec.columns ?? [-4.5, 4.5]
+  const cols = spec.columns ?? INNER_COLUMNS
   for (const z of frames)
     for (const x of cols) {
       // Inner columns carry the beam grid under the concourse.

@@ -9,6 +9,8 @@ import * as T from 'three'
 import type { Ctx } from '../stationgen/geom'
 import { v3 } from '../stationgen/geom'
 import { DIM, V } from './kit'
+import { deckMasts, mastReach } from './layout'
+import type { LaidTrack, TrackLayout } from '../metro/tracks'
 import type { Placed } from './layout'
 import { pointAt, type Path } from './path'
 import { arc, atFrame } from './sweep'
@@ -528,13 +530,15 @@ export function mast(ctx: Ctx, path: Path, m: MastPoint) {
   // far: plain poles, booms and gantry beams, no registrations
   const reg = lodOf(ctx) < 2
   ctx.group = 'ohe'
+  const { poles, arms } = mastReach(p, s)
   atFrame(ctx, path, s, 0, 0, () => {
     const deck = DIM.deckTop
+    if (p.layout) return deckMast(ctx, m, red, reg)
     const perTrack = p.deck === 'single' || p.spec.type === 'split'
     if (p.spec.type === 'crossover' && p.ohe === 'portal') {
       // gantry over both tracks, registrations on drop tubes, and one more for each crossover
       // wire where it runs clear of the running lines' wires
-      gantryMast(ctx, t0 - DIM.mastOffset, t1 + DIM.mastOffset, deck, red)
+      gantryMast(ctx, poles[0], poles[1], deck, red)
       if (!reg) return
       dropRegistration(ctx, t0, m.stagger[0], -1, CONTACT_Y, MESSENGER_Y, t0 - DIM.mastOffset)
       dropRegistration(ctx, t1, m.stagger[1], 1, CONTACT_Y, MESSENGER_Y, t1 + DIM.mastOffset)
@@ -561,11 +565,11 @@ export function mast(ctx: Ctx, path: Path, m: MastPoint) {
         [1, t1],
       ] as const) {
         const o = k ? 1 : -1
-        poleAndBoom(ctx, t + o * DIM.mastOffset, t - o * 0.75, deck, k === 0, red && k === 1)
+        poleAndBoom(ctx, arms[k][0], arms[k][1], deck, k === 0, red && k === 1)
         if (reg) boomRegistration(ctx, t, m.stagger[k], o, t + o * DIM.mastOffset)
       }
     } else if (p.ohe === 'portal') {
-      portalMast(ctx, t0 - DIM.mastOffset, t1 + DIM.mastOffset, deck, red)
+      portalMast(ctx, poles[0], poles[1], deck, red)
       if (!reg) return
       boomRegistration(ctx, t0, m.stagger[0], -1, t0 - DIM.mastOffset)
       boomRegistration(ctx, t1, m.stagger[1], 1, t1 + DIM.mastOffset)
@@ -573,7 +577,7 @@ export function mast(ctx: Ctx, path: Path, m: MastPoint) {
       const side = p.oheSide
       const near = side > 0 ? t1 : t0,
         far = side > 0 ? t0 : t1
-      poleAndBoom(ctx, near + side * DIM.mastOffset, far - side * 0.9, deck, true, red)
+      poleAndBoom(ctx, arms[0][0], arms[0][1], deck, true, red)
       if (!reg) return
       // cantilevers standing off the pole side of each track: the near one from the pole, the far
       // one from a hanger bar off the boom
@@ -581,6 +585,114 @@ export function mast(ctx: Ctx, path: Path, m: MastPoint) {
       boomRegistration(ctx, far, m.stagger[side > 0 ? 0 : 1], side, null)
     }
   })
+}
+
+/** The masts of a deck piece: each girder's own, a registration for every track on it. */
+function deckMast(ctx: Ctx, m: MastPoint, red: boolean, reg: boolean) {
+  const p = m.piece,
+    deck = DIM.deckTop
+  for (const r of deckMasts(p, m.s)) {
+    const stagger = (id: unknown) => m.stagger[id === 1 ? 1 : 0]
+    if (r.kind !== 'pole' && gantried(p)) {
+      gantryMast(ctx, r.poles[0], r.poles[1], deck, red)
+      if (!reg) continue
+      let last = -Infinity
+      const held = r.tracks.flatMap((t, i) => {
+        if (t.u - last < 0.9) return []
+        last = t.u
+        const end = i === 0 ? 0 : i === r.tracks.length - 1 ? 1 : -1
+        dropRegistration(ctx, t.u, stagger(t.id), end === 0 ? -1 : end === 1 ? 1 : t.u < 0 ? -1 : 1, CONTACT_Y, MESSENGER_Y, end < 0 ? null : r.poles[end])
+        return [t.u]
+      })
+      linkRegistrations(ctx, m, r.poles, held)
+    } else if (r.kind === 'pole') {
+      const [x0, x1] = r.arms[0],
+        o = x0 > x1 ? 1 : -1
+      poleAndBoom(ctx, x0, x1, deck, o < 0, red && o > 0)
+      if (reg) boomRegistration(ctx, r.tracks[0].u, stagger(r.tracks[0].id), o, x0)
+    } else if (r.kind === 'pair' && p.ohe !== 'portal') {
+      const side = p.oheSide
+      const near = r.tracks[side > 0 ? 1 : 0],
+        far = r.tracks[side > 0 ? 0 : 1]
+      poleAndBoom(ctx, r.arms[0][0], r.arms[0][1], deck, true, red)
+      if (!reg) continue
+      boomRegistration(ctx, near.u, stagger(near.id), side, near.u + side * DIM.mastOffset)
+      boomRegistration(ctx, far.u, stagger(far.id), side, null)
+    } else {
+      portalMast(ctx, r.poles[0], r.poles[1], deck, red)
+      if (!reg) continue
+      let last = -Infinity
+      r.tracks.forEach((t, i) => {
+        // two tracks through a turnout share one
+        if (t.u - last < 0.9) return
+        last = t.u
+        const end = i === 0 ? 0 : i === r.tracks.length - 1 ? 1 : -1
+        boomRegistration(ctx, t.u, stagger(t.id), end === 0 ? -1 : end === 1 ? 1 : t.u < 0 ? -1 : 1, end < 0 ? null : r.poles[end])
+      })
+    }
+  }
+}
+
+const gantried = (p: Placed) => p.spec.type === 'deck' && !!p.spec.gantry
+/** Lift of the wires of the `n`th extra track or link, so that they cross clear of each other. */
+const liftOf = (n: number) => (n % 2 ? 0.06 : 0.03)
+
+/** The contact wire of an extra track or a link at s: raised as it runs into a turnout's toe. */
+function wireHeight(t: LaidTrack, lift: number, s: number) {
+  const toeA = !!t.link || t.start === 'join',
+    toeB = !!t.link || t.end === 'join'
+  return CONTACT_Y + lift + 0.22 * Math.max(0, toeA ? 1 - (s - t.s0) / 12 : 0, toeB ? 1 - (t.s1 - s) / 12 : 0)
+}
+
+/** On a gantry: one more registration for each link wire that runs clear of the `held` tracks'. */
+function linkRegistrations(ctx: Ctx, m: MastPoint, poles: readonly number[], held: readonly number[]) {
+  const extra: { u: number; y: number }[] = []
+  m.piece.layout!.tracks.filter((t) => t.link).forEach((t, n) => {
+    if (m.s <= t.s0 + 4 || m.s >= t.s1 - 4) return
+    const u = t.u(m.s)
+    if (u < poles[0] || u > poles[1] || held.some((v) => Math.abs(v - u) < 0.9) || extra.some((d) => Math.abs(d.u - u) < 0.9)) return
+    extra.push({ u, y: wireHeight(t, liftOf(n), m.s) })
+  })
+  for (const { u, y } of extra) {
+    // stand off towards the middle, unless another link's registration is there
+    let toward = u > 0 ? -1 : 1
+    if (extra.some((e) => e.u !== u && Math.sign(e.u - u) === toward && Math.abs(e.u - u) < 2.4)) toward = -toward
+    dropRegistration(ctx, u, m.stagger[0], toward, y, y - CONTACT_Y + MESSENGER_Y, null)
+  }
+}
+
+/**
+ * Wires over the extra tracks and crossovers: registered on the masts along them, raised out of
+ * running towards a turnout's toe and anchored on the mast beyond it; anchored where a track ends.
+ */
+export function trackWires(ctx: Ctx, path: Path, layout: TrackLayout, masts: MastPoint[]) {
+  ctx.group = 'ohe'
+  let n = 0
+  for (const t of layout.tracks) {
+    if (typeof t.id === 'number') continue
+    const lift = liftOf(n++)
+    const toeA = !!t.link || t.start === 'join',
+      toeB = !!t.link || t.end === 'join'
+    const height = (s: number) => wireHeight(t, lift, s)
+    const P = (s: number, u: number, y: number) => {
+      const q = pointAt(path, s, u, y)
+      return new T.Vector3(q.x, q.y, q.z)
+    }
+    type W = { c: T.Vector3; m: T.Vector3; s: number }
+    const wire = (s: number, stagger: number): W => ({ c: P(s, t.u(s) + stagger, height(s)), m: P(s, t.u(s), height(s) - CONTACT_Y + MESSENGER_Y), s })
+    const anchor = (m: MastPoint, u: number): W => {
+      const top = gantried(m.piece) || (m.piece.ohe === 'portal' && m.piece.spec.type === 'crossover') ? GANTRY.beam - 0.3 : BOOM - 0.3
+      return { c: P(m.s, u, top), m: P(m.s, u, top + 0.06), s: m.s }
+    }
+    const inside = masts.filter((m) => m.s > t.s0 + 4 && m.s < t.s1 - 4).sort((a, b) => a.s - b.s)
+    const before = toeA ? masts.filter((m) => m.s < t.s0 - 3 && m.s > t.s0 - 40).sort((a, b) => b.s - a.s)[0] : undefined
+    const after = toeB ? masts.filter((m) => m.s > t.s1 + 3 && m.s < t.s1 + 40).sort((a, b) => a.s - b.s)[0] : undefined
+    // the station's face is clear of the roof by the end of the wire
+    const a = t.s0 + (t.start === 'station' ? 3 : 0.3),
+      b = t.s1 - (t.end === 'station' ? 3 : 0.3)
+    const pts = [...(before ? [anchor(before, t.u(t.s0))] : []), wire(toeA ? t.s0 : a, 0), ...inside.map((m) => wire(m.s, m.stagger[0])), wire(toeB ? t.s1 : b, 0), ...(after ? [anchor(after, t.u(t.s1))] : [])]
+    for (let i = 0; i < pts.length - 1; i++) span(ctx, pts[i].c, pts[i + 1].c, pts[i].m, pts[i + 1].m, pts[i].s, pts[i + 1].s, i === 0, i === pts.length - 2)
+  }
 }
 
 /**

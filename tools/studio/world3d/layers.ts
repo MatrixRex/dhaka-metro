@@ -20,6 +20,7 @@ export const LAYERS = {
   unique: 'Unique buildings',
   trees: 'Trees',
   footbridges: 'Footbridges',
+  walls: 'Walls',
 }
 export type LayerId = keyof typeof LAYERS
 export const LAYER_IDS = Object.keys(LAYERS) as LayerId[]
@@ -44,6 +45,8 @@ const NAMED: Record<string, LayerId | 'casters'> = {
   Trees: 'trees',
   Treeline: 'trees',
   Footbridges: 'footbridges',
+  Walls: 'walls',
+  Yard: 'track',
   'Shadow casters': 'casters',
 }
 /** Groups and meshes the game shows and hides itself every frame: they are only ever forced off. */
@@ -60,7 +63,14 @@ function load(): LayerId[] {
 }
 const hidden = new Set<LayerId>(load())
 
-export const isLayerShown = (id: LayerId) => !hidden.has(id)
+/** The user's choice, which the checkboxes show. */
+export const isLayerChosen = (id: LayerId) => !hidden.has(id)
+/** While set, only these are drawn (the World Map's solo); the choice is left as it is. */
+let solo: ReadonlySet<string> | null = null
+export const isLayerShown = (id: LayerId) => (solo ? solo.has(id) : isLayerChosen(id))
+export function setSoloLayers(ids: readonly string[] | null) {
+  solo = ids && new Set(ids)
+}
 
 const listeners = new Set<() => void>()
 /** Calls back after every change of the choice; returns the function that stops it. */

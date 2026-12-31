@@ -6,6 +6,7 @@ import { GROUND } from './city'
 import { BUILDING, type Corridor, type Feature } from './corridor'
 import { line6 } from './route'
 import { specBasics } from './buildingspec.ts'
+import { DECK_HALF, deckHalfAt } from './placement.ts'
 import { resolveDims } from './buildinggen/facade'
 
 /** Buildings this far past the end of the shadows can still throw one into view. */
@@ -84,8 +85,10 @@ function viaductShade(from: { value: number }) {
   const STEP = 20
   for (let s = -300, i = 0; s <= line6.length + 300; s += STEP, i++) {
     const f = line6.frame(s)
-    offsets.forEach((u, k) => {
+    const wider = deckHalfAt(s) - DECK_HALF
+    offsets.forEach((at, k) => {
       // The middle of the deck lies 2.15 m right of the surveyed track.
+      const u = at + Math.sign(at) * wider
       position.push(f.x - f.dirZ * (2.15 + u), GROUND + 0.03, f.z + f.dirX * (2.15 + u))
       across.push(k === 0 || k === 3 ? 0 : 1)
     })
@@ -199,7 +202,8 @@ export function createShadowScene(renderer: T.WebGLRenderer, scene: T.Scene, wor
   const material = new T.MeshBasicMaterial()
   const built = new Map<number, T.Group>()
   const from = { value: 180 }
-  world.add(viaductShade(from))
+  let shade = viaductShade(from)
+  world.add(shade)
 
   const seen = new WeakSet<T.Object3D>([root])
   /** Lets scenery that has just appeared receive shadows, and instances and landmarks cast. */
@@ -255,6 +259,20 @@ export function createShadowScene(renderer: T.WebGLRenderer, scene: T.Scene, wor
     return changed
   }
 
+  /** The buildings of these chunks have changed (the Studio's live view). */
+  function refresh(chunks: Iterable<number>) {
+    for (const j of chunks) {
+      const old = built.get(j)
+      if (!old) continue
+      root.remove(old)
+      for (const mesh of old.children) (mesh as T.Mesh).geometry.dispose()
+      const group = blocks(corridor, j, material)
+      built.set(j, group)
+      root.add(group)
+      group.updateMatrixWorld(true)
+    }
+  }
+
   /** For a world that is thrown away: the warm-up meshes are never in its tree, so nothing else frees them. */
   function dispose() {
     const maps = new Set<T.Texture>()
@@ -270,5 +288,13 @@ export function createShadowScene(renderer: T.WebGLRenderer, scene: T.Scene, wor
     for (const map of maps) map.dispose()
   }
 
-  return { update, dispose }
+  /** The line was edited while the world stands (the Studio). */
+  function reline() {
+    world.remove(shade)
+    shade.geometry.dispose()
+    ;(shade.material as T.Material).dispose()
+    world.add((shade = viaductShade(from)))
+  }
+
+  return { update, refresh, reline, dispose }
 }

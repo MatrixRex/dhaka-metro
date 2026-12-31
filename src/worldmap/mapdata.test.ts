@@ -13,7 +13,8 @@ import { validateAll } from './validate.ts'
 const state = {} as Record<string, unknown>
 const texts: Record<string, string> = {}
 for (const name of LAYER_NAMES) {
-  texts[name] = readFileSync(new URL('../../mapdata/' + LAYERS[name].file, import.meta.url), 'utf8')
+  // Git on Windows may have given the file CRLF line ends.
+  texts[name] = readFileSync(new URL('../../mapdata/' + LAYERS[name].file, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
   state[name] = parseLayer(texts[name], name)
 }
 const layers = state as Layers

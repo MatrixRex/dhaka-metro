@@ -38,6 +38,10 @@ export const PART = {
   sheet: 21,
   /** underside of a roof vent seen from below: lit by the daylight through the gap, bright by day, dark at night (vault ridge cap, shell crown vents) */
   skylight: 22,
+  /** smooth coated tube steel (the Uttara North roof): no texture, floor bounce light */
+  coated: 23,
+  /** underside of the Uttara North roof sheet: ribs drawn in the shader, floor bounce light */
+  soffit: 24,
 } as const
 
 export interface Style {
@@ -78,6 +82,9 @@ export class Buffer {
   /** per-vertex aMoveA + aMoveB (8 floats), set while building moving geometry */
   mv: number[] = []
   cur: number[] | null = null
+  /** The single solids in the buffer, as [vertex from, index from, vertex to, index to] each
+   *  (see Ctx.solid and instancing.ts). */
+  solids: number[] = []
   get count() {
     return this.pos.length / 3
   }
@@ -139,6 +146,23 @@ export class Ctx {
   group = 'structure'
   buffers = new Map<string, Map<MatKey, Buffer>>()
   private mv: number[] | null = null
+  private depth = 0
+
+  /**
+   * Marks what `f` writes as one closed piece: a piece that turns up again elsewhere, moved but
+   * not turned, can be drawn as copies of one master (instancing.ts). The primitives below do
+   * this themselves; nested calls belong to the outer piece.
+   */
+  solid(f: () => void, mat: MatKey = 'surface') {
+    if (this.depth || this.mv) return f()
+    const b = this.buf(mat),
+      v = b.count,
+      i = b.idx.length
+    this.depth++
+    f()
+    this.depth--
+    if (b.idx.length > i) b.solids.push(v, i, b.count, b.idx.length)
+  }
 
   buf(mat: MatKey = 'surface', group = this.group) {
     if (this.mv) mat = 'move'
@@ -226,6 +250,9 @@ export class Ctx {
 
   /** Planar polygon in local coordinates, counter-clockwise seen from the front. */
   poly(pts: T.Vector3[], s: Style, mat: MatKey = 'surface', uvs?: number[], shade?: number) {
+    this.solid(() => this.polyNow(pts, s, mat, uvs, shade), mat)
+  }
+  private polyNow(pts: T.Vector3[], s: Style, mat: MatKey, uvs: number[] | undefined, shade: number | undefined) {
     if (pts.length < 3) return
     const w = pts.map((p) => this.world(p.x, p.y, p.z))
     // Newell normal
@@ -255,6 +282,9 @@ export class Ctx {
 
   /** Axis-aligned box by bounds, in local coordinates. `skip` omits faces: 'px','nx','py','ny','pz','nz'. */
   box(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, s: Style, skip = '', mat: MatKey = 'surface') {
+    this.solid(() => this.boxNow(x0, x1, y0, y1, z0, z1, s, skip, mat), mat)
+  }
+  private boxNow(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, s: Style, skip: string, mat: MatKey) {
     if (x1 < x0) [x0, x1] = [x1, x0]
     if (y1 < y0) [y0, y1] = [y1, y0]
     if (z1 < z0) [z0, z1] = [z1, z0]
@@ -291,6 +321,9 @@ export class Ctx {
 
   /** Cylinder between two local points. */
   tube(a: T.Vector3, b: T.Vector3, r: number, s: Style, sides = 8, caps = true, r2 = r, mat: MatKey = 'surface') {
+    this.solid(() => this.tubeNow(a, b, r, s, sides, caps, r2, mat), mat)
+  }
+  private tubeNow(a: T.Vector3, b: T.Vector3, r: number, s: Style, sides: number, caps: boolean, r2: number, mat: MatKey) {
     const A = this.world(a.x, a.y, a.z),
       B = this.world(b.x, b.y, b.z)
     const axis = tmpB.subVectors(B, A)
@@ -349,6 +382,9 @@ export class Ctx {
    * it starts is closed into a loop.
    */
   pipe(pts: T.Vector3[], r: number, s: Style, sides = 8, caps = true) {
+    this.solid(() => this.pipeNow(pts, r, s, sides, caps), 'surface')
+  }
+  private pipeNow(pts: T.Vector3[], r: number, s: Style, sides: number, caps: boolean) {
     const P: T.Vector3[] = []
     for (const p of pts) {
       const w = this.world(p.x, p.y, p.z)
@@ -421,6 +457,9 @@ export class Ctx {
    * smooth: share normals along the profile (curved sheets).
    */
   prism(profile: [number, number][], z0: number, z1: number, s: Style, opts: { smooth?: boolean; caps?: boolean; mat?: MatKey; open?: boolean; swapUV?: boolean } = {}) {
+    this.solid(() => this.prismNow(profile, z0, z1, s, opts), opts.mat)
+  }
+  private prismNow(profile: [number, number][], z0: number, z1: number, s: Style, opts: { smooth?: boolean; caps?: boolean; mat?: MatKey; open?: boolean; swapUV?: boolean }) {
     const { smooth = false, caps = true, mat = 'surface', open = false, swapUV = false } = opts
     // Closed profiles are made counter-clockwise so that every face points outwards.
     if (!open) {
@@ -526,14 +565,14 @@ export class Ctx {
 
   // ------------------------------------------------------------ output
 
-  /** One mesh per group and material. */
-  finish(materials: Record<MatKey, T.Material>): Map<string, T.Group> {
+  /** One mesh per group and material; `skip` leaves one material's out (instancing.ts). */
+  finish(materials: Record<MatKey, T.Material>, skip?: MatKey): Map<string, T.Group> {
     const out = new Map<string, T.Group>()
     for (const [name, mats] of this.buffers) {
       const g = new T.Group()
       g.name = name
       for (const key of MAT_KEYS) {
-        const geo = mats.get(key)?.build()
+        const geo = key === skip ? null : mats.get(key)?.build()
         if (!geo) continue
         const mesh = new T.Mesh(geo, materials[key])
         mesh.name = name + ':' + key

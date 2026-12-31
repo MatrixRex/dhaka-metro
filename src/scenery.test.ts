@@ -6,7 +6,8 @@ import test from 'node:test'
 import { build } from 'esbuild'
 import { BUILDING, TREE, loadCorridor } from './corridor.ts'
 import { planBuilding, specBasics } from './buildingspec.ts'
-import { DECK_HALF, STATION_HALF, inStation } from './placement.ts'
+import { DECK_HALF, inStation } from './placement.ts'
+import { stationHalfAt } from './stationsite.ts'
 import { line6 } from './route.ts'
 import { MODELS, SPECIES, planTree, type TreeSize } from './treeplan.ts'
 import { BUILDING_FAMILIES, TREE_SPECIES } from './worldmap/types.ts'
@@ -159,7 +160,7 @@ test('no generated building reaches into the viaduct or a station', async () => 
       close += +!!spec.compact
       assert.ok(lateral - reach > DECK_HALF, `at ${s.toFixed(0)}: ${lateral.toFixed(2)} m from the deck`)
       // The mapped walls themselves come within a few centimetres of a station.
-      if (inStation(s)) assert.ok(lateral - reach > STATION_HALF - 0.1, `station at ${s.toFixed(0)}: ${lateral.toFixed(2)} m`)
+      if (inStation(s)) assert.ok(lateral - reach > stationHalfAt(s) - 0.1, `station at ${s.toFixed(0)}: ${lateral.toFixed(2)} m`)
     }
   }
   console.log('compact buildings', close)

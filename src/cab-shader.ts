@@ -78,12 +78,14 @@ const panel = /* glsl */ `
       float id = -1.;
       vec2 at = vec2(0.);
       if (uArrival > .5) {
+        // The platform-side camera is the large picture: 1 is on the left, 2 on the right.
+        float big = uArrival > 1.5 ? 1. : 0.;
         if (atlas.y > 36. && atlas.y < 252. && atlas.x > 6. && atlas.x < 506.) {
-          id = 0.;
+          id = big;
           at = vec2(atlas.x/512., .16 + .7*(atlas.y-32.)/224.);
         } else if (atlas.y > 280. && atlas.x > 1.) {
           float k = min(2., floor(atlas.x/171.));
-          id = k + 1.;
+          id = big > .5 && k < .5 ? 0. : k + 1.;
           at = vec2(fract(atlas.x/171.), (atlas.y-280.)/104.);
           if (at.x > .99 || at.x < .006) id = -1.;
         }

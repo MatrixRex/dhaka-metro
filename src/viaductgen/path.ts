@@ -131,7 +131,7 @@ export function composedPath(runs: PathRun[], x0 = 2.15, z0 = 0, grade: (s: numb
  * src/roads/section.ts lineToWorld. Frames are interpolated across each 5 m sample so direction
  * turns smoothly.
  */
-export function routePath(route: Route, from: number, grade: (s: number) => number = () => 0, x0 = 2.15, z0 = 0): Path {
+export function routePath(route: Route, from: number, grade: (s: number) => number = (s) => route.grade(from + s), x0 = 2.15, z0 = 0): Path {
   const h = route.step / 2
   const a = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 },
     b = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 }
@@ -153,19 +153,30 @@ export function routePath(route: Route, from: number, grade: (s: number) => numb
     return out
   }
   const f0 = sampleCentre(from, blank())
+  // The sweeps ask for the same places over and over, once for every point across.
+  const known = new Map<number, Frame>()
   return {
     frame(s, out = blank()) {
-      sampleCentre(from + s, out)
-      out.x = out.x - f0.x + x0
-      out.z = out.z - f0.z + z0
-      out.y = grade(s)
+      let f = known.get(s)
+      if (!f) {
+        f = sampleCentre(from + s, blank())
+        f.x = f.x - f0.x + x0
+        f.z = f.z - f0.z + z0
+        f.y = grade(s)
+        known.set(s, f)
+      }
+      out.x = f.x
+      out.y = f.y
+      out.z = f.z
+      out.dx = f.dx
+      out.dz = f.dz
       return out
     },
   }
 }
 
 /** Surveyed-world path along `route` starting at chainage `from`, matching lineToWorld exactly. */
-export function worldRoutePath(route: Route, from = 0, grade: (s: number) => number = () => 0, offset = 2.15): Path {
+export function worldRoutePath(route: Route, from = 0, grade: (s: number) => number = (s) => route.grade(from + s), offset = 2.15): Path {
   const h = route.step / 2
   const a = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 },
     b = { x: 0, z: 0, dirX: 0, dirZ: 0, heading: 0 }

@@ -61,10 +61,11 @@ function instruments(feeds: ReturnType<typeof cabCameras>) {
     const eb = s.notch === -8
     const braking = s.atpBraking || s.notch < 0
     const alarm = s.atpBraking || s.overspeed
-    // Every platform on the line is on the -X side, which is the LEFT SIDE camera.
+    // The platform is on -X (the LEFT camera) at side stations, on +X at islands.
+    const right = stop.side > 0
     const ahead = s.distance * s.reverser
     const arrival = s.berthed || open || (ahead >= 0 && ahead < 150)
-    feeds.arrival.value = arrival ? 1 : 0
+    feeds.arrival.value = arrival ? (right ? 2 : 1) : 0
     const upcoming = s.upcoming && s.upcoming.distance < 800 ? s.upcoming : undefined
     const near = upcoming ? Math.round(upcoming.distance / 10) * 10 : 0
     const mode = s.assisted ? 'ATO ASSIST' : 'MANUAL'
@@ -89,6 +90,7 @@ function instruments(feeds: ReturnType<typeof cabCameras>) {
       s.complete,
       compact,
       arrival,
+      right,
       upcoming?.limit,
       near,
       mode,
@@ -105,11 +107,11 @@ function instruments(feeds: ReturnType<typeof cabCameras>) {
     if (arrival) {
       // Platform side fills the screen; the others stay as a strip beneath it.
       fill(2, 0, 508, 32, '#1f6b4a')
-      text('◀ PLATFORM SIDE   CAM 01 LEFT', 256, 17, 26, white, 496)
+      text(right ? 'PLATFORM SIDE   CAM 02 RIGHT ▶' : '◀ PLATFORM SIDE   CAM 01 LEFT', 256, 17, 26, white, 496)
       c.strokeStyle = green
       c.lineWidth = 6
       c.strokeRect(3, 33, 506, 222)
-      const names = ['CAM 02 RIGHT', cars[0] + ' L2', cars[1] + ' R3']
+      const names = [right ? 'CAM 01 LEFT' : 'CAM 02 RIGHT', cars[0] + ' L2', cars[1] + ' R3']
       names.forEach((name, i) => {
         fill(i * 171 + 1, 257, 169, 23, header)
         text(name, i * 171 + 85, 269, 17, i ? green : white, 162)
@@ -155,7 +157,7 @@ function instruments(feeds: ReturnType<typeof cabCameras>) {
         }
         text(i + 1, x + 35, 242, 26)
       }
-      const doors = !open ? 'DOORS LOCKED' : s.doors === 1 ? 'LEFT DOORS OPEN' : 'DOORS UNLOCKED'
+      const doors = !open ? 'DOORS LOCKED' : s.doors === 1 ? (right ? 'RIGHT DOORS OPEN' : 'LEFT DOORS OPEN') : 'DOORS UNLOCKED'
       text(
         doors + (open ? '   ' + Math.ceil(s.dwell) + ' s' : ''),
         256,
@@ -180,7 +182,7 @@ function instruments(feeds: ReturnType<typeof cabCameras>) {
         fill(384 - Math.max(-30, Math.min(30, s.distance)) * 3.45, 346, 6, 28, on ? green : amber)
       } else {
         text('PLATFORM', 385, 331, 22, blue)
-        text('◀ LEFT', 385, 360, 30, white)
+        text(right ? 'RIGHT ▶' : '◀ LEFT', 385, 360, 30, white)
       }
     }
     c.translate(512, 0)

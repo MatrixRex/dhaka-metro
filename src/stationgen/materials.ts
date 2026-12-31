@@ -18,6 +18,7 @@ import {
   getArchitectureTextures,
   type ArchitectureUniforms,
 } from '../architecture/material'
+import { withBevel } from '../bevel/shader'
 import { registerLiveObject } from '../editor/live'
 import { attachHotCompile } from '../editor/shader-hot'
 import type { ArchitectureParams } from '../editor/schemas'
@@ -41,8 +42,13 @@ export interface StationLook {
 export const STEP_PITCH = 0.4
 export const ESC_SPEED = 0.5
 
+/** The materials one station's meshes wear. */
+export type AtlasMaterials = Record<MatKey | 'surfaceBevel', T.Material>
+
 export interface StationMaterials extends Record<MatKey, T.Material> {
   surface: T.MeshStandardMaterial
+  /** `surface` with the bevel sub shader, for geometry run through bakeBevel() (Uttara North LOD0) */
+  surfaceBevel: T.MeshStandardMaterial
   glass: T.MeshStandardMaterial
   sign: T.MeshStandardMaterial
   glow: T.MeshBasicMaterial
@@ -54,9 +60,9 @@ export interface StationMaterials extends Record<MatKey, T.Material> {
   setTime(seconds: number): void
   setAtlas(t: T.Texture): void
   /** These materials with their own sign atlas: the sign and glow materials are cloned. */
-  withAtlas(t: T.Texture): Record<MatKey, T.Material>
+  withAtlas(t: T.Texture): AtlasMaterials
   /** Frees what `withAtlas` cloned. */
-  release(rec: Record<MatKey, T.Material>): void
+  release(rec: AtlasMaterials): void
   dispose(): void
 }
 
@@ -85,11 +91,17 @@ const PARTS: [number, number, number, number, number][] = [
   [LAYER.paint, 2.0, 0.1, 0.35, 0], // window
   [LAYER.corrugated, 1.0, 0.55, 0.04, 0.9], // sheet (painted, matt)
   [LAYER.paint, 2.0, 0.9, 0, 0], // skylight (self-lit by day)
+  [LAYER.paint, 2.0, 0.38, 0.12, 0], // coated
+  [LAYER.paint, 2.0, 0.5, 0.2, 0], // soffit
 ]
 
 const arr = (i: number) => `float[${PARTS.length}](${PARTS.map((p) => p[i].toFixed(3)).join(', ')})`
 
 const VERT_PARS = /* glsl */ `
+#ifdef USE_INSTANCING
+// which world axes this vertex's uv was projected from (instancing.ts UV_AXIS)
+attribute float aAxis;
+#endif
 attribute float aPart;
 attribute float aLit;
 varying float vSPart;
@@ -101,9 +113,16 @@ varying vec2 vSUv;
 const VERT_BODY = /* glsl */ `
 vSPart = aPart;
 vSLit = aLit;
-vSWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
-vSNormal = normalize(mat3(modelMatrix) * objectNormal);
 vSUv = uv;
+vec4 sLocal = vec4(transformed, 1.0);
+#ifdef USE_INSTANCING
+// a copy is only moved: its world-projected uv moves with it, as if written out in place
+sLocal = instanceMatrix * sLocal;
+vec3 sAt = instanceMatrix[3].xyz;
+if (aAxis > 0.5) vSUv += aAxis < 1.5 ? sAt.xz : aAxis < 2.5 ? sAt.zy : sAt.xy;
+#endif
+vSWorld = (modelMatrix * sLocal).xyz;
+vSNormal = normalize(mat3(modelMatrix) * objectNormal);
 `
 
 // Moving geometry (see Ctx.moving). Escalator steps ride a chain path in the escalator's frame.
@@ -157,6 +176,16 @@ const float S_METAL[${PARTS.length}] = ${arr(3)};
 const float S_NORM[${PARTS.length}] = ${arr(4)};
 int sPart() { return int(clamp(floor(vSPart + 0.5), 0.0, ${(PARTS.length - 1).toFixed(1)})); }
 
+float sNoise(vec3 p) {
+  vec3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float n = dot(i, vec3(1.0, 57.0, 113.0));
+  vec4 a = fract(sin(vec4(n, n + 1.0, n + 57.0, n + 58.0)) * 43758.5453);
+  vec4 b = fract(sin(vec4(n + 113.0, n + 114.0, n + 170.0, n + 171.0)) * 43758.5453);
+  vec2 x0 = mix(a.xz, a.yw, f.x), x1 = mix(b.xz, b.yw, f.x);
+  return mix(mix(x0.x, x0.y, f.y), mix(x1.x, x1.y, f.y), f.z);
+}
+
 // Maps station part ids to the shared 1K architecture master shader layer (0..3), or -1.
 float sArchLayer(int p) {
   if (p == 17) return ${ARCH_LAYER.plaster.toFixed(1)};   // plaster
@@ -198,6 +227,20 @@ vec4 sShade(vec3 col) {
   if (p == 16) base = col;
   if (p == 19) base = col * 0.2;
   if (p == 22) base = col * 0.3;
+  // coated steel: the paint colour, with faint blotches and rain dust
+  if (p == 23) {
+    vec3 w = vSWorld + uOrigin;
+    base = col * (0.93 + 0.1 * sNoise(w * 1.7)) * (0.95 + 0.07 * sNoise(w * vec3(7.0, 1.2, 7.0)));
+  }
+  // trapezoidal sheet: a rib every 0.2 m across u, averaged out where it would alias
+  if (p == 24) {
+    float u = vSUv.x / 0.2;
+    float f = fract(u);
+    float rib = mix(0.72, 1.12, smoothstep(0.08, 0.22, f) * (1.0 - smoothstep(0.55, 0.7, f)));
+    rib = mix(rib, 0.9, smoothstep(0.2, 0.6, fwidth(u)));
+    vec3 w = vSWorld + uOrigin;
+    base = col * rib * (0.88 + 0.2 * sNoise(w * vec3(0.35, 0.35, 0.9)));
+  }
 
   vec3 N = normalize(vSNormal);
   // Outdoor architectural surfaces receive world-locked weathering (zero swimming on origin moves).
@@ -235,6 +278,12 @@ vec3 sPerturb(vec3 N, vec3 pos, vec2 uv, vec3 nTex, float strength) {
 }
 `
 
+/** geom.ts shadeFor, made continuous between its three values. */
+const FACE_SHADE = /* glsl */ `
+float sFaceShade(float y) {
+  return mix(0.94, y > 0.0 ? 1.0 : 0.78, smoothstep(0.0, 1.0, abs(y)));
+}`
+
 export function createStationMaterials(
   atlas: T.Texture | null = null,
   options: { baseY?: number } = {},
@@ -251,9 +300,9 @@ export function createStationMaterials(
     hands: { value: new T.Vector3() },
   }
 
-  const shaded = (moving: boolean) => {
+  const shaded = (moving: boolean, bevel = false) => {
     const surface = new T.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.9, metalness: 0 })
-    attachHotCompile('architecture', surface, moving ? 'station-move-v4' : 'station-surface-v4', (shader) => {
+    const compile = (shader: T.WebGLProgramParametersWithUniforms) => {
       shader.uniforms.uAlbedo = { value: textures.albedo }
       shader.uniforms.uNormal = { value: textures.normal }
       shader.uniforms.uNight = look.night
@@ -308,10 +357,40 @@ export function createStationMaterials(
     if (sPart() == 20) totalEmissiveRadiance += vec3(1.0, 0.82, 0.56) * uNight * (0.04 + 0.16 * vSLit);
     if (sPart() == 22) totalEmissiveRadiance += vColor.rgb * (1.5 * (1.0 - uNight) + 0.03);
     float fill = sPart() == 20 || sPart() == 22 ? 0.0 : vSLit * (0.12 + 0.55 * uNight);
+    // light off the polished floor: strongest on faces that look down
+    if (sPart() == 23 || sPart() == 24) fill = 0.035 + 0.11 * max(-normalize(vSNormal).y, 0.0) + 0.4 * uNight;
     totalEmissiveRadiance += diffuseColor.rgb * uLamp * fill;
   }`,
         )
-    })
+    }
+    // The kit bakes a shade by the way each face looks (geom.ts shadeFor: top 1, sides 0.94,
+    // underside 0.78). Left in the vertex colour it steps at every edge and keeps a bevelled edge
+    // looking sharp, so across the bevel band it follows the bevelled normal instead.
+    // A bevelled edge turns the normal through 90 degrees in 3 cm. On a vertical edge that sweeps
+    // the reflection half way round the horizon, and everything standing there (buildings, lamps)
+    // lands in the band as a row of thin stripes. So where the bevel turns the normal sideways the
+    // surroundings are reflected rougher, which leaves one soft band. A horizontal edge sweeps
+    // from sky to ground, reads well as it is and is left alone, as is the sun's own highlight.
+    const compileBevelled = (shader: T.WebGLProgramParametersWithUniforms, renderer: T.WebGLRenderer) => {
+      withBevel(compile)(shader, renderer)
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nfloat sEdge = 0.0;\n' + FACE_SHADE)
+        .replace('#include <lights_fragment_maps>', T.ShaderChunk.lights_fragment_maps.replace('geometryNormal, material.roughness );', 'geometryNormal, mix( material.roughness, max( material.roughness, 0.55 ), sEdge ) );'))
+        .replace(
+          'normal = bevelNormal(normal, -vViewPosition);',
+          /* glsl */ `vec3 sFlat = normal;
+normal = bevelNormal(normal, -vViewPosition);
+vec3 sRound = inverseTransformDirection(normal, viewMatrix),
+  sWas = inverseTransformDirection(sFlat, viewMatrix),
+  sBy = sRound - sWas;
+float sLen = length(sBy);
+// how far the bevel turned the normal (chord of the angle), and whether it went sideways
+sEdge = smoothstep(0.015, 0.12, sLen) * (1.0 - smoothstep(0.3, 0.6, abs(sBy.y) / max(sLen, 1e-4)));
+diffuseColor.rgb *= sFaceShade(sRound.y) / sFaceShade(sWas.y);`,
+        )
+    }
+    if (bevel) attachHotCompile('station-bevel', surface, 'station-surface-bevel-v4', compileBevelled)
+    else attachHotCompile('architecture', surface, moving ? 'station-move-v6' : 'station-surface-v6', compile)
     surface.userData.archUniforms = archUniforms
     registerLiveObject('architecture', surface, (_m, p: ArchitectureParams) => {
       applyArchitectureParams(archUniforms, p)
@@ -320,6 +399,7 @@ export function createStationMaterials(
   }
   const surface = shaded(false)
   const move = shaded(true)
+  const surfaceBevel = shaded(false, true)
 
   const glass = new T.MeshStandardMaterial({
     color: 0xffffff,
@@ -359,7 +439,7 @@ export function createStationMaterials(
     polygonOffsetUnits: -2,
   })
 
-  const clones = new Set<Record<MatKey, T.Material>>()
+  const clones = new Set<AtlasMaterials>()
   const lit = (s: T.MeshStandardMaterial, g: T.MeshBasicMaterial, v: number) => {
     s.emissiveIntensity = 0.12 + 0.6 * v
     g.color.setScalar(0.85 + 0.35 * v)
@@ -367,6 +447,7 @@ export function createStationMaterials(
 
   const m: StationMaterials = {
     surface,
+    surfaceBevel,
     glass,
     sign,
     glow,
@@ -396,7 +477,7 @@ export function createStationMaterials(
       s.map = s.emissiveMap = g.map = t
       s.userData.own = g.userData.own = true
       lit(s, g, look.night.value)
-      const rec = { surface, glass, move, sign: s, glow: g }
+      const rec = { surface, surfaceBevel, glass, move, sign: s, glow: g }
       clones.add(rec)
       return rec
     },
@@ -408,6 +489,7 @@ export function createStationMaterials(
     },
     dispose() {
       surface.dispose()
+      surfaceBevel.dispose()
       move.dispose()
       glass.dispose()
       sign.dispose()

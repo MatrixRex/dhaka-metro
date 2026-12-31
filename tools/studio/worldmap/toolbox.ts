@@ -3,8 +3,10 @@
 // Tools are registered here (`register`), so a later tool, such as the footbridge tool on B, adds
 // itself with one call and gets its button, hotkey and overlay.
 import type { Target } from '../../../src/worldmap/spatial.ts'
-import type { Clipboard } from './clipboard'
+import type { Clipboard, Put } from './clipboard'
 import { createDrawTools } from './draw-tools'
+import { groupForTool, hasTool, hasType } from './edit-groups'
+import type { GroupId } from './edit-groups'
 import { TYPES } from './factory'
 import type { Factory, FeatureType, Shape } from './factory'
 import type { SelectTool } from './select-tool'
@@ -42,12 +44,24 @@ export type ToolboxEnv = {
   snap: SnapState
   /** Why a type cannot be drawn now (its layer is locked or hidden); '' when it can. */
   blocked(type: FeatureType): string
+  /** What is being edited: only its tools and types are shown. */
+  group(): GroupId
+  /** Edits another group; false when it cannot now. */
+  setGroup(id: GroupId): boolean
   say(text: string, bad?: boolean): void
   onSnapChange?(): void
 }
 
 /** The shape of feature each drawing tool makes. */
-const TOOL_SHAPE: Record<string, Shape> = { polygon: 'polygon', rectangle: 'polygon', point: 'point', line: 'line' }
+const TOOL_SHAPE: Record<string, Shape> = { polygon: 'polygon', rectangle: 'polygon', point: 'point', line: 'line', road: 'road' }
+
+/** The palette's groups, by tool id, in order; Select stands above them and a tool named nowhere goes last. */
+const GROUPS: { title: string; tools: string[] }[] = [
+  { title: 'Roads', tools: ['road', 'split', 'median', 'corner', 'round', 'island'] },
+  { title: 'Structures', tools: ['footbridge'] },
+  { title: 'Metro', tools: ['track', 'crossover', 'scissors'] },
+  { title: 'Land and buildings', tools: ['polygon', 'rectangle', 'point', 'line'] },
+]
 
 export function createToolbox(env: ToolboxEnv) {
   const { view, store, select, factory, clipboard, snap } = env
@@ -61,7 +75,6 @@ export function createToolbox(env: ToolboxEnv) {
   const typeSelect = document.createElement('select')
   typeSelect.className = 'wm-type'
   typeSelect.title = 'What the drawing tools make'
-  for (const t of TYPES) typeSelect.add(new Option(t.label, t.id))
   const snapBtn = document.createElement('button')
   snapBtn.className = 'wm-btn'
   snapBtn.type = 'button'
@@ -106,6 +119,24 @@ export function createToolbox(env: ToolboxEnv) {
   })
 
   const buttonOf = new Map<string, HTMLButtonElement>()
+  const groupEls = GROUPS.map(({ title, tools: ids }) => {
+    const el = document.createElement('div')
+    el.className = 'wm-group'
+    el.setAttribute('role', 'group')
+    el.setAttribute('aria-label', title)
+    el.hidden = true
+    const head = Object.assign(document.createElement('div'), { className: 'wm-group-title', textContent: title })
+    el.appendChild(head)
+    buttons.appendChild(el)
+    return { el, head, ids }
+  })
+  /** Puts the button in its group, in the order of the group's list. */
+  function place(id: string, b: HTMLButtonElement) {
+    const group = groupEls.find((g) => g.ids.includes(id))
+    if (!group) return void (id === 'select' ? buttons.prepend(b) : buttons.append(b))
+    const after = group.ids.slice(group.ids.indexOf(id) + 1).map((v) => buttonOf.get(v)).find(Boolean)
+    group.el.insertBefore(b, after ?? null)
+  }
   function register(tool: EditorTool) {
     tools.push(tool)
     const b = document.createElement('button')
@@ -118,21 +149,42 @@ export function createToolbox(env: ToolboxEnv) {
       setActive(tool)
       b.blur()
     })
-    buttons.appendChild(b)
+    place(tool.id, b)
     buttonOf.set(tool.id, b)
     syncUi()
   }
 
-  const lastType: Partial<Record<Shape, string>> = {}
-  const typeFor = (shape: Shape) => TYPES.find((t) => t.id === lastType[shape]) ?? TYPES.find((t) => t.shape === shape)!
+  /** The types drawn, the last one first. */
+  const recent: string[] = []
+  const used = (id: string) => void recent.splice(0, recent.length, id, ...recent.filter((v) => v !== id))
+  /** What a tool draws in this group: the type drawn last, or else its first. */
+  const typeFor = (shape: Shape) => {
+    const list = TYPES.filter((t) => t.shape === shape && hasType(env.group(), t))
+    return recent.map((id) => list.find((t) => t.id === id)).find(Boolean) ?? list[0]
+  }
+
+  let shownGroup: GroupId | null = null
+  /** Shows the buttons and types of the group. */
+  function syncGroup() {
+    const now = env.group()
+    for (const [id, b] of buttonOf) b.hidden = !hasTool(now, id)
+    for (const { el, head, ids } of groupEls) {
+      el.hidden = !ids.some((id) => buttonOf.has(id) && hasTool(now, id))
+      head.hidden = now !== 'all'
+    }
+    if (now === shownGroup) return
+    shownGroup = now
+    typeSelect.replaceChildren(...TYPES.filter((t) => hasType(now, t)).map((t) => new Option(t.label, t.id)))
+  }
 
   function syncUi() {
+    syncGroup()
     for (const [id, b] of buttonOf) b.classList.toggle('is-active', id === active.id)
     snapBtn.innerHTML = `<kbd>N</kbd>Snap ${snap.on ? 'on' : 'off'}`
     snapBtn.classList.toggle('is-active', snap.on)
     snapBtn.title = 'Snap to corners, edges and right angles (N). Hold Alt to snap off for one click.'
     if (typeSelect.value !== factory.type.id) typeSelect.value = factory.type.id
-    typeRow.hidden = !TOOL_SHAPE[active.id]
+    typeRow.hidden = !TOOL_SHAPE[active.id] || typeSelect.length < 2
     modeRow.replaceChildren()
     modeRow.hidden = !active.modes
     for (const m of active.modes ?? []) {
@@ -152,13 +204,18 @@ export function createToolbox(env: ToolboxEnv) {
     view.redraw()
   }
 
+  /** A tool draws a type of its own shape and of the group. */
+  function fitType(shape: Shape) {
+    if (factory.type.shape !== shape || !hasType(env.group(), factory.type)) factory.setType(typeFor(shape).id)
+  }
+
   function setActive(tool: EditorTool) {
     if (tool === active) return
     active.deactivate()
     active = tool
     view.setTool(tool)
     const shape = TOOL_SHAPE[tool.id]
-    if (shape && factory.type.shape !== shape) factory.setType(typeFor(shape).id)
+    if (shape) fitType(shape)
     tool.activate()
     syncUi()
   }
@@ -169,7 +226,7 @@ export function createToolbox(env: ToolboxEnv) {
   })
   factory.onChange(() => {
     const type = factory.type
-    lastType[type.shape] = type.id
+    used(type.id)
     const shape = TOOL_SHAPE[active.id]
     if (shape !== type.shape) {
       const want = type.shape === 'polygon' ? 'polygon' : type.shape
@@ -178,7 +235,7 @@ export function createToolbox(env: ToolboxEnv) {
     }
     syncUi()
   })
-  lastType[factory.type.shape] = factory.type.id
+  used(factory.type.id)
 
   snapBtn.addEventListener('click', () => {
     toggleSnap()
@@ -219,6 +276,15 @@ export function createToolbox(env: ToolboxEnv) {
   if (at >= 0) view.layers.splice(at + 1, 0, layer)
   else view.layers.push(layer)
 
+  /** True, with a message, when only roads are selected: they cannot be copied. */
+  function onlyRoads(): boolean {
+    const sel = select.selection
+    if (!sel.length || !sel.every((t) => t.layer === 'roads' || t.layer === 'roadNodes')) return false
+    env.say('Roads cannot be copied. Draw a new one (D); "Make like" in Properties gives it the shape of another.', true)
+    return true
+  }
+  const report = (done: Put) => ('error' in done ? env.say(done.error, true) : env.say(`${done.label}.`))
+
   let shownHint = ''
   let shownMode = active.mode
 
@@ -233,6 +299,13 @@ export function createToolbox(env: ToolboxEnv) {
     },
     get active() {
       return active
+    },
+    /** Another group is edited: a tool it does not have gives way to Select. */
+    groupChanged() {
+      const shape = TOOL_SHAPE[active.id]
+      if (!hasTool(env.group(), active.id)) setActive(select.tool)
+      else if (shape) fitType(shape)
+      syncUi()
     },
     /** Call every frame: keeps the hint line current. */
     update() {
@@ -252,15 +325,14 @@ export function createToolbox(env: ToolboxEnv) {
       if (e.ctrlKey || e.metaKey) {
         if (e.altKey || e.shiftKey) return false
         if (k === 'c') {
+          if (onlyRoads()) return true
           const n = clipboard.copy()
           if (!n) return false
           env.say(`Copied ${n} ${n === 1 ? 'feature' : 'features'}.`)
         } else if (k === 'v') {
-          const label = clipboard.paste()
-          env.say(label ? `${label}.` : 'Nothing to paste.', !label)
+          report(clipboard.paste())
         } else if (k === 'd') {
-          const label = clipboard.duplicate()
-          env.say(label ? `${label}.` : 'Nothing selected to duplicate.', !label)
+          if (!onlyRoads()) report(clipboard.duplicate())
         } else return false
         return true
       }
@@ -281,7 +353,8 @@ export function createToolbox(env: ToolboxEnv) {
       }
       const tool = tools.find((t) => t.key === k)
       if (tool) {
-        setActive(tool)
+        // The key of another group's tool goes to that group.
+        if (env.setGroup(groupForTool(tool.id, env.group()))) setActive(tool)
         return true
       }
       return false

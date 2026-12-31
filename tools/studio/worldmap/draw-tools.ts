@@ -1,4 +1,4 @@
-// The drawing tools of the World Map: polygon, oriented rectangle, point and polyline (tree rows).
+// The drawing tools of the World Map: polygon, oriented rectangle, point and polyline (tree rows, walls).
 // Each draws its rubber band, the snap marker and the length of the segment under the pointer in
 // `overlay`. A finished shape is checked, turned into features by the factory and committed as one step.
 import { area } from '../../../src/worldmap/layout.ts'
@@ -6,7 +6,7 @@ import { crosses } from '../../../src/worldmap/site.ts'
 import { snapPoint } from '../../../src/worldmap/snap.ts'
 import type { SnapKind, SnapOptions } from '../../../src/worldmap/snap.ts'
 import type { LayerName } from '../../../src/worldmap/types.ts'
-import { rowPoints } from './factory'
+import { TYPES, rowPoints } from './factory'
 import type { Factory, FeatureType } from './factory'
 import { PALETTE } from './palette'
 import type { Edit, MapStore } from './store'
@@ -14,7 +14,9 @@ import type { EditorTool, SnapState } from './toolbox'
 import type { DrawContext, Point, WorldMapView } from './view'
 
 const SNAP_PX = 10
-const SNAP_LAYERS: LayerName[] = ['buildings', 'areas', 'zones']
+/** The two presses of a double click are no further apart than this. */
+const DOUBLE_PX = 8
+const SNAP_LAYERS: LayerName[] = ['buildings', 'areas', 'zones', 'walls']
 const MIN_BUILDING_AREA = 6
 const r1 = (v: number) => Math.round(v * 10) / 10
 
@@ -119,13 +121,36 @@ export function checkRing(flat: number[], type: FeatureType): { ring: number[] }
   return { ring: pts }
 }
 
+/**
+ * Tells whether the last press was the second of a double click, by where the pointer was on the screen: the
+ * points themselves may have snapped to different places.
+ */
+function pressLog() {
+  let last: { x: number; y: number } | null = null
+  let again = false
+  return {
+    /** Call for every press, with whether it added a point. */
+    add(ev: { clientX: number; clientY: number }, added: boolean) {
+      again = added && !!last && Math.hypot(ev.clientX - last.x, ev.clientY - last.y) < DOUBLE_PX
+      last = { x: ev.clientX, y: ev.clientY }
+    },
+    /** Whether the last press added a point where the one before it was. */
+    get again() {
+      return again
+    },
+    clear() {
+      last = null
+      again = false
+    },
+  }
+}
+
 export function createDrawTools(env: DrawEnv): EditorTool[] {
   const { view, store, factory } = env
   const scale = () => view.cam.scale
 
   /** Common to the tools that collect points. */
-  function refused(shape: FeatureType['shape']): FeatureType | null {
-    const type = factory.type
+  function refused(shape: FeatureType['shape'], type: FeatureType = factory.type): FeatureType | null {
     if (type.shape !== shape) {
       env.say(`${type.label} is not drawn with this tool.`, true)
       return null
@@ -138,8 +163,7 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
     return type
   }
 
-  function finishRing(flat: number[]): boolean {
-    const type = factory.type
+  function finishRing(flat: number[], type: FeatureType = factory.type): boolean {
     const checked = checkRing(flat, type)
     if ('error' in checked) {
       env.say(checked.error, true)
@@ -151,9 +175,12 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
 
   // --- Polygon ---
 
-  function polygon(): EditorTool {
+  /** The island tool is this with a type of its own instead of the chosen one. */
+  function polygon(id = 'polygon', label = 'Polygon', key = 'p', fixed?: FeatureType): EditorTool {
+    const type = () => fixed ?? factory.type
     let pts: number[] = []
     let hover: Snapped | null = null
+    const presses = pressLog()
     const prevs = () => ({
       prev: pts.length >= 2 ? ([pts[pts.length - 2], pts[pts.length - 1]] as [number, number]) : undefined,
       prevPrev: pts.length >= 4 ? ([pts[pts.length - 4], pts[pts.length - 3]] as [number, number]) : undefined,
@@ -162,22 +189,25 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
     const reset = () => {
       pts = []
       hover = null
+      presses.clear()
       view.redraw()
     }
     const finish = () => {
-      if (pts.length >= 6 && finishRing(pts)) reset()
+      if (pts.length >= 6 && finishRing(pts, type())) reset()
       else if (pts.length < 6) env.say('Needs at least 3 points.', true)
     }
     return {
-      id: 'polygon',
-      label: 'Polygon',
-      key: 'p',
+      id,
+      label,
+      key,
       cursor: 'crosshair',
       pointerDown(at, ev) {
-        if (!pts.length && !refused('polygon')) return
+        if (!pts.length && !refused('polygon', type())) return
         const s = snap(at, ev)
         const n = pts.length
-        if (n && Math.hypot(s.x - pts[n - 2], s.z - pts[n - 1]) < 0.05) return
+        const added = !n || Math.hypot(s.x - pts[n - 2], s.z - pts[n - 1]) >= 0.05
+        presses.add(ev, added)
+        if (!added) return
         pts.push(s.x, s.z)
         hover = s
         view.redraw()
@@ -187,9 +217,9 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
         view.redraw()
       },
       dblClick() {
-        // The second press of the double click has already added (or skipped) the same point.
-        const n = pts.length
-        if (n >= 4 && Math.hypot(pts[n - 2] - pts[n - 4], pts[n - 1] - pts[n - 3]) < 0.2) pts.length -= 2
+        // The second press of the double click has added a point of its own, or skipped it.
+        if (presses.again) pts.length -= 2
+        presses.clear()
         finish()
       },
       overlay(g) {
@@ -228,7 +258,7 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
         return true
       },
       hint: () =>
-        pts.length ? `${pts.length / 2} points. Click adds, Enter finishes, Backspace undoes a point, Esc cancels` : `Click to start a ${factory.type.label.toLowerCase()}.`,
+        pts.length ? `${pts.length / 2} points. Click adds, Enter finishes, Backspace undoes a point, Esc cancels` : `Click to start ${/^[aeiou]/i.test(type().label) ? 'an' : 'a'} ${type().label.toLowerCase()}.`,
     }
   }
 
@@ -360,20 +390,33 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
     }
   }
 
-  // --- Polyline: a row of trees ---
+  // --- Polyline: a row of trees, or a wall ---
 
   function line(): EditorTool {
     let pts: number[] = []
     let hover: Snapped | null = null
+    const presses = pressLog()
     const snap = (at: Point, ev: { altKey: boolean }) => snapAt(store, env.snap.on, scale(), at, ev, { ortho: pts.length >= 2, ...(pts.length >= 2 ? { prev: [pts[pts.length - 2], pts[pts.length - 1]] as [number, number] } : {}) })
     const reset = () => {
       pts = []
       hover = null
+      presses.clear()
       view.redraw()
     }
+    const isWall = () => factory.type.id === 'wall'
     const finish = () => {
       if (pts.length < 4) return void env.say('Needs at least 2 points.', true)
       const type = factory.type
+      if (type.id === 'wall') {
+        let len = 0
+        for (let i = 2; i < pts.length; i += 2) len += Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1])
+        if (len < 1) return void env.say('A wall needs to be at least 1 m long.', true)
+        const made = factory.create(type.id, { line: pts })
+        if (!made.length) return void env.say('A wall needs at least 2 points.', true)
+        env.commit('Draw wall', made)
+        reset()
+        return
+      }
       const edits = factory.create(type.id, { line: pts })
       if (!edits.length) return void env.say('No trees fit on that line.', true)
       env.commit(`Draw tree row (${edits.length} ${edits.length === 1 ? 'tree' : 'trees'})`, edits)
@@ -388,7 +431,9 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
         if (!pts.length && !refused('line')) return
         const s = snap(at, ev)
         const n = pts.length
-        if (n && Math.hypot(s.x - pts[n - 2], s.z - pts[n - 1]) < 0.05) return
+        const added = !n || Math.hypot(s.x - pts[n - 2], s.z - pts[n - 1]) >= 0.05
+        presses.add(ev, added)
+        if (!added) return
         pts.push(s.x, s.z)
         hover = s
         view.redraw()
@@ -398,8 +443,8 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
         view.redraw()
       },
       dblClick() {
-        const n = pts.length
-        if (n >= 4 && Math.hypot(pts[n - 2] - pts[n - 4], pts[n - 1] - pts[n - 3]) < 0.2) pts.length -= 2
+        if (presses.again) pts.length -= 2
+        presses.clear()
         finish()
       },
       overlay(g) {
@@ -408,15 +453,27 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
           const all = hover ? [...pts, hover.x, hover.z] : pts
           const path = new Path2D()
           for (let i = 0; i < all.length; i += 2) (i ? path.lineTo(all[i], all[i + 1]) : path.moveTo(all[i], all[i + 1]))
-          stroke(g, path)
-          ctx.fillStyle = 'rgba(95,211,107,0.8)'
-          ctx.strokeStyle = '#0a0c0f'
-          ctx.lineWidth = g.px
-          for (const [x, z] of rowPoints(all, factory.defaults.row.spacing)) {
-            ctx.beginPath()
-            ctx.arc(x, z, 2.5 * g.px, 0, Math.PI * 2)
-            ctx.fill()
-            ctx.stroke()
+          if (isWall()) {
+            // The wall at its thickness (at least 2 px).
+            ctx.lineJoin = 'miter'
+            ctx.lineCap = 'butt'
+            ctx.strokeStyle = 'rgba(10,12,15,0.85)'
+            ctx.lineWidth = Math.max(2 * g.px, factory.defaults.wall.t) + 2 * g.px
+            ctx.stroke(path)
+            ctx.strokeStyle = PALETTE.wall.stroke
+            ctx.lineWidth = Math.max(2 * g.px, factory.defaults.wall.t)
+            ctx.stroke(path)
+          } else {
+            stroke(g, path)
+            ctx.fillStyle = 'rgba(95,211,107,0.8)'
+            ctx.strokeStyle = '#0a0c0f'
+            ctx.lineWidth = g.px
+            for (const [x, z] of rowPoints(all, factory.defaults.row.spacing)) {
+              ctx.beginPath()
+              ctx.arc(x, z, 2.5 * g.px, 0, Math.PI * 2)
+              ctx.fill()
+              ctx.stroke()
+            }
           }
           dots(g, pts)
           const n = pts.length
@@ -436,9 +493,16 @@ export function createDrawTools(env: DrawEnv): EditorTool[] {
         } else return false
         return true
       },
-      hint: () => (pts.length ? `${pts.length / 2} points, a tree every ${factory.defaults.row.spacing} m, Enter finishes, Esc cancels` : 'Click to start a row of trees.'),
+      hint: () =>
+        isWall()
+          ? pts.length
+            ? `${pts.length / 2} points, ${factory.defaults.wall.h} m wall, Enter or double-click finishes, Backspace steps back, Esc cancels`
+            : 'Click to start a wall; each click adds a point.'
+          : pts.length
+            ? `${pts.length / 2} points, a tree every ${factory.defaults.row.spacing} m, Enter finishes, Esc cancels`
+            : 'Click to start a row of trees.',
     }
   }
 
-  return [polygon(), rectangle(), point(), line()]
+  return [polygon(), rectangle(), point(), line(), polygon('island', 'Island', 'i', TYPES.find((t) => t.id === 'island')!)]
 }

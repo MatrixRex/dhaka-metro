@@ -7,8 +7,20 @@ export const BUILDING = 0,
   GREEN = 3,
   TREE = 4
 
+/** Set in the param of a building whose look was written down: its last ring is then no outline but one pair of words, the look. */
+export const OWN_LOOK = 1024
+
 /** Rings are flat x, z pairs in surveyed metres. */
-export type Feature = { kind: number; param: number; height: number; rings: Float32Array[] }
+export type Feature = {
+  kind: number
+  param: number
+  height: number
+  rings: Float32Array[]
+  /** The look a building took with it when it was moved (src/buildingspec.ts). */
+  look?: number
+  /** What it is on the map; only in the Studio's live 3D view. */
+  id?: string
+}
 export type Corridor = {
   count: number
   /** Chainage of the middle of a chunk. */
@@ -53,7 +65,10 @@ export function decodeCorridor(bytes: ArrayBuffer): Corridor {
         for (let k = 0; k < points * 2; k++) ring[k] = (k % 2 ? oz : ox) + words[i++] / 10
         rings.push(ring)
       }
-      out.push({ kind, param, height, rings })
+      if (kind === BUILDING && param & OWN_LOOK) {
+        rings.pop()
+        out.push({ kind, param: param - OWN_LOOK, height, rings, look: words[i - 2] * 65536 + words[i - 1] + 32768 })
+      } else out.push({ kind, param, height, rings })
     }
     return out
   }

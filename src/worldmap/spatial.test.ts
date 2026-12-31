@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { line6 } from '../route.ts'
-import { SECTION_HALF, SpatialHash, boxOf, buildHash, junctionLandings, key, pick, ringsOf, withRings } from './spatial.ts'
+import { SpatialHash, boxOf, buildHash, junctionLandings, key, pick, ringsOf, shapesOf, withRings, withShapes } from './spatial.ts'
 import { LAYER_NAMES } from './types.ts'
 import type { Layers } from './types.ts'
 
@@ -34,7 +34,7 @@ function world(): Layers {
   l.areas.features = [{ id: 'a1', kind: 'green', rings: [[-100, -100, -100, 100, 100, 100, 100, -100]] }]
   l.trees.features = [{ id: 't1', x: 30, z: 30, park: false }, { id: 't2', x: -50, z: -50, park: true }]
   l.roadNodes.features = [{ id: 'n1', x: 200, z: 0 }, { id: 'n2', x: 300, z: 0 }]
-  l.roads.features = [{ id: 'r1', a: 'n1', b: 'n2', pts: [250, 20], spans: [{ from: 0, type: 'primary' }] }]
+  l.roads.features = [{ id: 'r1', a: 'n1', b: 'n2', type: 'primary' }]
   l.streets.features = [{ id: 's1', rank: 2, width: 6, line: [0, 200, 100, 200] }]
   return l
 }
@@ -65,9 +65,21 @@ test('pick: road nodes, then roads, then streets', () => {
   const s = world()
   const h = buildHash(s)
   assert.deepEqual(pick(s, h, 201, 1, 3), { layer: 'roadNodes', id: 'n1' })
-  assert.deepEqual(pick(s, h, 250, 19, 3), { layer: 'roads', id: 'r1' })
+  assert.deepEqual(pick(s, h, 250, 1, 3), { layer: 'roads', id: 'r1' })
   assert.deepEqual(pick(s, h, 50, 201, 3), { layer: 'streets', id: 's1' })
   assert.equal(pick(s, h, 500, 500, 3), null)
+})
+
+test('pick: near its line a road comes before land cover and zones, after buildings', () => {
+  const s = world()
+  s.roadNodes.features = [{ id: 'n1', x: -90, z: 60 }, { id: 'n2', x: 90, z: 60 }]
+  s.zones.features = [{ id: 'z1', kind: 'buildings', floors: [2, 3], density: 1, lot: [10, 12], gap: 2, styles: [1], seed: 1, ring: [-90, 40, -90, 80, 0, 80, 0, 40] }]
+  const h = buildHash(s)
+  assert.deepEqual(pick(s, h, -50, 61, 3), { layer: 'roads', id: 'r1' })
+  assert.deepEqual(pick(s, h, 50, 61, 3), { layer: 'roads', id: 'r1' })
+  assert.deepEqual(pick(s, h, -50, 70, 3), { layer: 'areas', id: 'a1' })
+  s.roadNodes.features = [{ id: 'n1', x: -5, z: 15 }, { id: 'n2', x: 45, z: 15 }]
+  assert.deepEqual(pick(s, buildHash(s), 15, 15, 3), { layer: 'buildings', id: 'b2' })
 })
 
 test('pick: a handle of the selected feature comes first and hidden layers are skipped', () => {
@@ -156,43 +168,34 @@ test('a junction footbridge has a box over its arms and is picked on an arm', ()
   assert.equal(pick(s, h, 540, 540, 1), null)
 })
 
-test('a viaduct section has a box over its band and is picked by distance to the band, after footbridges and before areas', () => {
-  const s = world()
-  const f0 = line6.frame(4020)
-  // Put the area and a footbridge over the band, so the order of the picks shows.
-  s.areas.features = [{ id: 'a9', kind: 'green', rings: [[f0.x - 200, f0.z - 200, f0.x - 200, f0.z + 200, f0.x + 200, f0.z + 200, f0.x + 200, f0.z - 200]] }]
-  s.viaductSections.features = [
-    { id: 'v1', type: 'pier', start: 4000, end: 4100 },
-    { id: 'v2', type: 'portal', start: 4100, end: 4160 },
-  ]
-  const box = boxOf('viaductSections', s.viaductSections.features[0])!
-  for (const sc of [4000, 4050, 4100]) {
-    const f = line6.frame(sc)
-    assert.ok(f.x >= box.x0 && f.x <= box.x1 && f.z >= box.z0 && f.z <= box.z1, `centre of s ${sc} is in the box`)
-  }
-  assert.equal(boxOf('viaductSections', { id: 'x', type: 'pier', start: 10, end: 10 }), null)
-  const h = buildHash(s)
-  assert.ok(h.has(key('viaductSections', 'v1')) && h.has(key('viaductSections', 'v2')))
-  // The viaduct centre is 2.15 m right of the track: (-dirZ, dirX) is right of travel.
-  const at = (sc: number, u: number) => {
-    const f = line6.frame(sc)
-    return [f.x - f.dirZ * u, f.z + f.dirX * u] as const
-  }
-  const [mx, mz] = at(4050, 2.15)
-  assert.deepEqual(pick(s, h, mx, mz, 1), { layer: 'viaductSections', id: 'v1' })
-  const [px, pz] = at(4130, 2.15)
-  assert.deepEqual(pick(s, h, px, pz, 1), { layer: 'viaductSections', id: 'v2' })
-  // Next to the band it still counts within the tolerance, further than that it falls through to the area.
-  const [nx, nz] = at(4050, 2.15 + SECTION_HALF + 0.5)
-  assert.deepEqual(pick(s, h, nx, nz, 1), { layer: 'viaductSections', id: 'v1' })
-  const [fx, fz] = at(4050, 2.15 + SECTION_HALF + 3)
-  assert.deepEqual(pick(s, h, fx, fz, 1), { layer: 'areas', id: 'a9' })
-  // Past the end of the last section there is nothing of a section.
-  const [ex, ez] = at(4200, 2.15)
-  assert.deepEqual(pick(s, h, ex, ez, 1), { layer: 'areas', id: 'a9' })
-  // A footbridge on the band is taken first, a hidden layer is skipped.
-  s.footbridges.features = [{ id: 'f9', x: mx, z: mz, dir: 0, left: 8, right: 8, median: 2, footLeft: 3, footRight: 3, width: 3, stairsLeft: 'both', stairsRight: 'both', roof: false }]
-  const h2 = buildHash(s)
-  assert.deepEqual(pick(s, h2, mx, mz, 1), { layer: 'footbridges', id: 'f9' })
-  assert.deepEqual(pick(s, h, mx, mz, 1, { visible: (l) => l !== 'viaductSections' }), { layer: 'areas', id: 'a9' })
+test('a wall has a box padded by half its thickness, is picked by its line, and its open line has no wrap handle', () => {
+  const l = world()
+  const w = { id: 'w1', type: 'plastered-concrete' as const, h: 2.4, t: 0.4, seed: 1, overlays: 0.4, line: [500, 0, 520, 0, 520, 20] }
+  l.walls.features = [w]
+  assert.deepEqual(boxOf('walls', w), { x0: 499.8, z0: -0.2, x1: 520.2, z1: 20.2 })
+  const hash = buildHash(l)
+  assert.ok(hash.has(key('walls', 'w1')))
+  assert.deepEqual(pick(l, hash, 510, 0.5, 0.5), { layer: 'walls', id: 'w1' })
+  assert.equal(pick(l, hash, 510, 10, 0.5), null)
+  assert.equal(pick(l, hash, 510, 0.5, 0.5, { visible: (layer) => layer !== 'walls' }), null)
+  const sel = { layer: 'walls' as const, id: 'w1' }
+  assert.deepEqual(pick(l, hash, 520, 20, 1, { selected: sel }), { layer: 'walls', id: 'w1', handle: { ring: 0, vertex: 2 } })
+  assert.deepEqual(pick(l, hash, 520, 10, 1, { selected: sel }), { layer: 'walls', id: 'w1', handle: { ring: 0, vertex: 1, mid: true } })
+  // The middle between the last point and the first is no handle on an open line.
+  assert.deepEqual(pick(l, hash, 510, 10, 1, { selected: sel }), null)
+  assert.deepEqual(shapesOf('walls', w), { rings: [w.line], closed: false })
+  assert.deepEqual(withShapes('walls', w, [[0, 0, 5, 0]]).line, [0, 0, 5, 0])
+  assert.deepEqual(shapesOf('buildings', l.buildings.features[0]).closed, true)
+})
+
+test('between a wall and the road beside it, a click means the nearer one', () => {
+  const l = world()
+  l.roadNodes.features = [{ id: 'n901', x: 900, z: 900 }, { id: 'n902', x: 960, z: 900 }]
+  l.roads.features = [{ id: 'r901', a: 'n901', b: 'n902', type: 'primary' }]
+  l.walls.features = [{ id: 'w1', type: 'plastered-concrete', h: 2.4, t: 0.2, seed: 1, overlays: 0, line: [890, 906, 970, 906] }]
+  const hash = buildHash(l)
+  // Far out, both are within reach.
+  assert.deepEqual(pick(l, hash, 930, 901, 10), { layer: 'roads', id: 'r901' })
+  assert.deepEqual(pick(l, hash, 930, 905, 10), { layer: 'walls', id: 'w1' })
+  assert.deepEqual(pick(l, hash, 901, 901, 10), { layer: 'roadNodes', id: 'n901' })
 })

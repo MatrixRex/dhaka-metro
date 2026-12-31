@@ -7,6 +7,9 @@
 // The kit works in station-local x' = x - 2.15 (symmetric about the centre line) and local z
 // (0 = middle of the platform); the scene group is placed at x = 2.15.
 
+/** The inner column rows under a station: one in the middle, between the two facade rows. */
+export const INNER_COLUMNS: readonly number[] = [0]
+
 export interface StationNames {
   en: string
   bn: string
@@ -75,8 +78,34 @@ export const DIMS_SIDE: StationDims = {
   eave: 12.7,
 }
 
-export function dimsFor(kind: PlatformKind): StationDims {
-  return kind === 'island' ? DIMS : DIMS_SIDE
+/** A station with a structure of its own: 'uttara', the four-track Uttara North (uttara.ts). */
+export type StationModel = 'uttara'
+
+/** Uttara North: 35 m across the structure (the user's figure). */
+export const DIMS_UTTARA: StationDims = {
+  ...DIMS,
+  length: DIMS_SIDE.length,
+  bay: DIMS_SIDE.bay,
+  half: 17.5,
+  eave: 19,
+  yEave: 7.8,
+  yCrest: 11.6,
+}
+
+/** The dimensions of a station; another length has as many bays as fit it, with the joints a quarter in. */
+export function dimsFor(kind: PlatformKind, length?: number, model?: StationModel): StationDims {
+  if (model === 'uttara') {
+    const long = length ?? DIMS_UTTARA.length
+    // an even number of bays, so that both ends have a column
+    const bays = 2 * Math.round(long / DIMS_UTTARA.bay / 2),
+      end = Math.round(bays / 4)
+    return { ...DIMS_UTTARA, length: long, bay: long / bays, joints: [end, bays - end], platformHalf: Math.min(DIMS_UTTARA.platformHalf, long / 2 - 1.5) }
+  }
+  const base = kind === 'island' ? DIMS : DIMS_SIDE
+  if (length === undefined || length === base.length) return base
+  const bays = Math.round(length / base.bay),
+    end = Math.round(bays / 4)
+  return { ...base, length, bay: length / bays, joints: [end, bays - end], platformHalf: Math.min(base.platformHalf, length / 2 - 1.5) }
 }
 
 export type PlatformKind = 'island' | 'side'
@@ -97,6 +126,9 @@ export interface Circulation {
   stairSide: -1 | 1
 }
 
+/** How people get up from the street. A stair or escalator with lifts has them beside it. */
+export type EntranceType = 'stair' | 'double-stair' | 'lift' | 'escalator'
+
 export interface Entrance {
   /** -1 west, +1 east */
   side: -1 | 1
@@ -109,6 +141,8 @@ export interface Entrance {
   letter: string
   /** stair centre from the line centre (default 19.6; further out to clear a wide road) */
   x?: number
+  /** default 'stair' */
+  type?: EntranceType
 }
 
 /**
@@ -144,6 +178,11 @@ export interface StationSpec {
   platformGlazing: boolean
   /** the train in the preview stops on this track (index into tracks) */
   trainTrack: number
-  /** x' of the inner column rows under the concourse (default [-4.5, 4.5]; moved off a road) */
+  /** x' of the inner column rows under the concourse (default INNER_COLUMNS; moved off a road) */
   columns?: number[]
+  /** a station with its own structure and roof (uttara.ts) */
+  variant?: StationModel
+  uttara?: { outer: number }
+  /** x' of the wall the footbridges meet, where that is not the box's face */
+  doorAt?: number
 }

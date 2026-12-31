@@ -6,7 +6,10 @@ import { line6 } from './route'
 import { GROUND } from './city'
 import type { TreeModels } from './kits'
 import type { View } from './kits'
-import { planTree } from './treeplan.ts'
+import { SPECIES, lookAt, planMedianBush, planTree } from './treeplan.ts'
+import { packLook, readTree } from './treeparam.ts'
+import { chainageAt } from './worldmap/viaduct.ts'
+import type { MedianSpot } from './roads/props'
 import { LOD_PX, boundingRadius, screenPx } from './treegen/lod'
 import {
   createFadeState,
@@ -33,6 +36,10 @@ const CAPS = [40, 220, 1500]
 const AROUND = 60
 
 type TreeRec = {
+  /** Where it is planted, and what the map says of it; -1 for a median's own bush. */
+  x: number
+  z: number
+  param: number
   model: number
   matrix: T.Matrix4
   centre: T.Vector3
@@ -53,6 +60,7 @@ export function createTrees(
   corridor: Corridor,
   models: TreeModels,
   groundAt?: (x: number, z: number) => Ground,
+  medianBushes: MedianSpot[] = [],
 ) {
   const { kit } = models
   const group = new T.Group()
@@ -86,13 +94,35 @@ export function createTrees(
   })
 
   const cache = new Map<number, TreeRec[]>()
+  /** What stood in a chunk whose trees have changed: those that stay are taken over from it. */
+  const before = new Map<number, Map<string, TreeRec>>()
+  const keyOf = (x: number, z: number, param: number) => `${x},${z},${param}`
+  const wallsOf = new Map<number, number[]>()
+  // The median bushes by corridor chunk, with their chainage.
+  const chunk = corridor.count > 1 ? corridor.middle(1) - corridor.middle(0) : 1,
+    first = corridor.middle(0) - chunk / 2
+  const bushesBy = new Map<number, { spot: MedianSpot; s: number }[]>()
+  function fileBushes(spots: MedianSpot[]) {
+    bushesBy.clear()
+    for (const spot of spots) {
+      const s = chainageAt(spot.x, spot.z)
+      const j = Math.min(corridor.count - 1, Math.max(0, Math.floor((s - first) / chunk)))
+      const list = bushesBy.get(j)
+      if (list) list.push({ spot, s })
+      else bushesBy.set(j, [{ spot, s }])
+    }
+  }
+  fileBushes(medianBushes)
   const quat = new T.Quaternion(),
     up = new T.Vector3(0, 1, 0),
     pos = new T.Vector3(),
     scl = new T.Vector3()
   /** The walls near chunk j, as flat x1, z1, x2, z2. */
   function walls(j: number) {
+    const known = wallsOf.get(j)
+    if (known) return known
     const out: number[] = []
+    wallsOf.set(j, out)
     for (let k = Math.max(0, j - 1); k <= Math.min(corridor.count - 1, j + 1); k++)
       for (const f of corridor.features(k)) {
         if (f.kind !== BUILDING) continue
@@ -123,20 +153,31 @@ export function createTrees(
     if (list) return list
     list = []
     const at = corridor.middle(j),
-      near = walls(j)
+      near = walls(j),
+      old = before.get(j)
+    before.delete(j)
     for (const f of corridor.features(j)) {
       if (f.kind !== TREE) continue
       for (const ring of f.rings)
         for (let i = 0; i < ring.length; i += 2) {
           const x = ring[i],
             z = ring[i + 1]
-          let y = GROUND
+          const same = old?.get(keyOf(x, z, f.param))
+          if (same) {
+            list.push(same)
+            continue
+          }
+          let y = GROUND,
+            median = false
           if (groundAt) {
             const g = groundAt(x, z)
-            if (g === 'carriageway' || g === 'median') continue
-            if (g === 'footpath') y = GROUND + FOOTPATH_H
+            if (g === 'carriageway') continue
+            // A median gets a bush by default (treeplan.ts), on the kerb-high bed like a footpath.
+            median = g === 'median'
+            if (g === 'footpath' || median) y = GROUND + FOOTPATH_H
           }
-          const tree = planTree(x, z, f.param & 1, at, models.sizes, (f.param >> 1) - 1)
+          const { park, species, look } = readTree(f.param)
+          const tree = planTree(x, z, +park, at, models.sizes, species, median, look)
           if (!tree) continue
           const asset = models.assets[tree.model]
           // A crown may brush a wall, but a tree beside one grows smaller, to a limit.
@@ -144,6 +185,9 @@ export function createTrees(
             clear = room(x, z, near) + 1.5
           if (reach > clear) tree.scale *= Math.max(0.6, clear / reach)
           list.push({
+            x,
+            z,
+            param: f.param,
             model: tree.model,
             matrix: new T.Matrix4().compose(
               pos.set(x, y, z),
@@ -155,6 +199,22 @@ export function createTrees(
             fade: createFadeState(-2),
           })
         }
+    }
+    for (const { spot, s } of bushesBy.get(j) ?? []) {
+      const bush = planMedianBush(spot.x, spot.z, s, spot.room, models.sizes)
+      if (!bush) continue
+      const asset = models.assets[bush.model],
+        y = GROUND + spot.y
+      list.push({
+        x: spot.x,
+        z: spot.z,
+        param: -1,
+        model: bush.model,
+        matrix: new T.Matrix4().compose(pos.set(spot.x, y, spot.z), quat.setFromAxisAngle(up, bush.rot), scl.setScalar(bush.scale)),
+        centre: new T.Vector3(spot.x, y + asset.height * 0.5 * bush.scale, spot.z),
+        radius: boundingRadius(asset) * bush.scale,
+        fade: createFadeState(-2),
+      })
     }
     cache.set(j, list)
     return list
@@ -247,9 +307,77 @@ export function createTrees(
     return animating
   }
 
+  /** The tree planted at a place, if one is. */
+  function standing(x: number, z: number) {
+    for (const t of around) if (t.param >= 0 && Math.abs(t.x - x) < 0.06 && Math.abs(t.z - z) < 0.06) return t
+  }
+  const probe = new T.Mesh<T.BufferGeometry, T.Material>(undefined, new T.MeshBasicMaterial({ side: T.DoubleSide })),
+    toLocal = new T.Matrix4(),
+    ray = new T.Raycaster(),
+    hits: T.Intersection[] = []
+
   return {
     update,
     present,
+    /** The trees of these corridor chunks have changed; those that did not stay as they are. */
+    setLand(chunks: Iterable<number>) {
+      for (const j of chunks) {
+        const old = cache.get(j)
+        if (!old) continue
+        before.set(j, new Map(old.filter((t) => t.param >= 0).map((t) => [keyOf(t.x, t.z, t.param), t])))
+        cache.delete(j)
+      }
+      builtAt = Infinity
+      // A tree that is being moved is a new one at every step: it must not fade in each time.
+      snapNext = true
+    },
+    /** The buildings of these corridor chunks have changed: the crowns beside them have other room. */
+    setWalls(chunks: Iterable<number>) {
+      for (const j of new Set([...chunks].flatMap((j) => [j - 1, j, j + 1]))) for (const map of [wallsOf, cache, before]) map.delete(j)
+      builtAt = Infinity
+      snapNext = true
+    },
+    /** The tree a ray meets first, in the frame of the scene: where it is planted, and whether it is a median's own bush. */
+    pick(rays: T.Raycaster): { x: number; z: number; bush: boolean; point: T.Vector3; distance: number } | null {
+      let best: { x: number; z: number; bush: boolean; point: T.Vector3; distance: number } | null = null
+      ray.set(rays.ray.origin, rays.ray.direction)
+      ray.ray.applyMatrix4(toLocal.copy(group.matrixWorld).invert())
+      for (const t of around) {
+        if (!ray.ray.intersectsSphere(sphere.set(t.centre, t.radius))) continue
+        const asset = models.assets[t.model]
+        probe.matrixWorld.copy(t.matrix)
+        for (const geometry of [asset.mid.foliage, asset.mid.bark]) {
+          probe.geometry = geometry
+          hits.length = 0
+          probe.raycast(ray, hits)
+          for (const h of hits)
+            if (!best || h.distance < best.distance) best = { x: t.x, z: t.z, bush: t.param < 0, point: h.point.clone().applyMatrix4(group.matrixWorld), distance: h.distance }
+        }
+      }
+      return best
+    },
+    /** What is planted at a place: its species and its look as a number of its own; null when no tree is. */
+    lookOf(x: number, z: number) {
+      const t = standing(x, z)
+      if (!t) return null
+      const own = readTree(t.param).look
+      return { species: SPECIES[t.model >> 1], look: own >= 0 ? own : packLook(lookAt(t.x, t.z)) }
+    },
+    /** Why nothing is planted at a place: it is on a carriageway, or there is no room beside the line. */
+    whyNot(x: number, z: number): 'road' | 'room' | null {
+      if (groundAt?.(x, z) === 'carriageway') return 'road'
+      return standing(x, z) ? null : 'room'
+    },
+    /** The roads changed: trees leave the carriageways and the medians get their bushes again, where `near` says so of a chainage. */
+    setRoads(nextGround: (x: number, z: number) => Ground, spots: MedianSpot[], near: (s: number) => boolean = () => true) {
+      groundAt = nextGround
+      fileBushes(spots)
+      // Trees taken over from before stood on the old roads.
+      before.clear()
+      for (const j of [...cache.keys()]) if (near(corridor.middle(j))) cache.delete(j)
+      builtAt = Infinity
+      snapNext = true
+    },
     setQuality(next: LodQualityProfile) {
       profile = next
       snapNext = true

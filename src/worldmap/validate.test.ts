@@ -2,8 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { line6 } from '../route.ts'
 import { validateAll } from './validate.ts'
-import type { Building, LayerFile, Layers, ViaductSection } from './types.ts'
-import { runSpans, stationRanges } from './viaduct.ts'
+import type { Building, LayerFile, Layers, Wall } from './types.ts'
 
 const file = <T>(layer: string, features: T[]): LayerFile<T> => ({ layer, version: 1, nextId: 1000, features })
 const empty = (): Layers => ({
@@ -16,7 +15,15 @@ const empty = (): Layers => ({
   landmarks: file('landmarks', []),
   zones: file('zones', []),
   footbridges: file('footbridges', []),
-  viaductSections: file('viaduct-sections', []),
+  corners: file('corners', []),
+  islands: file('islands', []),
+  walls: file('walls', []),
+  metroPoints: file('metro-points', []),
+  metroSpans: file('metro-spans', []),
+  metroStations: file('metro-stations', []),
+  metroPillars: file('metro-pillars', []),
+  metroTracks: file('metro-tracks', []),
+  metroLinks: file('metro-links', []),
 })
 
 /** A point this many metres right of the viaduct centre at chainage s. */
@@ -61,20 +68,20 @@ test('a building reversed is an error', () => {
 test('a road to a missing node is an error', () => {
   const state = empty()
   state.roadNodes.features.push({ id: 'n1', x: 0, z: 0 })
-  state.roads.features.push({ id: 'r1', a: 'n1', b: 'n9', pts: [], spans: [{ from: 0, type: 'residential' }] })
+  state.roads.features.push({ id: 'r1', a: 'n1', b: 'n9', type: 'residential' })
   const e = errors(state)
   assert.equal(e.length, 1, JSON.stringify(e))
   assert.match(e[0].msg, /n9/)
 })
 
-test('bad ids, road types and spans are errors', () => {
+test('bad ids, road types and measures are errors', () => {
   const state = empty()
   state.roadNodes.features.push({ id: 'n1', x: 0, z: 0 }, { id: 'n1', x: 5, z: 0 })
-  state.roads.features.push({ id: 'r1', a: 'n1', b: 'n1', pts: [], spans: [{ from: 1, type: 'bridleway' }] })
+  state.roads.features.push({ id: 'r1', a: 'n1', b: 'n1', type: 'bridleway', median: 99 })
   const text = errors(state).map((i) => i.msg).join('\n')
   assert.match(text, /duplicate id/)
   assert.match(text, /unknown road type/)
-  assert.match(text, /first span|outside/)
+  assert.match(text, /outside/)
 })
 
 const zoneOf = (over: Record<string, unknown> = {}) => {
@@ -165,7 +172,7 @@ test('footbridges: ranges, stairs and the viaduct', () => {
   const [x, z] = beside(4000, 0)
   on.footbridges.features.push(bridge({ x, z }))
   assert.equal(errors(on).length, 0)
-  assert.ok(validateAll(on).some((i) => i.level === 'warning' && /under the viaduct/.test(i.msg)))
+  assert.ok(!validateAll(on).some((i) => /under the viaduct/.test(i.msg)))
 })
 
 test('junction footbridges: ranges, arms and the viaduct', () => {
@@ -214,55 +221,57 @@ test('junction footbridges: ranges, arms and the viaduct', () => {
   const on = empty()
   on.footbridges.features.push(junction({}, x, z))
   assert.equal(errors(on).length, 0)
-  assert.ok(validateAll(on).some((i) => i.level === 'warning' && /arm \d passes under the viaduct/.test(i.msg)))
+  assert.ok(!validateAll(on).some((i) => /viaduct/.test(i.msg)), 'passing under the viaduct is no fault: only a column in the way is, which the planner says')
 })
 
-const section = (id: string, type: string, start: number, end: number) => ({ id, type, start, end }) as ViaductSection
-const sectionIssues = (list: ViaductSection[], changed?: Set<string>) => {
+const wall = (over: Partial<Wall> = {}): Wall => {
+  const [x, z] = beside(4000, 60)
+  return { id: 'w1', type: 'plastered-concrete', h: 2.4, t: 0.25, seed: 1, overlays: 0.4, line: [x, z, x + 20, z], ...over }
+}
+const wallErrors = (w: Wall) => {
   const state = empty()
-  state.viaductSections.features.push(...list)
-  state.viaductSections.nextId = 1000
-  return validateAll(state, changed).filter((i) => i.layer === 'viaductSections')
+  state.walls.features.push(w)
+  return validateAll(state).filter((i) => i.level === 'error' && i.layer === 'walls').map((i) => i.msg)
 }
 
-test('viaduct sections: an empty layer is silent and a whole run is clean', () => {
-  assert.deepEqual(sectionIssues([]), [])
-  const [a, b] = runSpans()[1]
-  const mid = Math.round(((a + b) / 2) * 10) / 10
-  const ok = sectionIssues([section('v1', 'pier', Math.round(a * 10) / 10, mid), section('v2', 'portal', mid, Math.round(b * 10) / 10)])
-  assert.deepEqual(ok.filter((i) => i.level === 'error'), [])
-  // the other 16 runs have no section: automatic supports
-  assert.equal(ok.filter((i) => i.level === 'warning').length, 16)
-  assert.ok(ok.every((i) => i.id === '-' && /automatic supports/.test(i.msg)))
+test('a plain wall beside the track is fine', () => {
+  assert.deepEqual(wallErrors(wall()), [])
+  assert.deepEqual(wallErrors(wall({ gates: [{ at: 10, width: 3.5, kind: 'opening' }] })), [])
 })
 
-test('viaduct sections: type, numbers, order, line, stations, length and bridge size', () => {
-  const [a] = runSpans()[3]
-  const s = Math.ceil(a) + 5
-  const e = (list: ViaductSection[]) => sectionIssues(list).filter((i) => i.level === 'error')
-  assert.match(e([section('v1', 'arch', s, s + 30)])[0].msg, /type/)
-  assert.match(e([section('v1', 'pier', NaN, s + 30)])[0].msg, /finite/)
-  assert.match(e([section('v1', 'pier', s + 30, s)])[0].msg, /before end/)
-  assert.match(e([section('v1', 'pier', -600, -430)])[0].msg, /outside the line/)
-  const [st0, st1] = stationRanges()[2]
-  assert.match(e([section('v1', 'pier', st0 - 20, st0 + 5)])[0].msg, /station/)
-  assert.match(e([section('v1', 'pier', st0 + 2, st1 - 2)])[0].msg, /station/)
-  assert.match(e([section('v1', 'pier', s, s + 9)])[0].msg, /under 10 m/)
-  assert.deepEqual(e([section('v1', 'pier', s, s + 10)]), [])
-  assert.match(e([section('v1', 'bridge', s, s + 30)])[0].msg, /bridge is 30\.0 m/)
-  assert.match(e([section('v1', 'bridge', s, s + 130)])[0].msg, /bridge is 130\.0 m/)
-  assert.deepEqual(e([section('v1', 'bridge', s, s + 40)]), [])
-  assert.deepEqual(e([section('v1', 'bridge', s, s + 120)]), [])
+test('wall numbers outside their limits are errors', () => {
+  assert.ok(wallErrors(wall({ h: 6 })).some((m) => m.startsWith('h 6')))
+  assert.ok(wallErrors(wall({ t: 0.05 })).some((m) => m.startsWith('t 0.05')))
+  assert.ok(wallErrors(wall({ seed: 1.5 })).some((m) => m.startsWith('seed')))
+  assert.ok(wallErrors(wall({ overlays: 1.2 })).some((m) => m.startsWith('overlays')))
+  assert.ok(wallErrors(wall({ type: 'brick' as any })).some((m) => m.startsWith('type')))
 })
 
-test('viaduct sections: overlap is an error unless neither feature changed; touching is fine', () => {
-  const [a] = runSpans()[3]
-  const s = Math.ceil(a) + 5
-  const two = [section('v1', 'pier', s, s + 40), section('v2', 'portal', s + 30, s + 70)]
-  const e = sectionIssues(two).filter((i) => i.level === 'error')
-  assert.equal(e.length, 1)
-  assert.match(e[0].msg, /overlaps/)
-  assert.equal(sectionIssues(two, new Set(['v2'])).filter((i) => i.level === 'error').length, 1)
-  assert.equal(sectionIssues(two, new Set(['v9'])).filter((i) => i.level === 'error').length, 0)
-  assert.deepEqual(sectionIssues([section('v1', 'pier', s, s + 40), section('v2', 'portal', s + 40, s + 70)]).filter((i) => i.level === 'error'), [])
+test('wall lines: too short, too few points, points too close, sharp turns', () => {
+  const [x, z] = wall().line
+  assert.ok(wallErrors(wall({ line: [x, z] })).some((m) => m.includes('fewer than 2')))
+  assert.ok(wallErrors(wall({ line: [x, z, x + 0.5, z] })).some((m) => m.includes('under 1 m')))
+  assert.ok(wallErrors(wall({ line: [x, z, x + 0.01, z, x + 5, z] })).some((m) => m.includes('apart')))
+  assert.ok(wallErrors(wall({ line: [x, z, x + 10, z, x + 1, z + 1] })).some((m) => m.includes('degrees')))
+  assert.deepEqual(wallErrors(wall({ line: [x, z, x + 10, z, x + 1, z + 10] })), [], 'a 132 degree turn is allowed')
+})
+
+test('wall gates: width, place, overlap and corners', () => {
+  const [x, z] = wall().line
+  assert.ok(wallErrors(wall({ gates: [{ at: 10, width: 9, kind: 'opening' }] })).some((m) => m.includes('width 9')))
+  assert.ok(wallErrors(wall({ gates: [{ at: 1, width: 2, kind: 'opening' }] })).some((m) => m.includes('not within')))
+  assert.ok(wallErrors(wall({ gates: [{ at: 8, width: 2, kind: 'opening' }, { at: 10, width: 2, kind: 'opening' }] })).some((m) => m.includes('overlap')))
+  assert.ok(wallErrors(wall({ gates: [{ at: 10, width: 2, kind: 'door' as any }] })).some((m) => m.includes('kind')))
+  assert.ok(wallErrors(wall({ line: [x, z, x + 10, z, x + 10, z + 10], gates: [{ at: 10, width: 2, kind: 'opening' }] })).some((m) => m.includes('corner')))
+})
+
+test('a wall crossing itself is a warning, and one far off the track is not', () => {
+  const [x, z] = wall().line
+  const state = empty()
+  state.walls.features.push(wall({ line: [x, z, x + 10, z, x + 10, z + 5, x + 5, z - 5] }))
+  const far = beside(4000, 900)
+  state.walls.features.push(wall({ id: 'w2', line: [far[0], far[1], far[0] + 10, far[1]] }))
+  const warnings = validateAll(state).filter((i) => i.layer === 'walls' && i.level === 'warning')
+  assert.ok(warnings.some((w) => w.id === 'w1' && w.msg.includes('crosses itself')))
+  assert.ok(!warnings.some((w) => w.id === 'w2' && w.msg.includes('off the track')))
 })

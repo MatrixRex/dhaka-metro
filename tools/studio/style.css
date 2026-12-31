@@ -103,7 +103,8 @@ a:focus-visible {
 .studio.is-chrome-hidden .studio-sidebar,
 .studio.is-chrome-hidden .studio-dock,
 .studio.is-chrome-hidden .hud-top,
-.studio.is-chrome-hidden .hud-bottom {
+.studio.is-chrome-hidden .hud-bottom,
+.studio.is-chrome-hidden .preset-corner {
   display: none;
 }
 
@@ -532,63 +533,128 @@ a:focus-visible {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
 }
 
-.preset-bar {
+.view-tools {
   display: inline-flex;
   align-items: center;
-  flex-wrap: nowrap;
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: thin;
+  flex: none;
   gap: 4px;
 }
 
-.preset-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 7.5px 3px 4.5px;
+.tool-select,
+.tool-btn {
+  height: 23px;
+  padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.04);
   color: var(--text-dim);
+  font-family: inherit;
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  white-space: nowrap;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.preset-btn:hover {
-  background: rgba(255, 255, 255, 0.09);
+.tool-select {
+  padding: 0 4px;
+}
+
+.tool-select option {
+  background: var(--bg-surface);
+  color: var(--text);
+}
+
+.tool-select:hover,
+.tool-btn:hover {
   border-color: var(--border-strong);
   color: var(--text);
 }
 
-.preset-btn.is-active {
+.tool-btn[aria-pressed='true'] {
   background: var(--accent-soft);
   border-color: rgba(47, 179, 134, 0.38);
   color: var(--text);
 }
 
-.preset-key {
-  display: inline-grid;
-  place-items: center;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 3px;
-  border-radius: 3.5px;
-  background: rgba(0, 0, 0, 0.32);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  line-height: 1;
+.tool-split {
+  display: inline-flex;
 }
 
-.preset-btn.is-active .preset-key {
-  background: rgba(47, 179, 134, 0.25);
-  color: #8ee5c6;
+.tool-split .tool-btn:first-child {
+  border-radius: 6px 0 0 6px;
+}
+
+.tool-split .tool-btn:last-child {
+  margin-left: -1px;
+  padding: 0 5px;
+  border-radius: 0 6px 6px 0;
+}
+
+.tool-panel {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: 236px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.tool-panel:popover-open {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.tool-panel label {
+  display: grid;
+  grid-template-columns: 76px 1fr 30px;
+  align-items: center;
+  gap: 6px;
+}
+
+.tool-panel input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.tool-panel input[type='checkbox'] {
+  justify-self: start;
+  accent-color: var(--accent);
+}
+
+.tool-panel output {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Camera presets, bottom right */
+.preset-corner {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 5;
+  border-radius: 7px;
+  background: var(--bg-overlay);
+  backdrop-filter: blur(10px);
+}
+
+.preset-corner[hidden] {
+  display: none;
+}
+
+.preset-corner .tool-select {
+  height: 27px;
+  max-width: 260px;
+}
+
+/* The toast and the reload notice stand above the presets. */
+.preset-corner:not([hidden]) ~ .toast,
+.preset-corner:not([hidden]) ~ .reload-pill {
+  bottom: 47px;
 }
 
 /* Bottom-left stats HUD */
@@ -1153,6 +1219,19 @@ kbd {
   gap: 3px;
 }
 
+.worldmap-toolbox .wm-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 4px;
+}
+
+.worldmap-toolbox .wm-group-title {
+  padding: 0 2px;
+  color: #9aa3ae;
+  font-size: 10px;
+}
+
 .worldmap-toolbox .wm-btn {
   display: flex;
   align-items: center;
@@ -1236,13 +1315,54 @@ kbd {
   display: none;
 }
 
+/* The finished roads are on their way, or what keeps them from it: over the hint line. */
+.worldmap-roads {
+  position: absolute;
+  left: 12px;
+  bottom: 118px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(20, 22, 27, 0.9);
+  color: #ffe08a;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.worldmap-roads.is-bad {
+  color: #ff8a80;
+}
+
+.worldmap-roads button {
+  flex: none;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(0, 229, 255, 0.2);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.worldmap-roads[hidden],
+.worldmap-roads button[hidden] {
+  display: none;
+}
+
 /* The "?" popover with the controls of the active tool, beside the toolbar. */
 .worldmap-help {
   position: absolute;
   left: 156px;
-  top: 48px;
+  /* Under the Edit bar, which reaches over here on a narrow screen. */
+  top: 92px;
   z-index: 5;
   width: min(320px, calc(100% - 180px));
+  max-height: calc(100% - 104px);
+  overflow-y: auto;
   padding: 8px 10px;
   border-radius: 8px;
   background: rgba(20, 22, 27, 0.95);
@@ -1310,4 +1430,168 @@ kbd {
   justify-content: center;
   padding: 3px 4px;
   font-size: 10px;
+}
+
+/* The World Map's pane: the whole viewport, or the part left of the live 3D view. */
+.worldmap-pane {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  overflow: hidden;
+  z-index: 2;
+}
+
+.worldmap-pane[hidden] {
+  display: none;
+}
+
+/* The title bar keeps to the map, and clear of the switch when the map has the whole viewport. */
+.hud-top:has(~ .wm-split-bar) {
+  right: auto;
+  max-width: min(calc(var(--map-share, 100%) - 24px), calc(100% - 250px));
+}
+
+.hud-top:has(~ .wm-split-bar) .pill-bar {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.wm-split-bar,
+.wm-edit-bar {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 5;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: rgba(20, 22, 27, 0.9);
+}
+
+/* What is edited (all, roads, ...): under the switch, over the map and the 3D view alike. */
+.wm-edit-bar {
+  top: 51px;
+}
+
+.wm-edit-bar span {
+  align-self: center;
+  padding: 0 4px 0 7px;
+  color: #9aa3ae;
+  font-size: 12px;
+}
+
+.wm-split-bar button,
+.wm-edit-bar button,
+.wm-split-note button {
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: #c9ccd3;
+  font: 600 12px/1.3 inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.wm-split-bar button:hover,
+.wm-edit-bar button:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.wm-split-bar button.is-active,
+.wm-edit-bar button.is-active {
+  background: rgba(0, 229, 255, 0.2);
+  color: #fff;
+}
+
+.wm-edit-bar .wm-solo {
+  margin-left: 5px;
+  border-left: 1px solid var(--border);
+  border-radius: 0 6px 6px 0;
+}
+
+.wm-edit-bar .wm-solo:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.wm-split-bar .wm-split-follow {
+  margin-left: 5px;
+}
+
+.wm-split-bar button:focus-visible,
+.wm-edit-bar button:focus-visible,
+.wm-split-note button:focus-visible {
+  outline: 2px solid #00e5ff;
+  outline-offset: 1px;
+}
+
+.wm-split-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 9px;
+  margin-left: -5px;
+  cursor: col-resize;
+  touch-action: none;
+  background: linear-gradient(to right, transparent 4px, #0d0f12 4px, #0d0f12 6px, transparent 6px);
+}
+
+.wm-split-divider:hover {
+  background: linear-gradient(to right, transparent 3px, #00e5ff 3px, #00e5ff 6px, transparent 6px);
+}
+
+/* What the live 3D view is doing, at the top of its own part of the viewport, under the bars. */
+.wm-split-note {
+  position: absolute;
+  top: 92px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 360px;
+  margin-left: 14px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(20, 22, 27, 0.9);
+  color: #e5e7eb;
+  font-size: 12px;
+}
+
+.wm-split-note button {
+  background: rgba(0, 229, 255, 0.2);
+  color: #fff;
+  white-space: nowrap;
+}
+
+/* What can be done with the roads in 3D, at the bottom of its part of the viewport. */
+.wm-split-hint {
+  position: absolute;
+  bottom: 14px;
+  z-index: 4;
+  max-width: 420px;
+  margin-left: 14px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(20, 22, 27, 0.8);
+  color: #c9ccd3;
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+/* Clear of the status line, which stands there when the map does not. */
+.wm-split-hint.is-alone {
+  bottom: 48px;
+}
+
+.wm-split-hint[hidden],
+.wm-split-divider[hidden],
+.wm-split-note[hidden],
+.wm-split-note button[hidden],
+.wm-split-bar button[hidden] {
+  display: none;
 }

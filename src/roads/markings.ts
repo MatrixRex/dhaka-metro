@@ -5,6 +5,7 @@ import type { Island } from './islands.ts'
 import type { RoadPart } from './mesh.ts'
 import { hash01 } from './props-kit.ts'
 import { chainOf, distanceToRing, lateral, sampleAt } from './props.ts'
+import { roundaboutIn, stripAt, stripAtEnd } from './strips.ts'
 import { type RoadEdge, type RoadNetwork, widthsAt } from './types.ts'
 
 /** Procedural shader record types stored in b.z of uDecalRecords (all surface = 0, asphalt). */
@@ -114,7 +115,7 @@ export function placeMarkingsAndPuddles(
   const edgeJunctions: [number, number][] = network.edges.map(() => [-1, -1])
 
   network.edges.forEach((edge, e) => {
-    if (edge.rank > 3 || edge.points.length < 4) return
+    if (edge.rank > 3 || edge.points.length < 4 || edge.profile.internal) return
     const chain = chainOf(edge)
     const length = chain[chain.length - 1]
     for (const end of [0, 1] as const) {
@@ -157,12 +158,15 @@ export function placeMarkingsAndPuddles(
     }
   })
 
+  // The arms a closed median joins: nothing crosses it, so there is no box, no stop line and no zebra on them.
+  const closedArm = (a: { x: number; z: number }) => stripAt(network, a.x, a.z)
+
   // 1. Yellow diamond box junctions sized to the actual road-overlap rectangle (not corner flares).
   const wantJunction = part ? new Set(part.junctions) : null
   network.junctions.forEach((junction, j) => {
     if (wantJunction && !wantJunction.has(j)) return
     const arms = armsByJunction[j]
-    if (junction.rank > 1 || arms.length < 3) return
+    if (junction.rank > 1 || arms.length < 3 || arms.some(closedArm) || roundaboutIn(network, junction)) return
     // Align with the widest / lowest-rank arm.
     const primary = [...arms].sort((a, b) => a.rank - b.rank || b.width - a.width)[0]
     if (!primary) return
@@ -239,7 +243,7 @@ export function placeMarkingsAndPuddles(
   }
 
   network.edges.forEach((edge, e) => {
-    if (edge.rank > 2 || edge.points.length < 4) return
+    if (edge.rank > 2 || edge.points.length < 4 || edge.profile.internal) return
     if (spansByEdge && !spansByEdge.has(e)) return
     const chain = chainOf(edge)
     const length = chain[chain.length - 1]
@@ -267,6 +271,8 @@ export function placeMarkingsAndPuddles(
       // Skip tiny 2-arm bends; require a real crossing (3+ arms) and at least one main/secondary road.
       if (arms.length < 3 || (edge.rank > 1 && junction.rank > 1)) continue
       if (length < 9.5) continue
+      const closed = arms.some(closedArm)
+      if (stripAtEnd(network, edge, end)) continue
 
       for (const sideSign of sides) {
         // In LHT, sideSign === +1 travels toward end=1; sideSign === -1 travels toward end=0.
@@ -301,6 +307,9 @@ export function placeMarkingsAndPuddles(
             else if (cross < -0.45 && dot > -0.6) hasLeft = true
           }
 
+          // Only to the left past a closed median.
+          if (closed) hasStraight = hasRight = false
+
           // Lane arrows on marked roads with enough room upstream of the stop line.
           const arrowRows: number[] = []
           if (pr.marked && length >= 22) arrowRows.push(13.5)
@@ -329,10 +338,10 @@ export function placeMarkingsAndPuddles(
                 else if (!hasStraight && hasRight) arrowType = PROC_DECAL.arrowRight
                 else if (!hasStraight && hasLeft) arrowType = PROC_DECAL.arrowLeft
               } else if (isMedianLane) {
-                if (split && edge.rank <= 1 && rowIdx === 0) arrowType = PROC_DECAL.arrowUturn
+                if (split && edge.rank <= 1 && rowIdx === 0 && !closed) arrowType = PROC_DECAL.arrowUturn
                 else if (hasRight && hasStraight) arrowType = PROC_DECAL.arrowStraightRight
                 else if (hasRight) arrowType = PROC_DECAL.arrowRight
-                else arrowType = PROC_DECAL.arrowStraight
+                else arrowType = closed && hasLeft ? PROC_DECAL.arrowLeft : PROC_DECAL.arrowStraight
               } else if (isKerbLane) {
                 if (hasLeft && hasStraight) arrowType = PROC_DECAL.arrowStraightLeft
                 else if (hasLeft) arrowType = PROC_DECAL.arrowLeft
@@ -403,7 +412,7 @@ export function placeMarkingsAndPuddles(
       }
     }
     islands.forEach((isl, idx) => {
-      if (wantIsland && !wantIsland.has(idx)) return
+      if (!isl.pillar || (wantIsland && !wantIsland.has(idx))) return
       const rand = (n: number) => hash01(seed, 92, Math.round(isl.x * 2), Math.round(isl.z * 2), n)
       // Place puddles next to ~55% of pillar islands so they feel natural, not stamped on every pier.
       if (rand(1) > 0.55) return

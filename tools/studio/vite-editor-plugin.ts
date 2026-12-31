@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import type { Plugin, ViteDevServer } from 'vite'
 import { formatLayer, parseLayer } from '../../src/worldmap/format.ts'
-import { tileRectENU } from '../../src/worldmap/geo.ts'
+import { tileServed } from '../../src/worldmap/tiles.ts'
 import { LAYERS, LAYER_NAMES } from '../../src/worldmap/types.ts'
 import type { LayerFile, LayerName, Layers } from '../../src/worldmap/types.ts'
 import { validateAll } from '../../src/worldmap/validate.ts'
@@ -31,7 +31,48 @@ const MAX_CONFIG_BYTES = 256 * 1024
 const MAX_TEXTURE_BYTES = 60e6
 
 /** Baked map data in src/: the Studio's World 3D viewer re-reads them without a page reload. */
-const BAKED_MODULES = ['src/landmarks.data.ts', 'src/footbridges.data.ts', 'src/viaduct.sections.data.ts']
+const BAKED_MODULES = ['src/landmarks.data.ts', 'src/footbridges.data.ts', 'src/metro/pillars.data.ts', 'src/walls.data.ts', 'src/metro/yard.data.ts']
+
+/** The baked metro line: no reload either, but code that was built from it is another code (codeId). */
+const LINE_MODULE = 'src/route/line6.data.ts'
+
+/** What is kept between page loads (keep-db.ts), by part: the modules that make it, and the files they read besides. */
+const KEPT: Record<string, { from: string[]; files: string[] }> = {
+  roads: { from: ['tools/studio/worldmap/road-solve.worker.ts'], files: [] },
+  live: { from: ['tools/studio/world3d/live-roads.worker.ts'], files: [] },
+  world: {
+    from: ['src/kits.ts', 'src/models.worker.ts', 'src/buildings.worker.ts', 'src/roads/material.ts', 'src/viaductgen/game.ts', 'src/wallgen/chunk.worker.ts', 'src/viaductgen/build-parts.ts', 'tools/studio/world3d/viaduct-build.worker.ts'],
+    files: ['public/trees', 'public/buildings', 'public/materials/road'],
+  },
+}
+
+/** One text for the code of a part: its modules with all they import, the packages, and the files read. Baked map data is not code. */
+function codeId(root: string, { from, files }: (typeof KEPT)[string]): string {
+  const hash = createHash('sha1')
+  const seen = new Set<string>()
+  const walk = (file: string) => {
+    if (seen.has(file)) return
+    seen.add(file)
+    if (BAKED_MODULES.includes(relative(root, file).replaceAll('\\', '/'))) return
+    const text = readFileSync(file, 'utf8')
+    hash.update(relative(root, file)).update(text)
+    if (file.endsWith('.json')) return
+    for (const [, path] of text.matchAll(/(?:from|import)\s*\(?\s*['"](\.[^'"?]+)/g)) {
+      const base = resolve(dirname(file), path)
+      const found = ['', '.ts', '.mjs', '.js', '/index.ts'].map((end) => base + end).find((f) => existsSync(f) && statSync(f).isFile())
+      if (found) walk(found)
+    }
+  }
+  for (const file of from) walk(resolve(root, file))
+  hash.update(readFileSync(resolve(root, 'package-lock.json')))
+  const stamp = (path: string) => {
+    const s = statSync(path)
+    if (s.isDirectory()) for (const name of readdirSync(path).sort()) stamp(join(path, name))
+    else hash.update(`${path}:${s.size}:${s.mtimeMs}`)
+  }
+  for (const path of files) if (existsSync(resolve(root, path))) stamp(resolve(root, path))
+  return hash.digest('hex').slice(0, 16)
+}
 
 const CONFIG_FILES: Record<string, string> = {
   glass: 'src/glass/params.json',
@@ -49,6 +90,7 @@ const CONFIG_FILES: Record<string, string> = {
   vehicles: 'src/vehiclegen/params.json',
   sedan: 'src/vehiclegen/sedan-paint.json',
   rickshaw: 'src/vehiclegen/rickshaw-colours.json',
+  wallgen: 'src/wallgen/params.json',
   // Free-form, edited by the Traffic adapter rather than by a config schema.
   trafficMap: 'src/traffic/map.json',
 }
@@ -80,6 +122,8 @@ function getTreeSlots(root: string): Record<string, SlotDef> {
     'krishnachura-green': { file: join(baked, 'branch-krishnachura-green.png'), key: true },
     raintree: { file: join(baked, 'branch-raintree.png'), key: true },
     debdaru: { file: join(baked, 'branch-debdaru.png'), key: true },
+    mehegani: { file: join(baked, 'branch-mehegani.png'), key: true },
+    bush: { file: join(baked, 'branch-bush.png'), key: true },
     // kathbadam's own leaf texture, cut from one picture of a branch pad (background already removed)
     kathbadam: { file: resolve(root, 'Docs/Features/trees/refs/kathbadam-pad-card.png'), key: false, pack: 'tools/tree-textures/kathbadam-sources.py' },
     'bark-broadleaf': { file: join(raw, 'bark-broadleaf.png'), key: false },
@@ -107,7 +151,6 @@ function sendJson(res: ServerResponse, code: number, payload: unknown): void {
 
 const TILE_MIN_ZOOM = 15
 const TILE_MAX_ZOOM = 19
-const TILE_MARGIN = 600
 const TILE_UPSTREAM = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile'
 const TILE_AGENT = 'dhaka-metro-studio/1.0'
 
@@ -183,9 +226,7 @@ async function serveTile(root: string, pathname: string, res: ServerResponse): P
     sendJson(res, 400, { ok: false, error: 'tile out of range' })
     return true
   }
-  const t = tileRectENU(z, x, y)
-  const box = trackBounds()
-  if (t.x1 < box.x0 - TILE_MARGIN || t.x0 > box.x1 + TILE_MARGIN || t.z1 < box.z0 - TILE_MARGIN || t.z0 > box.z1 + TILE_MARGIN) {
+  if (!tileServed(z, x, y, trackBounds())) {
     sendJson(res, 403, { ok: false, error: 'outside the line' })
     return true
   }
@@ -306,7 +347,7 @@ function mapRevs(root: string) {
   return layers
 }
 
-/** Checks a save against the files on disk and writes it. Nothing is written unless every layer passes. */
+/** Checks a save against the files on disk and writes it. Errors in the data are reported, never a reason not to write. */
 function saveMapLayers(root: string, body: unknown): MapReply {
   const sent = (body as { layers?: Record<string, { base?: unknown; file?: unknown }> } | null)?.layers
   if (!sent || typeof sent !== 'object' || Array.isArray(sent) || !Object.keys(sent).length)
@@ -344,31 +385,30 @@ function saveMapLayers(root: string, body: unknown): MapReply {
       const id = /^\{"id":("(?:[^"\\]|\\.)*")/.exec(line)
       if (id && !before.has(lineOf(line))) changed.add(JSON.parse(id[1]))
     }
-  }
-  const errors = validateAll(merged, changed).filter((i) => i.level === 'error')
-  if (errors.length) {
-    const issues = errors.slice(0, MAX_ISSUES).map((i) => ({ ...i, x: Number.isNaN(i.x) ? null : i.x, z: Number.isNaN(i.z) ? null : i.z }))
-    const first = errors[0]
-    return {
-      code: 422,
-      payload: {
-        ok: false,
-        error: `${errors.length} ${errors.length === 1 ? 'error' : 'errors'} in the map data, nothing saved. ${first.layer} ${first.id}: ${first.msg}`,
-        issues,
-        total: errors.length,
-      },
+    // What points at a feature that is gone has to be looked at too.
+    if (name === 'roadNodes') {
+      const now = new Set(merged.roadNodes.features.map((n) => n.id))
+      for (const line of disk[name].split('\n')) {
+        const id = /^\{"id":"([^"\\]+)"/.exec(line)?.[1]
+        if (id && !now.has(id)) changed.add(id)
+      }
     }
   }
+  const errors = validateAll(merged, changed).filter((i) => i.level === 'error')
   const revs: Record<string, string> = {}
   for (const name of names as LayerName[]) {
     writeAtomic(mapFile(root, name), out[name])
     revs[name] = mapRev(out[name])
   }
-  return { code: 200, payload: { ok: true, revs } }
+  const issues = errors.slice(0, MAX_ISSUES).map((i) => ({ ...i, x: Number.isNaN(i.x) ? null : i.x, z: Number.isNaN(i.z) ? null : i.z }))
+  return { code: 200, payload: { ok: true, revs, issues, total: errors.length } }
 }
 
 /** Runs scripts/map/bake.mjs and returns its report (the last line of its output). */
 async function bakeMapData(root: string): Promise<MapReply> {
+  // The line first: the bake reads the track it writes.
+  const line = await runProcess(root, process.execPath, ['scripts/map/bake-line.mjs'], BAKE_TIMEOUT_MS)
+  if (!line.ok) return { code: 200, payload: { ok: false, stage: 'line', error: line.out.slice(-2000), issues: [] } }
   const run = await runProcess(root, process.execPath, ['scripts/map/bake.mjs', '--json'], BAKE_TIMEOUT_MS)
   const last = run.out.trim().split(/\r?\n/).pop() ?? ''
   try {
@@ -483,7 +523,7 @@ export function editorPlugin(): Plugin {
         return []
       }
       // A bake rewrites these; the game modules that import them are updated by World 3D itself.
-      if (BAKED_MODULES.includes(rel)) {
+      if (BAKED_MODULES.includes(rel) || rel === LINE_MODULE) {
         server.ws.send('editor:asset-changed', { rel, ts: Date.now() })
         return []
       }
@@ -556,6 +596,13 @@ export function editorPlugin(): Plugin {
         try {
           if (req.method === 'GET' && (await serveTile(root, pathname, res))) return
 
+          if (req.method === 'GET' && pathname === '/__editor/code-id') {
+            const part = KEPT[url.searchParams.get('of') ?? '']
+            if (!part) sendJson(res, 404, { ok: false, error: 'unknown part' })
+            else sendJson(res, 200, { ok: true, id: codeId(root, part) })
+            return
+          }
+
           if (pathname === '/__editor/mapdata' || pathname.startsWith('/__editor/mapdata/')) {
             const sub = pathname.slice('/__editor/mapdata'.length)
             if (req.method === 'GET' && sub === '') {
@@ -583,7 +630,7 @@ export function editorPlugin(): Plugin {
                 let reply: MapReply
                 if (sub === '/bake') {
                   reply = await bakeMapData(root)
-                  for (const rel of BAKED_MODULES)
+                  for (const rel of [...BAKED_MODULES, LINE_MODULE])
                     for (const mod of server.moduleGraph.getModulesByFile(resolve(root, rel)) ?? [])
                       server.moduleGraph.invalidateModule(mod)
                 } else {

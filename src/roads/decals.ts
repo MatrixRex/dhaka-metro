@@ -45,21 +45,34 @@ export function decalOrder(type: number) {
 export type DecalOptions = {
   seed?: number
   part?: RoadPart
-  /** The pillar islands (./islands.ts): no decal lies on one. */
+  /** The pillar and road islands (./islands.ts): no decal lies on one. */
   islands?: Island[]
 }
 
 const LANE = 3.5
 
-/** Drops the decals that would show on a pillar island. */
+/** Drops the decals that would show on an island. */
 function keepOff(decals: Decal[], islands: Island[]) {
   const CELL = 16
   const cells = new Map<string, Island[]>()
+  // In every cell its ring reaches: a road island may be far longer than one.
   for (const island of islands) {
-    const k = Math.floor(island.x / CELL) + ',' + Math.floor(island.z / CELL)
-    const list = cells.get(k)
-    if (list) list.push(island)
-    else cells.set(k, [island])
+    let x0 = Infinity,
+      z0 = Infinity,
+      x1 = -Infinity,
+      z1 = -Infinity
+    for (let i = 0; i < island.ring.length; i += 2) {
+      x0 = Math.min(x0, island.ring[i])
+      x1 = Math.max(x1, island.ring[i])
+      z0 = Math.min(z0, island.ring[i + 1])
+      z1 = Math.max(z1, island.ring[i + 1])
+    }
+    for (let i = Math.floor(x0 / CELL); i <= Math.floor(x1 / CELL); i++)
+      for (let j = Math.floor(z0 / CELL); j <= Math.floor(z1 / CELL); j++) {
+        const list = cells.get(i + ',' + j)
+        if (list) list.push(island)
+        else cells.set(i + ',' + j, [island])
+      }
   }
   return decals.filter((d) => {
     const i = Math.floor(d.x / CELL),
@@ -104,7 +117,7 @@ export function placeDecals(network: RoadNetwork, options: DecalOptions = {}): D
 
   const spans = part && new Map(part.spans.map((s) => [s.edge, part.spans.filter((o) => o.edge === s.edge)]))
   network.edges.forEach((edge, e) => {
-    if (edge.rank > 3 || edge.points.length < 4) return
+    if (edge.rank > 3 || edge.points.length < 4 || edge.profile.surface === 'concrete') return
     if (spans && !spans.has(e)) return
     edgeDecals(edge, spans?.get(e))
   })
@@ -250,7 +263,7 @@ export function placeDecals(network: RoadNetwork, options: DecalOptions = {}): D
     }
 
     if (split) {
-      const bedAt = (c: number) => widthsHere(c).median / 2 - MEDIAN[pr.medianType === 'wall' ? 'wall' : 'metro-rail'].width
+      const bedAt = (c: number) => widthsHere(c).median / 2 - MEDIAN[pr.medianType === 'none' ? 'metro-rail' : pr.medianType].width
       if (Math.max(bedAt(0), bedAt(length)) > 0.25)
         for (const { a, c, rand, end, along } of every(5, 9, 0)) {
           const bed = bedAt(c)
@@ -331,5 +344,14 @@ export function placeDecals(network: RoadNetwork, options: DecalOptions = {}): D
   }
   const surfaceDecals = options.islands?.length ? keepOff(out, options.islands) : out
   const markings = placeMarkingsAndPuddles(network, { seed, part, islands: options.islands })
-  return [...surfaceDecals, ...markings]
+  // Crossings and box junctions run on under a road island; arrows and puddles on one are dropped.
+  const hand = options.islands?.filter((i) => !i.pillar) ?? []
+  const painted = hand.length
+    ? keepOff(
+        markings.filter((d) => d.type >= PROC_DECAL.arrowStraight),
+        hand,
+      )
+    : []
+  const clear = new Set<Decal>(painted)
+  return [...surfaceDecals, ...(hand.length ? markings.filter((d) => d.type < PROC_DECAL.arrowStraight || clear.has(d)) : markings)]
 }

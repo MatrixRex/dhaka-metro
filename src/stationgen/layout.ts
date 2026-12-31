@@ -3,7 +3,7 @@
 //           and escalators (ext024/ext025 show the separated girders; platform-10 the island).
 //   side:   every other station. Tracks in the middle at the game's 4.3 m spacing, one platform
 //           on each side (src/scenery.ts), stairs and escalators rising along the outer walls.
-import { dimsFor, type PlatformKind, type StationNames, type StationSpec, type StationDims } from './types'
+import { dimsFor, type PlatformKind, type StationNames, type StationSpec, type StationDims } from './types.ts'
 
 export function stationSpec(kind: PlatformKind, names: StationNames, dims: StationDims = dimsFor(kind), liftsPerSide = 1): StationSpec {
   const e = dims.edge
@@ -38,7 +38,7 @@ export function stationSpec(kind: PlatformKind, names: StationNames, dims: Stati
       roofEdge: 'green',
       roofType: 'vault',
       platformGlazing: false,
-      trainTrack: 1,
+      trainTrack: 0,
     }
   }
   const inner = 2.15 + e

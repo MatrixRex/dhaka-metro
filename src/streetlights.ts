@@ -39,6 +39,25 @@ export function lampRoadsFromNetwork(network: RoadNetwork): LampRoad[] {
   return out
 }
 
+/** The outlines of the mapped buildings, which lamps keep off. */
+export function housesOf(corridor: Corridor) {
+  const houses: Float32Array[] = []
+  for (let j = 0; j < corridor.count; j++)
+    for (const f of corridor.features(j)) if (f.kind === BUILDING) houses.push(f.rings[0])
+  return houses
+}
+
+/** Where the lamps stand. */
+export function placeLamps(roads: LampRoad[], houses: Float32Array[], groundAt?: (x: number, z: number) => Ground): Lamp[] {
+  const blocked = groundAt
+    ? (x: number, z: number) => {
+        const g = groundAt(x, z)
+        return g === 'carriageway' || g === 'median'
+      }
+    : undefined
+  return streetLamps(roads, houses, blocked)
+}
+
 /** Metres of chainage drawn and switched together. */
 const CHUNK = 250
 /** Mounting heights and how far the arm reaches over the road: main, secondary. */
@@ -77,18 +96,11 @@ export function createStreetLights(
   roads: LampRoad[],
   lampFor: Post['lamp'],
   groundAt?: (x: number, z: number) => Ground,
+  lamps = placeLamps(roads, housesOf(corridor), groundAt),
+  /** They stand on the new roads' footpaths. */
+  raised = !!groundAt,
 ) {
-  const houses: Float32Array[] = []
-  for (let j = 0; j < corridor.count; j++)
-    for (const f of corridor.features(j)) if (f.kind === BUILDING) houses.push(f.rings[0])
-  const blocked = groundAt
-    ? (x: number, z: number) => {
-        const g = groundAt(x, z)
-        return g === 'carriageway' || g === 'median'
-      }
-    : undefined
-  const lamps = streetLamps(roads, houses, blocked)
-  const lift = groundAt ? FOOTPATH_H : 0
+  const lift = raised ? FOOTPATH_H : 0
 
   const steel = new T.MeshLambertMaterial({ color: 0x646c70 })
   // The lens: dim by day, far past white at night so that it blooms.
@@ -210,5 +222,15 @@ export function createStreetLights(
     }
   }
 
-  return { update, glare, lamps }
+  function dispose() {
+    root.removeFromParent()
+    root.traverse((o) => {
+      if (!(o as T.Mesh).isMesh) return
+      ;(o as T.InstancedMesh).dispose?.()
+      ;(o as T.Mesh).geometry.dispose()
+      ;((o as T.Mesh).material as T.Material).dispose()
+    })
+  }
+
+  return { update, glare, lamps, dispose }
 }

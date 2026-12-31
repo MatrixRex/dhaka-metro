@@ -21,6 +21,7 @@ import type { Ctx, Style } from '../stationgen/geom'
 import { DIM, V } from './kit'
 import type { Placed } from './layout'
 import { pointAt, type Frame, type Path } from './path'
+import { lead, type Lead } from '../metro/turnout'
 import { railProfile, rectProfile } from './sections'
 import { atFrame, sweep, type Mapper, type Profile } from './sweep'
 import { GAUGE_HALF, railSweep } from './track'
@@ -52,6 +53,7 @@ const W = TURNOUT.head,
   FW = TURNOUT.flangeway,
   G = GAUGE_HALF
 
+export type { Lead }
 export type Pt = [number, number]
 type Fn = (x: number) => number
 
@@ -99,25 +101,8 @@ export class Graph {
 // ------------------------------------------------------------------ layout
 
 /** Geometry of one crossover's centre line between tracks D apart. */
-export interface Lead {
-  R: number
-  /** crossing angle */
-  theta: number
-  /** x length and offset of each lead curve */
-  arc: number
-  off: number
-  /** x length of the straight between the curves (both crossings lie on it) */
-  straight: number
-  /** toe to toe */
-  length: number
-}
-
 export function crossoverLead(D = 2 * DIM.track, ratio = TURNOUT.ratio, R = TURNOUT.radius): Lead {
-  const theta = Math.atan(1 / ratio)
-  const arc = R * Math.sin(theta),
-    off = R * (1 - Math.cos(theta))
-  const straight = (D - 2 * off) / Math.tan(theta)
-  return { R, theta, arc, off, straight, length: 2 * arc + straight }
+  return lead(D, ratio, R)
 }
 
 /** Centre line samples (x, u, heading) of a crossover from u0 at xa to u1. */
@@ -157,16 +142,22 @@ export interface CrossoverRoute {
   xb: number
 }
 
-export interface SwitchInfo {
-  id: SwitchId
-  track: 0 | 1
-  route: 'right' | 'left'
+/** What the rails of one turnout need: `main` and `branch` name route rails (`<name>:L` and `:R`). */
+export interface RailSwitch {
+  main: string
+  branch: string
   toe: number
   /** direction the switch faces (its diverging route runs this way from the toe) */
   dir: 1 | -1
   /** side the crossover leaves to (+1: +u) */
   sigma: 1 | -1
   state: PointState
+}
+
+export interface SwitchInfo extends RailSwitch {
+  id: SwitchId
+  track: 0 | 1
+  route: 'right' | 'left'
 }
 
 export interface CrossoverLayout {
@@ -208,13 +199,13 @@ export function crossoverLayout(spec: CrossoverPiece, L: number): CrossoverLayou
   }
   if (fits && kind !== 'left') {
     cross('right', 0)
-    switches.push({ id: 't0s', track: 0, route: 'right', toe: xa, dir: 1, sigma: 1, state: st('t0s') })
-    switches.push({ id: 't1e', track: 1, route: 'right', toe: xb, dir: -1, sigma: -1, state: st('t1e') })
+    switches.push({ id: 't0s', track: 0, route: 'right', main: 'main0', branch: 'right', toe: xa, dir: 1, sigma: 1, state: st('t0s') })
+    switches.push({ id: 't1e', track: 1, route: 'right', main: 'main1', branch: 'right', toe: xb, dir: -1, sigma: -1, state: st('t1e') })
   }
   if (fits && kind !== 'right') {
     cross('left', 1)
-    switches.push({ id: 't1s', track: 1, route: 'left', toe: xa, dir: 1, sigma: -1, state: st('t1s') })
-    switches.push({ id: 't0e', track: 0, route: 'left', toe: xb, dir: -1, sigma: 1, state: st('t0e') })
+    switches.push({ id: 't1s', track: 1, route: 'left', main: 'main1', branch: 'left', toe: xa, dir: 1, sigma: -1, state: st('t1s') })
+    switches.push({ id: 't0e', track: 0, route: 'left', main: 'main0', branch: 'left', toe: xb, dir: -1, sigma: 1, state: st('t0e') })
   }
   return { kind, L, lead, xa, xb, switches, routes, warnings }
 }
@@ -273,13 +264,13 @@ export function routeRails(lay: CrossoverLayout, id: RouteId): [Graph, Graph] {
 // ------------------------------------------------------------------ plan of the rails
 
 interface TaperSpec {
-  sw: SwitchInfo
+  sw: RailSwitch
   blade: 'straight' | 'curved'
   stock: Fn
 }
 interface RPiece {
   name: string
-  route: RouteId
+  route: string
   gamma: 1 | -1
   a: number
   b: number
@@ -307,7 +298,7 @@ export interface Chain {
 
 export interface Taper {
   chain: number
-  sw: SwitchInfo
+  sw: RailSwitch
   blade: 'straight' | 'curved'
   toe: number
   /** blade extent (x0 < x1), toe at one end, full section at the other */
@@ -357,7 +348,7 @@ export interface CastPoly {
 }
 
 export interface Machine {
-  sw: SwitchInfo
+  sw: RailSwitch
   x0: number
   x1: number
   u0: number
@@ -365,7 +356,8 @@ export interface Machine {
   rod: number
 }
 
-export interface CrossoverPlan extends CrossoverLayout {
+/** Every rail, blade, crossing and check rail of a stretch of turnouts. */
+export interface RailPlan {
   x0: number
   x1: number
   chains: Chain[]
@@ -378,6 +370,18 @@ export interface CrossoverPlan extends CrossoverLayout {
   skippedChecks: number
   /** every head drawn: lateral extent at x, or null where absent (for checks and plates) */
   heads: Head[]
+}
+
+export type CrossoverPlan = CrossoverLayout & RailPlan
+
+/** A route rail from a to b: the graph u(x) of one rail; `gamma` +1 a left rail, -1 a right one. */
+export interface RailInput {
+  name: string
+  route: string
+  gamma: 1 | -1
+  a: number
+  b: number
+  f: Fn
 }
 
 export interface Head {
@@ -421,8 +425,8 @@ export function crossoverPlan(spec: CrossoverPiece, L: number, x0 = 0, x1 = L): 
   const lay = crossoverLayout(spec, L)
   const { xa, xb, lead } = lay
   // ---- route rails
-  const pieces = new Map<string, RPiece[]>()
-  const addRail = (name: string, route: RouteId, gamma: 1 | -1, a: number, b: number, f: Fn) => pieces.set(name, [{ name, route, gamma, a, b, f }])
+  const rails: RailInput[] = []
+  const addRail = (name: string, route: RouteId, gamma: 1 | -1, a: number, b: number, f: Fn) => rails.push({ name, route, gamma, a, b, f })
   addRail('main0:L', 'main0', 1, x0, x1, () => -DIM.track - G)
   addRail('main0:R', 'main0', -1, x0, x1, () => -DIM.track + G)
   addRail('main1:L', 'main1', 1, x0, x1, () => DIM.track - G)
@@ -441,6 +445,16 @@ export function crossoverPlan(spec: CrossoverPiece, L: number, x0 = 0, x1 = L): 
       addRail(`${r.id}:${side}`, r.id, side === 'L' ? 1 : -1, xa, xb, Graph.of(pts).at)
     }
   }
+  const centreOf = (route: string) => (route === 'main1' ? DIM.track : -DIM.track)
+  return { ...lay, ...railPlan({ rails, switches: lay.switches, x0, x1, centreOf }) }
+}
+
+/**
+ * Joins route rails at their switches into physical rails, and works out the blades, crossings,
+ * check rails, castings and point machines. `centreOf`: where a route's centre stands at x.
+ */
+export function railPlan({ rails: input, switches, x0, x1, centreOf }: { rails: readonly RailInput[]; switches: readonly RailSwitch[]; x0: number; x1: number; centreOf(route: string, x: number): number }): RailPlan {
+  const pieces = new Map<string, RPiece[]>(input.map((r) => [r.name, [{ ...r }]]))
   const split = (name: string, x: number) => {
     const list = pieces.get(name)!
     const i = list.findIndex((p) => p.a < x - 1e-6 && p.b > x + 1e-6)
@@ -450,14 +464,14 @@ export function crossoverPlan(spec: CrossoverPiece, L: number, x0 = 0, x1 = L): 
   }
   const endingAt = (name: string, x: number) => pieces.get(name)!.find((p) => Math.abs(p.b - x) < 1e-6)!
   const startingAt = (name: string, x: number) => pieces.get(name)!.find((p) => Math.abs(p.a - x) < 1e-6)!
-  const rails = (sw: SwitchInfo) => {
-    const m = sw.track ? 'main1' : 'main0'
+  const rails = (sw: RailSwitch) => {
+    const m = sw.main
     const near = sw.sigma > 0 ? 'R' : 'L',
       far = sw.sigma > 0 ? 'L' : 'R'
-    return { NM: `${m}:${near}`, FM: `${m}:${far}`, ND: `${sw.route}:${near}`, FD: `${sw.route}:${far}` }
+    return { NM: `${m}:${near}`, FM: `${m}:${far}`, ND: `${sw.branch}:${near}`, FD: `${sw.branch}:${far}` }
   }
-  for (const sw of lay.switches) split(rails(sw).NM, sw.toe)
-  for (const sw of lay.switches) {
+  for (const sw of switches) split(rails(sw).NM, sw.toe)
+  for (const sw of switches) {
     const { NM, FM, ND, FD } = rails(sw)
     const fm = pieces.get(FM)![0].f
     if (sw.dir > 0) {
@@ -756,7 +770,7 @@ export function crossoverPlan(spec: CrossoverPiece, L: number, x0 = 0, x1 = L): 
       const u = s.g.at(x)
       for (const h of heads) {
         if (h.kind === 'blade') continue
-        if (h.seg === s) continue
+        if (h.seg === s || x < h.x0 - 1e-6 || x > h.x1 + 1e-6) continue
         const sp = h.span(x)
         if (!sp) continue
         const dist = Math.max(0, sp[0] - u, u - sp[1]) + W / 2
@@ -783,8 +797,8 @@ export function crossoverPlan(spec: CrossoverPiece, L: number, x0 = 0, x1 = L): 
   }
 
   // ---- point machines: outside the far stock rail, at the first stretcher bar
-  const machines: Machine[] = lay.switches.map((sw) => {
-    const uM = sw.track ? DIM.track : -DIM.track
+  const machines: Machine[] = switches.map((sw) => {
+    const uM = centreOf(sw.main, sw.toe)
     const fm = uM - sw.sigma * G
     const inner = fm - sw.sigma * (0.075 + 0.14),
       outer = inner - sw.sigma * 0.42
@@ -793,7 +807,7 @@ export function crossoverPlan(spec: CrossoverPiece, L: number, x0 = 0, x1 = L): 
     return { sw, x0: xm - 0.65, x1: xm + 0.65, u0: Math.min(inner, outer), u1: Math.max(inner, outer), rod }
   })
 
-  return { ...lay, x0, x1, chains, tapers, crossings, segments, polys, machines, skippedChecks, heads }
+  return { x0, x1, chains, tapers, crossings, segments, polys, machines, skippedChecks, heads }
 }
 
 // ------------------------------------------------------------------ geometry
@@ -905,6 +919,8 @@ function stationsOf(g: Graph, a: number, b: number, step = 3) {
 }
 
 const BLOCK_BOT = -0.17
+/** Long sleepers: their spacing (the plain track's) and how far past a rail head they reach. */
+const LONG = { gap: 0.65, out: 1.25 - GAUGE_HALF - W / 2 }
 
 function railRun(ctx: Ctx, map: Mapper, g: Graph, r: Run, caps: [boolean, boolean], top = 0, headStyle: Style = V.railHead) {
   const st = stationsOf(g, r.x0, r.x1)
@@ -929,6 +945,24 @@ export function crossover(ctx: Ctx, path: Path, p: Placed, lineStart: boolean, l
   const plan = crossoverPlan(spec, L, x0, x1)
   const map = planMapper(path, p.s0)
   ctx.group = 'track'
+  drawRailPlan(ctx, map, plan, { lineStart, lineEnd })
+
+  // ---- cable troughs with lids along both tracks, as on the plain trackway
+  troughs(ctx, path, p, x0, x1, lineStart, lineEnd)
+
+  // ---- lineside: signals before the facing switches, speed board, warning board, cabinet
+  equipment(ctx, path, plan, p.s0)
+  setAnchor(ctx, (p.s0 + p.s1) / 2)
+  return plan
+}
+
+/**
+ * The rails, blades, castings, switch fittings, bearers and baseplates of a rail plan. `joints`:
+ * girder joints the bearers leave open. `lineStart`, `lineEnd`: the plan's end is the line's end.
+ * `bed`: what it lies on: the deck (bearers), or ballast (long sleepers on the plain track's grid).
+ */
+export function drawRailPlan(ctx: Ctx, map: Mapper, plan: RailPlan, { joints = [], lineStart = false, lineEnd = false, bed = 'deck' }: { joints?: number[]; lineStart?: boolean; lineEnd?: boolean; bed?: 'deck' | 'ballast' } = {}) {
+  const { x0, x1 } = plan
   const lod = lodOf(ctx)
 
   // ---- rails
@@ -971,27 +1005,16 @@ export function crossover(ctx: Ctx, path: Path, p: Placed, lineStart: boolean, l
       const e = curved.at(m.rod)
       const ub = sw.sigma > 0 ? e.lo : e.hi
       const um = sw.sigma > 0 ? m.u1 : m.u0
-      planBox(ctx, map, m.rod - 0.03, m.rod + 0.03, Math.min(ub, um), Math.max(ub, um), -0.24, -0.205, V.galvDark)
-      planBox(ctx, map, m.rod - 0.03, m.rod + 0.03, ub - 0.025, ub + 0.025, -0.205, -0.148, V.galvDark)
+      // under the far rail: above the ballast, or deeper down between the bearers
+      const [y0, y1] = bed === 'ballast' ? [-0.198, -0.172] : [-0.24, -0.205]
+      planBox(ctx, map, m.rod - 0.03, m.rod + 0.03, Math.min(ub, um), Math.max(ub, um), y0, y1, V.galvDark)
+      planBox(ctx, map, m.rod - 0.03, m.rod + 0.03, ub - 0.025, ub + 0.025, y1, -0.148, V.galvDark)
     }
     planBox(ctx, map, m.x0, m.x1, m.u0, m.u1, -0.18, 0.12, V.pointMachine, V.pointMachine)
     planBox(ctx, map, m.x0 + 0.08, m.x1 - 0.08, m.u0 + 0.05, m.u1 - 0.05, 0.12, 0.16, V.galvDark)
   }
 
-  // ---- bearers: transverse blocks under all rails standing close together, with drainage gaps
-  const forcedGaps = plan.machines.map((m) => m.rod)
-  const slots: [number, number][] = []
-  let x = x0
-  while (x < x1 - 1e-6) {
-    for (const g of forcedGaps) if (x > g - 0.15 && x < g + 0.15) x = g + 0.15
-    let e = Math.min(x1, x + TURNOUT.bearer)
-    if (x1 - e < 0.8) e = x1
-    for (const g of forcedGaps) if (g - 0.15 > x && g - 0.15 < e) e = g - 0.15
-    slots.push([x, e])
-    let nx = e + TURNOUT.bearerGap
-    for (const g of forcedGaps) if (Math.abs(e - (g - 0.15)) < 1e-6) nx = g + 0.15
-    x = e >= x1 ? x1 : nx
-  }
+  const forcedGaps = [...plan.machines.map((m) => m.rod), ...joints]
   const occupied = (xa: number, xb: number, pad: number) => {
     const iv: [number, number][] = []
     for (const h of plan.heads) {
@@ -1016,6 +1039,32 @@ export function crossover(ctx: Ctx, path: Path, p: Placed, lineStart: boolean, l
     }
     return out
   }
+  if (bed === 'ballast') {
+    // ---- long sleepers: as wide as the rails above them, each with its plates (near only)
+    for (let k = Math.ceil(x0 / LONG.gap - 0.5); (k + 0.5) * LONG.gap < x1; k++) {
+      const q = (k + 0.5) * LONG.gap
+      if (lod === 2 || q - 0.125 < x0 || q + 0.125 > x1 || forcedGaps.some((g) => Math.abs(q - g) < 0.18)) continue
+      const iv = occupied(q - 0.125, q + 0.125, LONG.out)
+      for (const m of plan.machines) if (m.x1 > q - 0.125 && m.x0 < q + 0.125) iv.push([m.u0 - 0.07, m.u1 + 0.07])
+      for (const [u0, u1] of merge(iv, 0.55)) planBox(ctx, map, q - 0.125, q + 0.125, u0, u1, -0.37, -0.17, V.sleeper)
+      if (lod === 0) for (const [u0, u1] of merge(occupied(q - 0.08, q + 0.08, 0.13 - W / 2), 0.02)) planBox(ctx, map, q - 0.08, q + 0.08, u0, u1, -0.17, -0.156, V.clip)
+    }
+    return
+  }
+
+  // ---- bearers: transverse blocks under all rails standing close together, with drainage gaps
+  const slots: [number, number][] = []
+  let x = x0
+  while (x < x1 - 1e-6) {
+    for (const g of forcedGaps) if (x > g - 0.15 && x < g + 0.15) x = g + 0.15
+    let e = Math.min(x1, x + TURNOUT.bearer)
+    if (x1 - e < 0.8) e = x1
+    for (const g of forcedGaps) if (g - 0.15 > x && g - 0.15 < e) e = g - 0.15
+    slots.push([x, e])
+    let nx = e + TURNOUT.bearerGap
+    for (const g of forcedGaps) if (Math.abs(e - (g - 0.15)) < 1e-6) nx = g + 0.15
+    x = e >= x1 ? x1 : nx
+  }
   for (const [a, b] of slots) {
     const iv = occupied(a, b, 0.25 - W / 2)
     for (const m of plan.machines) if (m.x1 > a && m.x0 < b) iv.push([m.u0 - 0.07, m.u1 + 0.07])
@@ -1029,14 +1078,6 @@ export function crossover(ctx: Ctx, path: Path, p: Placed, lineStart: boolean, l
       const iv = occupied(q - 0.1, q + 0.1, 0.17 - W / 2)
       for (const [u0, u1] of merge(iv, 0.02)) planBox(ctx, map, q - 0.1, q + 0.1, u0, u1, -0.18, -0.156, V.baseplate, undefined, true, lod > 0)
     }
-
-  // ---- cable troughs with lids along both tracks, as on the plain trackway
-  troughs(ctx, path, p, x0, x1, lineStart, lineEnd)
-
-  // ---- lineside: signals before the facing switches, speed board, warning board, cabinet
-  equipment(ctx, path, p, plan)
-  setAnchor(ctx, (p.s0 + p.s1) / 2)
-  return plan
 }
 
 function troughs(ctx: Ctx, path: Path, p: Placed, x0: number, x1: number, lineStart: boolean, lineEnd: boolean) {
@@ -1076,15 +1117,17 @@ function digits(ctx: Ctx, text: string, cx: number, cy: number, z: number, h: nu
   })
 }
 
-function equipment(ctx: Ctx, path: Path, p: Placed, plan: CrossoverPlan) {
+/** The signals, speed board and cabinet of a crossover between the running lines; `s0` is the
+ *  chainage the plan's x is measured from. */
+export function equipment(ctx: Ctx, path: Path, plan: Pick<CrossoverPlan, 'xa' | 'xb' | 'x0' | 'x1'> & { switches: readonly Pick<SwitchInfo, 'track' | 'dir' | 'toe'>[] }, s0: number) {
   const deck = DIM.deckTop
   // far: no lens hoods or board figures
   const fine = lodOf(ctx) < 2
   const v = (x: number, y: number, z: number) => new T.Vector3(x, y, z)
   const at = (x: number, u: number, back: boolean, f: () => void) => {
     if (x < plan.x0 + 0.5 || x > plan.x1 - 0.5) return
-    setAnchor(ctx, p.s0 + x)
-    atFrame(ctx, path, p.s0 + x, u, 0, f, back ? Math.PI : 0)
+    setAnchor(ctx, s0 + x)
+    atFrame(ctx, path, s0 + x, u, 0, f, back ? Math.PI : 0)
   }
   // a colour-light signal on a post, facing trains that approach the facing switches (local +z)
   const signal = (x: number, u: number, back: boolean, aspect: 'green' | 'red') => {

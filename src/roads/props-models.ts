@@ -19,6 +19,7 @@ export const COLOUR = {
   yellow: rgb(0xd9a81e),
   white: rgb(0xe9e8e2),
   black: rgb(0x1e1e1e),
+  red: rgb(0xb3231d),
   wire: rgb(0x141414),
   bamboo: rgb(0xb39a62),
   grate: rgb(0x221f1d),
@@ -168,6 +169,41 @@ export function drainGrate(): PropMesh {
   for (let k = 0; k < 7; k++) {
     const z = -w / 2 + 0.04 + (k * (w - 0.08)) / 6
     m.quad(v(0.008, y0, z + 0.014), v(0.008, y0, z - 0.014), v(0.008, y1, z - 0.014), v(0.008, y1, z + 0.014), COLOUR.bars)
+  }
+  return m
+}
+
+/** The height of a boom barrier's arm. */
+export const BARRIER = { height: 0.98 }
+
+/**
+ * A boom barrier, down: the housing at the origin, the arm along +X to a rest `length` metres away, a round
+ * no-entry sign on its middle, facing both ways along Z.
+ */
+export function boomBarrier(lod: PropLod, length: number): PropMesh {
+  const m = new PropMesh()
+  const y = BARRIER.height
+  m.use(LAYER.steel)
+  m.post(0, 0, 0, y + 0.12, 0.36, 0.3, 0.34, 0.28, COLOUR.white)
+  m.post(0, 0, y + 0.12, y + 0.2, 0.4, 0.34, 0.36, 0.3, COLOUR.red)
+  m.post(length, 0, 0, y - 0.05, 0.1, 0.1, 0.1, 0.1, COLOUR.steel)
+  const from = 0.17,
+    to = length + 0.12,
+    stripes = Math.max(3, Math.round((to - from) / 0.55) | 1)
+  for (let k = 0; k < stripes; k++) {
+    const a = from + ((to - from) * k) / stripes,
+      b = from + ((to - from) * (k + 1)) / stripes
+    m.beam(v(a, y, 0), v(b, y, 0), 0.05, 0.11, k % 2 ? COLOUR.white : COLOUR.red, 4, k === stripes - 1)
+  }
+  const middle = (from + to) / 2,
+    r = 0.27,
+    half = 0.04
+  m.use(LAYER.plain)
+  for (const s of [1, -1]) {
+    m.tube(v(middle, y, 0), v(middle, y, s * half), r, r, lod === 'near' ? 16 : 8, COLOUR.red, true)
+    const z = s * (half + 0.004),
+      w = 0.19 * s
+    m.quad(v(middle - w, y - 0.045, z), v(middle + w, y - 0.045, z), v(middle + w, y + 0.045, z), v(middle - w, y + 0.045, z), COLOUR.white)
   }
   return m
 }

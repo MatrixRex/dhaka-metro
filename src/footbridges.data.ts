@@ -37,4 +37,5 @@ export type JunctionSite = {
 }
 export type FootbridgeSite = StraightSite | JunctionSite
 export const footbridgeSites: FootbridgeSite[] = [
+  {"id":"f1","kind":"junction","x":-1510,"z":-2787.4,"dir":0,"width":2.8,"roof":true,"footpath":4.5,"island":3,"arms":[{"angle":2.001,"length":25.2,"stairs":[1.359]},{"angle":-2.619,"length":33.1,"stairs":[2.129]},{"angle":-1.082,"length":30.4,"stairs":[-2.289]},{"angle":0.565,"length":28,"stairs":[-0.726]}],"s":7005,"seed":1},
 ]

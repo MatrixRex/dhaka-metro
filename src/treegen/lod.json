@@ -22,5 +22,17 @@
   "kathbadam": {
     "near": 1100,
     "mid": 1200
+  },
+  "mehegani": {
+    "near": 1100,
+    "mid": 1200
+  },
+  "bush": {
+    "near": 500,
+    "mid": 1200
+  },
+  "tallbush": {
+    "near": 600,
+    "mid": 1200
   }
 }

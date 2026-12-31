@@ -60,6 +60,9 @@ const FOREST_SEEDS: Record<SpeciesId, number> = {
   coconut: 404,
   debdaru: 505,
   kathbadam: 606,
+  mehegani: 707,
+  bush: 808,
+  tallbush: 909,
 }
 
 const DROP_SLOTS: ReadonlyArray<{ id: string; label: string }> = [
@@ -68,6 +71,8 @@ const DROP_SLOTS: ReadonlyArray<{ id: string; label: string }> = [
   { id: 'krishnachura-green', label: 'Krishna. (green)' },
   { id: 'raintree', label: 'Raintree' },
   { id: 'debdaru', label: 'Debdaru' },
+  { id: 'mehegani', label: 'Mehegani' },
+  { id: 'bush', label: 'Bush' },
   { id: 'kathbadam', label: 'Kathbadam' },
   { id: 'bark-broadleaf', label: 'Bark broadleaf' },
   { id: 'bark-palm', label: 'Bark palm' },
@@ -106,6 +111,24 @@ const PROMPT_DEFAULTS: Record<SpeciesId, { size: string; leaves: string; extras:
     extras: 'no flowers, no fruit',
     bark: 'dark brownish-grey thin drooping twig',
   },
+  mehegani: {
+    size: '90 cm',
+    leaves: 'pinnate compound leaves of 6-10 glossy dark green leaflets, each leaflet 8-12 cm, ovate-lanceolate with a pointed tip, paired along a central rachis',
+    extras: 'no flowers, no fruit',
+    bark: 'grey-brown thin woody twigs, lightly fissured',
+  },
+  bush: {
+    size: '45 cm',
+    leaves: 'simple ovate leaves 4-7 cm with finely toothed edges and a pointed tip, alternate in two rows along thin arching shoots, mid green with fresh lime-green young leaves at the tips',
+    extras: 'no flowers, no fruit',
+    bark: 'thin green-brown young shoots turning grey-brown and woody lower down',
+  },
+  tallbush: {
+    size: '45 cm',
+    leaves: 'simple ovate leaves 4-7 cm with finely toothed edges and a pointed tip, alternate in two rows along thin arching shoots, mid green with fresh lime-green young leaves at the tips',
+    extras: 'no flowers, no fruit',
+    bark: 'thin green-brown young shoots turning grey-brown and woody lower down',
+  },
   kathbadam: {
     size: '1.3 m',
     leaves: 'large obovate glossy dark green leaves 15-25 cm with pale veins, in star-shaped rosettes of 6-9 at every shoot tip, a few turning yellow or red-orange',
@@ -116,6 +139,7 @@ const PROMPT_DEFAULTS: Record<SpeciesId, { size: string; leaves: string; extras:
 
 const PRESETS_LIST: CameraPreset[] = [
   { label: 'Single Hero', eye: [11, 7.5, 19], target: [0, 5.8, 0], fov: 42 },
+  { label: 'Wide Crown', eye: [22, 9, 44], target: [0, 8, 0], fov: 42 },
   { label: 'Crown Close', eye: [6.5, 11, 8.5], target: [0, 8.2, 0], fov: 40 },
   { label: 'Trunk & Bark', eye: [3.2, 2.2, 4.6], target: [0, 2.4, 0], fov: 40 },
   { label: 'Forest Edge', eye: [18, 8.5, 50], target: [0, 6.5, 6], fov: 44 },

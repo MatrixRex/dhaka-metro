@@ -10,7 +10,9 @@ import type { JunctionArm, StraightFootbridge as Footbridge } from '../../../src
 import type { WorldMapView } from './view'
 
 const REACH_PX = 30
-const JUNCTION_REACH_PX = 40
+/** A crossing whose middle is within this many pixels, or metres, of the pointer gives the arms. */
+const JUNCTION_REACH_PX = 40,
+  JUNCTION_REACH = 25
 export const DEFAULT_BRIDGE = { width: 2.8, stairsLeft: 'back', stairsRight: 'forward', roof: true } as const
 
 export type FootbridgeEnv = {
@@ -31,8 +33,9 @@ export function createFootbridgeTool(env: FootbridgeEnv): EditorTool {
   let junction: { at: { x: number; z: number }; hit: JunctionHit | null; found: { arms: JunctionArm[]; foot: number } | null } | null = null
 
   const junctionAtPointer = (at: { x: number; z: number }) => {
-    const hit = env.junctions.nearest(at.x, at.z, JUNCTION_REACH_PX / view.cam.scale)
-    return { at: hit ? { x: hit.x, z: hit.z } : at, hit, found: hit ? env.junctions.armsAt(hit) : null }
+    const hit = env.junctions.nearest(at.x, at.z, Math.max(JUNCTION_REACH, JUNCTION_REACH_PX / view.cam.scale))
+    // Its middle is where it is put, not where the roads meet: only the arms are fitted.
+    return { at, hit, found: hit ? env.junctions.armsAt(hit, at) : null }
   }
 
   const spec = (fit: Fit): Omit<Footbridge, 'id'> => ({ ...fit, ...DEFAULT_BRIDGE })
@@ -185,14 +188,14 @@ export function createFootbridgeTool(env: FootbridgeEnv): EditorTool {
     },
     hint: () =>
       mode === 'roundabout'
-        ? 'Roundabout: hover a junction (it snaps), click to place an X bridge over it. B switches to Line.'
+        ? 'Roundabout: click where the middle of an X bridge should stand; its arms reach for the footpaths of the crossing. B switches to Line.'
         : 'Line: hover a road to fit a footbridge across it, click to place it. B switches to Roundabout.',
     help: [
       'Line: hover a road and a footbridge square to it is fitted from the road widths; click places it.',
-      'Roundabout: hover near a junction of the baked roads (within 40 px) and it snaps to its centre; the arms run along the diagonals between the roads that meet there. Click places the bridge.',
+      'Roundabout: the middle stands where you click. The arms go to the footpath corners between the roads of the nearest crossing.',
       'With no junction near, a click makes a default X (4 arms at 45 degrees, 20 m) on free ground.',
       'Press B again, or use the Line / Roundabout buttons, to switch mode.',
-      'A junction bridge is edited in Properties (seed, width, footpath, island, arms) or by dragging a landing square with Select.',
+      'With Select: drag the round point in the middle to move only the middle, a square to move that landing, a round point beyond it to turn those stairs. Properties has the rest (seed, width, footpath, island, arms).',
     ],
   }
 }

@@ -1,19 +1,27 @@
 // Where things stand relative to the viaduct and the stations. Pure, so that tests can load it.
-import { line6 } from './route.ts'
-import { STATION_HALF, stationHeadroom, stationSpan } from './stationsite.ts'
+import { spreadsOf } from './metro/running.ts'
+import { halfAt, TRACK, type Spread } from './metro/spread.ts'
+import { line6, type Station } from './route.ts'
+import { STATION_HALF, stationHalfAt, stationHeadroom, stationSpan } from './stationsite.ts'
 
 /** Street level, in metres below the running rails' datum. */
 export const GROUND = -14
 /** Half the width of the deck. */
 export const DECK_HALF = 5.125
+let spread: { of: readonly Station[]; list: Spread[] } | undefined
+/** Half the width of the deck at chainage s: wider where an island station holds the tracks apart. */
+export function deckHalfAt(s: number) {
+  if (spread?.of[0] !== line6.stations[0]) spread = { of: [...line6.stations], list: spreadsOf(line6.stations) }
+  return spread.list.length ? DECK_HALF + halfAt(spread.list, s) - TRACK : DECK_HALF
+}
 export { STATION_HALF }
 /** Clear height under the deck, above the street. */
 export const DECK_UNDERSIDE = 10.6
 
 /** Whether this chainage runs through a station. */
 export function inStation(s: number) {
-  return line6.stations.some(({ at }) => {
-    const [from, to] = stationSpan(at)
+  return line6.stations.some((station) => {
+    const [from, to] = stationSpan(station)
     return s >= from && s <= to
   })
 }
@@ -231,7 +239,7 @@ export function streetLamps(
           return d < 14 || (d < gap - 0.5 && o.dx * dx + o.dz * dz > 0.5)
         })
         if (crowded) continue
-        if (at.lateral < DECK_HALF + 1 || (inStation(at.s) && at.lateral < STATION_HALF + 1)) continue
+        if (at.lateral < deckHalfAt(at.s) + 1 || (inStation(at.s) && at.lateral < stationHalfAt(at.s) + 1)) continue
         if (stationHeadroom(at.s, at.lateral) < 12) continue
         if (houses.some(x, z, (ring) => inside(x, z, ring))) continue
         if (blocked) {

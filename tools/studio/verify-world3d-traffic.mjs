@@ -40,7 +40,8 @@ const shot = async (name) => {
   console.log('shot', resolve(out, name + '.png'))
 }
 const preset = async (label) => {
-  await page.locator('.preset-btn', { hasText: label }).click()
+  const value = await page.locator('#preset-select option', { hasText: label }).getAttribute('value')
+  await page.selectOption('#preset-select', value)
   await sleep(1500)
 }
 const stats = () => page.evaluate(() => window.__studioTraffic.stats())

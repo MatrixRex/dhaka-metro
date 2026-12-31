@@ -19,9 +19,13 @@ import {
 type Chunk = { features: Mapped[]; ox: number; oz: number; hint: number; roads: Float32Array[] }
 export type BuildingRequest =
   | { kind: 'textures' }
-  | (Chunk & ({ kind: 'far' } | { kind: 'mid' } | { kind: 'near'; cell: number }))
+  | (Chunk & ({ kind: 'far' } | { kind: 'mid' } | { kind: 'near'; cell: number } | { kind: 'loose'; detail: 'near' | 'mid' }))
 /** Start and end in an index buffer. */
 export type Span = [number, number]
+/** Of each building in a merged geometry: its number in the request, and where it starts and ends in the index. */
+export type Marks = number[]
+/** One building by itself, in the detail its place earns: walls and what is cut out of them, or a box far from the line; `ms` is what it took. */
+export type LooseReply = { wall?: Packed | null; cutout?: Packed | null; far?: Packed | null; ms: number }
 export type BuildingReply = {
   albedo?: Uint8Array
   normal?: Uint8Array
@@ -30,6 +34,8 @@ export type BuildingReply = {
   wall?: Packed | null
   cutout?: Packed | null
   cells?: Record<number, [Span, Span]>
+  marks?: { inner?: Marks; outer?: Marks; wall?: Marks; cutout?: Marks }
+  loose?: LooseReply[]
 }
 
 /** A worker that answers one request at a time. */
@@ -48,17 +54,15 @@ export function buildingWorker() {
 // Live references into src/lod/classes.json, scaled by the active quality profile.
 const BASE_BUILDINGS = LOD_CONFIG.overrides.buildings
 
-/** The CPU copy of static geometry is dropped once the GPU has it. */
-function freeAfterUpload(g: T.BufferGeometry) {
+/** The CPU copy of static geometry is dropped once the GPU has it, but for the index where buildings are taken out later. */
+function freeAfterUpload(g: T.BufferGeometry, keepIndex: boolean) {
   const free = function (this: T.BufferAttribute) {
     ;(this as { array: unknown }).array = null
   }
   for (const a of Object.values(g.attributes) as T.BufferAttribute[]) a.onUpload(free)
-  g.index?.onUpload(free)
+  if (!keepIndex) g.index?.onUpload(free)
   return g
 }
-
-const geometryOf = (p: Packed | null | undefined) => (p ? freeAfterUpload(unpack(p)) : undefined)
 
 function mesh(geometry: T.BufferGeometry, material: T.Material, name: string) {
   const m = new T.Mesh(geometry, material)
@@ -106,21 +110,54 @@ function pieces(source: T.BufferGeometry, material: T.Material, group: T.Group) 
   }
 }
 
-type Piece = { group: T.Group }
-type Far = Piece & { inner?: T.Mesh }
+/** Where a building is in the merged geometry of a piece. */
+type Place = { index: T.BufferAttribute; from: number; to: number }
+/** `holds`: the buildings in it, in a live world. `old`: to be built again, and shown until then. */
+type Piece = { group: T.Group; holds?: Map<Mapped, Place[]>; old?: boolean }
+type Far = Piece & { inner?: T.Mesh; skyline?: Set<Mapped> }
 type Mid = Piece & {
   wall?: ReturnType<typeof pieces>
   cutout?: ReturnType<typeof pieces>
   cells: Record<number, [Span, Span]>
 }
-type Job = { kind: 'far' | 'mid' | 'near'; j: number; cell: number; priority: number }
+type Job = { kind: 'far' | 'mid' | 'near' | 'loose'; j: number; cell: number; priority: number; features?: Mapped[] }
+/** A building that is not in the merged pieces of its chunk: it was changed since they were built, and stands by itself. */
+type Loose = {
+  j: number
+  want: Mapped
+  /** What stands there now, until `want` is built. */
+  built?: Mapped
+  group?: T.Group
+  asked?: Mapped
+  /** Built in less detail, as it is being changed and takes long. */
+  rough: boolean
+  ms: number
+}
+/** More of these in a chunk and it is built again as a whole. */
+const MANY_LOOSE = 40
+/** A building that takes longer than this is built in less detail while it is dragged, milliseconds. */
+const SLOW = 60
+
+/** How far `b` stands from `a`, when it is the same building otherwise. */
+function shiftOf(a: Mapped, b: Mapped): [number, number] | null {
+  if (a === b) return [0, 0]
+  const p = a.rings[0],
+    q = b.rings[0]
+  if (p.length !== q.length || a.param !== b.param || a.height !== b.height || a.look !== b.look) return null
+  const d = [q[0] - p[0], q[1] - p[1]]
+  for (let i = 2; i < p.length; i++) if (Math.abs(q[i] - p[i] - d[i % 2]) > 0.02) return null
+  return [d[0], d[1]]
+}
 
 export function createBuildings(
   scene: T.Object3D,
   corridor: Corridor,
   materials: BuildingMaterials,
   workers: ReturnType<typeof buildingWorker>[],
+  /** The corridor's buildings are changed in place, one at a time (the Studio's live view): see `refresh`. */
+  live = false,
 ) {
+  const geometryOf = (p: Packed | null | undefined) => (p ? freeAfterUpload(unpack(p), live) : undefined)
   const root = new T.Group()
   root.name = 'Buildings'
   root.userData.ownShadows = true
@@ -128,7 +165,13 @@ export function createBuildings(
   scene.add(root)
   const far = new Map<number, Far>(),
     mid = new Map<number, Mid>(),
-    near = new Map<string, Piece & { j: number; cell: number }>()
+    near = new Map<string, Piece & { j: number; cell: number }>(),
+    loose = new Map<string, Loose>()
+  /** Something is being dragged. */
+  let held = false
+  const looseReplies: { job: Job; reply: BuildingReply }[] = []
+  /** Chunks with buildings that stay in the merged pieces until they stand by themselves. */
+  const leaving = new Set<number>()
 
   const middle = (j: number) => corridor.middle(j)
   const within = (s: number, at: number, [behind, ahead]: number[], slack = 0) =>
@@ -166,6 +209,7 @@ export function createBuildings(
     for (const [j, p] of far) p.group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'far', j))
     for (const [j, p] of mid) p.group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'mid', j))
     for (const p of near.values()) p.group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'near', p.cell))
+    for (const p of loose.values()) p.group?.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'near', 0))
   }
   // Built and not yet in the scene. The worker carries on meanwhile, up to a point.
   const arrived: { job: Job; reply: BuildingReply }[] = []
@@ -188,8 +232,8 @@ export function createBuildings(
       NEAR = nearWin()
     for (let j = 0; j < corridor.count; j++) {
       const d = Math.abs(middle(j) - at)
-      if (!far.has(j) && within(middle(j), at, FAR) && !asked('far', j)) want('far', j, 0, d)
-      if (!mid.has(j) && within(middle(j), at, MID) && !asked('mid', j)) want('mid', j, 0, d + 1)
+      if ((!far.has(j) || far.get(j)!.old) && within(middle(j), at, FAR) && !asked('far', j)) want('far', j, 0, d)
+      if ((!mid.has(j) || mid.get(j)!.old) && within(middle(j), at, MID) && !asked('mid', j)) want('mid', j, 0, d + 1)
       const cells = mid.get(j)?.cells ?? queued('mid', j)?.reply.cells
       if (!cells || skipNear()) continue
       for (const key in cells) {
@@ -202,24 +246,48 @@ export function createBuildings(
     return best
   }
 
+  /** Buildings that are to stand by themselves and do not yet, a few of one chunk at a time. */
+  function nextLoose(): Job | undefined {
+    let job: Job | undefined
+    for (const e of loose.values()) {
+      if (e.asked || (e.built === e.want && !(e.rough && !held))) continue
+      // One that is only moved goes along as it is; the street it faces is looked for when it is let go.
+      if (held && e.built && shiftOf(e.built, e.want)) continue
+      job ??= { kind: 'loose', j: e.j, cell: 0, priority: 0, features: [] }
+      if (e.j !== job.j || job.features!.length >= (held ? 1 : 4)) continue
+      e.asked = e.want
+      job.features!.push(e.want)
+    }
+    return job
+  }
+  const buildingsOf = (j: number): Mapped[] => corridor.features(j).filter((f) => f.kind === BUILDING)
+  /** What a piece is built of. One close up has what the middle detail it stands in for has. */
+  function featuresFor(job: Job): Mapped[] {
+    if (!live || job.kind !== 'near') return buildingsOf(job.j)
+    const now = new Set(buildingsOf(job.j))
+    const m = mid.get(job.j)
+    return [...(m ? m.holds!.keys() : (queued('mid', job.j)?.job.features ?? []))].filter((f) => now.has(f))
+  }
+
   function dispatch() {
     while (free.length && arrived.length < 32) {
-      const job = next()
+      const job = nextLoose() ?? next()
       if (!job) return
       const build = free.pop()!
       busy.push(job)
-      const features: Mapped[] = [],
-        roads: Float32Array[] = []
-      for (const f of corridor.features(job.j))
-        if (f.kind === BUILDING) features.push(f)
-        else if (f.kind === ROAD) roads.push(f.rings[0])
+      const features = (job.features ??= featuresFor(job))
+      const roads = corridor.features(job.j).flatMap((f) => (f.kind === ROAD ? [f.rings[0]] : []))
       const [ox, oz] = corridor.origin(job.j)
       const chunk = { features, ox, oz, hint: middle(job.j), roads }
-      build(job.kind === 'near' ? { ...chunk, kind: 'near', cell: job.cell } : { ...chunk, kind: job.kind }).then(
+      const slow = held && features.some((f) => loose.get(f.id!)?.ms! > SLOW)
+      if (job.kind === 'loose') for (const f of features) loose.get(f.id!)!.rough = slow
+      build(
+        job.kind === 'near' ? { ...chunk, kind: 'near', cell: job.cell } : job.kind === 'loose' ? { ...chunk, kind: 'loose', detail: slow ? 'mid' : 'near' } : { ...chunk, kind: job.kind },
+      ).then(
         (reply) => {
           free.push(build)
           busy.splice(busy.indexOf(job), 1)
-          arrived.push({ job, reply })
+          ;(job.kind === 'loose' ? looseReplies : arrived).push({ job, reply })
           waiting?.()
           changed()
           dispatch()
@@ -243,6 +311,111 @@ export function createBuildings(
     group.traverse((o) => (o as T.Mesh).geometry?.dispose())
   }
 
+  // --- Buildings that change one at a time ---
+
+  /** Files where each building is in a piece that has just been built. */
+  function hold(piece: Piece, features: Mapped[], parts: [Marks | undefined, T.BufferGeometry | undefined][]) {
+    if (!live) return
+    const holds = (piece.holds = new Map<Mapped, Place[]>())
+    for (const [marks, g] of parts)
+      for (let i = 0; marks && i < marks.length; i += 3) {
+        const f = features[marks[i]]
+        let places = holds.get(f)
+        if (!places) holds.set(f, (places = []))
+        if (g && marks[i + 2] > marks[i + 1]) places.push({ index: g.index!, from: marks[i + 1], to: marks[i + 2] })
+      }
+  }
+  /** Takes a building out of a piece: its triangles become points. */
+  function takeOut(piece: Piece, f: Mapped) {
+    for (const { index, from, to } of piece.holds!.get(f)!) {
+      ;(index.array as Uint32Array).fill(0, from, to)
+      index.addUpdateRange(from, to - from)
+      index.needsUpdate = true
+    }
+    piece.holds!.delete(f)
+  }
+  function removeLoose(id: string) {
+    const e = loose.get(id)
+    if (e?.group) remove({ group: e.group })
+    loose.delete(id)
+  }
+  /** Brings what stands by itself, and what the merged pieces still have, in line with the corridor in these chunks. */
+  function settle(chunks: Iterable<number>) {
+    if (!live) return
+    const wanted = new Map<string, { j: number; f: Mapped }>()
+    const list = [...chunks],
+      now = new Map(list.map((j) => [j, new Set(buildingsOf(j))]))
+    for (const j of list) {
+      const m = mid.get(j),
+        d = far.get(j)
+      // Nothing is shown there yet: what comes has them all.
+      if (!d) continue
+      const alone: Mapped[] = []
+      for (const f of now.get(j)!) if (!(m?.holds!.has(f) || (d.holds!.has(f) && (!m || d.skyline!.has(f))))) alone.push(f)
+      for (const f of alone) wanted.set(f.id!, { j, f })
+      if (alone.length > MANY_LOOSE && !held) {
+        d.old = true
+        if (m) m.old = true
+      }
+    }
+    for (const [id, e] of loose) if (now.has(e.j) && !wanted.has(id)) removeLoose(id)
+    for (const [id, { j, f }] of wanted) {
+      const e = loose.get(id)
+      if (!e) loose.set(id, { j, want: f, rough: false, ms: 0 })
+      else {
+        e.j = j
+        e.want = f
+        shift(e)
+      }
+    }
+    for (const j of list) {
+      leaving.delete(j)
+      for (const piece of [far.get(j), mid.get(j), ...[...near.values()].filter((p) => p.j === j)])
+        for (const f of piece?.holds!.keys() ?? [])
+          if (!now.get(j)!.has(f)) {
+            // Not before it stands elsewhere: it would be gone for a moment.
+            const e = loose.get(f.id!)
+            if (e && !e.group) leaving.add(j)
+            else takeOut(piece!, f)
+          }
+    }
+  }
+  /** Moves what stands there to where it is wanted, as far as that is all that changed. */
+  function shift(e: Loose) {
+    const d = e.group && shiftOf(e.built!, e.want)
+    if (!d) return
+    const { x, z } = e.group!.userData.origin as { x: number; z: number }
+    e.group!.position.set(x + d[0], GROUND, z + d[1])
+    e.group!.updateMatrix()
+    e.group!.updateMatrixWorld(true)
+  }
+  function attachLoose() {
+    if (!looseReplies.length) return
+    for (const { job, reply } of looseReplies.splice(0))
+      reply.loose!.forEach((made, i) => {
+        const f = job.features![i],
+          e = loose.get(f.id!)
+        if (!e || e.asked !== f) return
+        e.asked = undefined
+        e.ms = Math.max(e.ms, made.ms)
+        // Changed meanwhile, but not only moved: still better than what stands there.
+        const group = groupAt(job.j)
+        for (const part of ['wall', 'cutout', 'far'] as const) {
+          const g = geometryOf(made[part])
+          if (g) group.add(mesh(g, materials[part], 'loose-' + part))
+        }
+        group.userData.origin = { x: group.position.x, z: group.position.z }
+        if (e.group) remove({ group: e.group })
+        e.group = group
+        e.built = f
+        root.add(group)
+        group.updateMatrixWorld(true)
+        shift(e)
+        if (debugOn) group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'near', 0))
+      })
+    if (leaving.size) settle([...leaving])
+  }
+
   /** Puts one finished piece into the scene. One a frame, so that uploads are spread out. */
   function attach() {
     const first = arrived.shift()
@@ -262,6 +435,13 @@ export function createBuildings(
       if (!within(middle(j), at, MID, MID[2])) return
       const prev = mid.get(j)
       if (prev) remove(prev)
+      // Those close up are of the buildings it had.
+      if (prev && live)
+        for (const [key, p] of near)
+          if (p.j === j) {
+            remove(p)
+            near.delete(key)
+          }
     } else {
       if (skipNear() || !cellWithin(cell, at, NEAR[0] + CELL, NEAR[2] + CELL)) return
       const prev = near.get(j + ':' + cell)
@@ -283,28 +463,35 @@ export function createBuildings(
         m.layers.enable(7)
         group.add(m)
       }
+      hold(piece, job.features!, [[reply.marks!.inner, inner], [reply.marks!.outer, outer]])
+      if (live) piece.skyline = new Set(reply.marks!.outer!.filter((_, i) => i % 3 === 0).map((i) => job.features![i]))
       far.set(j, piece)
       if (debugOn) group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'far', j))
     } else if (job.kind === 'mid') {
       const wall = geometryOf(reply.wall),
         cutout = geometryOf(reply.cutout)
-      mid.set(j, {
+      const piece: Mid = {
         group,
         cells: reply.cells!,
         wall: wall && pieces(wall, materials.wall, group),
         cutout: cutout && pieces(cutout, materials.cutout, group),
-      })
+      }
+      hold(piece, job.features!, [[reply.marks!.wall, wall], [reply.marks!.cutout, cutout]])
+      mid.set(j, piece)
       if (debugOn) group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'mid', j))
     } else {
       const wall = geometryOf(reply.wall),
         cutout = geometryOf(reply.cutout)
       if (wall) group.add(mesh(wall, materials.wall, 'near-wall'))
       if (cutout) group.add(mesh(cutout, materials.cutout, 'near-cutout'))
-      near.set(j + ':' + cell, { group, j, cell })
+      const piece = { group, j, cell }
+      hold(piece, job.features!, [[reply.marks!.wall, wall], [reply.marks!.cutout, cutout]])
+      near.set(j + ':' + cell, piece)
       if (debugOn) group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'near', cell))
     }
     root.add(group)
     group.updateMatrixWorld(true)
+    settle([j])
   }
 
   function update(to: number, view: number) {
@@ -312,21 +499,26 @@ export function createBuildings(
     const FAR = farWin(),
       MID = midWin(),
       NEAR = nearWin()
+    const gone: number[] = []
     for (const [j, p] of far)
       if (!within(middle(j), at, FAR, FAR[2])) {
         remove(p)
         far.delete(j)
+        gone.push(j)
       }
     for (const [j, p] of mid)
       if (!within(middle(j), at, MID, MID[2])) {
         remove(p)
         mid.delete(j)
+        gone.push(j)
       }
+    if (gone.length) settle(gone)
     for (const [key, p] of near)
       if (skipNear() || !cellWithin(p.cell, at, NEAR[0] + CELL, NEAR[2] + CELL)) {
         remove(p)
         near.delete(key)
       }
+    attachLoose()
     attach()
     dispatch()
 
@@ -348,6 +540,7 @@ export function createBuildings(
       p.cutout?.show(cells.map((c) => [...p.cells[c][1]] as Span))
       if (debugOn) p.group.traverse((o) => (o as T.Mesh).isMesh && applyDebugMat(o as T.Mesh, 'mid', j))
     }
+    for (const e of loose.values()) if (e.group) e.group.visible = visible(e.j)
     for (const [j, p] of far) {
       p.group.visible = visible(j)
       if (p.inner) {
@@ -369,7 +562,10 @@ export function createBuildings(
       else if (!skipNear())
         for (const key in mid.get(j)?.cells)
           if (!near.has(j + ':' + key) && cellWithin(+key, from, NEAR[0], NEAR[1])) n++
+      // Those just outside are built again when they come within reach.
+      if ((far.get(j)?.old && within(middle(j), from, FAR)) || (mid.get(j)?.old && within(middle(j), from, MID))) n++
     }
+    if (!held) for (const e of loose.values()) if (e.built !== e.want) n++
     return n
   }
 
@@ -397,6 +593,15 @@ export function createBuildings(
   return {
     update,
     pending,
+    /**
+     * The buildings of these chunks are others now (new objects for those that changed, each with an id).
+     * Those are taken out of the merged pieces and stand by themselves until the chunk is built again,
+     * so that a drag changes one building and not a hundred. `dragging`: more is to come.
+     */
+    refresh(chunks: Iterable<number>, dragging = false) {
+      held = dragging
+      settle(chunks)
+    },
     prefetch,
     load,
     setQuality(next: LodQualityProfile) {
@@ -421,6 +626,7 @@ export function createBuildings(
         m = 0,
         f = 0
       for (const p of near.values()) if (p.group.visible) n++
+      for (const p of loose.values()) if (p.group?.visible) n++
       for (const p of mid.values()) if (p.group.visible) m++
       for (const p of far.values()) if (p.group.visible) f++
       return { near: n, mid: m, far: f }

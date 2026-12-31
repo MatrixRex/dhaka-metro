@@ -27,6 +27,7 @@ const ALL_CONFIGS: ConfigName[] = [
   'vehicles',
   'sedan',
   'rickshaw',
+  'wallgen',
 ]
 
 test('all config schemas exist and defaults validate cleanly within bounds', () => {

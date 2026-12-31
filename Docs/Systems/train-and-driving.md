@@ -17,7 +17,8 @@ Keys and buttons call `Sim` methods → `sim.step(dt)` → `service.step` reads 
 - Constants in `sim.ts`: doors 2.2 s, dwell 5 s, stop tolerance 6 m, train length 120 m, brake step 0.15, jerk 0.8.
 - A speed limit holds until the tail clears it. Reverse is limited to 15.
 - Train local frame: front at (0,0,0) on rail top, nose to -Z, cars toward +Z, right side +X.
-- The northbound track is offset 4.3 m and runs reversed.
+- The running tracks are 4.3 m apart and spread to 14.18 m through an island station; `return-track.ts` gives each track its own frame and distance, and chainage stays that of the surveyed line. The northbound train runs reversed and stops 120 m short of the southbound mark.
+- At an island the doors, the cab platform camera and the exterior view use the other side (`platformSide` in `stationsite.ts`); the side only changes while the doors are shut. Each direction has its own speed limits (`limitsNorth` in the route data).
 - Manual input switches the autopilot off. Under manual control the sim pauses while the free camera is open.
 - Views: 0 exterior, 1 cab (fov 64), 2 roof, 3 passenger (fov 73).
 - Speed feel (`src/ridefeel.ts`): shake and rail-joint thumps from position and speed, matching the joint knock in `audio.ts`; the exterior view also widens its lens (46 to 62) with speed. Off under reduced motion.

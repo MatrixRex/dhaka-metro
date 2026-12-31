@@ -48,6 +48,10 @@ export type SignKey =
   | 'entryB'
   | 'entryC'
   | 'entryD'
+  | 'entryE'
+  | 'entryF'
+  | 'entryG'
+  | 'entryH'
 
 const SIZE = 2048
 const GREEN = '#0b6b57',
@@ -57,7 +61,7 @@ const GREEN = '#0b6b57',
 /** Pixel layout: [x, y, w, h] on the 2048² canvas (y down). */
 const LAYOUT: Record<SignKey, [number, number, number, number]> = {
   nameBand: [0, 0, 2048, 256],
-  roundel: [0, 256, 768, 288],
+  roundel: [0, 256, 768, 228],
   exit: [768, 256, 640, 128],
   lift: [1408, 256, 640, 128],
   toilet: [1280, 544, 384, 160],
@@ -85,6 +89,10 @@ const LAYOUT: Record<SignKey, [number, number, number, number]> = {
   entryB: [1280, 384, 512, 128],
   entryC: [0, 544, 512, 128],
   entryD: [512, 544, 512, 128],
+  entryE: [0, 1440, 512, 128],
+  entryF: [512, 1440, 512, 128],
+  entryG: [1024, 1440, 512, 128],
+  entryH: [896, 1568, 512, 128],
 }
 
 function logo(c: CanvasRenderingContext2D, x: number, y: number, r: number) {
@@ -183,6 +191,18 @@ const pictLift = (c: CanvasRenderingContext2D, s: number) => {
   c.fillRect(s * 0.05, -s * 0.08, s * 0.2, s * 0.5)
 }
 
+/** Where each sign lies on an atlas, the same for every name: all a builder of meshes needs of it. */
+export function signRects(): Record<SignKey, Rect> {
+  const rect = {} as Record<SignKey, Rect>
+  for (const k of Object.keys(LAYOUT) as SignKey[]) {
+    const [x, y, w, h] = LAYOUT[k]
+    // half-texel inset against bleeding from neighbours
+    const e = 1.5
+    rect[k] = [(x + e) / SIZE, 1 - (y + h - e) / SIZE, (x + w - e) / SIZE, 1 - (y + e) / SIZE]
+  }
+  return rect
+}
+
 export function createSignAtlas(names: SignNames, bnFont = '"Noto Sans Bengali", "Nirmala UI", sans-serif'): SignAtlas {
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = SIZE
@@ -217,40 +237,28 @@ export function createSignAtlas(names: SignNames, bnFont = '"Noto Sans Bengali",
     fitText(c, names.en, w / 2 + h * 0.6, h * 0.52, w / 2 - h * 0.8)
   })
 
-  // Platform roundel (platform-10): white pill on a green ring.
+  // Station name plate on the platform sign: the whole white face of the capsule (the plate's
+  // outline is geometry, platform.ts). Bangla large and bold, a green rule, English under it.
   draw('roundel', (c, w, h) => {
-    c.clearRect(0, 0, w, h)
-    c.fillStyle = 'rgba(0,0,0,0)'
+    c.fillStyle = '#eef0ed'
     c.fillRect(0, 0, w, h)
-    const r = h / 2 - 6
-    c.fillStyle = '#f7f8f5'
-    c.beginPath()
-    c.moveTo(r + 6, 6)
-    c.lineTo(w - r - 6, 6)
-    c.arc(w - r - 6, h / 2, r, -Math.PI / 2, Math.PI / 2)
-    c.lineTo(r + 6, h - 6)
-    c.arc(r + 6, h / 2, r, Math.PI / 2, Math.PI * 1.5)
-    c.fill()
-    c.strokeStyle = '#c9cec9'
-    c.lineWidth = 6
-    c.stroke()
-    c.fillStyle = '#20302c'
+    c.fillStyle = '#14191a'
     c.textAlign = 'center'
     c.textBaseline = 'middle'
-    c.font = `bold ${Math.round(h * 0.3)}px ${bnFont}`
-    fitText(c, names.bn, w / 2, h * 0.36, w - 2 * r)
+    c.font = `bold ${Math.round(h * 0.4)}px ${bnFont}`
+    fitText(c, names.bn, w / 2, h * 0.34, w * 0.66)
     c.fillStyle = DARK_GREEN
-    c.fillRect(w * 0.24, h * 0.56, w * 0.52, h * 0.05)
-    c.fillStyle = '#20302c'
-    c.font = `${Math.round(h * 0.15)}px Arial`
-    fitText(c, names.en, w / 2, h * 0.76, w - 2 * r)
+    c.fillRect(w * 0.245, h * 0.565, w * 0.51, h * 0.072)
+    c.fillStyle = '#14191a'
+    c.font = `${Math.round(h * 0.17)}px Arial`
+    fitText(c, names.en, w / 2, h * 0.77, w * 0.6)
   })
 
   draw('exit', (c, w, h) => board(c, w, h, 'বাহির', 'Exit', pictExit, 'left', bnFont))
   draw('lift', (c, w, h) => board(c, w, h, 'লিফট', 'Lift', pictLift, 'up', bnFont))
 
   // Street entrance sign: green, the emblem on a white disc, Bangla over English, exit letter.
-  for (const L of ['A', 'B', 'C', 'D'] as const)
+  for (const L of 'ABCDEFGH')
     draw(('entry' + L) as SignKey, (c, w, h) => {
       c.fillStyle = GREEN
       c.fillRect(0, 0, w, h)
@@ -522,12 +530,6 @@ export function createSignAtlas(names: SignNames, bnFont = '"Noto Sans Bengali",
   texture.colorSpace = T.SRGBColorSpace
   texture.anisotropy = 8
   texture.flipY = true
-  const rect = {} as Record<SignKey, Rect>
-  for (const k of Object.keys(LAYOUT) as SignKey[]) {
-    const [x, y, w, h] = LAYOUT[k]
-    // half-texel inset against bleeding from neighbours
-    const e = 1.5
-    rect[k] = [(x + e) / SIZE, 1 - (y + h - e) / SIZE, (x + w - e) / SIZE, 1 - (y + e) / SIZE]
-  }
+  const rect = signRects()
   return { texture, rect, canvas }
 }

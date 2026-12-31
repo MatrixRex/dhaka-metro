@@ -1,6 +1,7 @@
 // The road network as a traffic graph: two directed links per road edge, the junctions with
 // their arms, moves and conflicts, and the pier islands in the carriageway.
-import { widthsAlong, type RoadEdge } from '../roads/types.ts'
+import { roundaboutIn, stripAt } from '../roads/strips.ts'
+import { widthsAlong, type Circle, type RoadEdge } from '../roads/types.ts'
 import type { Arm, BuildGraph, Junction, Link, Move, Obstacle, TrafficMap, TrafficParams } from './types.ts'
 
 /** Road ends this close are one joint. */
@@ -396,7 +397,7 @@ function uturnCubic(aP: V, tin: V, bP: V, tout: V, uIn: number, uOut: number, ra
   return Float32Array.from(pts)
 }
 
-function movesOf(j: Junction, links: Link[], inradius: number, params: TrafficParams, on: Ground): Move[] {
+function movesOf(j: Junction, links: Link[], inradius: number, params: TrafficParams, on: Ground, medians: Float32Array[], island?: Circle): Move[] {
   const moves: Move[] = []
   const bands: Float32Array[][] = []
   const p: Point = { x: 0, z: 0, tx: 0, tz: 0 }
@@ -419,6 +420,12 @@ function movesOf(j: Junction, links: Link[], inradius: number, params: TrafficPa
       uout: (b.inner[0] + b.outer[0]) / 2,
     }
   })
+  /** Whether a path from one arm to another runs across a median that is closed here. */
+  const barred = (a: (typeof ends)[number], b: (typeof ends)[number], points: Float32Array, uturn: boolean) => {
+    if (!medians.length || j.roundabout) return false
+    const driven = uturn ? points : shifted(points, (a.in0 + a.in1) / 2, (b.out0 + b.out1) / 2)
+    return medians.some((m) => crosses(driven, m))
+  }
   j.arms.forEach((from, f) => {
     const a = ends[f]
     const own: Move[] = []
@@ -432,7 +439,9 @@ function movesOf(j: Junction, links: Link[], inradius: number, params: TrafficPa
       const back = Math.hypot(b.p[0] - a.p[0], b.p[1] - a.p[1]) < 1
       let points: Float32Array
       if (j.roundabout) {
-        circlePath(path, j.x, j.z, Math.max(5, inradius * 0.45), a.p, a.tin, b.p, b.tout, back)
+        // The path is what vehicles keep to the left of: they drive in the middle of the road round the island.
+        const r = island ? Math.max(3, island.r + island.ring / 2 - (a.uin + b.uout) / 2) : Math.max(5, inradius * 0.45)
+        circlePath(path, j.x, j.z, r, a.p, a.tin, b.p, b.tout, back)
         points = Float32Array.from(path)
       } else if (turn === 'uturn') {
         points = uturnCubic(a.p, a.tin, b.p, b.tout, (a.in0 + a.in1) / 2, (b.out0 + b.out1) / 2, j.radius)
@@ -449,6 +458,7 @@ function movesOf(j: Junction, links: Link[], inradius: number, params: TrafficPa
         cubic(path, a.p, add(a.p, a.tin, k), add(b.p, b.tout, -k), b.p)
         points = Float32Array.from(path)
       }
+      if (barred(a, b, points, turn === 'uturn')) return
       const weight =
         f === t ? 0 : (turn === 'straight' ? 3 : 1) * Math.max(3, to.width) * RANK_WEIGHT[to.rank]
       const move: Move = { id: moves.length + own.length, from: f, to: t, turn, weight, path: points, length: lengthOf(points), conflicts: [] }
@@ -583,9 +593,9 @@ export function onRoad(edge: RoadEdge, x: number, z: number) {
 export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, obstacles = []) => {
   let links: Link[] = []
   const edges = new Map(network.edges.map((e) => [e.id, e]))
-  // Closed roads are left out altogether, so that no turn leads into one.
+  // Closed and internal roads are left out altogether, so that no turn leads into one.
   const closed = map.closed ?? []
-  const open = closed.length ? network.edges.filter((e) => !closed.some(([x, z]) => onRoad(e, x, z))) : network.edges
+  const open = network.edges.filter((e) => !e.profile.internal && !closed.some(([x, z]) => onRoad(e, x, z)))
   for (const edge of open) {
     if (edge.rank > 3 || edge.points.length < 4) continue
     const pair = makeLinks(edge, links.length)
@@ -595,7 +605,8 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
   const ends: End[] = links.map((out) => ({ x: out.x[0], z: out.z[0], out }))
 
   // Which junction outline each end lies on.
-  const found = network.junctions.map((j) => {
+  // The cap of a dead end is no junction.
+  const found = network.junctions.filter((j) => !j.cap).map((j) => {
     const b = boxOf(j.outline)
     return { j, box: [b[0] - ARM_REACH, b[1] - ARM_REACH, b[2] + ARM_REACH, b[3] + ARM_REACH], ends: [] as End[] }
   })
@@ -643,8 +654,10 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
   }
 
   const shape = found.map((f) => {
-    const c = centroid(f.j.outline)
-    return { ...c, inradius: ringDistance(c.x, c.z, f.j.outline) }
+    const c = centroid(f.j.outline),
+      island = roundaboutIn(network, f.j)
+    if (island) Object.assign(c, { x: island.x, z: island.z })
+    return { ...c, inradius: ringDistance(c.x, c.z, f.j.outline), island }
   })
   const officer = found.map((f) => f.ends.length >= 3 && f.ends.filter((end) => end.out.rank <= 1).length >= 3)
   // What each road out of a junction comes to: a scrap, or another junction close by.
@@ -668,7 +681,7 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
     }
   })
   // A circle keeps to itself: its paths only make sense round its own centre.
-  const circle = found.map((f, i) => f.ends.length >= 3 && shape[i].inradius >= ROUNDABOUT_INRADIUS)
+  const circle = found.map((f, i) => !!shape[i].island || (f.ends.length >= 3 && shape[i].inradius >= ROUNDABOUT_INRADIUS))
   const root = found.map((_, i) => i)
   const members = found.map((_, i) => [i])
   short.sort((p, q) => p.length - q.length || p.a - q.a || p.b - q.b)
@@ -697,6 +710,7 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
 
   const junctions: Junction[] = []
   const inradius: number[] = []
+  const islands: (Circle | undefined)[] = []
   const areas: Patch[][] = []
   for (const group of members) {
     const own = group.flatMap((i) => found[i].ends).filter((end) => !removed.has(end.out))
@@ -737,6 +751,7 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
     arms.sort((a, b) => a.bearing - b.bearing)
     arms.forEach((a, i) => (a.index = i))
     areas.push(group.map((i) => patch(found[i].j.outline)))
+    islands.push(shape[group[0]].island)
     inradius.push(Math.min(...group.map((i) => shape[i].inradius)))
     const reach = merged ? arms.reduce((sum, a) => sum + Math.hypot(a.x - c.x, a.z - c.z), 0) / arms.length : 0
     junctions.push({
@@ -745,8 +760,8 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
       z: c.z,
       radius: Math.max(Math.sqrt(area / Math.PI), reach),
       rank: Math.min(...group.map((i) => found[i].j.rank)),
-      // Only as marked: the road data has no centre islands, so a guessed circle is one nobody sees.
-      roundabout: false,
+      // Only one with an island, or as marked: a guessed circle is one nobody sees.
+      roundabout: !!shape[group[0]].island,
       control: 'free',
       arms,
       moves: [],
@@ -838,7 +853,7 @@ export const buildTrafficGraph: BuildGraph = (network, map: TrafficMap, params, 
   for (const j of junctions) {
     j.control =
       j.roundabout || (j.arms.length >= 4 && j.arms.filter((a) => a.rank <= 1).length >= 4) ? 'police' : 'free'
-    j.moves = movesOf(j, links, inradius[j.id], params, groundOf(areas[j.id]))
+    j.moves = movesOf(j, links, inradius[j.id], params, groundOf(areas[j.id]), [...new Set(j.arms.flatMap((a) => stripAt(network, a.x, a.z)?.strip?.points ?? []))], islands[j.id])
   }
   for (const mark of map.junctions) {
     if (mark.signal === undefined) continue

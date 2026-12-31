@@ -6,16 +6,24 @@ import { mergeSteps, type Part } from './merge'
 import { stations } from './sim'
 import { loadCorridor } from './corridor'
 import { cityStream } from './stream'
-import { createGameRoads, getRoadsMode, type GameRoads, type RoadsMode } from './roads/game'
+import { createGameRoads, getRoadsMode, type GameRoads, type RoadSource, type RoadsMode } from './roads/game'
 import { loadRoads } from './roads/network'
-import { createRoadSections } from './roads/section'
+import { createRoadSections, type RoadSections } from './roads/section'
+import type { RoadNetwork } from './roads/types'
 import { createGameViaduct, getViaductMode, type GameViaduct, type ViaductMode } from './viaductgen/game'
 import { planLine6 } from './viaductgen/plan'
-import { viaductSections } from './viaduct.sections.data'
+import { metroPlanData } from './metro/pillars.data'
+import { yardData, yardLine } from './metro/yard.data'
+import { lineCurve } from './metro/yard-edit'
+import { layYard } from './metro/yard'
+import { portsOf, type PortStation } from './metro/ports'
+import { createYard } from './viaductgen/yard'
 import { night, patch } from './nightlight'
 import { createTerrainMaterial } from './terrain/material'
 import { buildKitStation, updateStations } from './stations'
-import { stationSpan } from './stationsite'
+import type { StationMade, StationSource } from './stationmeshes'
+import { siteOf, stationSpan } from './stationsite'
+import { alike, lineStretch } from './linefollow'
 import type { Corridor } from './corridor'
 import type { FleetKit } from './kits'
 import { LOD_CONFIG, getActiveProfile, pickThresholdsLod } from './lod/index.ts'
@@ -124,19 +132,26 @@ class Batch {
   }
 }
 const base = -14
-function* station(scene: T.Object3D, index: number) {
+/** What a station's meshes stand relative to. */
+function originOf(index: number) {
+  const centre = bend(2.15, 60 - stations[index].at)
+  return new T.Vector3(centre.x, 0, centre.z)
+}
+function* station(scene: T.Object3D, index: number, made?: StationMade) {
   seed = seedFor(1000 + index)
   const { at } = stations[index],
     z = 60 - at,
-    centre = bend(2.15, z),
-    origin = new T.Vector3(centre.x, 0, centre.z),
+    origin = originOf(index),
     // Small fittings receive shadows but stay out of the shadow pass.
     fittings = new Batch(origin),
     fit = fittings.add.bind(fittings)
-  yield* buildKitStation(scene, index, origin, corridor)
+  yield* buildKitStation(scene, index, origin, made)
+  // On an island they wait clear of the stair wells and face out to the track on their own side.
+  const island = siteOf(stations[index]).kind === 'island'
   for (const s of [-1, 1]) {
+    const facing = island ? -s : s
     for (let j = 0; j < 23; j++) {
-      const px = 2.15 + s * (4.45 + rand() * 0.6),
+      const px = 2.15 + s * (island ? 3.45 + rand() * 0.5 : 4.45 + rand() * 0.6),
         pz = T.MathUtils.clamp(z - 61 + j * 5.4 + rand() * 1.6, z - 61, z + 61)
       const clothing = pick(['#d8d1bc', '#cd5839', '#286870', '#c2903e', '#544873', '#c74d63', '#20364b'])
       const ht = 0.86 + rand() * 0.21
@@ -153,14 +168,14 @@ function* station(scene: T.Object3D, index: number) {
       ) => fit(px + dx, 1.095 + y * ht, pz + dz, w, h * ht, d, color, solid, geo)
       for (let leg of [-1, 1]) {
         person(0, 0.42, 0.112 * leg, 0.174, 0.79, 0.169, '#2c3541')
-        person(-s * 0.055, 0.047, 0.112 * leg, 0.28, 0.092, 0.16, '#1e2829', box)
+        person(-facing * 0.055, 0.047, 0.112 * leg, 0.28, 0.092, 0.16, '#1e2829', box)
         person(0, 1.075, 0.246 * leg, 0.115, 0.525, 0.134, clothing)
         person(0, 0.813, 0.246 * leg, 0.113, 0.125, 0.108, skin, head)
       }
       person(0, 1.08, 0, 0.28, 0.716, 0.43, clothing)
       person(0, 1.43, 0, 0.27, 0.21, 0.425, clothing, head)
       person(0, 1.59, 0, 0.244, 0.317, 0.216, skin, head)
-      person(0.026 * s, 1.672, 0, 0.244, 0.205, 0.238, '#302825', head)
+      person(0.026 * facing, 1.672, 0, 0.244, 0.205, 0.238, '#302825', head)
     }
     yield
   }
@@ -188,83 +203,187 @@ function* chunk(railGroup: T.Group, j: number) {
   yield* rails.finish(railGroup)
 }
 
-type Piece = { from: number; to: number; rail: boolean; groups: T.Group[]; build: () => Generator }
+type Piece = {
+  from: number
+  to: number
+  rail: boolean
+  groups: T.Group[]
+  build: (group: T.Group) => Generator
+  /** A station: what it is built of and where it lies, and that of the one shown. */
+  shape?: () => unknown
+  made?: unknown
+  /** Built from a line that has changed since: shown until the new one is ready. */
+  stale?: boolean
+  /** Which station, when a builder may make it; what was asked of it, what came back, and whether it could not. */
+  index?: number
+  asked?: unknown
+  got?: { shape: unknown; made: StationMade }
+  failed?: boolean
+}
+
+/** Bytes of a station put up in another's place that go to the graphics card in one frame: all of it at once blocks. */
+const UPLOAD = 3e6
+
+/** Lets a few more of the meshes be uploaded, from `at` on; where it got to. */
+function reveal(meshes: T.Mesh[], at: number) {
+  for (let bytes = 0; at < meshes.length && bytes < UPLOAD; at++) {
+    const { geometry } = (meshes[at].visible = true, meshes[at])
+    for (const a of Object.values(geometry.attributes)) bytes += a.array.byteLength
+    bytes += geometry.index?.array.byteLength ?? 0
+  }
+  return at
+}
 
 /** Builds the line around the train a few milliseconds at a time and drops what falls behind. */
 function stream(scene: T.Object3D, includeLegacyGuideway = true) {
   const pieces: Piece[] = []
   const piece = (from: number, to: number, rail: boolean, build: (group: T.Group) => Generator) => {
-    const p: Piece = {
-      from,
-      to,
-      rail,
-      groups: [],
-      build: () => {
-        const group = new T.Group()
-        group.userData.layer = rail ? 'deck' : 'stations'
-        p.groups = [group]
-        return build(group)
-      },
-    }
+    const p: Piece = { from, to, rail, groups: [], build }
     pieces.push(p)
+    return p
   }
   const end = stations[stations.length - 1].at + 250
   if (includeLegacyGuideway) {
     for (let j = -3; j <= Math.ceil((end + AHEAD) / CHUNK); j++)
       piece(CHUNK * (j - 1), CHUNK * j, true, (group) => chunk(group, j))
   }
-  stations.forEach(({ at }, i) => piece(...stationSpan(at), false, (group) => station(group, i)))
+  stations.forEach((st, i) => {
+    const p = piece(...stationSpan(st), false, (group) => {
+      const made = p.got?.made
+      p.got = undefined
+      return station(group, i, made)
+    })
+    p.index = i
+    p.shape = () => {
+      const { at, ...own } = stations[i]
+      return [JSON.stringify(own.entrances), own, stations[0].en, stations.at(-1)!.en, lineStretch(...stationSpan(stations[i]))]
+    }
+  })
 
   const built = new Set<Piece>()
-  let job: { piece: Piece; work: Generator } | undefined
+  /** `upload`: built, and in the scene with nothing drawn until all of it is on the graphics card. */
+  let job: { piece: Piece; work: Generator; group: T.Group; made: unknown; upload?: { meshes: T.Mesh[]; at: number } } | undefined
+  let source: StationSource | undefined
+  /** Whether p can be started on: with a builder, a station only once that has sent it, which is asked for here. */
+  function ready(p: Piece, budget: number) {
+    if (p.index === undefined || !source || budget <= 0 || p.failed) return true
+    const shape = p.shape!()
+    if (p.got && alike(p.got.shape, shape)) return true
+    p.got = undefined
+    if (p.asked === undefined) {
+      const taken = source(p.index, originOf(p.index), (made) => {
+        const asked = p.asked
+        p.asked = undefined
+        if (!made) p.failed = true
+        else if (alike(asked, p.shape!())) p.got = { shape: asked, made }
+      })
+      if (taken) p.asked = shape
+    }
+    return false
+  }
   const near = (p: Piece, at: number, keep: number) =>
     p.to >= at - BEHIND - keep && p.from <= at + AHEAD + keep
-  function next(at: number) {
-    let best: Piece | undefined
+  const wanted = (p: Piece) => !built.has(p) || !!p.stale
+  function next(at: number, budget: number) {
     const gap = (p: Piece) => Math.abs((p.from + p.to) / 2 - at)
-    for (const p of pieces)
-      if (!built.has(p) && near(p, at, 0) && (!best || gap(p) < gap(best))) best = p
-    return best
+    const due = pieces.filter((p) => wanted(p) && near(p, at, 0)).sort((a, b) => gap(a) - gap(b))
+    return due.find((p) => ready(p, budget))
+  }
+  function free(group: T.Group) {
+    scene.remove(group)
+    group.userData.release?.()
+    group.traverse((child) => {
+      const mesh = child as T.Mesh<T.BufferGeometry, T.MeshLambertMaterial>
+      if (!mesh.isMesh) return
+      // Materials are shared, apart from each station's banner.
+      if (mesh.material.userData.own) {
+        mesh.material.map!.dispose()
+        mesh.material.dispose()
+      }
+      mesh.geometry.dispose()
+    })
+  }
+  /** Gives up what is being put together, and frees what it took. */
+  function abandon() {
+    if (!job) return
+    if (job.upload) free(job.group)
+    else job.work.return(undefined)
+    job = undefined
   }
   function dispose(p: Piece) {
-    for (const group of p.groups) {
-      scene.remove(group)
-      group.userData.release?.()
-      for (const child of group.children) {
-        const mesh = child as T.Mesh<T.BufferGeometry, T.MeshLambertMaterial>
-        // Materials are shared, apart from each station's banner.
-        if (mesh.material.userData.own) {
-          mesh.material.map!.dispose()
-          mesh.material.dispose()
-        }
-        mesh.geometry.dispose()
-      }
-    }
+    p.groups.forEach(free)
     built.delete(p)
+    p.stale = false
+    p.got = undefined
   }
   function update(at: number, budget: number) {
-    for (const p of built) if (!near(p, at, KEEP)) dispose(p)
-    if (job && !near(job.piece, at, KEEP)) {
-      // Lets a half built station free what it took.
-      job.work.return(undefined)
-      job = undefined
-    }
+    for (const p of built) if (!near(p, at, p.stale ? 0 : KEEP)) dispose(p)
+    if (job && !near(job.piece, at, KEEP)) abandon()
     const start = performance.now()
     do {
       if (!job) {
-        const p = next(at)
+        const p = next(at, budget)
         if (!p) return
-        job = { piece: p, work: p.build() }
+        const group = new T.Group()
+        group.userData.layer = p.rail ? 'deck' : 'stations'
+        job = { piece: p, group, made: p.shape?.(), work: p.build(group) }
       }
-      if (job.work.next().done) {
-        scene.add(...job.piece.groups)
-        built.add(job.piece)
-        job = undefined
+      if (job.upload) {
+        const { meshes, at: from } = job.upload
+        // One lot a frame.
+        if (from < meshes.length) return void (job.upload.at = reveal(meshes, from))
+        for (const mesh of meshes) mesh.geometry.setDrawRange(0, Infinity)
+      } else {
+        if (!job.work.next().done) continue
+        // Only one that takes another's place, in the Studio: what stands is shown until then.
+        if (source && budget > 0 && built.has(job.piece)) {
+          const meshes: T.Mesh[] = []
+          job.group.traverse((o) => {
+            const mesh = o as T.Mesh
+            if (!mesh.isMesh || !mesh.visible) return
+            mesh.visible = false
+            mesh.geometry.setDrawRange(0, 0)
+            meshes.push(mesh)
+          })
+          scene.add(job.group)
+          job.upload = { meshes, at: 0 }
+          continue
+        }
       }
+      const { piece: p, group, made } = job
+      if (built.has(p)) dispose(p)
+      p.groups = [group]
+      p.made = made
+      scene.add(group)
+      built.add(p)
+      job = undefined
     } while (performance.now() - start < budget)
   }
-  const pending = (at: number) => pieces.filter((p) => !built.has(p) && near(p, at, 0)).length
-  return { built, update, pending }
+  /** The line is another now: the stations that lie elsewhere or are built otherwise are built again. */
+  function reline() {
+    for (const p of pieces) {
+      if (!p.shape) continue
+      const i = pieces.filter((q) => q.shape).indexOf(p)
+      ;[p.from, p.to] = stationSpan(stations[i])
+      const now = p.shape()
+      p.stale = built.has(p) && !alike(p.made, now)
+      if (job?.piece === p && !alike(job.made, now)) abandon()
+    }
+  }
+  const pending = (at: number) => pieces.filter((p) => wanted(p) && near(p, at, 0)).length
+  /** Stations are built by this from now on, except where `update` has no budget. */
+  const useBuilder = (next: StationSource) => void (source = next)
+  return { built, update, pending, reline, useBuilder }
+}
+
+/** An edited map to show in place of the baked one: no traffic, and the roads worked out elsewhere. */
+export type LiveData = {
+  corridor: Corridor
+  network: RoadNetwork
+  sections: RoadSections
+  roads: RoadSource
+  /** Materials whose meshes come later: their shaders can be built meanwhile. */
+  warm(materials: T.Material[]): void
 }
 
 export async function scenery(
@@ -282,11 +401,13 @@ export async function scenery(
    * meshes) and leaves the rest to updateScene. For the Studio; the game builds it all.
    */
   nearOnly = false,
+  /** The world's data from somewhere else than the baked files (the Studio's live view). */
+  live?: LiveData,
 ) {
   const timed = <V>(step: string, work: Promise<V>) => work.then((value) => (mark(step, true), value))
   const [surfaces, lineData, vehicles] = await Promise.all([
     timed('surface textures', loadSurfaces()),
-    timed('corridor data', loadCorridor()),
+    timed('corridor data', live ? Promise.resolve(live.corridor) : loadCorridor()),
     fleet,
   ])
   mark('scenery: surfaces + corridor')
@@ -298,12 +419,12 @@ export async function scenery(
   let sharedSections: ReturnType<typeof createRoadSections> | undefined
   if (roadsMode !== 'old' || viaductMode === 'new') {
     await stage(43, 'Loading road network…', roadsMode === 'mirpur' ? 'Mirpur 10' : 'MRT Line 6')
-    sharedNetwork = await loadRoads('./route/roads.bin.gz')
+    sharedNetwork = live?.network ?? (await loadRoads('./route/roads.bin.gz'))
     mark('loadRoads (fetch + decode)')
-    sharedSections = createRoadSections(sharedNetwork)
+    sharedSections = live?.sections ?? createRoadSections(sharedNetwork)
     mark('createRoadSections')
   }
-  const viaductPlan = viaductMode === 'new' ? planLine6(sharedSections, viaductSections) : undefined
+  const viaductPlan = viaductMode === 'new' ? planLine6(sharedSections, metroPlanData) : undefined
   mark('planLine6')
   let roads: GameRoads | undefined
   if (roadsMode !== 'old') {
@@ -312,22 +433,33 @@ export async function scenery(
       network: sharedNetwork,
       sections: sharedSections,
       pillars: viaductPlan?.footprints,
+      source: live?.roads,
     })
+    live?.warm(roads.materials)
     mark('createGameRoads (islands, split, road textures)')
   }
   let viaduct: GameViaduct | undefined
   if (viaductMode === 'new') {
     await stage(44, 'Loading viaduct materials…', 'MRT Line 6')
-    viaduct = await createGameViaduct(world, sharedSections, viaductPlan)
+    viaduct = await createGameViaduct(world, sharedSections, viaductPlan, start)
     mark('createGameViaduct (textures, materials)')
   }
+  // The drawn tracks beside the line, in the viaduct's own material.
+  const yard = viaduct && createYard(world, viaduct.materials)
+  yard?.setPlan(viaduct!.plan.segments)
+  const yardStations = (yardLine as { stations?: PortStation[] }).stations ?? []
+  const yardCurve = lineCurve(yardLine.points, yardLine.spans, yardStations)
+  yard?.set(layYard(yardData, undefined, yardCurve, false, yardLine.links, portsOf(yardStations, yardCurve)))
+  yard?.update()
   await stage(45, 'Building city scenery…', 'Map data © OpenStreetMap contributors')
   const skipRoad = roads ? (roads.mode === 'new' ? 'all' : roads.covers) : undefined
   const roadData =
     roads?.mode === 'new'
-      ? { network: roads.network, groundAt: roads.sections.groundAt, islands: roads.islands }
+      ? { network: roads.network, groundAt: roads.sections.groundAt, islands: roads.islands, medianBushes: roads.medianBushes }
       : undefined
-  const city = cityStream(world, corridor, surfaces.asphalt, vehicles, skipRoad, roadData, clock)
+  const city = cityStream(world, corridor, surfaces.asphalt, vehicles, skipRoad, roadData, clock, !live)
+  // Kinds of land the map has none of yet may be drawn on it.
+  live?.warm(city.landMaterials)
   // Merged chunks carry their tints per vertex.
   for (const m of [solid, bulbs, concrete, platform, trackBed, surfaces.asphalt])
     (m as T.MeshLambertMaterial).vertexColors = true
@@ -416,14 +548,21 @@ export async function scenery(
     corridor,
     roads,
     viaduct,
+    yard,
     vehicles,
     traffic: city.traffic,
     trafficDebug: city.trafficDebug,
     trees: city.trees,
+    setLand: city.setLand,
+    footbridges: city.footbridges,
+    walls: city.walls,
     buildings: city.buildings,
     steel: surfaces.steel,
     /** Station and guideway sections still to be built around chainage `at`. */
     linePending: line.pending,
+    /** The line was edited while the world stands (the Studio). */
+    relineStations: line.reline,
+    useStationBuilder: line.useBuilder,
     setStationDebug(on: boolean) {
       if (on === stationDebugOn) return
       stationDebugOn = on
@@ -444,10 +583,12 @@ export async function scenery(
       }
       return { near, mid }
     },
-    updateScene: (p: number, far: number, budget = 3) => {
+    updateScene: (p: number, far: number, budget = 3, eye?: { x: number; z: number }) => {
       // The ground stays under the train, in render space.
       const here = bend(0, -p)
-      ground.position.set(here.x + world.position.x, base - 0.01, here.z + world.position.z)
+      // Far from the line (the depot, seen in the Studio) it is under the eye instead: it only reaches so far.
+      const at = eye && Math.hypot(eye.x - here.x, eye.z - here.z) > 600 ? eye : here
+      ground.position.set(at.x + world.position.x, base - 0.01, at.z + world.position.z)
       const began = performance.now()
       line.update(p, budget)
       // Share the frame's streaming budget across viaduct, city, and roads.
@@ -455,6 +596,7 @@ export async function scenery(
       const used = performance.now() - began
       city.update(p, far, Math.max(1, budget - used))
       roads?.update(p, far, Math.max(1, budget - (performance.now() - began)))
+      yard?.update(Math.max(1, budget - (performance.now() - began)))
       const prof = getActiveProfile()
       const stationDetailRange = STATION_LOD.detailRange * prof.distanceScale
       const stationHyst = LOD_CONFIG.classes.large.hysteresis
