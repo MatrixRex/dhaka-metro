@@ -1,5 +1,5 @@
 // What hangs in the opening: strips of packets.
-import { KIND } from '../material.ts'
+import { KIND } from '../kinds.ts'
 import { jitter, type Kit, type V } from './ctx.ts'
 
 /** Packets gather dust: none hangs as bright as its picture. */

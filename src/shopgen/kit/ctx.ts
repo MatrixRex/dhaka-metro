@@ -3,7 +3,7 @@
 import * as T from 'three'
 import type { Rect } from '../assets'
 import type { Builder, Look } from '../build.ts'
-import { KIND } from '../material.ts'
+import { KIND } from '../kinds.ts'
 import type { ShopSurfaces, SurfaceName } from '../shared'
 
 export type { Look }

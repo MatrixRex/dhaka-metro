@@ -5,7 +5,7 @@ import type * as T from 'three'
 import type { ShopArt } from './assets'
 import { Builder } from './build.ts'
 import type { Lamp, SignPlan } from './layout'
-import { KIND } from './material'
+import { KIND } from './kinds.ts'
 import { INSIDE } from './kit/back.ts'
 import { drinksCooler } from './kit/coolers.ts'
 import { createKit, type TargetMeta } from './kit/ctx.ts'
@@ -26,7 +26,7 @@ const SIGN_Z = 0.07
 
 export const FOOD_SIGN: SignPlan = {
   layout: 'twotone', x: 0, y: Y(152, SIGN_Z), w: X(1162, SIGN_Z) - X(30, SIGN_Z), h: Y(15, SIGN_Z) - Y(152, SIGN_Z),
-  bn: 'নিউ ঢাকা হোটেল', en: 'NEW DHAKA HOTEL', line: '', lines: [], bg: '#efece0', fg: '#1d4e9f', accent: '#c4261d',
+  bn: 'নিউ ঢাকা হোটেল', en: 'NEW DHAKA HOTEL', line: '', lines: [], dishes: [7], bg: '#efece0', fg: '#1d4e9f', accent: '#c4261d',
   lightbox: false, fade: 0.25, seed: 5,
 }
 

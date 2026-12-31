@@ -24,7 +24,7 @@ export interface EnvTuning {
   daySun: number
 }
 
-export type AdapterGroup = 'Shaders' | 'World & Infra' | 'Assets' | 'Shopfronts' | 'Nature'
+export type AdapterGroup = 'Shaders' | 'World & Infra' | 'Assets' | 'Shopfronts' | 'Building kit' | 'Nature'
 
 export interface MountedAdapter {
   presets?: CameraPreset[]

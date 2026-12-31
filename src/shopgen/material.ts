@@ -11,10 +11,8 @@ import type { ShopSurfaces } from './shared'
 import type { Lamp } from './layout'
 import defaults from './params.json' with { type: 'json' }
 
-/** What a vertex is (aData.x). */
-export const KIND = { paint: 0, sprite: 1, art: 2, shutter: 3, sign: 4, lamp: 5, tin: 6, jar: 7, surf: 8, cloth: 9 } as const
-export const LAMPS = 4
-export const MAX_SHOPS = 16
+import { KIND, LAMPS, MAX_SHOPS } from './kinds.ts'
+export { KIND, LAMPS, MAX_SHOPS }
 const ROW = LAMPS * 2 + 1
 
 const PARS = /* glsl */ `
@@ -24,7 +22,7 @@ uniform highp sampler2DArray uSurfColor, uSurfRelief;
 uniform sampler2D uGrunge, uCloth;
 uniform vec4 uShutter;
 uniform vec2 uSlats, uAtlas;
-uniform float uWindows, uWeather, uTime;
+uniform float uWindows, uWeather, uTime, uBaked, uLitFraction;
 uniform float uInteriorDark, uLampDay, uLampNight, uLampGlow, uLightbox, uSlatRelief, uBakedEdge, uBounce;
 varying vec3 vShopColor, vShopPos, vShopNormal;
 varying vec2 vTile, vShop;
@@ -76,7 +74,91 @@ vec3 sLamps(vec3 P, vec3 N, float shine, out vec3 spec) {
   }
   return sum;
 }
+// --- the upper floors' glass (kind 10) ---
+// the room behind a showroom's pane, traced from the eye: p metres on the pane, d the ray along, up and into the room
+vec3 sRoom(vec2 p, vec2 size, vec3 d, float seed, vec3 accent) {
+  float x0 = -0.5, x1 = size.x + 0.5, y0 = -0.14, y1 = size.y + 0.25, deep = 3.8;
+  vec3 o = vec3(p, 0.0);
+  float tz = deep / d.z;
+  float tx = d.x > 1e-4 ? (x1 - p.x) / d.x : d.x < -1e-4 ? (x0 - p.x) / d.x : 1e5;
+  float ty = d.y > 1e-4 ? (y1 - p.y) / d.y : d.y < -1e-4 ? (y0 - p.y) / d.y : 1e5;
+  float t = min(tz, min(tx, ty));
+  vec3 q = o + d * t;
+  vec3 wallC = mix(vec3(0.72, 0.72, 0.7), vec3(0.74, 0.66, 0.54), step(0.5, fract(seed * 17.3)));
+  float tv = step(0.62, fract(seed * 5.9));
+  vec3 col;
+  if (t == ty && d.y > 0.0) {
+    // ceiling, with long light panels
+    vec2 c = vec2(fract(q.x / 1.1 + seed), fract(q.z / 1.3));
+    float strip = step(0.36, c.x) * step(c.x, 0.64) * step(0.14, c.y) * step(c.y, 0.9);
+    col = mix(vec3(0.42), vec3(2.1), strip);
+  } else if (t == ty) {
+    // a polished tile floor that catches the lights
+    vec2 g = abs(fract(q.xz / 0.6) - 0.5);
+    col = vec3(0.5, 0.47, 0.42) * (1.0 - 0.18 * step(0.47, max(g.x, g.y)));
+    col += 0.3 * smoothstep(0.3, 0.0, abs(fract(q.x / 1.1 + seed) - 0.5)) * smoothstep(0.2, 1.0, q.z / deep);
+    col *= 1.0 - 0.35 * smoothstep(deep - 0.6, deep, q.z);
+  } else {
+    // back and side walls: lit shelves of boxed phones, or a wall of televisions
+    float u = t == tz ? q.x : q.z + 7.0, h = q.y;
+    col = wallC;
+    if (h > y1 - 0.55) col = accent * 1.3;
+    else if (t == tz && tv > 0.5) {
+      vec2 c = vec2(u / 1.05, (h - 0.55) / 0.72), f = fract(c);
+      if (h > 0.55 && h < 1.99 && f.x > 0.07 && f.x < 0.93 && f.y > 0.1 && f.y < 0.9) {
+        float k = sHash(floor(c) + seed * 9.0);
+        col = sHue(vec3(0.1, 0.35, 0.75), k * 6.0) * (0.5 + 1.0 * f.y) + 0.35 * step(abs(f.x - f.y), 0.12);
+      } else if (h < 0.5) col = vec3(0.14, 0.12, 0.1);
+    } else {
+      vec2 c = vec2(u / 0.2, h / 0.42), f = fract(c);
+      float k = sHash(floor(c) + seed * 13.0);
+      if (h > 0.2 && h < y1 - 0.65) {
+        if (f.y < 0.1) col = vec3(0.16, 0.14, 0.12);
+        else if (f.y < 0.66 && f.x > 0.18 && f.x < 0.82) col = k < 0.3 ? vec3(0.04, 0.05, 0.07) : k < 0.55 ? vec3(0.95) : sHue(vec3(0.6, 0.14, 0.1), k * 14.0);
+        else col *= 0.75 + 0.45 * f.y;
+      }
+      // a brand bay breaks the run
+      if (t == tz && abs(q.x - size.x * (0.25 + 0.5 * fract(seed * 3.7))) < 0.42 && h > 0.2) col = h > 1.55 ? accent * 1.5 : h > 0.95 && h < 1.45 ? vec3(0.9) : accent * 0.55;
+    }
+    col *= 0.7 + 0.45 * smoothstep(y0, y1, h);
+  }
+  // two rows of display tables, their tops toward the eye looking down, far row first
+  for (int i = 1; i >= 0; i--) {
+    float near = 0.75 + float(i) * 1.45, far = near + 0.55, top = y0 + 0.82;
+    float pitch = 1.25, shift = fract(seed * (7.0 + float(i) * 4.0)) * pitch;
+    if (d.y < -1e-4) {
+      float tt = (top - p.y) / d.y;
+      vec3 h = o + d * tt;
+      float u = mod(h.x + shift, pitch);
+      if (tt < t && h.z > near && h.z < far && u < 0.9 && h.x > x0 && h.x < x1) {
+        vec2 c = vec2(u / 0.18, (h.z - near) / 0.27), f = fract(c);
+        bool phone = f.x > 0.22 && f.x < 0.78 && f.y > 0.15 && f.y < 0.82;
+        col = phone ? (sHash(floor(c) + seed) < 0.5 ? vec3(0.05, 0.08, 0.14) : vec3(0.25, 0.5, 0.8)) : vec3(0.82, 0.8, 0.76);
+        t = tt;
+      }
+    }
+    float tf = near / d.z;
+    vec3 h = o + d * tf;
+    float u = mod(h.x + shift, pitch);
+    if (tf < t && h.y < top && h.y > y0 && u < 0.9 && h.x > x0 && h.x < x1) {
+      col = h.y > top - 0.07 ? vec3(0.9) : h.y > top - 0.2 ? accent : u < 0.06 || u > 0.84 || h.y < y0 + 0.12 ? vec3(0.08) : vec3(0.5, 0.49, 0.46);
+      t = tf;
+    }
+  }
+  return col;
+}
+// what an outside pane mirrors, stylised: sky above an uneven line of the buildings across the road
+vec3 sMirror(vec3 r, float along) {
+  float u = r.x / max(r.z, 0.25) * 2.0 + along * 0.22;
+  float line = -0.52 + 0.32 * sNoise(vec2(u * 0.9, 3.0)) + 0.14 * step(0.5, sNoise(vec2(u * 2.7, 9.0))) + r.y * 0.1;
+  vec3 sky = mix(vec3(0.55, 0.66, 0.76), vec3(0.2, 0.36, 0.62), clamp((r.y - line) * 1.3, 0.0, 1.0));
+  vec2 w = vec2(u * 7.0, (r.y - line) * 16.0);
+  vec3 town = mix(vec3(0.13, 0.14, 0.14), vec3(0.34, 0.3, 0.25), sHash(vec2(floor(u * 1.8), 4.0)));
+  town *= 1.0 - 0.35 * step(0.5, fract(w.x)) * step(0.5, fract(w.y));
+  return mix(town, sky, smoothstep(-0.015, 0.015, r.y - line));
+}
 `
+;
 
 const SURFACE = /* glsl */ `
 // 16 or 32 over the kind: a surface like any other by day, lit from within after dark, cool or warm
@@ -94,6 +176,7 @@ float sRough = 0.85;
 vec3 sRelief = vec3(0.5, 0.5, 0.85);
 float sSlat = 0.0, sSlatFade = 0.0;
 bool sPainted = false;
+vec3 sGlass = vec3(0.0), sPane = vec3(0.0);
 
 vec4 art = texture2D(map, vMapUv);
 float itemId = floor(texture2D(uIds, vMapUv).r * 255.0 + 0.5);
@@ -258,6 +341,85 @@ if (kind == 1) {
 } else if (kind == 5) {
   sGlow = vShopColor * uLampGlow * mix(0.35, 1.0, uWindows);
   albedo = vec3(0.6);
+} else if (kind == 10) {
+  // glass: tint says which (0 flat's window, 1 office, 2 bank, 3 market, 4 showroom), data a pane's width in metres
+  int gt = int(vData.z + 0.5);
+  vec2 p = vLocal.xy, size = vLocal.zw;
+  float cols = vData.y > 0.01 ? max(1.0, floor(size.x / vData.y + 0.5)) : 1.0;
+  float rows = gt == 3 ? max(1.0, floor(size.y / 0.82 + 0.5)) : gt == 2 ? max(1.0, floor(size.y / 1.1 + 0.5)) : 1.0;
+  vec2 pane = size / vec2(cols, rows);
+  vec2 cell = min(floor(p / pane), vec2(cols, rows) - 1.0), q = p / pane - cell;
+  float r1 = sHash(cell + seed * 41.0), r2 = sHash(cell.yx + seed * 73.0 + 2.0);
+  vec3 Nv = normalize(mat3(viewMatrix) * normalize(vShopNormal));
+  vec3 upV = normalize(mat3(viewMatrix) * vec3(0.0, 1.0, 0.0));
+  vec3 Tv = normalize(cross(upV, Nv));
+  vec3 V = normalize(-vViewPosition);
+  vec3 d = vec3(dot(V, Tv), dot(V, upV), max(-dot(V, Nv), 0.08));
+  float along = dot(vShopPos.xz, normalize(vec2(vShopNormal.z, -vShopNormal.x)));
+  // no two panes sit quite true
+  vec3 mirror = sMirror(vec3(d.x + (r1 - 0.5) * 0.09, d.y + (r2 - 0.5) * 0.07, d.z), along);
+  float fres = 0.55 + 0.45 * pow(1.0 - min(d.z, 1.0), 2.0);
+  float day = 1.0 - uWindows;
+  vec3 tone = vShopColor;
+  sRough = 0.07;
+  if (gt == 4) {
+    vec3 room = sRoom(p, size, d, seed, tone);
+    vec3 light = fract(seed * 29.0) < 0.5 ? vec3(1.12, 0.98, 0.8) : vec3(0.92, 1.0, 1.08);
+    albedo = vec3(0.012);
+    sGlow = room * light * mix(0.5, 0.36, uWindows) + mirror * 0.09 * fres * day;
+    // a sheen across the pane
+    sGlow += day * 0.035 * smoothstep(0.75, 1.0, sin((p.x + p.y * 0.6) * 1.7 + seed * 40.0));
+  } else if (gt == 0) {
+    // a room in the dark behind, a curtain part drawn
+    float side = fract(seed * 13.0), cover = 0.2 + 0.65 * fract(seed * 23.0);
+    float x = p.x / size.x;
+    bool drawn = side < 0.35 ? x < cover : side < 0.7 ? x > 1.0 - cover : side < 0.85 && abs(x - 0.5) > 0.5 - cover * 0.4;
+    float k = fract(seed * 37.0);
+    vec3 cloth = k < 0.25 ? vec3(0.45, 0.36, 0.24) : k < 0.45 ? vec3(0.32, 0.07, 0.07) : k < 0.6 ? vec3(0.08, 0.2, 0.22) : k < 0.8 ? vec3(0.55, 0.52, 0.46) : vec3(0.3, 0.14, 0.28);
+    cloth *= 0.72 + 0.28 * sin(p.x * 48.0 + sin(p.x * 17.0) * 2.0);
+    albedo = drawn ? cloth * 0.55 : vec3(0.012, 0.015, 0.018);
+    sGlow = mirror * 0.1 * fres * day;
+    float on = step(fract(seed * 7.7), 1.29 * uLitFraction);
+    vec3 lamp = fract(seed * 31.0) > 0.7 ? vec3(0.75, 0.9, 1.0) : vec3(1.35, 0.85, 0.4);
+    vec3 inside = drawn ? cloth * 1.6 : vec3(0.2 + 0.35 * smoothstep(0.35, 1.0, p.y / size.y)) * (1.0 - 0.6 * step(p.y / size.y, 0.3) * step(0.5, sNoise(vec2(p.x * 3.0, seed * 50.0))));
+    sGlow += inside * lamp * on * uWindows * 0.95;
+  } else {
+    bool market = gt == 3;
+    float shade = 0.85 + 0.3 * r1;
+    albedo = tone * (market ? 0.45 : gt == 2 ? 0.2 : 0.12) * shade;
+    vec3 film = mix(tone / max(sLum(tone), 0.08), vec3(1.0), market ? 0.2 : 0.35);
+    sGlow = mirror * min(film, vec3(2.2)) * (market ? 0.34 : gt == 2 ? 0.44 : 0.42) * fres * shade * day;
+    if (gt == 1) {
+      // blinds let down to different heights
+      float down = r2 > 0.55 ? 0.15 + 0.7 * fract(r2 * 9.0) : 0.0;
+      if (q.y > 1.0 - down) {
+        float slat = 0.8 + 0.2 * step(0.35, fract(p.y / 0.09));
+        albedo = mix(albedo, vec3(0.4, 0.39, 0.34) * slat, 0.7);
+        sGlow *= 0.6;
+      }
+    }
+    // after dark: whole stretches of an office, the odd trader's unit, most of a bank's hall
+    float on = step(sHash(vec2(floor((cell.x + seed * 9.0) / 2.0), seed * 97.0 + cell.y)), (gt == 1 ? 0.42 : gt == 2 ? 0.7 : 0.3) * uLitFraction / 0.35);
+    vec2 h = vec2(along + d.x / d.z * 1.4, p.y + d.y / d.z * 1.4);
+    float tube = d.y > 0.0 || h.y > size.y - 0.12 ? step(0.55, fract(h.x / 0.9)) : 0.0;
+    vec3 inside = gt == 3 ? mix(tone * 1.6, vec3(0.7, 0.75, 0.6), 0.45) * 0.35
+      : (gt == 2 ? vec3(0.2, 0.14, 0.065) : vec3(0.1, 0.14, 0.16)) * (0.55 + 0.6 * smoothstep(0.0, 1.0, p.y / size.y)) * (1.0 - 0.45 * step(p.y, 0.55 + 0.35 * sHash(vec2(floor(along / 0.7), seed))));
+    // desks and people's backs along the sill, a column here and there
+    if (gt != 3) inside *= 1.0 - 0.6 * step(0.8, sNoise(vec2(along * 1.7, seed * 3.0)));
+    sGlow += (inside + tube * 0.4) * on * uWindows;
+  }
+  // the glazing bars between panes
+  vec2 edge = min(q, 1.0 - q) * pane;
+  vec2 aa = fwidth(p);
+  float bar = 0.0;
+  if (cols > 1.5) bar = 1.0 - smoothstep(0.018, 0.018 + aa.x, edge.x);
+  if (rows > 1.5) bar = max(bar, 1.0 - smoothstep(0.018, 0.018 + aa.y, edge.y));
+  vec3 metal = gt == 4 ? vec3(0.5) : gt == 3 ? vec3(0.42, 0.44, 0.45) : vec3(0.09, 0.1, 0.11);
+  albedo = mix(albedo, metal, bar);
+  sGlow *= 1.0 - bar;
+  sRough = mix(sRough, 0.45, bar);
+  sGlass = sGlow;
+  sPane = albedo;
 } else {
   float n = sNoise(vec2(vLocal.x * 3.0 + seed * 13.0, vLocal.y * 3.0));
   float run = smoothstep(0.55, 0.9, sNoise(vec2(vLocal.x * 14.0 + seed * 7.0, vLocal.y * 0.9)));
@@ -329,14 +491,32 @@ if (kind != 4 && kind != 5) {
   // glossy texels (crate bottles) catch the lamps, as the jars do
   bool atlased = kind == 1 || kind == 2;
   float gloss = kind == 7 ? 1.4 : atlased ? 1.4 * step(0.01, sDetail.b) * (1.0 - smoothstep(0.2, 0.4, sDetail.b)) : 0.0;
-  vec3 lamp = sLamps(vShopPos, sN, gloss, shine);
+  vec3 lamp = vec3(0.0);
+  shine = vec3(0.0);
+  // baked: no lamp list; unit 0 has no lamps, any other shop its own warm or cool white, brightest up front
+  if (uBaked < 0.5) lamp = sLamps(vShopPos, sN, gloss, shine);
+  else if (vShop.x > 0.5) {
+    float u = floor(vShop.x + 0.5);
+    lamp = mix(vec3(1.0, 0.74, 0.46), vec3(0.78, 0.88, 1.0), step(0.5, fract(u * 0.618))) * (0.5 + 0.3 * fract(u * 0.377)) * (1.0 - 0.35 * vData.y);
+  }
   float power = mix(uLampDay, uLampNight, uWindows) * vShop.y;
   sGlow = (albedo * lamp + shine * 0.35) * power;
   albedo *= 1.0 - uInteriorDark * vData.y;
   // sunlight thrown back off the pavement, which the sky light does not carry
   sGlow += albedo * uBounce * (1.0 - uWindows) * (1.0 - vData.y) * (1.0 - 0.6 * max(normalize(vShopNormal).y, 0.0));
 }
+// baked, the signs that are not lightboxes catch their shop's light too: paint on the wall like the wall, a board less
+if (uBaked > 0.5 && kind == 4 && vData.z != 1.0 && vShop.x > 0.5) {
+  float u = floor(vShop.x + 0.5);
+  vec3 spill = mix(vec3(1.0, 0.74, 0.46), vec3(0.78, 0.88, 1.0), step(0.5, fract(u * 0.618))) * (0.5 + 0.3 * fract(u * 0.377));
+  sGlow += albedo * spill * uLampNight * uWindows * (sPainted ? 0.45 : 0.14);
+}
 if (inner > 0) sGlow += albedo * uWindows * (inner == 1 ? vec3(0.8, 0.84, 0.88) : vec3(2.3, 1.45, 0.55));
+// glass keeps its own light: no lamps, recess or pavement bounce
+if (kind == 10) {
+  albedo = sPane;
+  sGlow = sGlass;
+}
 diffuseColor.rgb *= albedo;
 `
 
@@ -417,7 +597,8 @@ export interface ShopMaterials {
   dispose(): void
 }
 
-export function createShopMaterials(art: ShopArt, shared?: ShopSurfaces): ShopMaterials {
+/** `baked`: for the game, where any number of shops light up with no lamp texture. */
+export function createShopMaterials(art: ShopArt, shared?: ShopSurfaces, baked = false): ShopMaterials {
   const { sheets, atlas } = art.meta
   const s = sheets.shutter
   const blank = new T.DataTexture(new Uint8Array(4), 1, 1)
@@ -451,6 +632,8 @@ export function createShopMaterials(art: ShopArt, shared?: ShopSurfaces): ShopMa
     uSlats: { value: new T.Vector2(s.pitch, s.phase) },
     uAtlas: { value: new T.Vector2(atlas.w, atlas.h) },
     uWindows: night.uWindows,
+    uLitFraction: night.uLitFraction,
+    uBaked: { value: +baked },
     uTime: atmosphere.uTime,
     uWeather: { value: 0.6 },
     uInteriorDark: { value: defaults.interiorDark },

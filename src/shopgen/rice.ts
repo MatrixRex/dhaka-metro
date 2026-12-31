@@ -4,7 +4,7 @@ import type * as T from 'three'
 import type { ShopArt } from './assets'
 import { Builder } from './build.ts'
 import type { Lamp, SignPlan } from './layout'
-import { KIND } from './material'
+import { KIND } from './kinds.ts'
 import { INSIDE } from './kit/back.ts'
 import { createKit, type TargetMeta } from './kit/ctx.ts'
 import { trestle } from './kit/food.ts'
@@ -25,7 +25,7 @@ const SIGN_Z = 0.07
 export const RICE_SIGN: SignPlan = {
   // over the awning, so higher than in the picture
   layout: 'twotone', x: 0, y: Y(505) + 0.34, w: X(2058, SIGN_Z) - X(195, SIGN_Z), h: Y(280, SIGN_Z) - Y(490, SIGN_Z),
-  bn: 'মায়ের দোয়া|ভাতের হোটেল', en: 'MAYER DOA RICE HOTEL', line: 'এখানে সুলভ মূল্যে সুস্বাদু ও পরিষ্কার-পরিচ্ছন্ন খাবার পাওয়া যায়।', lines: [],
+  bn: 'মায়ের দোয়া|ভাতের হোটেল', en: 'MAYER DOA RICE HOTEL', dishes: [2, 3], line: 'এখানে সুলভ মূল্যে সুস্বাদু ও পরিষ্কার-পরিচ্ছন্ন খাবার পাওয়া যায়।', lines: [],
   bg: '#e9d9a6', fg: '#b3201a', accent: '#155079', lightbox: false, fade: 0.3, seed: 13,
 }
 

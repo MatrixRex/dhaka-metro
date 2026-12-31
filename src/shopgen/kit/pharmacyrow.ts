@@ -3,7 +3,7 @@ import type * as T from 'three'
 import type { ShopArt } from '../assets'
 import { Builder } from '../build.ts'
 import type { ShopSurfaces } from '../shared'
-import { front, shell, type SignRect } from './assemble.ts'
+import { bayFace, front, shell, type SignRect } from './assemble.ts'
 import { INSIDE } from './back.ts'
 import { createKit, type Kit, type Look, type TargetMeta, type V } from './ctx.ts'
 import { COUNTER_H, type Carton, type PharmacyShop, type Poster } from './pharmacyplan.ts'
@@ -40,8 +40,8 @@ function room(k: Kit, s: PharmacyShop) {
   const deep = Math.min(1, (-0.1 - ROOM_Z) / full)
   const start = (1 - deep) * off
   const side = shelf(start, start + deep, false, '#d2cfc7')
-  b.quad([openL, step, -0.1], [openL, step, ROOM_Z], [openL, top, ROOM_Z], [openL, top, -0.1], side)
-  b.quad([openR, step, ROOM_Z], [openR, step, -0.1], [openR, top, -0.1], [openR, top, ROOM_Z], side)
+  b.quad([openL, step, -0.08], [openL, step, ROOM_Z], [openL, top, ROOM_Z], [openL, top, -0.08], side)
+  b.quad([openR, step, ROOM_Z], [openR, step, -0.08], [openR, top, -0.08], [openR, top, ROOM_Z], side)
   b.quad([openL, top, ROOM_Z], [openR, top, ROOM_Z], [openR, top, -0.02], [openL, top, -0.02], flat('#55524a', INSIDE))
 
   // the glass-doored cabinets at the jambs, standing on the counter's ends
@@ -103,6 +103,21 @@ function carton(k: Kit, c: Carton, on: number) {
   })
 }
 
+/** All that stands in and on the face. */
+function inside(k: Kit, s: PharmacyShop, rect: SignRect) {
+  front(k, s, rect)
+  if (s.state === 'closed') return
+  room(k, s)
+  counter(k, s)
+  for (const lamp of s.lamps) if (lamp.kind === 'tube') tubeFitting(k, lamp, lamp.len / 2)
+}
+
+/** A pharmacy as one bay of a building: its face up to SHOP_H and its room, nothing above, behind or beside. */
+export function pharmacyBay(k: Kit, s: PharmacyShop, rect: SignRect) {
+  bayFace(k, s)
+  inside(k, s, rect)
+}
+
 export function buildPharmacyRow(meta: TargetMeta, art: ShopArt, shared: ShopSurfaces, shops: PharmacyShop[], rects: SignRect[], lod: 0 | 1): T.BufferGeometry {
   const b = new Builder(art.meta)
   const kit = createKit(b, meta, shared, lod)
@@ -112,11 +127,7 @@ export function buildPharmacyRow(meta: TargetMeta, art: ShopArt, shared: ShopSur
     b.seed = s.seed
     b.shift = at[i]
     shell(kit, s, shops[i - 1]?.height ?? 0, shops[i + 1]?.height ?? 0)
-    front(kit, s, rects[i])
-    if (s.state === 'closed') return
-    room(kit, s)
-    counter(kit, s)
-    for (const lamp of s.lamps) if (lamp.kind === 'tube') tubeFitting(kit, lamp, lamp.len / 2)
+    inside(kit, s, rects[i])
   })
   return b.build()
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { SHOP_H } from '../../buildingkit/types.ts'
 import { centres, footprint, planShop, planShops, spans } from './plan.ts'
 
 const seeds = Array.from({ length: 600 }, (_, i) => i * 7919 + 1)
@@ -53,4 +54,14 @@ test('the row stands side by side', () => {
   const shops = planShops(3, 8)
   const at = centres(shops)
   for (let i = 1; i < shops.length; i++) assert.ok(Math.abs(at[i] - at[i - 1] - (shops[i].width + shops[i - 1].width) / 2) < 1e-9)
+})
+
+test('a shop fitted to a bay takes its width and stays inside it, under the slab', () => {
+  for (const seed of seeds.slice(0, 120))
+    for (const width of [2, 2.35, 2.9, 3.6, 4]) {
+      const shop = planShop(seed, width)
+      assert.equal(shop.width, width)
+      assert.ok(shop.sign.y + shop.sign.h <= SHOP_H, `seed ${seed} sign ${shop.sign.y + shop.sign.h}`)
+      for (const s of spans(shop)) assert.ok(s.x0 >= -width / 2 - 1e-6 && s.x1 <= width / 2 + 1e-6, `seed ${seed} width ${width} ${s.what} ${s.x0.toFixed(3)}..${s.x1.toFixed(3)}`)
+    }
 })

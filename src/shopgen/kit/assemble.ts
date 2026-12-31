@@ -2,7 +2,7 @@
 import type * as T from 'three'
 import type { ShopArt } from '../assets'
 import { Builder } from '../build.ts'
-import { KIND } from '../material.ts'
+import { KIND } from '../kinds.ts'
 import type { ShopSurfaces } from '../shared'
 import { backWall, INSIDE, roomSides } from './back.ts'
 import { drinksCooler, icebox } from './coolers.ts'
@@ -10,6 +10,7 @@ import { counterFront, counterTop, shopJar } from './counter.ts'
 import { createKit, type Kit, type TargetMeta } from './ctx.ts'
 import { boxed, flourSack, lpg, riceOrLentil, waterJug, waterPack } from './front.ts'
 import { strip } from './hanging.ts'
+import { BAY_DEPTH, SHOP_H } from '../../buildingkit/types.ts'
 import { centres, COUNTER_Z, ROOM_Z, STEP_FRONT, type Good, type KitShop } from './plan.ts'
 import { awningTimber, bulbFitting, frame, frontWall, shutter, signboard, slabAwning, tinAwning, tubeFitting } from './shell.ts'
 
@@ -116,6 +117,35 @@ function good(k: Kit, g: Good) {
   if (g.top === 'sack') flourSack(k, { x, y, z, w: 0.22, h: 0.24, seed: g.seed })
 }
 
+/** All that stands in and on the face. */
+function inside(k: Kit, s: KitShop, rect: SignRect) {
+  front(k, s, rect)
+  if (s.state === 'closed') return
+  room(k, s)
+  counter(k, s)
+  for (const t of s.strips) strip(k, t)
+  for (const g of s.goods) good(k, g)
+  const bulb = s.lamps[0]
+  bulbFitting(k, bulb)
+  // on the wall it needs an arm to hang from
+  if (k.near && s.awning.kind !== 'tin') k.b.box(bulb.x - 0.012, bulb.x + 0.012, bulb.y + 0.1, bulb.y + 0.118, 0, bulb.z + 0.03, { colour: '#4a4c50', lit: 0.35 }, ['front', 'top', 'bottom', 'left', 'right'])
+  tubeFitting(k, s.lamps[1], s.lamps[1].len / 2)
+}
+
+/** The face of a shop in a building's bay: the wall round its opening up to SHOP_H, and its step. */
+export function bayFace(k: Kit, s: KitShop) {
+  const [x0, x1] = [-s.width / 2, s.width / 2]
+  const paint = { surface: 'plaster' as const, colour: s.wall }
+  frontWall(k, { x0, x1, openL: s.openL, openR: s.openR, openTop: s.openTop, mid: s.sign.y + s.sign.h, top: SHOP_H, left: paint, right: paint, over: paint, band: paint })
+  k.block(x0, x1, 0, s.step, -BAY_DEPTH, STEP_FRONT, 'plaster', '#d2d0cb', {}, 'ftlr')
+}
+
+/** A grocery as one bay of a building: its face up to SHOP_H and its room, nothing above, behind or beside. */
+export function groceryBay(k: Kit, s: KitShop, rect: SignRect) {
+  bayFace(k, s)
+  inside(k, s, rect)
+}
+
 export function buildRow(meta: TargetMeta, art: ShopArt, shared: ShopSurfaces, shops: KitShop[], rects: SignRect[], lod: 0 | 1): T.BufferGeometry {
   const b = new Builder(art.meta)
   const kit = createKit(b, meta, shared, lod)
@@ -125,17 +155,7 @@ export function buildRow(meta: TargetMeta, art: ShopArt, shared: ShopSurfaces, s
     b.seed = s.seed
     b.shift = at[i]
     shell(kit, s, shops[i - 1]?.height ?? 0, shops[i + 1]?.height ?? 0)
-    front(kit, s, rects[i])
-    if (s.state === 'closed') return
-    room(kit, s)
-    counter(kit, s)
-    for (const t of s.strips) strip(kit, t)
-    for (const g of s.goods) good(kit, g)
-    const bulb = s.lamps[0]
-    bulbFitting(kit, bulb)
-    // on the wall it needs an arm to hang from
-    if (kit.near && s.awning.kind !== 'tin') b.box(bulb.x - 0.012, bulb.x + 0.012, bulb.y + 0.1, bulb.y + 0.118, 0, bulb.z + 0.03, { colour: '#4a4c50', lit: 0.35 }, ['front', 'top', 'bottom', 'left', 'right'])
-    tubeFitting(kit, s.lamps[1], s.lamps[1].len / 2)
+    inside(kit, s, rects[i])
   })
   return b.build()
 }

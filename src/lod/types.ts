@@ -44,6 +44,11 @@ export interface LodConfig {
       mid: StreamWindow
       near: StreamWindow
     }
+    /** the building kit's cell-by-cell levels: [behind, shown ahead, built ahead] */
+    buildingKit: {
+      close: StreamWindow
+      near: StreamWindow
+    }
     roads: {
       near: StreamWindow
       mid: StreamWindow

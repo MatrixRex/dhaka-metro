@@ -1,6 +1,6 @@
 // The street chicken grill: a steel cabinet on legs, open to the street here since its glass is not drawn, with
 // three spits of chickens turning before the glowing elements.
-import { KIND } from '../material.ts'
+import { KIND } from '../kinds.ts'
 import { jitter, type Kit, type Look, type V } from './ctx.ts'
 
 /** How wide and deep it stands, in metres. */

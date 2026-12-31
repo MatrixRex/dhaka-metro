@@ -1,11 +1,12 @@
 // One hand-laid shop copying Docs/Features/shopfronts/art/target/target.jpeg. Positions are read off the picture:
 // `px, py` are its pixels at 2212 x 1659 and `z` the depth, so what is built lands on the picture when seen
 // from TARGET_VIEW. The pieces come from the kit (./kit); what only this shop has stays here.
+import { assetUrl } from '../assets'
 import * as T from 'three'
 import type { ShopArt } from './assets'
 import { Builder } from './build.ts'
 import type { Lamp } from './layout'
-import { KIND } from './material'
+import { KIND } from './kinds.ts'
 import { backWall, INSIDE, roomSides } from './kit/back.ts'
 import { counterTop as boards, shopJar } from './kit/counter.ts'
 import { createKit, type Look, type TargetMeta, type V } from './kit/ctx.ts'
@@ -32,15 +33,17 @@ export const TARGET_LAMPS: Lamp[] = [
 
 /** The target shop's atlas, in the shape the shared shop material takes. */
 export async function loadTargetArt(anisotropy: number, base = '/shops/target', sponsored = true): Promise<{ art: ShopArt; meta: TargetMeta; sponsors: HTMLImageElement | null }> {
-  const res = await fetch(`${base}/shops.json`, { cache: 'no-cache' })
+  // each file by its own address, so the single-file build's embedded copy is found
+  const at = (name: string) => assetUrl(`.${base}/${name}`)
+  const res = await fetch(at('shops.json'), { cache: 'no-cache' })
   if (!res.ok) throw new Error(`target shop art is not packed (npm run shops:pack): ${res.status}`)
   const meta = (await res.json()) as TargetMeta
-  const atlas = await new T.TextureLoader().loadAsync(`${base}/atlas.webp`)
+  const atlas = await new T.TextureLoader().loadAsync(at('atlas.webp'))
   atlas.flipY = false
   atlas.colorSpace = T.SRGBColorSpace
   atlas.anisotropy = anisotropy
-  const sponsors = sponsored ? await new T.ImageLoader().loadAsync(`${base}/sponsors.webp`) : null
-  const detail = await new T.TextureLoader().loadAsync(`${base}/detail.webp`)
+  const sponsors = sponsored ? await new T.ImageLoader().loadAsync(at('sponsors.webp')) : null
+  const detail = await new T.TextureLoader().loadAsync(at('detail.webp'))
   detail.flipY = false
   detail.anisotropy = anisotropy
   const none = () => {

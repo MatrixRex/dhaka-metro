@@ -43,6 +43,8 @@ export interface FoodPlan {
   /** tables per side of the room, left then right */
   tables: [number, number]
   stands: Stand[]
+  /** where the room's back wall stands, when not at ROOM: a building bay is shallower */
+  room?: number
   sign: SignPlan
   awning: { kind: FoodAwning; wallY: number; lipY: number; out: number; tints: string[] }
   lamps: Lamp[]
@@ -88,7 +90,7 @@ function shuffled<T>(rng: Rng, list: readonly T[]): T[] {
  * What stands out front. The main thing takes one side and the drinks fridge the far end of the other; a second
  * thing stands between only if a person still fits past it. Laid out from the left, then mirrored by the seed.
  */
-function planStands(rng: Rng, kind: FoodKind, openL: number, openR: number, state: FoodPlan['state']): Stand[] {
+function planStands(rng: Rng, kind: FoodKind, openL: number, openR: number, state: FoodPlan['state'], narrow: boolean): Stand[] {
   if (state === 'closed') return []
   const flip = rng.chance(0.5)
   const [left, right] = flip ? [-openR, -openL] : [openL, openR]
@@ -113,6 +115,13 @@ function planStands(rng: Rng, kind: FoodKind, openL: number, openR: number, stat
     // the table's cloth reaches past the jamb
     first = { kind: 'pots', x: left - 0.1, w: pots * radius * 2 + 0.28, pots, radius }
   } else first = { kind: 'desk', x: left + 0.04, w: rng.range(0.8, 0.95) }
+  // a bay narrower than any shop of the row: the main thing is cut down until a person still gets in past it
+  if (narrow && first.kind === 'case') first.w = Math.min(first.w, end - first.x - way)
+  if (narrow && first.kind === 'pots') {
+    first.pots = 2
+    first.radius = Math.min(first.radius, (end - first.x - way - 0.28) / 4)
+    first.w = first.radius * 4 + 0.28
+  }
   stands.push(first)
 
   const space = end - (first.x + first.w) - way
@@ -126,9 +135,14 @@ function planStands(rng: Rng, kind: FoodKind, openL: number, openR: number, stat
   return stands
 }
 
-export function planFoodShop(seed: number, kind: FoodKind): FoodPlan {
+/** The narrowest shop a seed draws for itself. */
+const OWN_MIN = 3.4
+
+/** `bay` fits the shop to a building's bay: its width, and how shallow the room must be. */
+export function planFoodShop(seed: number, kind: FoodKind, bay?: { width: number; room: number }): FoodPlan {
   const rng = new Rng(hashSeed(seed, 0xf00d))
-  const width = rng.range(3.4, 3.9)
+  const own = rng.range(OWN_MIN, 3.9)
+  const width = bay?.width ?? own
   const half = width / 2
   const openTop = rng.range(2.02, 2.14)
   const openL = -half + rng.range(0.2, 0.36)
@@ -161,10 +175,10 @@ export function planFoodShop(seed: number, kind: FoodKind): FoodPlan {
   const height = Math.max(rng.range(2.95, 3.35), signTop + 0.2)
 
   const step = rng.range(0.14, 0.24)
-  const stands = planStands(rng, kind, openL, openR, state)
+  const stands = planStands(rng, kind, openL, openR, state, width < OWN_MIN)
   const shutter = state === 'open' ? null : { colour: rng.pick(SHUTTERS), y0: state === 'closed' ? step : openTop - rng.range(0.55, 0.75) }
   const tube = (x: number, y: number, z: number, power: number): Lamp => ({ kind: 'tube', x, y, z, len: 0, power, colour: '#eef4d8' })
-  return {
+  const shop: FoodPlan = {
     seed: rng.range(0, 1),
     kind,
     state,
@@ -191,8 +205,15 @@ export function planFoodShop(seed: number, kind: FoodKind): FoodPlan {
     sign,
     awning,
     // nothing is lit behind a shutter that is down
-    lamps: state === 'closed' ? [] : [tube(rng.range(-0.3, 0.3), openTop - 0.14, ROOM + 0.08, 1.9), tube(-half * 0.45, openTop - 0.15, -0.6, 1.1), { kind: 'bulb', x: -0.4, y: 1.75, z: 1.2, len: 0, power: 0.6, colour: '#ffd9a8' }],
+    lamps: state === 'closed' ? [] : [tube(rng.range(-0.3, 0.3), openTop - 0.14, (bay?.room ?? ROOM) + 0.08, 1.9), tube(-half * 0.45, openTop - 0.15, -0.6, 1.1), { kind: 'bulb', x: -0.4, y: 1.75, z: 1.2, len: 0, power: 0.6, colour: '#ffd9a8' }],
   }
+  if (bay) {
+    // one table a side and no stool past the back wall
+    shop.room = bay.room
+    shop.tables = [1, 1]
+    shop.stools = shop.stools.filter((s) => s.z - 0.17 > bay.room)
+  }
+  return shop
 }
 
 /** A row of `count` shops; the three kinds take turns in a shuffled order, so every row has them all. */

@@ -29,7 +29,8 @@ const files = [
   'route/roads.bin.gz',
   'train/mrt6.glb',
   'train/cab.glb',
-  ...['materials', 'vehicles', 'trees', 'buildings'].flatMap(walk),
+  // only the atlases the building kit loads
+  ...['materials', 'vehicles', 'trees', 'buildings', ...['shared', 'target', 'food', 'pharmacy', 'mobile', 'hardware', 'glassfront'].map((s) => 'shops/' + s)].flatMap(walk),
 ]
 const images = Object.fromEntries(files.map((f) => ['./' + f, data(f)]))
 const credits = readdirSync('dist/licenses')

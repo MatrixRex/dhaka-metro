@@ -100,8 +100,8 @@ function pile(rng: Rng, x: number, side: number): Carton[] {
   return out
 }
 
-export function planPharmacy(seed: number): PharmacyShop {
-  const base = planShop(seed)
+export function planPharmacy(seed: number, bayWidth?: number): PharmacyShop {
+  const base = planShop(seed, bayWidth)
   const rng = new Rng(hashSeed('pharmacy', seed))
   const finish: Finish = rng.chance(0.5) ? 'alu' : 'wood'
   const [a, b] = [rng.pick(NAMES), rng.pick(TRADE)]

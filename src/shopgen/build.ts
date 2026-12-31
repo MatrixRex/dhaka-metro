@@ -3,7 +3,7 @@ import * as T from 'three'
 import { bakeBevel } from '../bevel/bake'
 import type { Rect, ShopItem, ShopMeta } from './assets'
 import { UNIT, type Lamp, type Prop, type ShopPlan, type SignPlan } from './layout'
-import { KIND } from './material'
+import { KIND } from './kinds.ts'
 
 type V = [number, number, number]
 
@@ -52,6 +52,8 @@ export class Builder {
   unit = 0
   /** added to x of everything emitted: where the unit stands in its row */
   shift = 0
+  /** where a whole module stands: moved to (x, y, z) after turning `yaw` about the upright axis there */
+  private site: { x: number; y: number; z: number; cos: number; sin: number } | null = null
   /** applied to everything emitted, for props standing at an angle */
   private turn: { x: number; z: number; cos: number; sin: number } | null = null
 
@@ -64,6 +66,20 @@ export class Builder {
 
   item(key: string) {
     return this.items.get(key)
+  }
+
+  /**
+   * Puts what `fill` emits, drawn about its own origin facing +z, at (x, y, z) and turned `yaw` (0 keeps +z; pi/2
+   * faces +x). Lays a module on any side of a footprint. Calls nest.
+   */
+  placed(x: number, y: number, z: number, yaw: number, fill: () => void) {
+    const was = this.site
+    const [cos, sin] = [Math.cos(yaw), Math.sin(yaw)]
+    this.site = was
+      ? { x: was.x + x * was.cos + z * was.sin, y: was.y + y, z: was.z - x * was.sin + z * was.cos, cos: was.cos * cos - was.sin * sin, sin: was.sin * cos + was.cos * sin }
+      : { x, y, z, cos, sin }
+    fill()
+    this.site = was
   }
 
   /** Turns what `fill` emits about the upright axis through (x, z). */
@@ -100,7 +116,14 @@ export class Builder {
         ;[x, z] = [t.x + dx * t.cos + dz * t.sin, t.z - dx * t.sin + dz * t.cos]
         ;[nx, nz] = [nx * t.cos + nz * t.sin, -nx * t.sin + nz * t.cos]
       }
-      this.pos.push(x + this.shift, y, z)
+      x += this.shift
+      const at = this.site
+      if (at) {
+        ;[x, z] = [at.x + x * at.cos + z * at.sin, at.z - x * at.sin + z * at.cos]
+        ;[nx, nz] = [nx * at.cos + nz * at.sin, -nx * at.sin + nz * at.cos]
+        y += at.y
+      }
+      this.pos.push(x, y, z)
       this.nrm.push(nx, ny, nz)
       this.uv.push(uvs[i][0] / this.atlas.w, uvs[i][1] / this.atlas.h)
       const k = shades?.[i] ?? 1
@@ -112,8 +135,9 @@ export class Builder {
       // the way out from the spit, and that a quarter turn on: all the shader needs to turn the point
       const ry = this.spit ? p[i][1] - this.spit.y : 0
       const rz = this.spit ? p[i][2] - this.spit.z : 0
-      this.spinR.push(0, ry, rz)
-      this.spinS.push(0, -rz, ry)
+      const [c, s] = at ? [at.cos, at.sin] : [1, 0]
+      this.spinR.push(rz * s, ry, rz * c)
+      this.spinS.push(ry * s, -rz, ry * c)
     }
   }
 
@@ -219,7 +243,13 @@ export class Builder {
     }
   }
 
-  build(): T.BufferGeometry {
+  /** vertices emitted so far */
+  get count() {
+    return this.pos.length / 3
+  }
+
+  /** `bevel` off for levels of detail where the rounded edges cannot be seen. */
+  build(bevel = true): T.BufferGeometry {
     const g = new T.BufferGeometry()
     const set = (name: string, data: number[], size: number) => g.setAttribute(name, new T.Float32BufferAttribute(data, size))
     set('position', this.pos, 3)
@@ -233,6 +263,11 @@ export class Builder {
     if (this.spins) {
       set('aSpinR', this.spinR, 3)
       set('aSpinS', this.spinS, 3)
+    }
+    if (!bevel) {
+      g.computeBoundingBox()
+      g.computeBoundingSphere()
+      return g
     }
     const out = bakeBevel(g, { maxWidth: 0.06, smoothNormals: true }).geometry
     g.dispose()

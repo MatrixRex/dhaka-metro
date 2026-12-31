@@ -5,6 +5,8 @@ import type { Rect, ShopMeta } from './assets'
 import type { SignPlan } from './layout.ts'
 import { Rng } from '../buildinggen/rng.ts'
 import { BRANDS, type Brand } from './names.ts'
+import { TRADE_PAINTERS } from './signs-trades.ts'
+import { border, BORDERS, dekchiPot, frieze, goods, rays, ricePlate, snackPlate, teaGlass } from './signs-goods.ts'
 
 const SIZE = 2048
 const BN = '"Noto Sans Bengali"'
@@ -518,6 +520,8 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
   // the first letter of the Bangla name with its vowel sign
   const letter = [...new Intl.Segmenter('bn').segment(s.bn)][0].segment
   box(g, 0, 0, W, H, bg)
+  const painter = TRADE_PAINTERS[s.layout]
+  if (painter) return painter(g, s, W, H, rng)
 
   switch (s.layout) {
     case 'brand':
@@ -528,12 +532,24 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
       break
     case 'plain': {
       const under = rng.chance(0.6)
-      text(g, s.bn, W / 2, H * (under ? 0.4 : 0.52), H * rng.range(0.42, 0.55), W * 0.9, fg, rng.pick([700, 900]))
-      if (under) text(g, s.line, W / 2, H * 0.77, H * 0.19, W * 0.86, rng.chance(0.5) ? accent : fg, 400)
+      const [kind, foot] = [rng.pick(BORDERS), rng.pick(BORDERS)]
+      const e = Math.min(W * 0.23, H * 1.5)
+      // goods at both ends of a long board, at one end of a short one
+      const both = W > H * 4.6 || rng.chance(0.35)
+      const left = rng.chance(0.5)
+      border(g, kind, 0, W, 0, H * 0.13, accent, fg)
+      border(g, foot, 0, W, H * 0.91, H * 0.09, accent, fg, false)
+      const l = both || left ? e : H * 0.12
+      const r = both || !left ? e : H * 0.12
+      if (both || left) goods(g, rng, e / 2 + H * 0.04, H * 0.9, e * 0.96, H * 0.72)
+      if (both || !left) goods(g, rng, W - e / 2 - H * 0.04, H * 0.9, e * 0.96, H * 0.72)
+      const x = l + (W - l - r) / 2
+      text(g, s.bn, x, H * (under ? 0.45 : 0.53), H * rng.range(0.4, 0.5), (W - l - r) * 0.93, fg, rng.pick([700, 900]))
+      if (under) text(g, s.line, x, H * 0.77, H * 0.17, (W - l - r) * 0.88, rng.chance(0.5) ? accent : fg, 700)
       break
     }
     case 'twotone': {
-      // hand-painted: the name in one colour, its last word in another, both edged in yellow
+      // hand-painted: the name in one colour, its last word in another, both edged in yellow, a dish at each end
       // a '|' in the name says where the second colour starts; without one it is the last word
       let [first, last = ''] = s.bn.split('|')
       if (!s.bn.includes('|')) {
@@ -541,121 +557,190 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
         last = words.length > 1 ? words.pop()! : ''
         first = words.join(' ')
       }
-      const y = H * (s.line ? 0.42 : 0.53)
-      g.font = `900 ${H * 0.62}px ${BN}`
+      const snacks = s.dishes?.includes(7) ?? !s.line
+      const e = Math.min(W * 0.14, H * 1.35)
+      const dish = Math.min(H * 0.64, e * 0.78)
+      border(g, snacks ? 'scallop' : 'zigzag', 0, W, 0, H * 0.1, accent, fg)
+      border(g, 'dots', 0, W, H * 0.93, H * 0.07, fg, '#e8b522')
+      if (snacks) {
+        teaGlass(g, e * 0.5 + H * 0.04, H * 0.86, dish)
+        snackPlate(g, W - e * 0.5 - H * 0.04, H * 0.86, dish)
+      } else {
+        ricePlate(g, e * 0.5 + H * 0.04, H * 0.88, dish)
+        ricePlate(g, W - e * 0.5 - H * 0.04, H * 0.88, dish)
+      }
+      const room = W - e * 2 - H * 0.16
+      const y = H * (s.line ? 0.49 : 0.56)
+      g.font = `900 ${H * 0.52}px ${BN}`
       const gap = last ? H * 0.16 : 0
       const a = g.measureText(first).width
       const c = g.measureText(last).width
-      const k = Math.min(1, (W * 0.93 - gap) / (a + c))
-      const size = H * 0.62 * k
+      const k = Math.min(1, (room - gap) / (a + c))
+      const size = H * 0.52 * k
       const from = (W - (a + c) * k - gap) / 2
-      for (const [value, x, room, colour] of [[first, from, a * k, fg], [last, from + a * k + gap, c * k, accent]] as const) {
+      for (const [value, x, wide, colour] of [[first, from, a * k, fg], [last, from + a * k + gap, c * k, accent]] as const) {
         if (!value) continue
-        text(g, value, x + H * 0.016, y + H * 0.02, size, room, '#e8b522', 900, BN, 'left')
-        text(g, value, x, y, size, room, colour, 900, BN, 'left')
+        text(g, value, x + H * 0.016, y + H * 0.02, size, wide, '#e8b522', 900, BN, 'left')
+        text(g, value, x, y, size, wide, colour, 900, BN, 'left')
       }
-      if (s.line) text(g, s.line, W / 2, H * 0.83, H * 0.16, W * 0.9, '#2a241c', 700)
+      if (s.line) text(g, s.line, W / 2, H * 0.84, H * 0.14, room, '#2a241c', 700)
       break
     }
     case 'banner': {
-      // the name huge and pale, edged dark, over a band carrying the address
+      // the name huge and pale, edged dark, between two great pots, over a band carrying the address
+      const e = Math.min(W * 0.16, H * 1.1)
+      rays(g, W / 2, H * 0.45, W, 'rgba(255,220,120,0.13)')
+      border(g, 'scallop', 0, W, 0, H * 0.11, '#e8b522', accent)
       box(g, 0, H * 0.82, W, H * 0.18, accent)
-      text(g, '\u0628\u0650\u0633\u0652\u0645\u0650 \u0671\u0644\u0644\u0651\u064e\u0647\u0650', W / 2, H * 0.09, H * 0.09, W * 0.3, fg, 400)
-      text(g, s.bn, W / 2 + H * 0.014, H * 0.47 + H * 0.02, H * 0.58, W * 0.93, '#3a1512', 900)
-      text(g, s.bn, W / 2, H * 0.47, H * 0.58, W * 0.93, fg, 900)
+      border(g, 'dots', 0, W, H * 0.78, H * 0.055, '#e8b522', accent)
+      for (const x of [e * 0.52 + H * 0.04, W - e * 0.52 - H * 0.04]) dekchiPot(g, x, H * 0.76, Math.min(H * 0.6, e * 0.88))
+      text(g, '\u0628\u0650\u0633\u0652\u0645\u0650 \u0671\u0644\u0644\u0651\u064e\u0647\u0650', W / 2, H * 0.16, H * 0.09, W * 0.3, fg, 400)
+      text(g, s.bn, W / 2 + H * 0.014, H * 0.49 + H * 0.02, H * 0.52, W - e * 2 - H * 0.24, '#3a1512', 900)
+      text(g, s.bn, W / 2, H * 0.49, H * 0.52, W - e * 2 - H * 0.24, fg, 900)
       text(g, s.line, W / 2, H * 0.915, H * 0.105, W * 0.94, '#ffffff', 700)
       break
     }
-    case 'huge':
-      text(g, s.bn, W / 2, H * 0.55, H * 0.82, W * 0.94, fg, 900)
+    case 'huge': {
+      // the name as large as it will go over a row of everything the shop sells
+      rays(g, W / 2, H * 0.62, W, pale(bg) ? 'rgba(190,120,20,0.15)' : 'rgba(255,255,255,0.1)')
+      box(g, 0, H * 0.9, W, H * 0.1, accent)
+      border(g, 'dots', 0, W, H * 0.915, H * 0.07, accent, pale(accent) ? '#5a1a10' : '#fffaf0')
+      frieze(g, rng, H * 0.1, W - H * 0.1, H * 0.93, H * 0.34)
+      text(g, s.bn, W / 2, H * 0.34, H * 0.5, W * 0.93, fg, 900)
       if (rng.chance(0.5)) {
         g.strokeStyle = accent
-        g.lineWidth = H * 0.012
-        g.strokeText(s.bn, W / 2, H * 0.55)
+        g.lineWidth = H * 0.01
+        g.strokeText(s.bn, W / 2, H * 0.34)
       }
       break
+    }
     case 'english': {
       const left = rng.chance(0.5)
-      const x = left ? W * 0.06 : W / 2
+      const e = Math.min(W * 0.23, H * 1.5)
+      // a shop's own awning painted along the top
+      border(g, 'scallop', 0, W, 0, H * 0.17, accent, pale(bg) ? fg : '#fbf1d6')
+      goods(g, rng, W - e / 2 - H * 0.04, H * 0.95, e * 0.96, H * 0.74)
+      if (!left) goods(g, rng, e / 2 + H * 0.04, H * 0.95, e * 0.96, H * 0.74)
+      const room = left ? W - e - H * 0.3 : W - e * 2 - H * 0.2
+      const x = left ? H * 0.16 : W / 2
       const align = left ? 'left' : 'center'
-      text(g, s.en, x, H * 0.45, H * 0.6, W * 0.88, fg, 900, EN, align)
-      text(g, rng.pick(['SUPER STORE', 'GENERAL STORE', 'DAILY MART', 'DEPARTMENTAL']), x, H * 0.82, H * 0.17, W * 0.6, accent, 600, EN, align)
-      box(g, left ? W * 0.06 : W * 0.32, H * 0.69, W * 0.36, H * 0.03, accent)
+      text(g, s.en, x, H * 0.48, H * 0.52, room, fg, 900, EN, align)
+      text(g, rng.pick(['SUPER STORE', 'GENERAL STORE', 'DAILY MART', 'DEPARTMENTAL']), x, H * 0.83, H * 0.16, room * 0.8, accent, 600, EN, align)
+      box(g, left ? H * 0.16 : W / 2 - room * 0.3, H * 0.7, room * 0.6, H * 0.03, accent)
       break
     }
     case 'emblem': {
       const side = rng.chance(0.65) ? 0 : 1
-      const bw = Math.min(W * 0.28, H * 1.05)
+      const bw = Math.min(W * 0.24, H * 1.05)
+      const e = Math.min(W * 0.23, H * 1.45)
       const ex = side ? W - bw / 2 : bw / 2
       if (rng.chance(0.5)) box(g, ex - bw / 2, 0, bw, H, fg)
+      const kind = rng.pick(BORDERS)
+      border(g, kind, side ? 0 : bw, side ? W - bw : W, H * 0.88, H * 0.12, accent, fg, false)
       emblem(g, rng, ex, H / 2, Math.min(bw, H) * 0.38, accent, bg, letter)
-      const x = side ? (W - bw) / 2 : bw + (W - bw) / 2
-      text(g, s.bn, x, H * 0.38, H * 0.4, (W - bw) * 0.92, fg, 900)
-      text(g, s.line, x, H * 0.73, H * 0.2, (W - bw) * 0.9, fg, 400)
+      goods(g, rng, side ? e / 2 + H * 0.04 : W - e / 2 - H * 0.04, H * 0.9, e * 0.96, H * 0.76)
+      const room = W - bw - e - H * 0.16
+      const x = (side ? e : bw) + H * 0.08 + room / 2
+      text(g, s.bn, x, H * 0.35, H * 0.4, room * 0.96, fg, 900)
+      text(g, s.line, x, H * 0.69, H * 0.18, room * 0.94, fg, 700)
       break
     }
     case 'split': {
-      const at = W * rng.range(0.34, 0.46)
-      const lean = rng.chance(0.5) ? H * rng.range(0.2, 0.6) : 0
-      g.fillStyle = accent
+      const at = W * rng.range(0.3, 0.38)
+      const lean = rng.chance(0.5) ? H * rng.range(0.2, 0.5) : 0
+      const e = Math.min(W * 0.2, H * 1.3)
+      g.save()
       g.beginPath()
       g.moveTo(0, 0)
-      g.lineTo(at + lean, 0)
-      g.lineTo(at - lean, H)
+      g.lineTo(at + lean / 2, 0)
+      g.lineTo(at - lean / 2, H)
       g.lineTo(0, H)
+      g.fillStyle = accent
       g.fill()
-      text(g, s.en, at * 0.47, H * 0.38, H * 0.3, at * 0.78, '#ffffff', 900, EN)
-      text(g, rng.pick(['স্টোর', 'ট্রেডার্স', 'ভাণ্ডার', 'এন্টারপ্রাইজ']), at * 0.45, H * 0.68, H * 0.24, at * 0.74, '#ffffff', 700)
-      const x = at + (W - at) / 2 + lean / 3
-      text(g, s.bn, x, H * 0.4, H * 0.38, (W - at) * 0.82, fg, 900)
-      text(g, s.line, x, H * 0.75, H * 0.17, (W - at) * 0.8, fg, 400)
+      g.clip()
+      rays(g, at * 0.46, H * 0.5, W, 'rgba(255,255,255,0.13)')
+      border(g, 'checks', 0, at + lean, H * 0.86, H * 0.14, '#fbf1d6', accent)
+      g.restore()
+      text(g, s.en, at * 0.47, H * 0.34, H * 0.3, at * 0.78, '#ffffff', 900, EN)
+      text(g, rng.pick(['স্টোর', 'ট্রেডার্স', 'ভাণ্ডার', 'এন্টারপ্রাইজ']), at * 0.45, H * 0.64, H * 0.23, at * 0.74, '#ffffff', 700)
+      goods(g, rng, W - e / 2 - H * 0.04, H * 0.95, e * 0.96, H * 0.82)
+      const room = W - at - e - H * 0.3
+      const x = at + H * 0.12 + lean / 4 + room / 2
+      text(g, s.bn, x, H * 0.4, H * 0.38, room * 0.95, fg, 900)
+      border(g, 'dots', x - room * 0.45, x + room * 0.45, H * 0.6, H * 0.06, accent, bg)
+      text(g, s.line, x, H * 0.8, H * 0.16, room * 0.95, fg, 700)
       break
     }
     case 'product': {
       // a sponsor's board: goods take most of it, the shop's name a smaller part
       const flip = rng.chance(0.5)
-      const goods = W * rng.range(0.48, 0.6)
-      const gx = flip ? W - goods : 0
-      const grad = g.createLinearGradient(gx, 0, gx + goods, H)
+      const wide = W * rng.range(0.48, 0.6)
+      const gx = flip ? W - wide : 0
+      const grad = g.createLinearGradient(gx, 0, gx + wide, H)
       grad.addColorStop(0, accent)
       grad.addColorStop(1, bg)
       g.fillStyle = grad
-      g.fillRect(gx, 0, goods, H)
+      g.fillRect(gx, 0, wide, H)
       g.fillStyle = 'rgba(255,255,255,0.28)'
       g.beginPath()
-      g.arc(gx + goods * 0.5, H * 0.62, H * 0.5, 0, Math.PI * 2)
+      g.arc(gx + wide * 0.5, H * 0.62, H * 0.5, 0, Math.PI * 2)
       g.fill()
-      product(g, art, hero(), gx + goods * 0.34, H * 0.95, goods * 0.6, H * 0.74)
-      product(g, art, hero(), gx + goods * 0.73, H * 0.97, goods * 0.5, H * 0.6)
-      text(g, rng.pick(['তাজা স্বাদ!', 'খাঁটি ও মজাদার', 'নতুন! নতুন!']), gx + goods / 2, H * 0.15, H * 0.19, goods * 0.9, '#ffffff', 900)
-      const x = flip ? (W - goods) / 2 : goods + (W - goods) / 2
-      text(g, s.bn, x, H * 0.45, H * 0.26, (W - goods) * 0.9, fg, 900)
-      box(g, x - (W - goods) * 0.42, H * 0.64, (W - goods) * 0.84, H * 0.2, fg)
-      text(g, s.line, x, H * 0.74, H * 0.12, (W - goods) * 0.78, bg, 700)
+      if (art.image) {
+        product(g, art, hero(), gx + wide * 0.34, H * 0.95, wide * 0.6, H * 0.74)
+        product(g, art, hero(), gx + wide * 0.73, H * 0.97, wide * 0.5, H * 0.6)
+      } else goods(g, rng, gx + wide / 2, H * 0.96, wide * 0.9, H * 0.68)
+      text(g, rng.pick(['তাজা স্বাদ!', 'খাঁটি ও মজাদার', 'নতুন! নতুন!']), gx + wide / 2, H * 0.18, H * 0.17, wide * 0.9, '#ffffff', 900)
+      const x = flip ? (W - wide) / 2 : wide + (W - wide) / 2
+      text(g, s.bn, x, H * 0.45, H * 0.26, (W - wide) * 0.9, fg, 900)
+      box(g, x - (W - wide) * 0.42, H * 0.64, (W - wide) * 0.84, H * 0.2, fg)
+      text(g, s.line, x, H * 0.74, H * 0.12, (W - wide) * 0.78, bg, 700)
       break
     }
     case 'address': {
       const left = rng.chance(0.4)
-      const x = left ? W * 0.05 : W / 2
+      const e = Math.min(W * 0.22, H * 1.4)
+      border(g, rng.pick(BORDERS), 0, W, 0, H * 0.075, accent, fg)
+      box(g, 0, H * 0.71, W, H * 0.29, accent)
+      goods(g, rng, W - e / 2 - H * 0.04, H * 0.7, e * 0.96, H * 0.6)
+      if (!left) goods(g, rng, e / 2 + H * 0.04, H * 0.7, e * 0.96, H * 0.6)
+      const room = left ? W - e - H * 0.3 : W - e * 2 - H * 0.2
+      const x = left ? H * 0.14 : W / 2
       const align = left ? 'left' : 'center'
-      text(g, rng.pick(['মেসার্স', 'বিসমিল্লাহ', '']), x, H * 0.16, H * 0.12, W * 0.5, accent, 700, BN, align)
-      text(g, s.bn, x, H * 0.38, H * 0.3, W * 0.9, fg, 900, BN, align)
-      text(g, s.lines.find((l) => !l.startsWith('দোকান নং')) ?? '', x, H * 0.61, H * 0.13, W * 0.9, accent, 700, BN, align)
-      box(g, 0, H * 0.71, W, H * 0.008, accent)
-      text(g, 'দোকান নং ১২, মাঝের গলি, উত্তর পাড়া, ঢাকা', x, H * 0.79, H * 0.095, W * 0.9, accent, 400, BN, align)
-      text(g, 'মোবাইল: ০১০০০-০০০০০০, ০১০০০-১১১১১১', x, H * 0.89, H * 0.095, W * 0.9, fg, 400, BN, align)
+      const ink = pale(accent) ? '#2a1a10' : '#fffaf0'
+      text(g, rng.pick(['মেসার্স', 'বিসমিল্লাহ', '']), x, H * 0.17, H * 0.11, room * 0.7, accent, 700, BN, align)
+      text(g, s.bn, x, H * 0.36, H * 0.3, room, fg, 900, BN, align)
+      text(g, s.lines.find((l) => !l.startsWith('দোকান নং')) ?? '', x, H * 0.6, H * 0.13, room, accent, 700, BN, align)
+      text(g, 'দোকান নং ১২, মাঝের গলি, উত্তর পাড়া, ঢাকা', W / 2, H * 0.79, H * 0.1, W * 0.94, ink, 700)
+      text(g, 'মোবাইল: ০১০০০-০০০০০০, ০১০০০-১১১১১১', W / 2, H * 0.91, H * 0.1, W * 0.94, ink, 700)
       break
     }
     case 'cutout': {
-      // letters standing off a dark board: shadow below, lit edge above
+      // letters standing off a dark board: shadow below, lit edge above; goods at both ends inside a gilt line
       const english = rng.chance(0.35)
       const value = english ? s.en : s.bn
-      const size = H * 0.6
       const family = english ? EN : BN
-      text(g, value, W / 2 + H * 0.045, H * 0.55 + H * 0.06, size, W * 0.86, 'rgba(0,0,0,0.75)', 900, family)
-      text(g, value, W / 2 + H * 0.02, H * 0.55 + H * 0.028, size, W * 0.86, accent, 900, family)
-      text(g, value, W / 2 - H * 0.008, H * 0.55 - H * 0.01, size, W * 0.86, '#fffdf0', 900, family)
-      text(g, value, W / 2, H * 0.55, size, W * 0.86, fg, 900, family)
+      const e = Math.min(W * 0.2, H * 1.3)
+      const size = H * 0.55
+      const room = W - e * 2 - H * 0.3
+      g.strokeStyle = accent === bg ? fg : '#d9a93a'
+      g.lineWidth = H * 0.03
+      g.strokeRect(H * 0.07, H * 0.07, W - H * 0.14, H * 0.86)
+      for (const x of [H * 0.07, W / 2, W - H * 0.07])
+        for (const y of [H * 0.07, H * 0.93]) {
+          g.fillStyle = '#e8bc48'
+          g.beginPath()
+          g.moveTo(x - H * 0.075, y)
+          g.lineTo(x, y - H * 0.06)
+          g.lineTo(x + H * 0.075, y)
+          g.lineTo(x, y + H * 0.06)
+          g.fill()
+        }
+      goods(g, rng, e / 2 + H * 0.12, H * 0.88, e * 0.92, H * 0.72)
+      goods(g, rng, W - e / 2 - H * 0.12, H * 0.88, e * 0.92, H * 0.72)
+      text(g, value, W / 2 + H * 0.045, H * 0.52 + H * 0.06, size, room, 'rgba(0,0,0,0.75)', 900, family)
+      text(g, value, W / 2 + H * 0.02, H * 0.52 + H * 0.028, size, room, accent, 900, family)
+      text(g, value, W / 2 - H * 0.008, H * 0.52 - H * 0.01, size, room, '#fffdf0', 900, family)
+      text(g, value, W / 2, H * 0.52, size, room, fg, 900, family)
       break
     }
     case 'sponsor': {
@@ -664,8 +749,9 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
       for (const [x, colour] of [[0, accent], [W - end, rng.chance(0.5) ? accent : fg]] as const) {
         box(g, x, 0, end, H, colour)
         if (pattern) for (let i = 0; i < 3; i++) box(g, x + end * 0.1, H * (0.07 + i * 0.05), end * 0.8, H * 0.022, '#ffffff')
-        product(g, art, hero(), x + end / 2, H * 0.78, end * 0.92, H * 0.55)
-        text(g, rng.pick(['ঝটপট', 'মচমচে', 'সুরভী', 'রোদেলা']), x + end / 2, H * 0.89, H * 0.15, end * 0.88, '#ffffff', 900)
+        if (art.image) product(g, art, hero(), x + end / 2, H * 0.78, end * 0.92, H * 0.55)
+        else goods(g, rng, x + end / 2, H * 0.78, end * 0.9, H * 0.6)
+        text(g, rng.pick(['ঝটপট', 'মচমচে', 'সুরভী', 'রোদেলা']), x + end / 2, H * 0.875, H * 0.14, end * 0.88, '#ffffff', 900)
       }
       text(g, s.bn, W / 2, H * 0.42, H * 0.36, W - end * 2 - H * 0.2, fg, 900)
       text(g, s.line, W / 2, H * 0.74, H * 0.16, W - end * 2 - H * 0.2, fg, 400)
@@ -673,18 +759,22 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
     }
     case 'list': {
       box(g, 0, 0, W, H * 0.24, accent)
-      text(g, s.bn, W / 2, H * 0.125, H * 0.17, W * 0.92, '#ffffff', 900)
+      text(g, s.bn, W / 2, H * 0.135, H * 0.15, W * 0.92, '#ffffff', 900)
       const two = rng.chance(0.6)
       const rows = 5
+      // the goods take the last part of the board
+      const e = Math.min(W * 0.26, H * 0.9)
+      const w = W - e
+      goods(g, rng, W - e / 2, H * 0.88, e * 0.92, H * 0.58)
       for (let i = 0; i < rows * (two ? 2 : 1); i++) {
         const col = two ? (i >= rows ? 1 : 0) : 0
-        const x = two ? W * (0.04 + col * 0.5) : W * 0.08
+        const x = two ? w * (0.04 + col * 0.5) : w * 0.08
         const y = H * (0.33 + (i % rows) * 0.115)
         g.fillStyle = accent
         g.beginPath()
         g.arc(x, y, H * 0.018, 0, Math.PI * 2)
         g.fill()
-        text(g, col ? s.lines[(i + 2) % 5] : s.lines[i % 5], x + H * 0.05, y, H * 0.082, (two ? W * 0.43 : W * 0.86), fg, i % 3 ? 400 : 700, BN, 'left')
+        text(g, col ? s.lines[(i + 2) % 5] : s.lines[i % 5], x + H * 0.05, y, H * 0.082, (two ? w * 0.43 : w * 0.86), fg, i % 3 ? 400 : 700, BN, 'left')
       }
       box(g, 0, H * 0.9, W, H * 0.1, fg)
       text(g, 'মোবাইল: ০১০০০-০০০০০০', W / 2, H * 0.952, H * 0.07, W * 0.9, bg, 700)
@@ -694,14 +784,15 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
       const words = s.bn.split(' ')
       box(g, 0, 0, W, H * 0.1, accent)
       box(g, 0, H * 0.9, W, H * 0.1, accent)
-      words.forEach((word, i) => text(g, word, W / 2, H * (0.5 + (i - (words.length - 1) / 2) * 0.2), H * 0.17, W * 0.86, fg, 900))
+      words.forEach((word, i) => text(g, word, W / 2, H * (0.4 + (i - (words.length - 1) / 2) * 0.17), H * 0.15, W * 0.86, fg, 900))
+      goods(g, rng, W / 2, H * 0.88, W * 0.92, H * 0.24)
       break
     }
   }
 
   const frame = rng.pick(['none', 'thin', 'double', 'none'])
   // a painted board with small print along its foot has no frame to run through it
-  if (frame !== 'none' && !['cutout', 'brand', 'address', 'banner', 'food'].includes(s.layout) && !(s.layout === 'twotone' && s.line)) {
+  if (frame !== 'none' && ['sponsor', 'list', 'vertical', 'product'].includes(s.layout)) {
     g.strokeStyle = rng.chance(0.5) ? fg : accent
     g.lineWidth = 2
     g.strokeRect(2.5, 2.5, W - 5, H - 5)
@@ -709,7 +800,7 @@ function draw(g: G, s: SignPlan, W: number, H: number, art: Art) {
   }
 }
 
-export function drawSigns(signs: SignPlan[], meta: ShopMeta, image: CanvasImageSource | null, brands: CanvasImageSource | null = null, dishes: Dishes | null = null): SignAtlas {
+export function drawSigns(signs: SignPlan[], meta: ShopMeta, image: CanvasImageSource | null, brands: CanvasImageSource | null = null, dishes: Dishes | null = null, maxPpm = 240): SignAtlas {
   // the largest pixel density at which every board fits, shelf by shelf
   const sorted = signs.map((s, i) => ({ s, i })).sort((a, b) => b.s.h - a.s.h)
   const pack = (ppm: number) => {
@@ -733,7 +824,7 @@ export function drawSigns(signs: SignPlan[], meta: ShopMeta, image: CanvasImageS
     return { at, height: y + shelf }
   }
   // no sharper than the goods around it: a painted board never reads as print
-  let ppm = 240
+  let ppm = maxPpm
   let packed
   while (!(packed = pack(ppm))) ppm *= 0.92
 

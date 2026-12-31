@@ -300,9 +300,12 @@ function planGoods(rng: Rng, s: Pick<KitShop, 'openL' | 'openR' | 'post' | 'step
   return goods
 }
 
-export function planShop(seed: number): KitShop {
+/** `bayWidth` fits the shop to a building's bay; without it the width is the seed's own. */
+export function planShop(seed: number, bayWidth?: number): KitShop {
   const rng = new Rng(seed)
-  const width = Math.round(rng.range(2, 4) * 20) / 20
+  // drawn either way, so a given width changes nothing that does not depend on it
+  const own = Math.round(rng.range(2, 4) * 20) / 20
+  const width = bayWidth ?? own
   const half = width / 2
   const roll = rng.next()
   const state: KitState = roll < 0.72 ? 'open' : roll < 0.86 ? 'half' : 'closed'

@@ -28,7 +28,7 @@ interface AdapterEntry {
   loader: () => Promise<{ adapter?: StudioAdapter; default?: StudioAdapter }>
 }
 
-const ADAPTER_GROUPS: AdapterGroup[] = ['Shaders', 'World & Infra', 'Assets', 'Shopfronts', 'Nature']
+const ADAPTER_GROUPS: AdapterGroup[] = ['Shaders', 'World & Infra', 'Assets', 'Shopfronts', 'Building kit', 'Nature']
 
 const ADAPTERS: AdapterEntry[] = [
   {
@@ -206,6 +206,54 @@ const ADAPTERS: AdapterEntry[] = [
     summary: 'Seeded pharmacies with shelves, a solid counter and posters',
     cameraMode: 'orbit',
     loader: () => import('./adapters/shopfront-pharmacy-kit.ts'),
+  },
+  {
+    id: 'building-kit',
+    group: 'Building kit',
+    label: 'Buildings',
+    summary: 'Whole buildings assembled from the kit',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/building-kit.ts'),
+  },
+  {
+    id: 'building-floor-bays',
+    group: 'Building kit',
+    label: 'Upper floor bays',
+    summary: 'Upper floor fronts, one by one',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/building-floor-bays.ts'),
+  },
+  {
+    id: 'building-street-bays',
+    group: 'Building kit',
+    label: 'Ground floor bays',
+    summary: 'Gates, passages, stairs and shutters',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/building-street-bays.ts'),
+  },
+  {
+    id: 'shopfront-mobile-kit',
+    group: 'Shopfronts',
+    label: 'Mobile kit row',
+    summary: 'Mobile kit row',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-mobile-kit.ts'),
+  },
+  {
+    id: 'shopfront-hardware-kit',
+    group: 'Shopfronts',
+    label: 'Hardware kit row',
+    summary: 'Hardware kit row',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-hardware-kit.ts'),
+  },
+  {
+    id: 'shopfront-glassfront-kit',
+    group: 'Shopfronts',
+    label: 'Glass front kit row',
+    summary: 'Glass front kit row',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/shopfront-glassfront-kit.ts'),
   },
   {
     id: 'train',
@@ -934,6 +982,7 @@ const PUBLIC_ASSET_ADAPTERS: [string, string[]][] = [
   ['public/shops/food/', ['shopfront-food', 'shopfront-biryani', 'shopfront-rice', 'shopfront-food-kit']],
   ['public/shops/shared/', ['shopfront-target', 'shopfront-kit', 'shopfront-food', 'shopfront-biryani', 'shopfront-rice', 'shopfront-food-kit', 'shopfront-pharmacy-kit']],
   ['public/shops/', ['shopfront']],
+  ['public/shops/', ['building-kit', 'building-floor-bays', 'building-street-bays']],
   ['public/route/roads.bin.gz', ['road', 'world3d']],
   ['public/route/corridor.bin.gz', ['road', 'world3d']],
   ['src/landmarks.data.ts', ['world3d']],

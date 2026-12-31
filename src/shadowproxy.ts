@@ -7,6 +7,9 @@ import { BUILDING, type Corridor, type Feature } from './corridor'
 import { line6 } from './route'
 import { specBasics } from './buildingspec.ts'
 import { resolveDims } from './buildinggen/facade'
+import { ROAD } from './corridor'
+import { useBuildingKit } from './buildingkit/game/flag.ts'
+import { kitBuilding, roofOf } from './buildingkit/game/map.ts'
 
 /** Buildings this far past the end of the shadows can still throw one into view. */
 const REACH = 220
@@ -15,8 +18,9 @@ const INSET = 0.3
 const CELL = 600
 
 /** Adds one building's walls and roof, pulled in from the mapped outline. */
-function block(feature: Feature, ox: number, oz: number, position: number[], index: number[]) {
-  const ring = feature.rings[0],
+function block(feature: Feature, ox: number, oz: number, position: number[], index: number[], kit: ReturnType<typeof kitBuilding>) {
+  // A kit building may stand back inside its mapped outline: its block must not stand in front of it.
+  const ring = kit ? Float32Array.from(kit.plan.footprint.flatMap((p) => [p.x + ox, p.z + oz])) : feature.rings[0],
     n = ring.length / 2
   if (n < 3) return
   const points = Array.from({ length: n }, (_, i) => new T.Vector2(ring[i * 2] - ox, ring[i * 2 + 1] - oz))
@@ -32,7 +36,7 @@ function block(feature: Feature, ox: number, oz: number, position: number[], ind
     return a.add(b).multiplyScalar(reach).add(p)
   })
   // The roof of the building that stands here, which is rounded to whole storeys.
-  const { roofY } = resolveDims({ ...specBasics(feature), footprint: [] })
+  const roofY = kit ? roofOf(kit.plan) : resolveDims({ ...specBasics(feature), footprint: [] }).roofY
   const top = GROUND + roofY + 0.5,
     bottom = GROUND - 0.5,
     base = position.length / 3
@@ -51,6 +55,8 @@ function block(feature: Feature, ox: number, oz: number, position: number[], ind
 
 /** The blocks of one chunk, a mesh per patch of ground so that each cascade draws few. */
 function blocks(corridor: Corridor, j: number, material: T.Material) {
+  const useKit = useBuildingKit()
+  const roads = corridor.features(j).flatMap((f) => (f.kind === ROAD ? [f.rings[0]] : []))
   const group = new T.Group()
   const [ox, oz] = corridor.origin(j)
   group.position.set(ox, 0, oz)
@@ -60,7 +66,7 @@ function blocks(corridor: Corridor, j: number, material: T.Material) {
     const key = Math.floor((f.rings[0][0] - ox) / CELL) + ',' + Math.floor((f.rings[0][1] - oz) / CELL)
     let cell = cells.get(key)
     if (!cell) cells.set(key, (cell = { position: [], index: [] }))
-    block(f, ox, oz, cell.position, cell.index)
+    block(f, ox, oz, cell.position, cell.index, useKit ? kitBuilding(f, ox, oz, corridor.middle(j), roads) : null)
   }
   for (const { position, index } of cells.values()) {
     const geometry = new T.BufferGeometry()

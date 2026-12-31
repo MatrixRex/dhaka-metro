@@ -256,3 +256,16 @@ Done: back wall pictures replaced with crammed, uneven cartons (art/pharmacy/she
 Signs (user rule: never text only). Pharmacy signs use the `pharmacy` layout: four designs with vector graphics (cross, syrup bottles, capsules, tablet strip, mortar, heart trace). About 45% are painted straight on the wall (`SignPlan.painted`: washed panel or bare lettering; shader branch tint 2, no frame or board). Shelf crops keep the picture's own scale. Still text only: grocery layouts plain, huge, english, address, cutout, and the hand-laid food shops' fixed boards.
 
 Sign rework after the user's eight photos of Dhaka pharmacy boards: six crowded printed designs (huge name, address and mobile strip, licence line, `মডেল মেডিসিন শপ` plate, capsule heaps, crosses); made-up names and numbers, pharmacy boards 28% taller. Painted wall signs are heavily weathered: paint flaked off to the real wall, damp, run-off, the wall's own streaks and relief.
+
+## Ground-floor types (user, 2026-12-28)
+Full shop at street level; raised ground floor reached by stairs; single-storey shop strips with no building above; no shop (usually residential). Game integration waits for the full building kit.
+
+Upper floors (user, 2026-12-28): commercial buildings can have shops on floors 2-4, never open-fronted. Big showrooms (mobile, electronics) are see-through glass; market floors are glass panels you can't see through. Mixed buildings: shopping (banks, showrooms, glass outsides) on the lower floors, offices above, which are plain.
+
+Raised ground floor (user, 2026-12-28): usually half a typical floor above the road; some have a way down to underground parking, some don't.
+
+Setback (user, 2026-12-28): fully residential or fully commercial buildings usually don't stand at the kerb; a boundary wall with a gate separates them from the road. Buildings with shops stand at the street.
+
+Footprints (user, 2026-12-28): buildings don't all stand on the kerb line, some sit a little way back; U-shaped plans also occur.
+
+Gates and passages (user, 2026-12-29): some buildings have a gate in their own ground-floor front; some frontages have a narrow way between the shops leading to inner buildings.

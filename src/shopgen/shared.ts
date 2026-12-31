@@ -1,4 +1,5 @@
 // What every shop type shares (scripts/shops/surfaces.py): tiling surfaces as texture arrays, and the grunge masks.
+import { assetUrl } from '../assets'
 import * as T from 'three'
 
 export type SurfaceName = 'plaster' | 'brick' | 'tin' | 'redwood' | 'timber' | 'planks'
@@ -14,14 +15,16 @@ export interface ShopSurfaces {
 }
 
 export async function loadShopSurfaces(anisotropy: number, base = '/shops/shared'): Promise<ShopSurfaces> {
-  const res = await fetch(`${base}/surfaces.json`, { cache: 'no-cache' })
+  // each file by its own address, so the single-file build's embedded copy is found
+  const at = (name: string) => assetUrl(`.${base}/${name}`)
+  const res = await fetch(at('surfaces.json'), { cache: 'no-cache' })
   if (!res.ok) throw new Error(`shop surfaces are not packed (npm run shops:pack): ${res.status}`)
   const layers = (await res.json()) as ShopSurfaces['layers']
   const count = Object.keys(layers).length
 
   // the tiles are stacked top to bottom, which is the order an array's layers lie in memory
   const array = async (file: string, space: T.ColorSpace) => {
-    const image = await new T.ImageLoader().loadAsync(`${base}/${file}`)
+    const image = await new T.ImageLoader().loadAsync(at(file))
     const canvas = document.createElement('canvas')
     canvas.width = image.width
     canvas.height = image.height
@@ -41,7 +44,7 @@ export async function loadShopSurfaces(anisotropy: number, base = '/shops/shared
   const [colour, relief, grunge] = await Promise.all([
     array('surf-color.webp', T.SRGBColorSpace),
     array('surf-normal.webp', T.NoColorSpace),
-    new T.TextureLoader().loadAsync(`${base}/grunge.webp`),
+    new T.TextureLoader().loadAsync(at('grunge.webp')),
   ])
   grunge.wrapS = grunge.wrapT = T.RepeatWrapping
   grunge.anisotropy = anisotropy

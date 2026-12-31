@@ -2,9 +2,10 @@
 import type * as T from 'three'
 import type { ShopArt } from '../assets'
 import { Builder } from '../build.ts'
-import { KIND } from '../material.ts'
+import { KIND } from '../kinds.ts'
 import type { ShopSurfaces } from '../shared'
 import type { SignRect } from './assemble.ts'
+import { SHOP_H } from '../../buildingkit/types.ts'
 import { INSIDE } from './back.ts'
 import { clothTable, dekchi, plasticBin, pole, tarpAwning } from './biryani.ts'
 import { drinksCooler } from './coolers.ts'
@@ -39,24 +40,25 @@ function shell(k: Kit, s: FoodPlan, left: number, right: number) {
 function room(k: Kit, s: FoodPlan) {
   const { b, near, flat, pic, sub } = k
   const { openL, openR, step } = s
+  const back = s.room ?? ROOM
   const inside = { ...INSIDE, deep: 0.2 }
   const roof = s.openTop + 0.05
   const paint = flat(s.paint, inside)
-  b.card(openL, openR, step, roof, ROOM, paint)
-  b.quad([openL, step, 0], [openL, step, ROOM], [openL, roof, ROOM], [openL, roof, 0], paint)
-  b.quad([openR, step, ROOM], [openR, step, 0], [openR, roof, 0], [openR, roof, ROOM], paint)
-  b.quad([openL, roof, ROOM], [openR, roof, ROOM], [openR, roof, 0], [openL, roof, 0], flat('#3f3a2c', INSIDE))
-  b.quad([openL, step + 0.003, -0.02], [openR, step + 0.003, -0.02], [openR, step + 0.003, ROOM], [openL, step + 0.003, ROOM], flat('#6c675e', inside))
+  b.card(openL, openR, step, roof, back, paint)
+  b.quad([openL, step, 0], [openL, step, back], [openL, roof, back], [openL, roof, 0], paint)
+  b.quad([openR, step, back], [openR, step, 0], [openR, roof, 0], [openR, roof, back], paint)
+  b.quad([openL, roof, back], [openR, roof, back], [openR, roof, 0], [openL, roof, 0], flat('#3f3a2c', INSIDE))
+  b.quad([openL, step + 0.003, -0.02], [openR, step + 0.003, -0.02], [openR, step + 0.003, back], [openL, step + 0.003, back], flat('#6c675e', inside))
 
   // tiles to waist height round three sides, every other bay mirrored
   const dado = step + 0.9
   const tiles = (flip: boolean) => pic(flip ? sub(s.tiles, 1, 0, 0, 1) : sub(s.tiles), { ...inside, lit: 0.6, colour: '#bcb8ae' })
   const bays = near ? Math.max(2, Math.round((openR - openL) / (s.tiles === 'mosaic' ? 0.8 : 1.6))) : 2
   const wide = (openR - openL) / bays
-  for (let i = 0; i < bays; i++) b.card(openL + wide * i, openL + wide * (i + 1), step, dado, ROOM + 0.006, tiles(i % 2 === 1))
+  for (let i = 0; i < bays; i++) b.card(openL + wide * i, openL + wide * (i + 1), step, dado, back + 0.006, tiles(i % 2 === 1))
   const deep = near ? 2 : 1
   for (let i = 0; i < deep; i++) {
-    const [za, zc] = [ROOM - (ROOM * i) / deep, ROOM - (ROOM * (i + 1)) / deep]
+    const [za, zc] = [back - (back * i) / deep, back - (back * (i + 1)) / deep]
     b.quad([openL + 0.006, step, zc], [openL + 0.006, step, za], [openL + 0.006, dado, za], [openL + 0.006, dado, zc], tiles(i % 2 === 1))
     b.quad([openR - 0.006, step, za], [openR - 0.006, step, zc], [openR - 0.006, dado, zc], [openR - 0.006, dado, za], tiles(i % 2 === 0))
   }
@@ -68,9 +70,9 @@ function room(k: Kit, s: FoodPlan) {
     const h = (w * rect.h) / rect.w
     const x = i === 0 ? openL + (openR - openL) * 0.24 : openL + (openR - openL) * 0.76
     const y = Math.min(roof - 0.12 - h, dado + 0.12)
-    b.card(x - w / 2, x + w / 2, y, y + h, ROOM + 0.012, pic(rect, { ...inside, lit: 0.6, colour: '#c4c0b6' }))
+    b.card(x - w / 2, x + w / 2, y, y + h, back + 0.012, pic(rect, { ...inside, lit: 0.6, colour: '#c4c0b6' }))
   })
-  if (s.basin) basin(k, 0, step + 0.8, ROOM, step, inside)
+  if (s.basin) basin(k, 0, step + 0.8, back, step, inside)
 
   // tables along both walls, going back
   s.tables.forEach((count, side) => {
@@ -148,6 +150,24 @@ function front(k: Kit, s: FoodPlan, rect: SignRect) {
   }
 }
 
+/** A food shop as one bay of a building: its face up to SHOP_H and its room, nothing above, behind or beside. */
+export function foodBay(k: Kit, s: FoodPlan, rect: SignRect) {
+  const [x0, x1] = [-s.width / 2, s.width / 2]
+  const paint = { surface: 'plaster' as const, colour: s.wall }
+  frontWall(k, { x0, x1, openL: s.openL, openR: s.openR, openTop: s.openTop, mid: s.sign.y + s.sign.h, top: SHOP_H, left: paint, right: paint, over: { surface: 'plaster', colour: '#8f8a80' }, band: paint })
+  k.b.box(x0, x1, 0, s.step, s.room ?? ROOM, STEP_OUT, k.flat('#8f8b82', { lit: 0.5 }), ['front', 'top', 'left', 'right'])
+  inside(k, s, rect)
+}
+
+/** All that stands in and on the face. */
+function inside(k: Kit, s: FoodPlan, rect: SignRect) {
+  front(k, s, rect)
+  if (s.state === 'closed') return
+  room(k, s)
+  for (const o of s.stands) stand(k, s, o)
+  tubeFitting(k, s.lamps[0], 0.28)
+}
+
 export function buildFoodRow(meta: TargetMeta, art: ShopArt, shared: ShopSurfaces, shops: FoodPlan[], rects: SignRect[], lod: 0 | 1): T.BufferGeometry {
   const b = new Builder(art.meta)
   const kit = createKit(b, meta, shared, lod)
@@ -157,11 +177,7 @@ export function buildFoodRow(meta: TargetMeta, art: ShopArt, shared: ShopSurface
     b.seed = s.seed
     b.shift = at[i]
     shell(kit, s, shops[i - 1]?.height ?? 0, shops[i + 1]?.height ?? 0)
-    front(kit, s, rects[i])
-    if (s.state === 'closed') return
-    room(kit, s)
-    for (const o of s.stands) stand(kit, s, o)
-    tubeFitting(kit, s.lamps[0], 0.28)
+    inside(kit, s, rects[i])
   })
   return b.build()
 }

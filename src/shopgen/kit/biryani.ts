@@ -1,7 +1,7 @@
 // What a biryani house puts out: huge pots wrapped in red cloth on a cloth-covered table, under a blue tarp held up
 // by bamboo that stands on the ground. Also the plastic bin beside it and the water drum inside.
 import * as T from 'three'
-import { KIND } from '../material.ts'
+import { KIND } from '../kinds.ts'
 import { type Kit, type Look, type V } from './ctx.ts'
 
 /** A round pole from `a` to `c`, smooth shaded, the bamboo picture running up it. */

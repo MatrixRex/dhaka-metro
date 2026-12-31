@@ -4,6 +4,7 @@ import { cityMeshes } from './city'
 import type { Corridor } from './corridor'
 import { createLandmarks } from './landmarks'
 import { createBuildings } from './buildings'
+import { createKitBuildings } from './buildingkit/game/stream'
 import { createTraffic } from './traffic'
 import { createTraffic as createDhakaTraffic } from './traffic/index.ts'
 import type { IslandObstacle } from './traffic/types'
@@ -54,7 +55,10 @@ export function cityStream(
 ) {
   const build = cityMeshes(corridor, asphalt, skipRoad)
   if (build.banks) scene.add(build.banks)
-  const buildings = createBuildings(scene, corridor, vehicles.buildings, vehicles.builders, !withTraffic)
+  const buildings =
+    vehicles.buildingKit && withTraffic
+      ? createKitBuildings(scene, corridor, vehicles.buildingKit.assets, vehicles.buildings.far, vehicles.buildingKit.workers)
+      : createBuildings(scene, corridor, vehicles.buildings, vehicles.builders, !withTraffic)
   createLandmarks(scene)
   const footbridges = createFootbridges(scene, vehicles.buildings)
   const walls = createWalls(scene, roadData?.groundAt)

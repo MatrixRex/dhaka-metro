@@ -723,6 +723,7 @@ const redWrap = (d, o) => d[o] > d[o + 1] * 2 && d[o] > d[o + 2] * 1.6 && d[o] >
 const ROUGH = {
   counter: 0.45, poster: 0.85, scrap: 0.9, fridge: 0.35, med: 0.6, cabinet: 0.5, saline: 0.85, bit: 0.55, tray_floor: 0.35, shelf_glass: 0.18, case_foot: 0.55, case_alu: 0.4, awning_tarp: 0.4, red_cloth: 0.95, wall_tiles: 0.25, bamboo: 0.5, check_cloth: 0.9, chicken: 0.35, mosaic: 0.25, calendar: 0.85, sign: 0.5, shelves: 0.7, frame: 0.6, stock: 0.3, planks: 0.78, door: 0.75, pillar: 0.7, icebox: 0.35, cooler: 0.35, carton: 0.88, waterpack: 0.2,
   jarwrap: 0.22, jar: 0.22, packet: 0.34, tied: 0.6, jug: 0.18, gas: 0.45,
+  wall_phone: 0.7, wall_electro: 0.7, wall_a: 0.75, wall_b: 0.75, phones: 0.25, in_: 0.6, hang: 0.55, tin: 0.4, dummy: 0.85,
   'sack-rice': 0.96, 'sack-lentil': 0.6, 'sack-tied': 0.9,
 }
 
@@ -1044,7 +1045,70 @@ function packPharmacy() {
   writeAtlas('pharmacy', list, join(OUT, 'pharmacy'), 2048)
 }
 
+// ---------------------------------------------------------------- mobiles, hardware, glass fronts (src/shopgen/kit/{mobile,hardware,glass}row.ts)
+
+/** The art of one of the later trades: whole pictures, and sheets of cut-outs on magenta. */
+function tradeArt(trade) {
+  const list = []
+  const png = join(tmpdir(), `shops-${trade}-${process.pid}.png`)
+  // a Flow picture (.jpeg) if there is one, else the one draw-trades.py drew (.png)
+  const read = (name) => {
+    const at = `Docs/Features/shopfronts/art/${trade}/${name}`
+    execFileSync('python', ['-c', 'import sys; from PIL import Image; Image.open(sys.argv[1]).convert("RGB").save(sys.argv[2])', existsSync(`${at}.jpeg`) ? `${at}.jpeg` : `${at}.png`, png])
+    const img = readPng(png)
+    rmSync(png, { force: true })
+    return img
+  }
+  const add = (key, img, w, h) => list.push({ spec: null, key, item: true, img: resize(img, Math.round(w), Math.round(h ?? (img.h * w) / img.w)) })
+  /** `cols` x `rows` things on magenta, each trimmed to itself; `size` is [width, height] in texels, height free if left out */
+  const sheet = (file, cols, rows, keys, size) => {
+    const img = read(file)
+    keyMagenta(img)
+    const [w, h] = [img.w / cols, img.h / rows]
+    keys.forEach((key, i) => {
+      const [c, r] = [i % cols, Math.floor(i / cols)]
+      add(key, trim(cut(img, Math.round(c * w), Math.round(r * h), Math.round((c + 1) * w), Math.round((r + 1) * h))), ...size)
+    })
+  }
+  const write = () => writeAtlas(trade, list, join(OUT, trade), 2048)
+  return { read, add, sheet, write }
+}
+
+const six = (name) => Array.from({ length: 6 }, (_, i) => `${name}${i}`)
+
+function packMobile() {
+  const art = tradeArt('mobile')
+  art.add('wall_phone', art.read('wall-phone'), 768)
+  art.add('wall_electro', art.read('wall-electro'), 768)
+  art.add('phones', art.read('phones'), 512)
+  art.sheet('posters', 3, 2, six('poster'), [144, 202])
+  art.sheet('cartons', 3, 2, ['tv', 'fan', 'cooker', 'speaker', 'phone', 'blender'].map((k) => `carton_${k}`), [128])
+  art.write()
+}
+
+function packHardware() {
+  const art = tradeArt('hardware')
+  art.add('wall_a', art.read('wall-a'), 768)
+  art.add('wall_b', art.read('wall-b'), 768)
+  art.sheet('hanging', 3, 2, six('hang'), [160])
+  art.sheet('tins', 3, 2, six('tin'), [192, 128])
+  art.write()
+}
+
+function packGlassfront() {
+  const art = tradeArt('glassfront')
+  art.add('in_clothes', art.read('in-clothes'), 640)
+  art.add('in_tailor', art.read('in-tailor'), 640)
+  art.add('in_optic', art.read('in-optic'), 640)
+  art.sheet('dummies', 4, 1, [0, 1, 2, 3].map((i) => `dummy${i}`), [160])
+  art.write()
+}
+
 packTarget()
 packFood()
 packPharmacy()
+execFileSync('python', ['scripts/shops/draw-trades.py'], { stdio: 'inherit' })
+packMobile()
+packHardware()
+packGlassfront()
 execFileSync('python', ['scripts/shops/surfaces.py'], { stdio: 'inherit' })

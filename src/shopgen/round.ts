@@ -3,7 +3,7 @@
 // `top` is a disc seen from above.
 import type { Rect } from './assets'
 import type { Builder, Look } from './build.ts'
-import { KIND } from './material.ts'
+import { KIND } from './kinds.ts'
 
 type V = [number, number, number]
 

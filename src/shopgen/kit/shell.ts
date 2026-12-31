@@ -1,6 +1,6 @@
 // The shell of a shop: walls, signboard, frame, awnings, shutter and the lamps' fittings.
 import * as T from 'three'
-import { KIND } from '../material.ts'
+import { KIND } from '../kinds.ts'
 import type { Lamp } from '../layout.ts'
 import type { SurfaceName } from '../shared'
 import type { Kit, Look, V } from './ctx.ts'
