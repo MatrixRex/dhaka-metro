@@ -24,7 +24,9 @@ export type DevWorld = {
   setHorizonEnabled?: (on: boolean) => void
   horizonEnabled?: boolean
   setHorizonScale?: (scale: number | undefined) => void
+  setQuality?: (q: string) => void
   stats?: () => string
+  profile?: (s: any) => unknown
   lodDebugStats?: () => {
     quality: string
     buildings: { near: number; mid: number; far: number }
@@ -62,7 +64,9 @@ export interface DevApi {
   reloadShader: typeof reloadShaderScope
   setHorizonEnabled: (on: boolean) => void
   setHorizonScale: (scale: number | undefined) => void
+  setQuality: (q: string) => void
   stats: () => string
+  profile: () => unknown
 }
 
 const POSE_KEY = 'dhaka-dev.pose'
@@ -216,7 +220,9 @@ export function installDevGlobal(world: DevWorld, sim: any): void {
     reloadShader: reloadShaderScope,
     setHorizonEnabled: (on) => world.setHorizonEnabled?.(on),
     setHorizonScale: (scale) => world.setHorizonScale?.(scale),
+    setQuality: (q) => world.setQuality?.(q),
     stats: () => world.stats?.() ?? '',
+    profile: () => world.profile?.(sim) ?? null,
   }
   ;(window as Window & { __dev?: DevApi }).__dev = api
 }

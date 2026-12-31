@@ -610,6 +610,158 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       post.setHorizonScale(scale)
       dirty = true
     },
+    /** One-shot detailed CPU/GPU/geometry breakdown for the current frame. */
+    profile(s: Sim) {
+      const gl = renderer.getContext()
+      const t0 = performance.now()
+      const byGroup = new Map<string, { meshes: number; draws: number; tris: number; verts: number; mats: Set<string>; shadowCasters: number }>()
+      const add = (key: string, mesh: T.Mesh, tris: number, verts: number, draws: number, matName: string, casts: boolean) => {
+        let g = byGroup.get(key)
+        if (!g) byGroup.set(key, (g = { meshes: 0, draws: 0, tris: 0, verts: 0, mats: new Set(), shadowCasters: 0 }))
+        g.meshes++
+        g.draws += draws
+        g.tris += tris
+        g.verts += verts
+        g.mats.add(matName)
+        if (casts) g.shadowCasters++
+      }
+      // Tag top-level scene/worldRoot children to attribute every visible mesh cleanly.
+      const labelOf = (obj: T.Object3D): string => {
+        let cur: T.Object3D | null = obj
+        let prev: T.Object3D | null = obj
+        while (cur && cur !== scene && cur !== worldRoot) {
+          prev = cur
+          cur = cur.parent
+        }
+        const root = prev ?? obj
+        if (root.name) return root.name
+        const mats = Array.isArray((obj as T.Mesh).material) ? (obj as T.Mesh).material : [(obj as T.Mesh).material]
+        const m0 = (mats as T.Material[])[0]
+        if (m0?.name) return `mat:${m0.name}`
+        if (m0?.type) return `type:${m0.type}`
+        return cur === worldRoot ? 'worldRoot:(unnamed)' : 'scene:(unnamed)'
+      }
+      let totalTris = 0
+      let totalDraws = 0
+      const topMaterials = new Map<string, { tris: number; draws: number }>()
+      const walk = (obj: T.Object3D, visible: boolean) => {
+        const vis = visible && obj.visible
+        if (!vis) return
+        if ((obj as T.Mesh).isMesh) {
+          const m = obj as T.Mesh
+          const geo = m.geometry
+          const idx = geo.index
+          const pos = geo.attributes?.position
+          const baseTris = idx ? idx.count / 3 : pos ? pos.count / 3 : 0
+          const count = (m as T.InstancedMesh).isInstancedMesh ? (m as T.InstancedMesh).count : 1
+          if (count > 0 && baseTris > 0) {
+            const tris = Math.round(baseTris * count)
+            const verts = Math.round((pos?.count ?? 0) * count)
+            const mats = Array.isArray(m.material) ? m.material : [m.material]
+            const matName = mats.map((x) => x?.name || x?.type || '?').join('+')
+            const key = labelOf(m)
+            add(key, m, tris, verts, mats.length, matName, m.castShadow)
+            totalTris += tris
+            totalDraws += mats.length
+            const tm = topMaterials.get(matName) ?? { tris: 0, draws: 0 }
+            tm.tris += tris
+            tm.draws += mats.length
+            topMaterials.set(matName, tm)
+          }
+        }
+        for (const c of obj.children) walk(c, vis)
+      }
+      walk(scene, true)
+
+      const cpu: Record<string, number> = {}
+      const time = (k: string, fn: () => void) => {
+        const a = performance.now()
+        fn()
+        cpu[k] = +(performance.now() - a).toFixed(2)
+      }
+      const p = s.position
+      const inside = !fly.active && (view === 1 || view === 3)
+      const streamAt = fly.active && devFocus !== null ? devFocus : p
+      time('updateScene', () => updateScene(streamAt, camera.far))
+      time('present', () => present(0.016))
+      time('street', () => street.update(streamAt))
+      time('casters', () => casters.update(streamAt, shadows.range, false))
+      time('lights', () =>
+        lights.update(
+          {
+            camera,
+            origin,
+            position: p,
+            car: train.cars[0].matrix,
+            other: oncoming?.group.visible && other ? { car: oncoming.cars[0].matrix, position: other.s } : undefined,
+            lamps: day.state.lamps,
+          },
+          0.016,
+        ),
+      )
+      gl.finish()
+      const tSh = performance.now()
+      renderer.info.reset()
+      shadows.update(camera, origin, true)
+      gl.finish()
+      cpu.shadowsGpu = +(performance.now() - tSh).toFixed(2)
+      const shadowCalls = renderer.info.render.calls
+      const shadowTris = renderer.info.render.triangles
+
+      const passes = post.profilePasses(
+        {
+          riding: !fly.active,
+          inside,
+          speed: s.speed,
+          forward: heading.setFromMatrixColumn(rig.car, 2).multiplyScalar(s.reverser < 0 ? 1 : -1).normalize(),
+          position: p,
+          origin,
+          fogDensity: fog.density,
+        },
+        halos,
+      )
+      gl.finish()
+      const tCab = performance.now()
+      let cabCalls = 0
+      let cabTris = 0
+      if (view === 1 || fly.active) {
+        renderer.info.reset()
+        cab.video(renderer, scene, camera, train.cars)
+        gl.finish()
+        cabCalls = renderer.info.render.calls
+        cabTris = renderer.info.render.triangles
+      }
+      const cabMs = +(performance.now() - tCab).toFixed(2)
+
+      const drawBuf = new T.Vector2()
+      renderer.getDrawingBufferSize(drawBuf)
+      return {
+        quality,
+        scale: +scale.toFixed(3),
+        buffer: `${drawBuf.x}x${drawBuf.y}`,
+        cameraFar: camera.far,
+        fogDensity: +fog.density.toFixed(5),
+        totalSceneTris: totalTris,
+        totalSceneDraws: totalDraws,
+        probeMs: +(performance.now() - t0).toFixed(1),
+        cpu,
+        shadows: { ms: cpu.shadowsGpu, calls: shadowCalls, tris: shadowTris },
+        cabVideo: { ms: cabMs, calls: cabCalls, tris: cabTris },
+        passes,
+        passSumMs: +passes.reduce((a, b) => a + b.ms, 0).toFixed(2),
+        programs: renderer.info.programs?.length ?? 0,
+        geometries: renderer.info.memory.geometries,
+        textures: renderer.info.memory.textures,
+        groups: [...byGroup.entries()]
+          .map(([name, g]) => ({ name, draws: g.draws, tris: g.tris, meshes: g.meshes, shadowCasters: g.shadowCasters }))
+          .sort((a, b) => b.tris - a.tris)
+          .slice(0, 20),
+        materials: [...topMaterials.entries()]
+          .map(([name, m]) => ({ name, draws: m.draws, tris: m.tris }))
+          .sort((a, b) => b.tris - a.tris)
+          .slice(0, 18),
+      }
+    },
     /** Motion blur: off, low or high. */
     get blur() {
       return post.blur

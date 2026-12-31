@@ -468,6 +468,51 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     setHorizonScale(scale: number | undefined) {
       if (horizon) horizon.scale = scale
     },
+    /** One-shot GPU+CPU timing per composer pass (calls gl.finish() between passes; dev/profiling only). */
+    profilePasses(view: PostView, halos: { sprite: T.Sprite }[]) {
+      const gl = renderer.getContext()
+      camera.updateMatrixWorld()
+      moveBlur(view)
+      currentFog = view.fogDensity
+      const prefilter = glow.material.uniforms
+      prefilter.depthBuffer.value = (composer as unknown as { stableDepthTexture: T.Texture }).stableDepthTexture
+      prefilter.cameraNear.value = camera.near
+      prefilter.cameraFar.value = camera.far
+      prefilter.fogDensity.value = view.fogDensity
+      prefilter.exposure.value = renderer.toneMappingExposure
+      glare.clear()
+      if (light) {
+        sunGlare()
+        trainGlare(halos, view)
+        stationGlare(view)
+        for (const emit of emitters) emit(addGlare, view, camera)
+      }
+      const out: { name: string; ms: number; calls: number; tris: number }[] = []
+      const passes = (composer as unknown as { passes: { name: string; enabled: boolean; needsSwap: boolean; renderToScreen: boolean; render: (...a: unknown[]) => void }[] }).passes
+      let read = (composer as unknown as { inputBuffer: T.WebGLRenderTarget }).inputBuffer
+      let write = (composer as unknown as { outputBuffer: T.WebGLRenderTarget }).outputBuffer
+      gl.finish()
+      renderer.autoClear = false
+      for (const p of passes) {
+        if (!p.enabled) {
+          out.push({ name: p.name + ' (off)', ms: 0, calls: 0, tris: 0 })
+          continue
+        }
+        renderer.info.reset()
+        const t0 = performance.now()
+        p.render(renderer, read, write, 0.016, false)
+        gl.finish()
+        const ms = +(performance.now() - t0).toFixed(2)
+        out.push({ name: p.name, ms, calls: renderer.info.render.calls, tris: renderer.info.render.triangles })
+        if (p.needsSwap && !p.renderToScreen) {
+          const tmp = read
+          read = write
+          write = tmp
+        }
+      }
+      renderer.autoClear = true
+      return out
+    },
     emitter: (emit: Emitter) => void emitters.push(emit),
     get blur() {
       return blurSetting()
