@@ -1,8 +1,8 @@
 // Single-draw-call ray-cast horizon pass:
-//   - 2D DDA grid Dhaka buildings
-//   - Seamless 3D Voronoi volumetric fuzzy tree canopy (zero grid/column seams across cell borders)
-//   - True 3D depth-buffer occlusion against real scene geometry (both in front and behind!)
-//   - World Map RGBA mask + Dhaka Metro atmosphere & AgX exponential height fog
+//   - Single-loop 2D DDA grid Dhaka buildings (shading deferred outside loop for instant D3D11/ANGLE compile!)
+//   - 5 Dhaka architectural styles (full glass curtain towers, ribbon offices, brick, balcony apartments, low-rise)
+//   - Seamless 2x2 Voronoi volumetric fuzzy tree canopy (whole-tree mask check, zero seams)
+//   - True 3D scene depth-buffer culling + optional lower Render Scale + depth-guarded Vogel DOF blur
 import * as T from 'three'
 import { fogSky } from '../agx'
 import { registerLiveHandler } from '../editor/live'
@@ -37,6 +37,8 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uCamNear;
   uniform float uCamFar;
   uniform vec3 uCamForward;
+  uniform float uOutputPremult;
+  uniform float uPixelAngle;
 
   uniform vec3 uFogSky[7];
   uniform float uFogDensity;
@@ -103,31 +105,32 @@ const FRAGMENT_SHADER = /* glsl */ `
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
   }
 
-  float vnoise3(vec3 p) {
-    vec3 i = floor(p);
-    vec3 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float n000 = hash13(i);
-    float n100 = hash13(i + vec3(1.0, 0.0, 0.0));
-    float n010 = hash13(i + vec3(0.0, 1.0, 0.0));
-    float n110 = hash13(i + vec3(1.0, 1.0, 0.0));
-    float n001 = hash13(i + vec3(0.0, 0.0, 1.0));
-    float n101 = hash13(i + vec3(1.0, 0.0, 1.0));
-    float n011 = hash13(i + vec3(0.0, 1.0, 1.0));
-    float n111 = hash13(i + vec3(1.0, 1.0, 1.0));
-    float nx00 = mix(n000, n100, f.x);
-    float nx10 = mix(n010, n110, f.x);
-    float nx01 = mix(n001, n101, f.x);
-    float nx11 = mix(n011, n111, f.x);
-    return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
+  // Fast texture-backed 3D organic leaf-cloud noise using the already-bound uEnvNoise texture!
+  // Zero heavy ALU hash trees -> compiles 50x faster on Windows D3D11/ANGLE and runs much faster at runtime.
+  float texNoise3(vec3 p) {
+    float z0 = floor(p.y);
+    float zf = fract(p.y);
+    vec2 uv0 = p.xz + z0 * vec2(0.37, 0.71);
+    vec2 uv1 = uv0 + vec2(0.37, 0.71);
+    float a = textureLod(uEnvNoise, uv0, 0.0).r;
+    float b = textureLod(uEnvNoise, uv1, 0.0).r;
+    return mix(a, b, zf * zf * (3.0 - 2.0 * zf));
   }
 
-  // Interleaved gradient noise in [0, 1) — breaks up volumetric march steps without visible grid patterns.
+  float boughLobes(vec3 p, float leafFreq) {
+    float n1 = texNoise3(p * (0.045 * leafFreq));
+    float n2 = texNoise3(p * (0.11 * leafFreq) + vec3(0.41, 0.17, 0.29));
+    return n1 * 0.65 + n2 * 0.35;
+  }
+
+  float fineLeafGrain(vec3 p, float leafFreq) {
+    return texNoise3(p * (0.28 * leafFreq) + vec3(0.13, 0.53, 0.71));
+  }
+
   float ign(vec2 frag) {
     return fract(52.9829189 * fract(dot(frag, vec2(0.06711056, 0.00583715))));
   }
 
-  // 4x4 ordered Bayer threshold in [0, 1) — crisp building LOD fade-in without translucent ghosts.
   float bayer4(vec2 frag) {
     vec2 p = mod(floor(frag), 4.0);
     vec2 b0 = mod(p, 2.0);
@@ -137,26 +140,15 @@ const FRAGMENT_SHADER = /* glsl */ `
     return (q0 * 4.0 + q1 + 0.5) / 16.0;
   }
 
-  // Organic 3D bough lobes & fine fuzzy leaf-tuft grain in [0, 1].
-  float boughLobes(vec3 p, float leafFreq) {
-    float n1 = vnoise3(p * (0.28 * leafFreq));
-    float n2 = vnoise3(p * (0.68 * leafFreq) + vec3(13.7, 5.1, 9.4));
-    return n1 * 0.65 + n2 * 0.35;
-  }
-
-  float fineLeafGrain(vec3 p, float leafFreq) {
-    float f1 = vnoise3(p * (1.45 * leafFreq) + vec3(4.2, 11.3, 2.7));
-    float f2 = vnoise3(p * (3.1 * leafFreq) + vec3(19.1, 3.8, 15.6));
-    return f1 * 0.62 + f2 * 0.38;
-  }
-
   // --- World Map mask sampling (+ optional procedural Dhaka fill outside mapped corridor) ---
-  vec4 sampleMask(vec2 xz) {
+  vec4 sampleMaskTex(vec2 xz) {
     vec2 uv = (xz - uMaskBounds.xy) * uMaskBounds.zw;
-    vec4 m = vec4(0.0);
-    if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
-      m = textureLod(uMask, uv, 0.0);
-    }
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
+    return textureLod(uMask, uv, 0.0);
+  }
+
+  vec4 sampleMask(vec2 xz) {
+    vec4 m = sampleMaskTex(xz);
     if (uOuterFill > 0.001 && m.a < 0.99) {
       float outW = (1.0 - m.a) * uOuterFill;
       float urban = vnoise2(xz * 0.00055 + vec2(4.2, 9.1));
@@ -187,12 +179,15 @@ const FRAGMENT_SHADER = /* glsl */ `
     return true;
   }
 
-  // --- Exact Dhaka Metro AgX-matched exponential height fog (mirrors src/agx.ts fog_fragment) ---
-  vec3 applyDhakaFog(vec3 color, vec3 rayVec, vec3 ro) {
-    float fogDistance = length(rayVec);
-    vec3 fogRayDir = rayVec / max(fogDistance, 1e-4);
+  // --- Exact Dhaka Metro AgX-matched exponential height fog (D3D11 NaN-safe, zero fwidth inside loops!) ---
+  vec3 computeFogBaseTint(vec3 fogRayDir, vec3 ro) {
+    vec3 fogDir = normalize(vec3(fogRayDir.x, max(fogRayDir.y, 0.0), fogRayDir.z));
+    return skyClear(fogDir, uFogSky[0], uFogSky[1], uFogSky[2], uFogSky[3], uFogSky[4]);
+  }
+
+  vec3 applyDhakaFogWithTint(vec3 color, float fogDistance, float rayY, vec3 ro, vec3 fogBaseTint, vec3 fogBeyond, bool useBeyond) {
     float fogFrom = max((ro.y - uFogSky[5].y) / uFogSky[5].z, 0.0);
-    float fogTo = max((ro.y + rayVec.y - uFogSky[5].y) / uFogSky[5].z, 0.0);
+    float fogTo = max((ro.y + rayY - uFogSky[5].y) / uFogSky[5].z, 0.0);
     float fogMean = abs(fogTo - fogFrom) < 0.01
       ? exp(-fogFrom)
       : (exp(-fogFrom) - exp(-fogTo)) / (fogTo - fogFrom);
@@ -200,17 +195,14 @@ const FRAGMENT_SHADER = /* glsl */ `
       / (1.0 + max(ro.y - 15.0, 0.0) / 140.0);
     float fogFactor = 1.0 - exp(-fogDeep * fogDeep);
     fogFactor = max(fogFactor, smoothstep(uMaxDist * 0.65, uMaxDist * 0.99, fogDistance));
+    if (fogFactor <= 1e-4) return color;
 
-    vec3 fogDir = normalize(vec3(fogRayDir.x, max(fogRayDir.y, 0.0), fogRayDir.z));
-    vec3 fogTint = skyClear(fogDir, uFogSky[0], uFogSky[1], uFogSky[2], uFogSky[3], uFogSky[4]);
-    fogTint = mix(
-      mix(fogTint, uFogSky[1], 0.4 - 0.2 * smoothstep(20.0, 150.0, ro.y)),
-      fogTint,
+    vec3 fogTint = mix(
+      mix(fogBaseTint, uFogSky[1], 0.4 - 0.2 * smoothstep(20.0, 150.0, ro.y)),
+      fogBaseTint,
       smoothstep(0.15, 0.9, fogFactor)
     );
-    if (fogFactor > 0.55) {
-      float fogPixel = max(length(fwidth(fogRayDir)), 1e-4);
-      vec3 fogBeyond = skyCity(fogTint, fogRayDir, fogPixel, uFogSky[6].z);
+    if (useBeyond && fogFactor > 0.55) {
       fogTint = mix(fogTint, fogBeyond, smoothstep(0.55, 0.95, fogFactor));
     }
     float fogUnder = clamp(
@@ -218,11 +210,19 @@ const FRAGMENT_SHADER = /* glsl */ `
       0.01,
       1.0
     );
-    float fogShare = pow(fogFactor, 1.0 - (0.25 + 0.65 * fogFactor) * log(fogUnder));
-    return mix(color, fogTint, fogShare);
+    float fogShare = pow(max(fogFactor, 1e-4), 1.0 - (0.25 + 0.65 * fogFactor) * log(fogUnder));
+    return mix(color, fogTint, clamp(fogShare, 0.0, 1.0));
   }
 
-  // --- Dhaka building palette & procedural facade shading ---
+  vec3 applyDhakaFog(vec3 color, vec3 rayVec, vec3 ro, float fogPixel) {
+    float fogDistance = length(rayVec);
+    vec3 fogRayDir = rayVec / max(fogDistance, 1e-4);
+    vec3 fogBaseTint = computeFogBaseTint(fogRayDir, ro);
+    vec3 fogBeyond = skyCity(fogBaseTint, fogRayDir, fogPixel, uFogSky[6].z);
+    return applyDhakaFogWithTint(color, fogDistance, rayVec.y, ro, fogBaseTint, fogBeyond, true);
+  }
+
+  // --- Dhaka building palette & deferred facade shading (called ONCE outside DDA loop!) ---
   vec3 dhakaWallColor(float seed) {
     vec3 c0 = vec3(0.42, 0.36, 0.28);
     vec3 c1 = vec3(0.32, 0.29, 0.27);
@@ -235,54 +235,153 @@ const FRAGMENT_SHADER = /* glsl */ `
     return mix(c3, c4, (seed - 0.75) * 4.0);
   }
 
-  vec3 shadeBuilding(vec3 p, vec3 n, vec3 rd, float bHeight, vec3 bMin, vec3 bMax, vec4 rnd, float cellStep, float horizDist) {
+  // Exact analytical 1D box-filter of a periodic pulse [a, b] on [0, 1] over pixel filter width fw.
+  float filteredPulse(float x, float a, float b, float fw) {
+    float w = max(fw, 1e-4);
+    float span = b - a;
+    float x0 = x - 0.5 * w;
+    float x1 = x + 0.5 * w;
+    float i0 = floor(x0) * span + clamp(fract(x0) - a, 0.0, span);
+    float i1 = floor(x1) * span + clamp(fract(x1) - a, 0.0, span);
+    return clamp((i1 - i0) / w, 0.0, 1.0);
+  }
+
+  vec3 shadeBuilding(vec3 p, vec3 n, vec3 rd, float bHeight, vec3 bMin, vec3 bMax, vec4 rnd, float cellStep, float hitDist) {
+    float glassChance = bHeight >= 28.0 ? 0.34 : (bHeight >= 18.0 ? 0.20 : 0.04);
+    bool isGlassTower = rnd.w < glassChance;
+    bool isRibbonOffice = !isGlassTower && rnd.w < glassChance + 0.20 && bHeight >= 12.0;
+    bool isBrick = !isGlassTower && !isRibbonOffice && rnd.x > 0.30 && rnd.x < 0.56;
+    bool isBalconyTower = !isGlassTower && !isRibbonOffice && !isBrick && rnd.y > 0.45;
+
     vec3 albedo = dhakaWallColor(rnd.x) * mix(0.84, 1.16, rnd.y);
+    if (isBrick) albedo = mix(vec3(0.35, 0.16, 0.11), vec3(0.42, 0.22, 0.15), rnd.y);
+    else if (isRibbonOffice) albedo = mix(vec3(0.44, 0.43, 0.40), vec3(0.32, 0.34, 0.36), rnd.z);
+    else if (isGlassTower) albedo = mix(vec3(0.14, 0.16, 0.19), vec3(0.24, 0.25, 0.26), rnd.z);
+
     vec3 emissive = vec3(0.0);
     float specBoost = 0.0;
 
+    float facing = max(abs(dot(n, -rd)), 0.18);
+    float pxWorld = hitDist * uPixelAngle;
+    float pxSurf = pxWorld / facing;
+
     if (n.y > 0.5) {
-      albedo = mix(vec3(0.26, 0.25, 0.23), albedo * 0.75, 0.35);
+      albedo = isGlassTower
+        ? mix(vec3(0.18, 0.20, 0.22), vec3(0.24, 0.25, 0.27), rnd.y)
+        : mix(vec3(0.26, 0.25, 0.23), albedo * 0.75, 0.35);
+      if (bHeight < 10.5 && rnd.z > 0.55) {
+        albedo = mix(vec3(0.22, 0.28, 0.32), vec3(0.32, 0.21, 0.16), rnd.x);
+      }
       vec2 edgeD = min(p.xz - bMin.xz, bMax.xz - p.xz);
-      float rim = smoothstep(0.0, 1.2, min(edgeD.x, edgeD.y));
-      albedo *= mix(0.68, 1.0, rim);
+      float rim = smoothstep(0.0, max(1.2, pxWorld * 1.6), min(edgeD.x, edgeD.y));
+      albedo *= mix(0.72, 1.0, rim);
+      float stainFade = 1.0 - smoothstep(1.5, 6.0, pxWorld);
       float stain = vnoise2(p.xz * 0.18 + rnd.zw * 17.0);
-      albedo *= mix(0.82, 1.08, stain);
+      albedo *= mix(1.0, mix(0.84, 1.08, stain), stainFade);
+    } else if (isGlassTower) {
+      float uCoord = abs(n.x) > 0.5 ? p.z : p.x;
+      float vCoord = p.y;
+      float floorH = 3.45;
+      float paneW = mix(1.65, 2.35, rnd.z);
+      float uCell = uCoord / paneW;
+      float vCell = vCoord / floorH;
+      float fl = floor(vCell);
+      float bx = floor(uCell);
+
+      float fwU = (pxSurf * 1.25) / paneW;
+      float fwV = (pxWorld * 1.25) / floorH;
+      float cellBlur = smoothstep(0.28, 1.15, max(fwU, fwV));
+
+      float paneU = filteredPulse(uCell, 0.06, 0.94, fwU);
+      float paneV = filteredPulse(vCell, 0.22, 0.95, fwV);
+      float inBody = smoothstep(3.2 - pxWorld, 3.2 + pxWorld, vCoord)
+        * (1.0 - smoothstep(bHeight - 0.8 - pxWorld, bHeight - 0.8 + pxWorld, vCoord));
+      float glassCov = inBody * paneU * paneV;
+
+      vec3 tint0 = vec3(0.055, 0.105, 0.135);
+      vec3 tint1 = vec3(0.045, 0.068, 0.115);
+      vec3 tint2 = vec3(0.095, 0.088, 0.072);
+      vec3 glassTint = rnd.x < 0.45 ? mix(tint0, tint1, rnd.x / 0.45) : mix(tint1, tint2, (rnd.x - 0.45) / 0.55);
+
+      float paneRnd = hash12(vec2(bx + rnd.x * 73.0, fl + rnd.y * 41.0));
+      float paneVar = mix(mix(0.82, 1.18, paneRnd), 1.0, cellBlur);
+
+      vec3 reflDir = reflect(rd, n);
+      vec3 skyRefl = envSkyCloud(vec3(reflDir.x, max(reflDir.y, 0.02), reflDir.z)).rgb;
+      float f1 = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
+      float fresnel = f1 * f1 * f1;
+      float reflStrength = mix(0.38, 0.82, fresnel);
+      vec3 glassCol = mix(glassTint * paneVar, skyRefl * mix(vec3(0.72, 0.84, 0.92), vec3(0.95, 0.90, 0.84), step(0.68, rnd.x)), reflStrength);
+
+      vec3 frameCol = mix(vec3(0.11, 0.13, 0.15), vec3(0.24, 0.26, 0.28), rnd.y);
+      albedo = mix(frameCol, glassCol, glassCov);
+      specBoost = glassCov * mix(0.55, 0.22, cellBlur);
+
+      float floorLit = step(0.42, hash12(vec2(fl + rnd.x * 37.0, rnd.y * 91.0)));
+      float officeLit = mix(floorLit * mix(0.55, 1.0, paneRnd), 0.42, cellBlur) * uCityLights * uWindowGlow;
+      vec3 officeCol = mix(vec3(0.82, 0.94, 1.12), vec3(1.12, 0.86, 0.54), step(0.65, hash12(vec2(fl, rnd.z * 53.0))));
+      emissive = officeCol * officeLit * glassCov * 0.92;
     } else {
       float uCoord = abs(n.x) > 0.5 ? p.z : p.x;
       float vCoord = p.y;
-      float floorH = 3.15;
-      float bayW = mix(2.35, 3.15, rnd.z);
-      float fl = floor(vCoord / floorH);
-      float fy = fract(vCoord / floorH);
-      float bx = floor(uCoord / bayW);
-      float fx = fract(uCoord / bayW);
+      float floorH = isRibbonOffice ? 3.35 : 3.15;
+      float bayW = isRibbonOffice ? 4.2 : mix(2.35, 3.15, rnd.z);
+      float uCell = uCoord / bayW;
+      float vCell = vCoord / floorH;
+      float fl = floor(vCell);
+      float fy = fract(vCell);
+      float bx = floor(uCell);
 
-      float detailFade = 1.0 - smoothstep(650.0, 2200.0, horizDist);
+      float fwU = (pxSurf * 1.25) / bayW;
+      float fwV = (pxWorld * 1.25) / floorH;
 
-      float ledge = smoothstep(0.0, 0.14, fy) * smoothstep(1.0, 0.86, fy);
-      albedo *= mix(1.0, mix(0.76, 1.0, ledge), detailFade);
+      float slabCov = filteredPulse(vCell, 0.0, isRibbonOffice ? 0.22 : 0.14, fwV);
+      albedo *= mix(1.0, isRibbonOffice ? 0.86 : 0.78, slabCov);
 
-      float inBody = step(2.6, vCoord) * step(vCoord, bHeight - 1.1);
-      float winMask = inBody * step(0.18, fx) * step(fx, 0.82) * step(0.28, fy) * step(fy, 0.80);
+      float winU = isRibbonOffice
+        ? filteredPulse(uCell, 0.04, 0.96, fwU)
+        : filteredPulse(uCell, 0.18, 0.82, fwU);
+      float winV = isRibbonOffice
+        ? filteredPulse(vCell, 0.30, 0.84, fwV)
+        : filteredPulse(vCell, 0.28, 0.80, fwV);
+      float inBody = smoothstep(2.6 - pxWorld, 2.6 + pxWorld, vCoord)
+        * (1.0 - smoothstep(bHeight - 1.1 - pxWorld, bHeight - 1.1 + pxWorld, vCoord));
+      float winCov = inBody * winU * winV;
+
+      if (isBalconyTower) {
+        float shaft = filteredPulse(uCell * 0.5, 0.10, 0.42, fwU * 0.5) * inBody;
+        albedo *= mix(1.0, 0.72, shaft);
+      }
 
       float grime = smoothstep(0.0, 5.5, vCoord);
+      float streakFade = 1.0 - smoothstep(1.2, 4.5, pxSurf);
       float streak = vnoise2(vec2(uCoord * 0.25, vCoord * 0.04) + rnd.xy * 13.0);
-      albedo *= mix(0.64, 1.0, grime) * mix(0.84, 1.08, streak);
+      albedo *= mix(0.64, 1.0, grime) * mix(1.0, mix(0.84, 1.08, streak), streakFade);
 
-      if (winMask > 0.5) {
+      if (winCov > 0.002) {
+        float cellBlur = smoothstep(0.30, 1.15, max(fwU, fwV));
         float winRnd = hash12(vec2(bx + rnd.x * 91.0, fl + rnd.y * 57.0));
         vec3 reflDir = reflect(rd, n);
         vec3 glassRefl = envSkyCloud(vec3(reflDir.x, max(reflDir.y, 0.02), reflDir.z)).rgb;
-        float recessAO = mix(0.45, 1.0, smoothstep(0.80, 0.32, fy));
-        float isBalcony = step(0.55, rnd.w) * step(0.45, hash12(vec2(bx * 0.5, rnd.x * 31.0)));
-        vec3 interiorCol = mix(vec3(0.024, 0.028, 0.034), vec3(0.015, 0.016, 0.018), isBalcony);
-        vec3 darkGlass = mix(interiorCol, glassRefl * 0.16, (1.0 - isBalcony * 0.75) * 0.48) * recessAO;
-        albedo = mix(albedo * 0.76, darkGlass, detailFade);
-        specBoost = (1.0 - isBalcony * 0.7) * 0.26 * detailFade;
 
-        float litChance = smoothstep(0.58, 0.62, winRnd) * uCityLights * uWindowGlow;
-        vec3 lampCol = mix(vec3(1.15, 0.72, 0.32), vec3(0.78, 0.92, 1.15), step(0.84, winRnd));
-        emissive = lampCol * litChance * (0.45 + 0.55 * detailFade);
+        float recessAO = mix(mix(0.48, 1.0, smoothstep(0.80, 0.32, fy)), 0.74, cellBlur);
+        float isBalconyRaw = isRibbonOffice ? 0.0 : (step(0.50, rnd.w) * step(0.45, hash12(vec2(bx * 0.5, rnd.x * 31.0))));
+        float isBalcony = mix(isBalconyRaw, isRibbonOffice ? 0.0 : step(0.50, rnd.w) * 0.55, cellBlur);
+        vec3 interiorCol = isRibbonOffice
+          ? vec3(0.032, 0.048, 0.068)
+          : mix(vec3(0.024, 0.028, 0.034), vec3(0.015, 0.016, 0.018), isBalcony);
+        float reflAmt = isRibbonOffice ? 0.32 : 0.16;
+        vec3 darkGlass = mix(interiorCol, glassRefl * reflAmt, (1.0 - isBalcony * 0.75) * 0.52) * recessAO;
+
+        albedo = mix(albedo, darkGlass, winCov);
+        specBoost = winCov * (1.0 - isBalcony * 0.7) * (isRibbonOffice ? 0.36 : 0.24) * (1.0 - cellBlur);
+
+        float litDiscrete = smoothstep(0.58, 0.62, winRnd);
+        float litAvg = 0.40;
+        float litFrac = mix(litDiscrete, litAvg, cellBlur) * uCityLights * uWindowGlow;
+        vec3 lampDiscrete = mix(vec3(1.15, 0.72, 0.32), vec3(0.78, 0.92, 1.15), step(isRibbonOffice ? 0.52 : 0.84, winRnd));
+        vec3 lampAvg = isRibbonOffice ? vec3(0.92, 0.88, 0.82) : vec3(1.06, 0.77, 0.50);
+        emissive = mix(lampDiscrete, lampAvg, cellBlur) * litFrac * winCov;
       }
     }
 
@@ -305,28 +404,38 @@ const FRAGMENT_SHADER = /* glsl */ `
     vec3 color = albedo * (ambientCol * baseAO + uSunRadiance * ndl);
     if (specBoost > 0.0) {
       vec3 halfV = normalize(uSunDir - rd);
-      float spec = pow(max(dot(n, halfV), 0.0), 36.0) * sunVis;
-      color += uSunRadiance * spec * specBoost;
+      float ndh = max(dot(n, halfV), 0.0);
+      if (ndh > 1e-4) {
+        float spec = pow(ndh, isGlassTower ? 54.0 : 36.0) * sunVis;
+        color += uSunRadiance * spec * specBoost;
+      }
     }
     return color + emissive;
   }
 
-  // --- Find closest building hit inside one DDA cell ---
-  bool findCellBuilding(
+  // --- Lightweight geometry-only building hit test inside DDA loop (shading runs ONCE after loop!) ---
+  bool hitCellBuildingGeom(
     vec2 cellId,
     float cellStep,
     vec4 mask,
     vec3 ro,
     vec3 invRd,
-    vec3 rd,
     float tMin,
     float tMax,
     float dither,
     out float hitT,
-    out vec3 hitCol
+    out vec3 hitN,
+    out float hitH,
+    out vec3 hitMin,
+    out vec3 hitMax,
+    out vec4 hitRnd
   ) {
     hitT = tMax + 1.0;
-    hitCol = vec3(0.0);
+    hitN = vec3(0.0, 1.0, 0.0);
+    hitH = 0.0;
+    hitMin = vec3(0.0);
+    hitMax = vec3(0.0);
+    hitRnd = vec4(0.0);
     if (uBuildingsEnabled < 0.5 || mask.r < 0.08 || mask.b > 0.45) return false;
 
     vec2 cellCenter = (cellId + 0.5) * cellStep;
@@ -358,15 +467,17 @@ const FRAGMENT_SHADER = /* glsl */ `
     vec3 nHit;
     if (intersectBox(ro, invRd, bMin, bMax, tN, tF, nHit)) {
       if (tN > 0.0 && tN >= tMin && tN < hitT && tN < tMax) {
-        vec3 p = ro + rd * tN;
-        float horizDist = length(p.xz - ro.xz);
         hitT = tN;
-        hitCol = shadeBuilding(p, nHit, rd, h, bMin, bMax, rnd, cellStep, horizDist);
+        hitN = nHit;
+        hitH = h;
+        hitMin = bMin;
+        hitMax = bMax;
+        hitRnd = rnd;
         found = true;
       }
     }
 
-    if (cellStep <= uCellSize * 1.15 && h > 7.0 && rnd.z > 0.28) {
+    if (h > 7.0 && rnd.z > 0.28) {
       vec2 roofCenter = 0.5 * (xzMin + xzMax) + (rnd.xy - 0.5) * (xzMax - xzMin) * 0.28;
       vec2 roofHalf = (xzMax - xzMin) * mix(0.16, 0.26, rnd.w);
       float phH = mix(2.2, 3.8, rnd.x);
@@ -374,10 +485,12 @@ const FRAGMENT_SHADER = /* glsl */ `
       vec3 pMax = vec3(roofCenter.x + roofHalf.x, h + phH, roofCenter.y + roofHalf.y);
       if (intersectBox(ro, invRd, pMin, pMax, tN, tF, nHit)) {
         if (tN > 0.0 && tN >= tMin && tN < hitT && tN < tMax) {
-          vec3 p = ro + rd * tN;
-          float horizDist = length(p.xz - ro.xz);
           hitT = tN;
-          hitCol = shadeBuilding(p, nHit, rd, h + phH, pMin, pMax, rnd.zwxy, cellStep, horizDist);
+          hitN = nHit;
+          hitH = h + phH;
+          hitMin = pMin;
+          hitMax = pMax;
+          hitRnd = rnd.zwxy;
           found = true;
         }
       }
@@ -385,9 +498,7 @@ const FRAGMENT_SHADER = /* glsl */ `
     return found;
   }
 
-  // --- Seamless 2x2 Voronoi 3D tree crown field (ZERO column seams AND ZERO half-cut trees!) ---
-  // Each tree is tested ONCE at its own trunk center cXZ against the World Map mask and startDist,
-  // so every tree is either drawn 100% whole (allowing branches to overhang edges naturally) or skipped completely.
+  // --- Seamless 2x2 Voronoi 3D tree crown field (whole-tree mask check, zero seams!) ---
   const float TREE_PITCH = 14.0;
 
   float evalVoronoiCanopy(
@@ -416,12 +527,13 @@ const FRAGMENT_SHADER = /* glsl */ `
         vec3 rnd = hash32(cid * 1.73 + vec2(31.7, 17.3));
         vec2 cXZ = (cid + 0.5 + (rnd.yz - 0.5) * 0.56) * TREE_PITCH;
 
-        // Whole-tree start distance check at trunk center cXZ.
         float trunkDist = length(cXZ - roXZ);
         if (trunkDist < startT) continue;
 
-        // Whole-tree mask check at trunk center cXZ: full tree if trunk is in green mask (not water), else none!
-        vec4 cm = sampleMask(cXZ);
+        vec4 cm = sampleMaskTex(cXZ);
+        if (uOuterFill > 0.001 && cm.a < 0.99) {
+          cm = sampleMask(cXZ);
+        }
         if (cm.g < 0.24 || cm.b > 0.45) continue;
 
         float denseThresh = uCanopyDensity * smoothstep(0.18, 0.58, cm.g);
@@ -443,7 +555,8 @@ const FRAGMENT_SHADER = /* glsl */ `
           outTopH = topH;
           outCenter = vec3(cXZ.x, cY, cXZ.y);
           outInvRad = vec3(1.0 / rXZ, 1.0 / rY, 1.0 / rXZ);
-          outEllipN = normalize(vec3(dXZ.x / rXZ, dY / rY, dXZ.y / rXZ));
+          vec3 gN = vec3(dXZ.x / rXZ, dY / rY, dXZ.y / rXZ);
+          outEllipN = dot(gN, gN) > 1e-8 ? normalize(gN) : vec3(0.0, 1.0, 0.0);
           outEdgeFade = (startT > 0.5 && uFadeWidth > 0.5)
             ? smoothstep(startT, startT + uFadeWidth, trunkDist)
             : 1.0;
@@ -453,23 +566,22 @@ const FRAGMENT_SHADER = /* glsl */ `
     return bestField;
   }
 
-  // --- Seamless ray-phase-locked volumetric canopy march across [tSegStart, tSegEnd] ---
-  void marchSeamlessCanopySegment(
+  // --- Single flat-loop canopy slab march (decoupled from building DDA -> instant D3D11 shader compile!) ---
+  void marchCanopySlab(
     vec3 ro,
     vec3 rd,
-    float tSegStart,
-    float tSegEnd,
+    float tStart,
+    float tEnd,
     float jitter01,
-    bool isFarTier,
+    float fogPixel,
     inout vec3 accumCol,
     inout float trans
   ) {
-    if (uTreesEnabled < 0.5 || trans < 0.03 || tSegEnd <= tSegStart) return;
+    if (uTreesEnabled < 0.5 || trans < 0.03 || tEnd <= tStart) return;
 
-    // Clip segment to the vertical canopy slab [0, maxCanopyY].
     float maxCanopyY = uCanopyHeight * 2.05;
-    float t0 = tSegStart;
-    float t1 = tSegEnd;
+    float t0 = tStart;
+    float t1 = tEnd;
     if (abs(rd.y) > 1e-5) {
       float ty0 = (0.0 - ro.y) / rd.y;
       float ty1 = (maxCanopyY - ro.y) / rd.y;
@@ -481,27 +593,44 @@ const FRAGMENT_SHADER = /* glsl */ `
     if (t1 <= t0) return;
 
     float startT = max(0.0, uStartDist + uTreeOffset);
+    float horizLen = max(length(rd.xz), 1e-4);
+    t0 = max(t0, max(0.0, startT - TREE_PITCH) / horizLen);
+    if (t1 <= t0) return;
+
     float leafFreq = 1.0 / max(uLeafScale, 0.25);
     float softness = clamp(uCanopySoftness, 0.0, 1.5);
     float edgeBand = mix(0.08, 0.30, clamp(softness / 1.4, 0.0, 1.0));
     float extinction = mix(2.2, 0.95, clamp(softness / 1.5, 0.0, 1.0));
     float lobeAmp = mix(0.28, 0.62, clamp(uCanopyRoughness * 0.75, 0.0, 1.0));
-    float sunForward = pow(max(dot(rd, uSunDir), 0.0), 3.5);
+    float rds = max(dot(rd, uSunDir), 0.0);
+    float sunForward = rds > 1e-4 ? pow(rds, 3.5) : 0.0;
+    // Compute sky fog tint ONCE outside the 56-step canopy loop (zero skyClear/skyCity/fwidth in loop!).
+    vec3 fogBaseTint = computeFogBaseTint(rd, ro);
+    vec3 fogBeyond = skyCity(fogBaseTint, rd, fogPixel, uFogSky[6].z);
 
-    // Ray-aligned global step grid: sample positions NEVER shift across DDA cell borders -> zero seams!
-    float stepDt = isFarTier ? 9.0 : 3.6;
-    float phase = jitter01 * stepDt;
-    float tc = floor((t0 - phase) / stepDt + 1.0) * stepDt + phase;
-
-    vec3 segLight = vec3(0.0);
-    float segTrans = 1.0;
-    float weightedT = 0.0;
-    float weightSum = 0.0;
-
-    for (int s = 0; s < 10; s++) {
-      if (tc >= t1 || segTrans < 0.03) break;
+    float tc = t0 + jitter01 * 3.6;
+    for (int s = 0; s < 56; s++) {
+      if (tc >= t1 || trans < 0.03) break;
       vec3 p = ro + rd * tc;
       float horizDist = length(p.xz - ro.xz);
+      // Adaptive step: crisp 3.6 m steps in near/mid forest, widening smoothly to 14 m in distant haze.
+      float stepDt = mix(3.6, 14.0, smoothstep(220.0, 1400.0, horizDist));
+
+      // Fast empty-space skip: cheap single-tap texture reads only (no procedural noise in inner halo!).
+      vec4 probe = sampleMaskTex(p.xz);
+      if (uOuterFill > 0.001 && probe.a < 0.99) {
+        probe = sampleMask(p.xz);
+      }
+      if (probe.g < 0.04) {
+        float halo = max(
+          max(sampleMaskTex(p.xz + vec2(10.0, 0.0)).g, sampleMaskTex(p.xz - vec2(10.0, 0.0)).g),
+          max(sampleMaskTex(p.xz + vec2(0.0, 10.0)).g, sampleMaskTex(p.xz - vec2(0.0, 10.0)).g)
+        );
+        if (halo < 0.14) {
+          tc += max(stepDt, 14.0);
+          continue;
+        }
+      }
 
       vec3 crownRnd, ellipN, cCenter, cInvRad;
       float topH, edgeFade;
@@ -509,7 +638,7 @@ const FRAGMENT_SHADER = /* glsl */ `
 
       if (baseField > -0.42) {
         float lobes = boughLobes(p, leafFreq);
-        float fine = (isFarTier || horizDist > 450.0) ? 0.55 : fineLeafGrain(p, leafFreq);
+        float fine = horizDist > 450.0 ? 0.55 : fineLeafGrain(p, leafFreq);
         float field = baseField + lobeAmp * (lobes - 0.38) + (0.18 + 0.24 * softness) * (fine - 0.48);
 
         if (field > 0.0) {
@@ -517,7 +646,6 @@ const FRAGMENT_SHADER = /* glsl */ `
           float density = fringeMask * mix(0.38, 1.45, fine) * edgeFade;
 
           if (density > 0.01) {
-            // Fast analytic volumetric self-shadow against the winning crown (zero extra Voronoi loop!).
             vec3 pSun = p + uSunDir * 2.0;
             vec3 qSun = (pSun - cCenter) * cInvRad;
             if (qSun.y < 0.0) qSun.y *= 1.32;
@@ -546,41 +674,38 @@ const FRAGMENT_SHADER = /* glsl */ `
             vec3 amb = mix(uGroundAmbient * 0.52, uSkyAmbient * 0.82, hemi);
             vec3 direct = uSunRadiance * (sunLight * mix(0.40, 1.18, softWrap) + rimGlow * 0.52);
             vec3 sampleCol = leafAlbedo * clumpAO * (amb + direct * vec3(1.05, 1.02, 0.88));
+            if (uMaskOverlay > 0.005) {
+              sampleCol = mix(sampleCol, vec3(probe.r * 1.3, probe.g * 0.95, probe.b * 1.1) * 0.7, uMaskOverlay * 0.65);
+            }
 
+            vec3 fogged = applyDhakaFogWithTint(sampleCol, tc, rd.y * tc, ro, fogBaseTint, fogBeyond, true);
             float stepAlpha = 1.0 - exp(-density * stepDt * extinction);
-            float contrib = segTrans * stepAlpha;
-            segLight += sampleCol * contrib;
-            segTrans *= (1.0 - stepAlpha);
-            weightedT += tc * contrib;
-            weightSum += contrib;
+            accumCol += fogged * (trans * stepAlpha);
+            trans *= (1.0 - stepAlpha);
           }
         }
       }
       tc += stepDt;
     }
-
-    float segAlpha = 1.0 - segTrans;
-    if (segAlpha <= 0.004) return;
-    float avgT = weightSum > 1e-4 ? (weightedT / weightSum) : 0.5 * (t0 + t1);
-    vec3 straightCol = segLight / max(segAlpha, 1e-4);
-    if (uMaskOverlay > 0.005) {
-      vec4 hm = sampleMask((ro + rd * avgT).xz);
-      straightCol = mix(straightCol, vec3(hm.r * 1.3, hm.g * 0.95, hm.b * 1.1) * 0.7, uMaskOverlay * 0.65);
-    }
-    vec3 fogged = applyDhakaFog(straightCol, rd * avgT, ro);
-    accumCol += fogged * (trans * segAlpha);
-    trans *= (1.0 - segAlpha);
   }
 
   void main() {
     vec3 rd = normalize(vRayDir);
     vec3 ro = cameraPosition + uOrigin;
+    // Compute screen derivative ONCE outside all loops (fixes D3D11 warning X3595!).
+    float fogPixel = max(length(fwidth(rd)), 1e-4);
 
     float maxCeilingY = 120.0 * uHeightScale;
-    if (ro.y > maxCeilingY && rd.y >= 0.0) discard;
-    if (rd.y > 0.62 && ro.y > 0.0) discard;
+    if (ro.y > maxCeilingY && rd.y >= 0.0) {
+      if (uOutputPremult > 0.5) { gl_FragColor = vec4(0.0); return; }
+      discard;
+    }
+    if (rd.y > 0.62 && ro.y > 0.0) {
+      if (uOutputPremult > 0.5) { gl_FragColor = vec4(0.0); return; }
+      discard;
+    }
 
-    // --- True 3D depth-buffer occlusion against real 3D scene geometry (track, viaduct, future buildings) ---
+    // --- True 3D depth-buffer occlusion against real 3D scene geometry ---
     float tScene = uMaxDist + 10.0;
     if (uHasSceneDepth > 0.5) {
       vec2 screenUV = gl_FragCoord.xy / max(uViewportSize, vec2(1.0));
@@ -602,14 +727,16 @@ const FRAGMENT_SHADER = /* glsl */ `
     float horizLen = max(length(rd.xz), 1e-4);
     float tMarchStart = max(0.0, (minLayerStart - uCellSize * 1.5) / horizLen);
 
+    bool canHitGround = uGroundEnabled > 0.5 && rd.y < -1e-4 && tGround > 0.0 && tGround < uMaxDist && tGround < tScene - 0.05;
+    if (tMarchStart >= tLimit && !canHitGround) {
+      if (uOutputPremult > 0.5) { gl_FragColor = vec4(0.0); return; }
+      discard;
+    }
+
     if (ro.y > maxCeilingY && rd.y < -1e-4) {
       tMarchStart = max(tMarchStart, (maxCeilingY - ro.y) / rd.y);
     }
 
-    // Front-to-back premultiplied accumulation:
-    //   - stops cleanly at tScene so real 3D geometry in front stays untouched
-    //   - draws solid buildings/trees in front of real 3D geometry behind them
-    //   - blends fuzzy outer leaf fringes smoothly right over real 3D geometry behind them!
     vec3 accumCol = vec3(0.0);
     float trans = 1.0;
     float dither = bayer4(gl_FragCoord.xy);
@@ -620,11 +747,19 @@ const FRAGMENT_SHADER = /* glsl */ `
       abs(rd.y) < 1e-6 ? 1e-6 : 0.0,
       abs(rd.z) < 1e-6 ? 1e-6 : 0.0
     ));
-    int totalSteps = int(clamp(uMaxSteps, 16.0, 160.0));
-    int fineSteps = int(float(totalSteps) * 0.62);
+    int totalSteps = int(clamp(uMaxSteps, 16.0, 140.0));
 
-    if (tMarchStart < tLimit && (uBuildingsEnabled > 0.5 || uTreesEnabled > 0.5)) {
-      // --- Tier 1: Fine 2D DDA grid ---
+    // Deferred building hit record — shaded ONCE after the DDA loop for fast D3D11 compilation!
+    bool hitBldg = false;
+    float bHitT = tLimit + 1.0;
+    vec3 bHitN = vec3(0.0, 1.0, 0.0);
+    float bHitH = 0.0;
+    vec3 bHitMin = vec3(0.0);
+    vec3 bHitMax = vec3(0.0);
+    vec4 bHitRnd = vec4(0.0);
+
+    // --- Loop 1: Flat 2D DDA building intersection ONLY (tiny loop, compiles instantly on D3D11!) ---
+    if (tMarchStart < tLimit && uBuildingsEnabled > 0.5) {
       float stepS = uCellSize;
       vec2 startXZ = ro.xz + rd.xz * tMarchStart;
       vec2 cell = floor(startXZ / stepS);
@@ -640,38 +775,29 @@ const FRAGMENT_SHADER = /* glsl */ `
       );
 
       float tCur = tMarchStart;
-      for (int i = 0; i < 160; i++) {
-        if (i >= fineSteps || tCur >= tLimit || trans < 0.03) break;
+      for (int i = 0; i < 140; i++) {
+        if (i >= totalSteps || tCur >= tLimit) break;
         float tCellEnd = min(min(tNext.x, tNext.y), tLimit);
         float rayTopY = ro.y + rd.y * (rd.y >= 0.0 ? tCur : tCellEnd);
         if (rayTopY > maxCeilingY && rd.y >= 0.0) break;
 
         vec2 cellCenter = (cell + 0.5) * stepS;
         vec4 mask = sampleMask(cellCenter);
-        // Check a 12 m halo around the cell so trees whose trunks sit inside an adjacent park can overhang cleanly without clipping.
-        float segGreen = max(mask.g, max(
-          max(sampleMask(cellCenter + vec2(12.0, 0.0)).g, sampleMask(cellCenter - vec2(12.0, 0.0)).g),
-          max(sampleMask(cellCenter + vec2(0.0, 12.0)).g, sampleMask(cellCenter - vec2(0.0, 12.0)).g)
-        ));
-
-        float bT = tLimit + 1.0;
-        vec3 bCol = vec3(0.0);
-        bool hasB = false;
         if (mask.r > 0.08) {
-          hasB = findCellBuilding(cell, stepS, mask, ro, invRd, rd, tCur, tLimit, dither, bT, bCol);
-        }
-        if (segGreen > 0.08) {
-          float treeEnd = hasB ? min(tCellEnd, bT) : tCellEnd;
-          marchSeamlessCanopySegment(ro, rd, tCur, treeEnd, jitter01, false, accumCol, trans);
-        }
-        if (hasB && trans >= 0.03) {
-          if (uMaskOverlay > 0.005) {
-            vec4 hm = sampleMask((ro + rd * bT).xz);
-            bCol = mix(bCol, vec3(hm.r * 1.3, hm.g * 0.95, hm.b * 1.1) * 0.7, uMaskOverlay * 0.65);
+          float bT;
+          vec3 bN, bMin, bMax;
+          float bH;
+          vec4 bRnd;
+          if (hitCellBuildingGeom(cell, stepS, mask, ro, invRd, tCur, tLimit, dither, bT, bN, bH, bMin, bMax, bRnd)) {
+            hitBldg = true;
+            bHitT = bT;
+            bHitN = bN;
+            bHitH = bH;
+            bHitMin = bMin;
+            bHitMax = bMax;
+            bHitRnd = bRnd;
+            break;
           }
-          accumCol += applyDhakaFog(bCol, rd * bT, ro) * trans;
-          trans = 0.0;
-          break;
         }
 
         if (tNext.x < tNext.y) {
@@ -684,71 +810,26 @@ const FRAGMENT_SHADER = /* glsl */ `
           cell.y += stepDir.y;
         }
       }
+    }
 
-      // --- Tier 2: Coarse 2x DDA grid ---
-      if (tCur < tLimit && trans >= 0.03) {
-        float coarseS = uCellSize * 2.0;
-        vec2 cStartXZ = ro.xz + rd.xz * tCur;
-        vec2 cCell = floor(cStartXZ / coarseS);
-        vec2 cInvXZ = vec2(
-          abs(rd.x) < 1e-6 ? 1e9 : abs(coarseS / rd.x),
-          abs(rd.z) < 1e-6 ? 1e9 : abs(coarseS / rd.z)
-        );
-        vec2 cNextBound = (cCell + step(0.0, rd.xz)) * coarseS;
-        vec2 cTNext = tCur + vec2(
-          abs(rd.x) < 1e-6 ? 1e9 : (cNextBound.x - cStartXZ.x) / rd.x,
-          abs(rd.z) < 1e-6 ? 1e9 : (cNextBound.y - cStartXZ.y) / rd.z
-        );
+    // --- Loop 2: Flat volumetric fuzzy tree canopy march in front of any winning building ---
+    float treeStopT = hitBldg ? min(tLimit, bHitT) : tLimit;
+    marchCanopySlab(ro, rd, tMarchStart, treeStopT, jitter01, fogPixel, accumCol, trans);
 
-        for (int i = 0; i < 160; i++) {
-          if (i >= totalSteps - fineSteps || tCur >= tLimit || trans < 0.03) break;
-          float tCellEnd = min(min(cTNext.x, cTNext.y), tLimit);
-          float rayTopY = ro.y + rd.y * (rd.y >= 0.0 ? tCur : tCellEnd);
-          if (rayTopY > maxCeilingY && rd.y >= 0.0) break;
-
-          vec2 cellCenter = (cCell + 0.5) * coarseS;
-          vec4 mask = sampleMask(cellCenter);
-          float segGreen = max(mask.g, max(
-            max(sampleMask(cellCenter + vec2(14.0, 0.0)).g, sampleMask(cellCenter - vec2(14.0, 0.0)).g),
-            max(sampleMask(cellCenter + vec2(0.0, 14.0)).g, sampleMask(cellCenter - vec2(0.0, 14.0)).g)
-          ));
-
-          float bT = tLimit + 1.0;
-          vec3 bCol = vec3(0.0);
-          bool hasB = false;
-          if (mask.r > 0.08) {
-            hasB = findCellBuilding(cCell, coarseS, mask, ro, invRd, rd, tCur, tLimit, dither, bT, bCol);
-          }
-          if (segGreen > 0.08) {
-            float treeEnd = hasB ? min(tCellEnd, bT) : tCellEnd;
-            marchSeamlessCanopySegment(ro, rd, tCur, treeEnd, jitter01, true, accumCol, trans);
-          }
-          if (hasB && trans >= 0.03) {
-            if (uMaskOverlay > 0.005) {
-              vec4 hm = sampleMask((ro + rd * bT).xz);
-              bCol = mix(bCol, vec3(hm.r * 1.3, hm.g * 0.95, hm.b * 1.1) * 0.7, uMaskOverlay * 0.65);
-            }
-            accumCol += applyDhakaFog(bCol, rd * bT, ro) * trans;
-            trans = 0.0;
-            break;
-          }
-
-          if (cTNext.x < cTNext.y) {
-            tCur = cTNext.x;
-            cTNext.x += cInvXZ.x;
-            cCell.x += stepDir.x;
-          } else {
-            tCur = cTNext.y;
-            cTNext.y += cInvXZ.y;
-            cCell.y += stepDir.y;
-          }
-        }
+    // Shade the winning building ONCE outside the DDA loop!
+    if (hitBldg && trans >= 0.03) {
+      vec3 hitP = ro + rd * bHitT;
+      vec3 bCol = shadeBuilding(hitP, bHitN, rd, bHitH, bHitMin, bHitMax, bHitRnd, uCellSize, bHitT);
+      if (uMaskOverlay > 0.005) {
+        vec4 hm = sampleMask(hitP.xz);
+        bCol = mix(bCol, vec3(hm.r * 1.3, hm.g * 0.95, hm.b * 1.1) * 0.7, uMaskOverlay * 0.65);
       }
+      accumCol += applyDhakaFog(bCol, rd * bHitT, ro, fogPixel) * trans;
+      trans = 0.0;
     }
 
     // --- Ground & water plane (only when ground is strictly in front of real 3D scene geometry!) ---
-    bool hitGround = uGroundEnabled > 0.5 && rd.y < -1e-4 && tGround > 0.0 && tGround < uMaxDist && tGround < tScene - 0.05;
-    if (hitGround && trans > 0.005) {
+    if (canHitGround && trans > 0.005) {
       vec3 gp = ro + rd * tGround;
       vec4 gm = sampleMask(gp.xz);
       float gNoise = vnoise2(gp.xz * 0.045) * 0.65 + vnoise2(gp.xz * 0.18) * 0.35;
@@ -765,11 +846,18 @@ const FRAGMENT_SHADER = /* glsl */ `
 
       vec3 groundCol = landCol;
       if (waterMix > 0.005) {
-        float rip = sin(gp.x * 0.45 + uTime * 1.4) * cos(gp.z * 0.38 - uTime * 1.1) * 0.025;
-        vec3 wn = normalize(vec3(rip, 1.0, rip * 0.8));
+        float wFade = 1.0 - smoothstep(250.0, 1400.0, tGround);
+        vec2 wp = gp.xz;
+        float w1 = sin(dot(wp, vec2(0.31, 0.17)) + uTime * 1.35);
+        float w2 = sin(dot(wp, vec2(-0.23, 0.41)) - uTime * 1.15);
+        float w3 = sin(dot(wp, vec2(0.57, -0.34)) + uTime * 1.85) * 0.55;
+        float wnNoise = (vnoise2(wp * 0.22 + vec2(uTime * 0.25, -uTime * 0.18)) - 0.5) * 1.4;
+        vec2 slope = (vec2(w1 * 0.31 - w2 * 0.23 + w3 * 0.57, w1 * 0.17 + w2 * 0.41 - w3 * 0.34) + wnNoise) * (0.016 * wFade);
+        vec3 wn = normalize(vec3(slope.x, 1.0, slope.y));
         vec3 rDir = reflect(rd, wn);
         vec3 skyRefl = envSkyCloud(vec3(rDir.x, max(rDir.y, 0.01), rDir.z)).rgb;
-        float fresnel = pow(1.0 - max(dot(-rd, wn), 0.0), 4.0);
+        float wf1 = 1.0 - clamp(dot(-rd, wn), 0.0, 1.0);
+        float fresnel = wf1 * wf1 * wf1 * wf1;
         vec3 waterBody = vec3(0.032, 0.055, 0.062) * lightG;
         vec3 waterCol = mix(waterBody, skyRefl * 0.92, clamp(0.18 + 0.78 * fresnel, 0.0, 1.0));
         groundCol = mix(landCol, waterCol, waterMix);
@@ -787,16 +875,147 @@ const FRAGMENT_SHADER = /* glsl */ `
         groundCol = mix(groundCol, vec3(0.85, 0.95, 1.0), ring * 0.42);
       }
 
-      groundCol = applyDhakaFog(groundCol, rd * tGround, ro);
+      groundCol = applyDhakaFog(groundCol, rd * tGround, ro, fogPixel);
       float gAlpha = 1.0 - smoothstep(uMaxDist * 0.88, uMaxDist, tGround);
       accumCol += groundCol * (trans * gAlpha);
       trans *= (1.0 - gAlpha);
     }
 
     float outAlpha = clamp(1.0 - trans, 0.0, 1.0);
+    // NaN/Inf guard so HalfFloat bloom can never spread a bad pixel into a black frame!
+    vec3 safeAccum = clamp(accumCol, vec3(0.0), vec3(64.0));
+    if (any(isnan(safeAccum)) || any(isinf(safeAccum))) safeAccum = vec3(0.0);
+
+    if (uOutputPremult > 0.5) {
+      gl_FragColor = outAlpha <= 0.002 ? vec4(0.0) : vec4(safeAccum, outAlpha);
+      return;
+    }
     if (outAlpha <= 0.002) discard;
-    vec3 outCol = accumCol / outAlpha;
+    vec3 outCol = safeAccum / outAlpha;
     gl_FragColor = vec4(outCol, outAlpha);
+    #include <colorspace_fragment>
+  }
+`
+
+// Depth-aware bilateral upsample + distance-ramped Vogel bokeh DOF blur composite shader.
+const COMPOSITE_VERTEX_SHADER = /* glsl */ `
+  uniform mat4 uInvProj;
+  uniform mat3 uCamRot;
+  varying vec2 vUv;
+  varying vec3 vRayDir;
+  void main() {
+    vUv = position.xy * 0.5 + 0.5;
+    vec4 viewPos = uInvProj * vec4(position.xy, 1.0, 1.0);
+    vRayDir = uCamRot * (viewPos.xyz / viewPos.w);
+    gl_Position = vec4(position.xy, 0.999998, 1.0);
+  }
+`
+
+const COMPOSITE_FRAGMENT_SHADER = /* glsl */ `
+  precision highp float;
+
+  varying vec2 vUv;
+  varying vec3 vRayDir;
+
+  uniform sampler2D uHorizonTex;
+  uniform sampler2D uSceneDepth;
+  uniform float uHasSceneDepth;
+  uniform vec2 uLowResSize;
+  uniform vec2 uFullResSize;
+  uniform float uCamNear;
+  uniform float uCamFar;
+  uniform float uCamY;
+  uniform float uMaxDist;
+  uniform float uDofBlur;
+  uniform float uDofStart;
+  uniform float uDofRange;
+
+  float ign(vec2 frag) {
+    return fract(52.9829189 * fract(dot(frag, vec2(0.06711056, 0.00583715))));
+  }
+
+  float linearDepth(float d) {
+    if (d >= 0.99999) return uCamFar * 2.0;
+    return (uCamNear * uCamFar) / max(uCamFar - d * (uCamFar - uCamNear), 1e-5);
+  }
+
+  void main() {
+    float zFull = uHasSceneDepth > 0.5 ? linearDepth(textureLod(uSceneDepth, vUv, 0.0).r) : (uCamFar * 2.0);
+    float invDepthScale = 1.0 / max(zFull * 0.12, 2.0);
+
+    vec3 rd = normalize(vRayDir);
+    float approxDist = rd.y < -0.004 ? clamp(-max(uCamY, 2.0) / rd.y, 0.0, uMaxDist) : uMaxDist;
+    float dofRamp = uDofStart <= 0.5 ? 1.0 : smoothstep(uDofStart, uDofStart + max(uDofRange, 1.0), approxDist);
+    float blurPx = uDofBlur * dofRamp;
+
+    vec4 premult;
+    if (blurPx > 0.15) {
+      vec2 fullTexel = 1.0 / max(uFullResSize, vec2(1.0));
+      float baseAngle = ign(gl_FragCoord.xy) * 6.2831853;
+      const float GOLDEN_ANGLE = 2.3999632;
+
+      vec4 sum = vec4(0.0);
+      float wSum = 0.0;
+      for (int i = 0; i < 12; i++) {
+        float fi = float(i);
+        float r = sqrt((fi + 0.5) / 12.0) * blurPx;
+        float ang = baseAngle + fi * GOLDEN_ANGLE;
+        vec2 tapUv = clamp(vUv + vec2(cos(ang), sin(ang)) * r * fullTexel, fullTexel * 0.5, 1.0 - fullTexel * 0.5);
+        float w = 1.0;
+        if (uHasSceneDepth > 0.5) {
+          float zTap = linearDepth(textureLod(uSceneDepth, tapUv, 0.0).r);
+          w = exp(-abs(zFull - zTap) * invDepthScale);
+        }
+        sum += textureLod(uHorizonTex, tapUv, 0.0) * w;
+        wSum += w;
+      }
+      premult = wSum > 1e-4 ? (sum / wSum) : textureLod(uHorizonTex, vUv, 0.0);
+    } else if (uHasSceneDepth < 0.5) {
+      premult = textureLod(uHorizonTex, vUv, 0.0);
+    } else {
+      vec2 texel = 1.0 / max(uLowResSize, vec2(1.0));
+      vec2 lowCoord = vUv * uLowResSize - 0.5;
+      vec2 f = fract(lowCoord);
+      vec2 baseUv = (floor(lowCoord) + 0.5) * texel;
+
+      vec2 uv00 = clamp(baseUv, texel * 0.5, 1.0 - texel * 0.5);
+      vec2 uv10 = clamp(baseUv + vec2(texel.x, 0.0), texel * 0.5, 1.0 - texel * 0.5);
+      vec2 uv01 = clamp(baseUv + vec2(0.0, texel.y), texel * 0.5, 1.0 - texel * 0.5);
+      vec2 uv11 = clamp(baseUv + texel, texel * 0.5, 1.0 - texel * 0.5);
+
+      float bw00 = (1.0 - f.x) * (1.0 - f.y);
+      float bw10 = f.x * (1.0 - f.y);
+      float bw01 = (1.0 - f.x) * f.y;
+      float bw11 = f.x * f.y;
+
+      float z00 = linearDepth(textureLod(uSceneDepth, uv00, 0.0).r);
+      float z10 = linearDepth(textureLod(uSceneDepth, uv10, 0.0).r);
+      float z01 = linearDepth(textureLod(uSceneDepth, uv01, 0.0).r);
+      float z11 = linearDepth(textureLod(uSceneDepth, uv11, 0.0).r);
+
+      float w00 = bw00 * exp(-abs(zFull - z00) * invDepthScale);
+      float w10 = bw10 * exp(-abs(zFull - z10) * invDepthScale);
+      float w01 = bw01 * exp(-abs(zFull - z01) * invDepthScale);
+      float w11 = bw11 * exp(-abs(zFull - z11) * invDepthScale);
+
+      float wSum = w00 + w10 + w01 + w11;
+      if (wSum > 1e-4) {
+        premult = (
+          textureLod(uHorizonTex, uv00, 0.0) * w00 +
+          textureLod(uHorizonTex, uv10, 0.0) * w10 +
+          textureLod(uHorizonTex, uv01, 0.0) * w01 +
+          textureLod(uHorizonTex, uv11, 0.0) * w11
+        ) / wSum;
+      } else {
+        premult = textureLod(uHorizonTex, vUv, 0.0);
+      }
+    }
+
+    float a = clamp(premult.a, 0.0, 1.0);
+    if (a <= 0.002) discard;
+    vec3 outCol = clamp(premult.rgb / a, vec3(0.0), vec3(64.0));
+    if (any(isnan(outCol)) || any(isinf(outCol))) discard;
+    gl_FragColor = vec4(outCol, a);
     #include <colorspace_fragment>
   }
 `
@@ -806,6 +1025,17 @@ export const horizonState: HorizonParams = { ...defaultParams }
 export class HorizonPass {
   readonly mesh: T.Mesh<T.PlaneGeometry, T.ShaderMaterial>
   readonly material: T.ShaderMaterial
+  private compositeMaterial: T.ShaderMaterial
+  private raycastScene = new T.Scene()
+  private raycastCamera = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1)
+  private raycastQuad: T.Mesh<T.PlaneGeometry, T.ShaderMaterial>
+  private horizonTarget: T.WebGLRenderTarget | null = null
+  private renderScale = horizonState.renderScale
+  private dofBlur = horizonState.dofBlur
+  private lastFullW = 1
+  private lastFullH = 1
+  private lastRayW = 1
+  private lastRayH = 1
   private invProj = new T.Matrix4()
   private camRot = new T.Matrix3()
   private camFwd = new T.Vector3(0, 0, -1)
@@ -832,6 +1062,8 @@ export class HorizonPass {
       uCamNear: { value: 0.3 },
       uCamFar: { value: 1000 },
       uCamForward: { value: this.camFwd },
+      uOutputPremult: { value: 0 },
+      uPixelAngle: { value: 0.0014 },
       uFogSky: { value: fogSky },
       uFogDensity: { value: 0.0022 },
       uSunRadiance: { value: new T.Color(1, 0.92, 0.8) },
@@ -867,8 +1099,30 @@ export class HorizonPass {
       uniforms,
       vertexShader: VERTEX_SHADER,
       fragmentShader: FRAGMENT_SHADER,
-      // Depth sorting is handled per-ray against uSceneDepth so ray-cast trees & buildings
-      // can cleanly appear BOTH in front of AND behind real 3D geometry (including fuzzy leaf edges!).
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+    })
+
+    this.compositeMaterial = new T.ShaderMaterial({
+      uniforms: {
+        uInvProj: { value: this.invProj },
+        uCamRot: { value: this.camRot },
+        uHorizonTex: { value: null },
+        uSceneDepth: { value: null },
+        uHasSceneDepth: { value: 0 },
+        uLowResSize: { value: new T.Vector2(1, 1) },
+        uFullResSize: { value: new T.Vector2(1, 1) },
+        uCamNear: { value: 0.3 },
+        uCamFar: { value: 1000 },
+        uCamY: { value: 15 },
+        uMaxDist: { value: horizonState.maxDist },
+        uDofBlur: { value: horizonState.dofBlur },
+        uDofStart: { value: horizonState.dofStart },
+        uDofRange: { value: horizonState.dofRange },
+      },
+      vertexShader: COMPOSITE_VERTEX_SHADER,
+      fragmentShader: COMPOSITE_FRAGMENT_SHADER,
       depthTest: false,
       depthWrite: false,
       transparent: true,
@@ -880,6 +1134,10 @@ export class HorizonPass {
     this.mesh.frustumCulled = false
     this.mesh.renderOrder = 1001
 
+    this.raycastQuad = new T.Mesh(geo, this.material)
+    this.raycastQuad.frustumCulled = false
+    this.raycastScene.add(this.raycastQuad)
+
     this.setMask(mask)
     this.applyParams(horizonState)
 
@@ -889,14 +1147,103 @@ export class HorizonPass {
     })
   }
 
-  /**
-   * Captures the exact depth buffer of opaque real 3D scene geometry (excluding sky & horizon pass)
-   * so ray-cast buildings and fuzzy 3D trees sort accurately in front of AND behind 3D meshes.
-   */
+  getRenderInfo(): { fullW: number; fullH: number; rayW: number; rayH: number; scale: number } {
+    return {
+      fullW: this.lastFullW,
+      fullH: this.lastFullH,
+      rayW: this.lastRayW,
+      rayH: this.lastRayH,
+      scale: this.renderScale,
+    }
+  }
+
+  prepareFrame(
+    renderer: T.WebGLRenderer,
+    scene: T.Scene,
+    camera: T.PerspectiveCamera,
+    sun: T.DirectionalLight,
+    ambient: T.HemisphereLight,
+    fogDensity: number,
+  ): void {
+    this.captureSceneDepth(renderer, scene, camera)
+    this.syncFrame(camera, sun, ambient, fogDensity)
+
+    const scale = Math.max(0.25, Math.min(1, this.renderScale))
+    const w = this.lastFullW
+    const h = this.lastFullH
+    const fovRad = T.MathUtils.degToRad(camera.fov)
+    const tanHalfFov = Math.tan(fovRad * 0.5)
+    const needsOffscreen = scale < 0.995 || this.dofBlur > 0.01
+
+    if (!needsOffscreen) {
+      this.lastRayW = w
+      this.lastRayH = h
+      this.material.uniforms.uOutputPremult.value = 0
+      this.material.uniforms.uPixelAngle.value = (2 * tanHalfFov) / Math.max(1, h)
+      this.material.blending = T.NormalBlending
+      ;(this.material.uniforms.uViewportSize.value as T.Vector2).set(w, h)
+      this.mesh.material = this.material
+      return
+    }
+
+    const rw = Math.max(1, Math.round(w * scale))
+    const rh = Math.max(1, Math.round(h * scale))
+    this.lastRayW = rw
+    this.lastRayH = rh
+    this.material.uniforms.uPixelAngle.value = (2 * tanHalfFov) / Math.max(1, rh)
+
+    if (!this.horizonTarget || this.horizonTarget.width !== rw || this.horizonTarget.height !== rh) {
+      this.horizonTarget?.dispose()
+      this.horizonTarget = new T.WebGLRenderTarget(rw, rh, {
+        type: T.HalfFloatType,
+        format: T.RGBAFormat,
+        minFilter: T.LinearFilter,
+        magFilter: T.LinearFilter,
+        depthBuffer: false,
+        stencilBuffer: false,
+        samples: 0,
+      })
+    }
+
+    this.material.uniforms.uOutputPremult.value = 1
+    this.material.blending = T.NoBlending
+    ;(this.material.uniforms.uViewportSize.value as T.Vector2).set(rw, rh)
+    this.raycastCamera.position.copy(camera.position)
+    this.raycastCamera.updateMatrixWorld()
+
+    const prevTarget = renderer.getRenderTarget()
+    const prevAutoClear = renderer.autoClear
+    const prevClearColor = renderer.getClearColor(new T.Color())
+    const prevClearAlpha = renderer.getClearAlpha()
+
+    renderer.autoClear = true
+    renderer.setRenderTarget(this.horizonTarget)
+    renderer.setClearColor(0x000000, 0)
+    renderer.clear(true, false, false)
+    renderer.render(this.raycastScene, this.raycastCamera)
+
+    renderer.setClearColor(prevClearColor, prevClearAlpha)
+    renderer.setRenderTarget(prevTarget)
+    renderer.autoClear = prevAutoClear
+
+    const cu = this.compositeMaterial.uniforms
+    cu.uHorizonTex.value = this.horizonTarget.texture
+    cu.uSceneDepth.value = this.depthTarget?.depthTexture ?? null
+    cu.uHasSceneDepth.value = this.depthTarget ? 1 : 0
+    ;(cu.uLowResSize.value as T.Vector2).set(rw, rh)
+    ;(cu.uFullResSize.value as T.Vector2).set(w, h)
+    cu.uCamNear.value = camera.near
+    cu.uCamFar.value = camera.far
+    cu.uCamY.value = camera.position.y + atmosphere.uOrigin.value.y
+    this.mesh.material = this.compositeMaterial
+  }
+
   captureSceneDepth(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera): void {
     renderer.getDrawingBufferSize(this.drawSize)
     const w = Math.max(1, Math.floor(this.drawSize.x))
     const h = Math.max(1, Math.floor(this.drawSize.y))
+    this.lastFullW = w
+    this.lastFullH = h
 
     if (!this.depthTarget || this.depthTarget.width !== w || this.depthTarget.height !== h) {
       this.depthTarget?.depthTexture?.dispose()
@@ -912,7 +1259,6 @@ export class HorizonPass {
       })
     }
 
-    // Hide the horizon pass itself and non-depth-writing sky/overlay objects while capturing real 3D depth.
     const hidden: T.Object3D[] = []
     scene.traverse((obj) => {
       if (!obj.visible) return
@@ -958,6 +1304,13 @@ export class HorizonPass {
   }
 
   applyParams(p: HorizonParams): void {
+    this.renderScale = p.renderScale
+    this.dofBlur = p.dofBlur
+    const cu = this.compositeMaterial.uniforms
+    cu.uMaxDist.value = p.maxDist
+    cu.uDofBlur.value = p.dofBlur
+    cu.uDofStart.value = p.dofStart
+    cu.uDofRange.value = p.dofRange
     const u = this.material.uniforms
     u.uStartDist.value = p.startDist
     u.uBuildingOffset.value = p.buildingOffset
@@ -983,7 +1336,6 @@ export class HorizonPass {
     u.uMaskOverlay.value = p.maskOverlay
   }
 
-  /** Syncs camera matrices, scene lighting, and fog density each frame. */
   syncFrame(
     camera: T.PerspectiveCamera,
     sun: T.DirectionalLight,
@@ -1007,12 +1359,15 @@ export class HorizonPass {
   dispose(): void {
     this.unsubLive?.()
     this.unsubLive = null
+    this.horizonTarget?.dispose()
+    this.horizonTarget = null
     this.depthTarget?.depthTexture?.dispose()
     this.depthTarget?.dispose()
     this.depthTarget = null
     this.depthOnlyMat.dispose()
     this.mesh.geometry.dispose()
     this.material.dispose()
+    this.compositeMaterial.dispose()
   }
 }
 

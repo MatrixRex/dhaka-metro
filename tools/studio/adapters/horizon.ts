@@ -266,21 +266,31 @@ export const adapter: StudioAdapter = {
     const viaduct = buildViaductRibbon()
     stage.adapterRoot.add(viaduct)
 
+    const initialCfg = getConfig('horizon')
     const ui = {
-      distance: getConfig('horizon').startDist,
+      distance: initialCfg.startDist,
+      renderScale: initialCfg.renderScale,
+      dofBlur: initialCfg.dofBlur,
       station: 'Shahbagh',
       viaductRibbon: true,
       guideRing: true,
       minimap: true,
     }
 
-    let syncingDist = false
+    let syncingUi = false
     const setDistance = (m: number) => {
       ui.distance = m
-      syncingDist = true
+      syncingUi = true
       updateConfig('horizon', { startDist: m })
-      syncingDist = false
+      syncingUi = false
       distBinding.refresh()
+    }
+    const setScale = (s: number) => {
+      ui.renderScale = s
+      syncingUi = true
+      updateConfig('horizon', { renderScale: s })
+      syncingUi = false
+      scaleBinding.refresh()
     }
 
     const quickFolder = panel.addFolder({ title: 'Prototype Controls', expanded: true })
@@ -292,17 +302,53 @@ export const adapter: StudioAdapter = {
         step: 5,
       })
       .on('change', (ev) => {
-        if (!syncingDist) updateConfig('horizon', { startDist: ev.value })
+        if (!syncingUi) updateConfig('horizon', { startDist: ev.value })
+      })
+
+    const scaleBinding = quickFolder
+      .addBinding(ui, 'renderScale', {
+        label: 'Render Scale',
+        min: 0.25,
+        max: 1.0,
+        step: 0.05,
+      })
+      .on('change', (ev) => {
+        if (!syncingUi) updateConfig('horizon', { renderScale: ev.value })
+      })
+
+    const dofBinding = quickFolder
+      .addBinding(ui, 'dofBlur', {
+        label: 'DOF Blur (px)',
+        min: 0,
+        max: 10,
+        step: 0.25,
+      })
+      .on('change', (ev) => {
+        if (!syncingUi) updateConfig('horizon', { dofBlur: ev.value })
       })
 
     const unsubStore = subscribe('horizon', (cfg) => {
+      syncingUi = true
       if (cfg.startDist !== ui.distance) {
         ui.distance = cfg.startDist
-        syncingDist = true
         distBinding.refresh()
-        syncingDist = false
       }
+      if (cfg.renderScale !== ui.renderScale) {
+        ui.renderScale = cfg.renderScale
+        scaleBinding.refresh()
+      }
+      if (cfg.dofBlur !== ui.dofBlur) {
+        ui.dofBlur = cfg.dofBlur
+        dofBinding.refresh()
+      }
+      syncingUi = false
     })
+
+    const scaleButtons = quickFolder.addFolder({ title: 'Quick Render Scale', expanded: false })
+    scaleButtons.addButton({ title: '100% (Full Res)' }).on('click', () => setScale(1.0))
+    scaleButtons.addButton({ title: '70% (2× fewer px)' }).on('click', () => setScale(0.7))
+    scaleButtons.addButton({ title: '50% (4× fewer px)' }).on('click', () => setScale(0.5))
+    scaleButtons.addButton({ title: '35% (8× fewer px)' }).on('click', () => setScale(0.35))
 
     const distButtons = quickFolder.addFolder({ title: 'Quick Distances', expanded: true })
     distButtons.addButton({ title: '0 m (Inspect Close)' }).on('click', () => setDistance(0))
@@ -367,7 +413,7 @@ export const adapter: StudioAdapter = {
 
     const fwd = new T.Vector3()
     const syncAll = () => {
-      pass.syncFrame(stage.camera, stage.sun, stage.ambient, stage.fog.density)
+      pass.prepareFrame(stage.renderer, stage.scene, stage.camera, stage.sun, stage.ambient, stage.fog.density)
     }
     syncAll()
 
@@ -375,7 +421,6 @@ export const adapter: StudioAdapter = {
       presets: PRESETS,
       onHourChange: syncAll,
       update() {
-        pass.captureSceneDepth(stage.renderer, stage.scene, stage.camera)
         syncAll()
         fwd.set(0, 0, -1).applyQuaternion(stage.camera.quaternion)
         minimap.drawCamera(
@@ -388,7 +433,9 @@ export const adapter: StudioAdapter = {
       },
       stats() {
         const s = mask.stats
-        return `2 tris · 1 draw · start ${Math.round(ui.distance)} m · mask ${s.width}×${s.height} (${s.metersPerPixelX.toFixed(1)} m/px, ${maskSource}, ${s.buildings.toLocaleString()} bldgs, ${s.greenAreas} parks, ${s.trees.toLocaleString()} trees, ${s.rasterMs.toFixed(0)} ms)`
+        const r = pass.getRenderInfo()
+        const pct = Math.round(r.scale * 100)
+        return `2 tris · 1 draw · ray ${r.rayW}×${r.rayH} (${pct}%) · start ${Math.round(ui.distance)} m · mask ${s.width}×${s.height} (${maskSource}, ${s.rasterMs.toFixed(0)} ms)`
       },
       dispose() {
         unsubStore()

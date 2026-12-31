@@ -9,6 +9,10 @@ export interface HorizonParams {
   maxDist: number
   cellSize: number
   maxSteps: number
+  renderScale: number
+  dofBlur: number
+  dofStart: number
+  dofRange: number
   buildingsEnabled: boolean
   treesEnabled: boolean
   outerFill: number
