@@ -301,7 +301,7 @@ export const adapter: StudioAdapter = {
         max: 1500,
         step: 5,
       })
-      .on('change', (ev) => {
+      .on('change', (ev: { value: number }) => {
         if (!syncingUi) updateConfig('horizon', { startDist: ev.value })
       })
 
@@ -312,7 +312,7 @@ export const adapter: StudioAdapter = {
         max: 1.0,
         step: 0.05,
       })
-      .on('change', (ev) => {
+      .on('change', (ev: { value: number }) => {
         if (!syncingUi) updateConfig('horizon', { renderScale: ev.value })
       })
 
@@ -323,7 +323,7 @@ export const adapter: StudioAdapter = {
         max: 10,
         step: 0.25,
       })
-      .on('change', (ev) => {
+      .on('change', (ev: { value: number }) => {
         if (!syncingUi) updateConfig('horizon', { dofBlur: ev.value })
       })
 
@@ -359,20 +359,20 @@ export const adapter: StudioAdapter = {
     const stationOptions = Object.fromEntries(line6.stations.map((s) => [s.en, s.en]))
     quickFolder
       .addBinding(ui, 'station', { label: 'Jump Station', options: stationOptions })
-      .on('change', (ev) => {
+      .on('change', (ev: { value: string }) => {
         const preset = stationPreset(ev.value, ev.value, 15, 220, 0)
         stage.applyPreset(preset)
       })
 
     quickFolder
       .addBinding(ui, 'viaductRibbon', { label: 'Viaduct Deck Ref' })
-      .on('change', (ev) => {
+      .on('change', (ev: { value: boolean }) => {
         viaduct.visible = ev.value
       })
 
     quickFolder
       .addBinding(ui, 'guideRing', { label: 'Distance Guide Ring' })
-      .on('change', (ev) => {
+      .on('change', (ev: { value: boolean }) => {
         pass.setShowRing(ev.value)
       })
 
@@ -388,7 +388,7 @@ export const adapter: StudioAdapter = {
 
     quickFolder
       .addBinding(ui, 'minimap', { label: 'World Map Minimap' })
-      .on('change', (ev) => {
+      .on('change', (ev: { value: boolean }) => {
         minimap.setVisible(ev.value)
       })
 
