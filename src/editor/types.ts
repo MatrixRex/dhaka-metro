@@ -10,6 +10,7 @@ export type ConfigName =
   | 'lodQuality'
   | 'traffic'
   | 'wallgen'
+  | 'horizon'
 
 interface BaseParam {
   path: string

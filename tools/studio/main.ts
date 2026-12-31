@@ -71,6 +71,14 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/bevel.ts'),
   },
   {
+    id: 'horizon',
+    group: 'Shaders',
+    label: 'Horizon Raycast',
+    summary: 'Meshless ray-cast buildings & 3D tree canopy masked from World Map',
+    cameraMode: 'fly',
+    loader: () => import('./adapters/horizon.ts'),
+  },
+  {
     id: 'viaduct',
     group: 'World & Infra',
     label: 'Viaduct Kit',

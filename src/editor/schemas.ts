@@ -9,6 +9,8 @@ import lodClassesDefaults from '../lod/classes.json' with { type: 'json' }
 import lodQualityDefaults from '../lod/quality.json' with { type: 'json' }
 import trafficDefaults from '../traffic/params.json' with { type: 'json' }
 import wallgenDefaults from '../wallgen/params.json' with { type: 'json' }
+import horizonDefaults from '../horizon/params.json' with { type: 'json' }
+import type { HorizonParams } from '../horizon/types.ts'
 import type { WallgenParams as WallgenConfig } from '../wallgen/types.ts'
 import type { TrafficParams } from '../traffic/types.ts'
 import type { LodConfig, LodQualityConfig, QualityName, SkipLod0Key } from '../lod/types.ts'
@@ -161,6 +163,7 @@ export interface ConfigMap {
   lodQuality: LodQualityParams
   traffic: TrafficParams
   wallgen: WallgenParams
+  horizon: HorizonParams
 }
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
@@ -794,6 +797,37 @@ export const CONFIG_SCHEMAS: { [K in ConfigName]: ConfigSchema<ConfigMap[K]> } =
     defaults: deepClone(wallgenDefaults) as WallgenParams,
     params: wallgenParams(),
   },
+  horizon: {
+    name: 'horizon',
+    label: 'Horizon Raycast',
+    file: 'src/horizon/params.json',
+    note: 'Meshless 2D DDA buildings & 3D canopy driven by the World Map mask.',
+    defaults: deepClone(horizonDefaults) as HorizonParams,
+    params: [
+      { path: 'startDist', label: 'Start Distance', folder: 'Distance', type: 'number', min: 0, max: 1500, step: 5, unit: 'm' },
+      { path: 'buildingOffset', label: 'Building Offset', folder: 'Distance', type: 'number', min: -500, max: 1000, step: 5, unit: 'm' },
+      { path: 'treeOffset', label: 'Tree Offset', folder: 'Distance', type: 'number', min: -500, max: 1000, step: 5, unit: 'm' },
+      { path: 'fadeWidth', label: 'Edge Fade', folder: 'Distance', type: 'number', min: 0, max: 300, step: 5, unit: 'm' },
+      { path: 'maxDist', label: 'Max Horizon', folder: 'Distance', type: 'number', min: 400, max: 6000, step: 50, unit: 'm' },
+      { path: 'buildingsEnabled', label: 'Buildings', folder: 'Layers & Mask', type: 'boolean' },
+      { path: 'treesEnabled', label: '3D Trees', folder: 'Layers & Mask', type: 'boolean' },
+      { path: 'groundEnabled', label: 'Ground & Water', folder: 'Layers & Mask', type: 'boolean' },
+      { path: 'outerFill', label: 'Outer Fill (Beyond Map)', folder: 'Layers & Mask', type: 'number', min: 0, max: 1, step: 0.05 },
+      { path: 'maskOverlay', label: 'Mask Debug Overlay', folder: 'Layers & Mask', type: 'number', min: 0, max: 1, step: 0.05 },
+      { path: 'heightScale', label: 'Height Scale', folder: 'Buildings', type: 'number', min: 0.3, max: 2.5, step: 0.05 },
+      { path: 'buildingDensity', label: 'Density', folder: 'Buildings', type: 'number', min: 0.1, max: 1.0, step: 0.05 },
+      { path: 'windowGlow', label: 'Night Windows', folder: 'Buildings', type: 'number', min: 0, max: 2.5, step: 0.05 },
+      { path: 'canopyHeight', label: 'Canopy Height', folder: '3D Trees', type: 'number', min: 5, max: 28, step: 0.5, unit: 'm' },
+      { path: 'canopyRoughness', label: 'Leaf Clump Relief', folder: '3D Trees', type: 'number', min: 0, max: 1.5, step: 0.05 },
+      { path: 'canopySoftness', label: 'Fuzziness / Soft Edge', folder: '3D Trees', type: 'number', min: 0, max: 1.5, step: 0.05 },
+      { path: 'leafScale', label: 'Leaf Cluster Scale', folder: '3D Trees', type: 'number', min: 0.4, max: 2.5, step: 0.05 },
+      { path: 'canopyDensity', label: 'Canopy Density', folder: '3D Trees', type: 'number', min: 0.2, max: 1.0, step: 0.05 },
+      { path: 'cellSize', label: 'Grid Cell Size', folder: 'Raymarch & Look', type: 'number', min: 12, max: 48, step: 2, unit: 'm' },
+      { path: 'maxSteps', label: 'Max Steps', folder: 'Raymarch & Look', type: 'number', min: 24, max: 160, step: 4 },
+      { path: 'shadowStrength', label: 'Self Shadow', folder: 'Raymarch & Look', type: 'number', min: 0, max: 1, step: 0.05 },
+      { path: 'fogScale', label: 'Haze Scale', folder: 'Raymarch & Look', type: 'number', min: 0, max: 2.5, step: 0.05 },
+    ],
+  },
 }
 
 // Accept JSON config edits at this module boundary so saving a config in Studio
@@ -814,6 +848,7 @@ if (import.meta.hot) {
       '../lod/quality.json',
       '../traffic/params.json',
       '../wallgen/params.json',
+      '../horizon/params.json',
     ],
     () => {},
   )

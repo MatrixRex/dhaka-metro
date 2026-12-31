@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
 import {
   copyFileSync,
   existsSync,
@@ -45,6 +46,7 @@ const CONFIG_FILES: Record<string, string> = {
   lodQuality: 'src/lod/quality.json',
   traffic: 'src/traffic/params.json',
   wallgen: 'src/wallgen/params.json',
+  horizon: 'src/horizon/params.json',
   // Free-form, edited by the Traffic adapter rather than by a config schema.
   trafficMap: 'src/traffic/map.json',
 }
@@ -211,12 +213,13 @@ async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer 
   return Buffer.concat(chunks)
 }
 
-function writeAtomic(filePath: string, content: string): void {
+function writeAtomic(filePath: string, content: string | Buffer): void {
   const dir = dirname(filePath)
   mkdirSync(dir, { recursive: true })
   const tmpPath = join(dir, `.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`)
   try {
-    writeFileSync(tmpPath, content, 'utf8')
+    if (typeof content === 'string') writeFileSync(tmpPath, content, 'utf8')
+    else writeFileSync(tmpPath, content)
     renameSync(tmpPath, filePath)
   } catch (err) {
     try {
@@ -604,6 +607,23 @@ export function editorPlugin(): Plugin {
               return
             }
             sendJson(res, 405, { ok: false, error: 'method not allowed' })
+            return
+          }
+
+          if (pathname === '/__editor/horizon-mask') {
+            if (req.method !== 'POST') {
+              sendJson(res, 405, { ok: false, error: 'method not allowed' })
+              return
+            }
+            const raw = await readBodyLimited(req, 32e6)
+            if (raw === null || raw.byteLength < 8) {
+              sendJson(res, raw === null ? 413 : 400, { ok: false, error: 'invalid horizon mask payload' })
+              return
+            }
+            const gz = gzipSync(raw, { level: 6 })
+            const dest = resolve(root, 'public/route/horizon-mask.bin.gz')
+            writeAtomic(dest, gz)
+            sendJson(res, 200, { ok: true, file: 'public/route/horizon-mask.bin.gz', bytes: gz.byteLength })
             return
           }
 
