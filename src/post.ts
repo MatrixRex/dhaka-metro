@@ -7,6 +7,7 @@ import {
   EdgeDetectionMode,
   EffectComposer,
   EffectPass,
+  Pass,
   SMAAEffect,
   SMAAPreset,
   ToneMappingEffect,
@@ -20,6 +21,7 @@ import { GradeEffect } from './grade'
 import { GlarePass, type Glare } from './glare'
 import { MotionBlurPass, markTrain } from './motionblur'
 import { ScenePass } from './scenepass'
+import type { HorizonPass } from './horizon/shader'
 import { bend } from './guideway'
 import { stations } from './sim'
 import { glareSpots, siteOf } from './stationsite'
@@ -87,9 +89,24 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
   let ao: N8AOPostPass | undefined
   let world: ScenePass, blur: MotionBlurPass, glare: GlarePass
   let glow: GlowEffect, grade: GradeEffect
+  let horizon: { pass: HorizonPass; sun: T.DirectionalLight; ambient: T.HemisphereLight; enabled: boolean; scale?: number } | null = null
+  let currentFog = 0.0022
   let level = balanced,
     quality = 'Auto'
   let light: PostLight | undefined
+
+  class HorizonEffectPass extends Pass {
+    constructor() {
+      super('HorizonEffectPass')
+      this.needsSwap = false
+    }
+    render(renderer: T.WebGLRenderer, inputBuffer: T.WebGLRenderTarget) {
+      if (!horizon || !horizon.enabled) return
+      const depth = (composer as unknown as { stableDepthTexture?: T.Texture }).stableDepthTexture ?? inputBuffer.depthTexture ?? null
+      const qScale = quality === 'Low' ? Math.min(horizon.scale ?? 0.5, 0.5) : horizon.scale
+      horizon.pass.renderWithDepth(renderer, inputBuffer, camera, horizon.sun, horizon.ambient, currentFog, depth, qScale)
+    }
+  }
 
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   let chosen: BlurSetting | undefined
@@ -104,6 +121,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     composer = new EffectComposer(renderer, { frameBufferType: T.HalfFloatType })
     world = new ScenePass(scene, camera, level.samples)
     composer.addPass(world)
+    composer.addPass(new HorizonEffectPass())
     ao = undefined
     if (level.ao) {
       ao = new N8AOPostPass(scene, camera, 1, 1)
@@ -384,6 +402,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
       }
     }
     moveBlur(view)
+    currentFog = view.fogDensity
     const prefilter = glow.material.uniforms
     prefilter.depthBuffer.value = (composer as unknown as { stableDepthTexture: T.Texture }).stableDepthTexture
     prefilter.cameraNear.value = camera.near
@@ -437,6 +456,18 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     compile,
     dressTrain,
     lamp,
+    setHorizon(pass: HorizonPass | null, sun: T.DirectionalLight, ambient: T.HemisphereLight) {
+      horizon = pass ? { pass, sun, ambient, enabled: true } : null
+    },
+    setHorizonEnabled(on: boolean) {
+      if (horizon) horizon.enabled = on
+    },
+    get horizonEnabled() {
+      return !!horizon?.enabled
+    },
+    setHorizonScale(scale: number | undefined) {
+      if (horizon) horizon.scale = scale
+    },
     emitter: (emit: Emitter) => void emitters.push(emit),
     get blur() {
       return blurSetting()

@@ -17,6 +17,8 @@ import { createExterior } from './sound/exterior.ts'
 import { createWhine } from './sound/motor-whine.ts'
 import { createNormaliser } from './sound/master.ts'
 import { createWatch } from './sound/lines'
+import { createAmbience, type Listener } from './sound/ambience.ts'
+import type { CityDescription } from './sound/soundscape.ts'
 
 // Saving the mix in the Studio must not reload the page; new levels are taken up as they are.
 if (import.meta.hot) import.meta.hot.accept('./sound/mix.json', (fresh) => void (fresh && Object.assign(mix, fresh.default)))
@@ -160,6 +162,9 @@ export class TrainAudio {
   private schedule = createAzan(mosques, durations)
   private mosques?: { player: ReturnType<typeof createAzanPlayer>; outputs: GainNode[] }
   private azanSince = 0
+  private cityDesc?: CityDescription
+  private ambience?: ReturnType<typeof createAmbience>
+  private ambienceGain?: GainNode
   /** Turns off the synth's wind and brake noise, for when recorded loops play them. */
   recordedRolling = false
   /** Turns off the synth's motor and inverter tones, for when the caller plays its own. */
@@ -193,6 +198,30 @@ export class TrainAudio {
       this.clips = createClips(this.context, door.input, { thump: train.input })
     }
     if (this.context.state === 'suspended') void this.context.resume().catch(() => {})
+  }
+
+  /** Gives the positioned city soundscape the map data to play from. */
+  setCity(city: CityDescription) {
+    this.cityDesc = city
+    if (this.ambience) {
+      this.ambience.dispose()
+      this.ambience = undefined
+    }
+  }
+
+  /** Call every frame: the positioned city soundscape round the listener. */
+  city(paused: boolean, muted: boolean, listener: Listener) {
+    const ctx = this.context
+    if (!ctx || !this.cityDesc || ctx.state !== 'running') return
+    if (!this.ambience) {
+      this.ambienceGain = ctx.createGain()
+      this.ambienceGain.gain.value = 0
+      this.ambienceGain.connect(this.output!)
+      this.ambience = createAmbience(ctx, this.ambienceGain, this.cityDesc)
+    }
+    const target = paused || muted ? 0 : dbToGain(mix.mixer.output.db)
+    this.ambienceGain!.gain.setTargetAtTime(target, ctx.currentTime, 0.08)
+    if (!paused && !muted) this.ambience.update(listener, mix.ambience)
   }
 
   /** Stops the calls to prayer where they are; `prayers` takes them up again. */

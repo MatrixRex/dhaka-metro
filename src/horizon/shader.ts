@@ -1029,6 +1029,8 @@ export class HorizonPass {
   private raycastScene = new T.Scene()
   private raycastCamera = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1)
   private raycastQuad: T.Mesh<T.PlaneGeometry, T.ShaderMaterial>
+  private compositeScene = new T.Scene()
+  private compositeQuad: T.Mesh<T.PlaneGeometry, T.ShaderMaterial>
   private horizonTarget: T.WebGLRenderTarget | null = null
   private renderScale = horizonState.renderScale
   private dofBlur = horizonState.dofBlur
@@ -1138,6 +1140,10 @@ export class HorizonPass {
     this.raycastQuad.frustumCulled = false
     this.raycastScene.add(this.raycastQuad)
 
+    this.compositeQuad = new T.Mesh(geo, this.compositeMaterial)
+    this.compositeQuad.frustumCulled = false
+    this.compositeScene.add(this.compositeQuad)
+
     this.setMask(mask)
     this.applyParams(horizonState)
 
@@ -1145,6 +1151,106 @@ export class HorizonPass {
       Object.assign(horizonState, p)
       this.applyParams(horizonState)
     })
+  }
+
+  /**
+   * Renders directly into an existing linear HDR target, reusing that pass's scene depth texture
+   * (no extra full-scene depth render). Used by the game's EffectComposer pipeline.
+   */
+  renderWithDepth(
+    renderer: T.WebGLRenderer,
+    target: T.WebGLRenderTarget,
+    camera: T.PerspectiveCamera,
+    sun: T.DirectionalLight,
+    ambient: T.HemisphereLight,
+    fogDensity: number,
+    sceneDepthTex: T.Texture | null,
+    renderScaleOverride?: number,
+  ): void {
+    const w = Math.max(1, target.width)
+    const h = Math.max(1, target.height)
+    this.lastFullW = w
+    this.lastFullH = h
+
+    this.syncFrame(camera, sun, ambient, fogDensity)
+    const u = this.material.uniforms
+    u.uSceneDepth.value = sceneDepthTex
+    u.uHasSceneDepth.value = sceneDepthTex ? 1 : 0
+
+    const scale = Math.max(0.25, Math.min(1, renderScaleOverride ?? this.renderScale))
+    const fovRad = T.MathUtils.degToRad(camera.fov)
+    const tanHalfFov = Math.tan(fovRad * 0.5)
+    const needsOffscreen = scale < 0.995 || this.dofBlur > 0.01
+
+    const prevTarget = renderer.getRenderTarget()
+    const prevAutoClear = renderer.autoClear
+    const prevClearColor = renderer.getClearColor(new T.Color())
+    const prevClearAlpha = renderer.getClearAlpha()
+
+    this.raycastCamera.position.copy(camera.position)
+    this.raycastCamera.updateMatrixWorld()
+
+    if (!needsOffscreen) {
+      this.lastRayW = w
+      this.lastRayH = h
+      u.uOutputPremult.value = 0
+      u.uPixelAngle.value = (2 * tanHalfFov) / Math.max(1, h)
+      this.material.blending = T.NormalBlending
+      ;(u.uViewportSize.value as T.Vector2).set(w, h)
+      renderer.autoClear = false
+      renderer.setRenderTarget(target)
+      renderer.render(this.raycastScene, this.raycastCamera)
+      renderer.setRenderTarget(prevTarget)
+      renderer.autoClear = prevAutoClear
+      return
+    }
+
+    const rw = Math.max(1, Math.round(w * scale))
+    const rh = Math.max(1, Math.round(h * scale))
+    this.lastRayW = rw
+    this.lastRayH = rh
+    u.uPixelAngle.value = (2 * tanHalfFov) / Math.max(1, rh)
+
+    if (!this.horizonTarget || this.horizonTarget.width !== rw || this.horizonTarget.height !== rh) {
+      this.horizonTarget?.dispose()
+      this.horizonTarget = new T.WebGLRenderTarget(rw, rh, {
+        type: T.HalfFloatType,
+        format: T.RGBAFormat,
+        minFilter: T.LinearFilter,
+        magFilter: T.LinearFilter,
+        depthBuffer: false,
+        stencilBuffer: false,
+        samples: 0,
+      })
+    }
+
+    u.uOutputPremult.value = 1
+    this.material.blending = T.NoBlending
+    ;(u.uViewportSize.value as T.Vector2).set(rw, rh)
+
+    renderer.autoClear = true
+    renderer.setRenderTarget(this.horizonTarget)
+    renderer.setClearColor(0x000000, 0)
+    renderer.clear(true, false, false)
+    renderer.render(this.raycastScene, this.raycastCamera)
+
+    const cu = this.compositeMaterial.uniforms
+    cu.uHorizonTex.value = this.horizonTarget.texture
+    cu.uSceneDepth.value = sceneDepthTex
+    cu.uHasSceneDepth.value = sceneDepthTex ? 1 : 0
+    ;(cu.uLowResSize.value as T.Vector2).set(rw, rh)
+    ;(cu.uFullResSize.value as T.Vector2).set(w, h)
+    cu.uCamNear.value = camera.near
+    cu.uCamFar.value = camera.far
+    cu.uCamY.value = camera.position.y + atmosphere.uOrigin.value.y
+
+    renderer.autoClear = false
+    renderer.setRenderTarget(target)
+    renderer.render(this.compositeScene, this.raycastCamera)
+
+    renderer.setClearColor(prevClearColor, prevClearAlpha)
+    renderer.setRenderTarget(prevTarget)
+    renderer.autoClear = prevAutoClear
   }
 
   getRenderInfo(): { fullW: number; fullH: number; rayW: number; rayH: number; scale: number } {

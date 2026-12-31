@@ -33,6 +33,7 @@ import { TrainAudio } from './audio'
 import { createWorld } from './world'
 import { DEFAULT_HOUR } from './daynight'
 import { createMapView } from './mapview'
+import { buildCityDescription } from './sound/city'
 import { autopilot, northbound } from './auto'
 
 const $ = (id: string) => document.getElementById(id)!
@@ -692,10 +693,12 @@ function frame(t: number) {
   const ear = { ...world.ear(), inside, doors: sim.doors }
   audio.surroundings(ear)
   audio.prayers(dt, world.clock, paused || !started, muted, ear)
+  audio.city(paused || !started, muted, ear)
   requestAnimationFrame(frame)
 }
 async function init() {
   world = await createWorld(route.from, startTime(), quality)
+  audio.setCity(buildCityDescription(world.corridor, world.roads))
   maps = createMapView(world.corridor, world.roads)
   drawStrip()
   refresh()

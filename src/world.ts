@@ -28,6 +28,8 @@ import { rideFeel } from './ridefeel'
 import { createLights } from './lights'
 import { createStreetLights, lampRoadsFromNetwork } from './streetlights'
 import { roadsOf } from './traffic'
+import { loadCachedHorizonMask } from './horizon/mask'
+import { HorizonPass } from './horizon/shader'
 
 export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 1 }, graphics = 'Auto') {
   // Offline HTML embeds the same static assets as the hosted version.
@@ -101,6 +103,12 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   )
   post.emitter(street.glare)
   const sky = createSky(renderer, scene)
+  const horizonMask = await loadCachedHorizonMask('/route/horizon-mask.bin.gz')
+  const horizonPass = horizonMask ? new HorizonPass(horizonMask) : null
+  if (horizonPass) {
+    horizonPass.setShowRing(false)
+    post.setHorizon(horizonPass, sun, ambient)
+  }
   await stage(68, 'Building the six-car train…', api)
   const train = createTrain(steel, probes.glass, createSaloon())
   const wire = viaduct && contactLine(viaduct.plan)
@@ -591,6 +599,17 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       return fly.active
     },
     setQuality,
+    setHorizonEnabled(on: boolean) {
+      post.setHorizonEnabled(on)
+      dirty = true
+    },
+    get horizonEnabled() {
+      return post.horizonEnabled
+    },
+    setHorizonScale(scale: number | undefined) {
+      post.setHorizonScale(scale)
+      dirty = true
+    },
     /** Motion blur: off, low or high. */
     get blur() {
       return post.blur
