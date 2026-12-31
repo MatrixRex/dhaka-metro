@@ -1,0 +1,348 @@
+{
+  "master": 0.8,
+  "announce": 1,
+  "thumpSpeed": 22,
+  "train": {
+    "p1": 1,
+    "p2": 1,
+    "p3": 1,
+    "p4": 1,
+    "rumble": 0.8,
+    "rolling": 1,
+    "rattle": 1,
+    "wind": 0.7,
+    "whoosh": 0.4,
+    "mechanical": 1.5,
+    "pantograph": 0.1,
+    "joints": 0.5,
+    "hum": 1,
+    "fan": 1,
+    "aircon": 0.8,
+    "doors": 0.8,
+    "synth": 1
+  },
+  "station": {
+    "low": 1,
+    "mid": 1,
+    "heavy": 1
+  },
+  "street": {
+    "low": 1,
+    "mid": 1,
+    "heavy": 1
+  },
+  "environment": {
+    "wind": 0.8,
+    "birds": 0.8,
+    "night": 0.8
+  },
+  "inside": {
+    "motors": 0.5,
+    "rumble": 0.2,
+    "rolling": 0.1,
+    "rattle": 0.7,
+    "mechanical": 1,
+    "joints": 1.25,
+    "hum": 0.26,
+    "aircon": 1,
+    "wind": 0,
+    "whoosh": 0,
+    "pantograph": 0,
+    "station": 0.45,
+    "street": 0.1,
+    "environment": 0,
+    "trainMuffle": 300,
+    "outsideMuffle": 400,
+    "doorsOpen": 0.7,
+    "platformBeeps": 0.25
+  },
+  "outside": {
+    "deck": 1,
+    "ring": 1,
+    "rumbleDip": -1.5,
+    "whine": 1,
+    "motors": 0,
+    "surge": 0.55,
+    "rumble": 1.45,
+    "rolling": 1,
+    "rattle": 0.6,
+    "mechanical": 0.6,
+    "joints": 0.2,
+    "wind": 1,
+    "whoosh": 1,
+    "pantograph": 1,
+    "hum": 1,
+    "aircon": 1
+  },
+  "space": {
+    "reverb": 0.35,
+    "reverbTime": 1.8
+  },
+  "ambience": {
+    "master": 1,
+    "bed": 1,
+    "oneOffs": 1,
+    "traffic": 0.8,
+    "crowd": 0.8,
+    "vehicles": 1,
+    "horns": 1,
+    "insideLevel": 0.35,
+    "insideMuffle": 1200,
+    "insideLoud": 0.55,
+    "insideLoudMuffle": 2500
+  },
+  "azan": {
+    "level": 0.7,
+    "insideLevel": 0.3,
+    "insideMuffle": 900,
+    "echo": 0.25,
+    "ref": 60,
+    "range": 900
+  },
+  "normaliser": {
+    "on": true,
+    "lowCut": 40,
+    "leveller": true,
+    "threshold": -20,
+    "ratio": 2,
+    "limiter": true,
+    "ceiling": -1
+  },
+  "interior": {
+    "train": {
+      "db": 0,
+      "muffle": 20000,
+      "open": 0.7
+    },
+    "door": {
+      "db": 0,
+      "muffle": 20000,
+      "open": 0.7
+    },
+    "station": {
+      "db": 0,
+      "muffle": 20000,
+      "open": 0.7
+    },
+    "city": {
+      "db": -20.5,
+      "muffle": 20000,
+      "open": 0.7
+    },
+    "traffic": {
+      "db": -17.5,
+      "muffle": 20000,
+      "open": 0.7
+    },
+    "wildlife": {
+      "db": -25,
+      "muffle": 20000,
+      "open": 0.7
+    },
+    "prayer": {
+      "db": -13.5,
+      "muffle": 20000,
+      "open": 0.7
+    }
+  },
+  "stationReverb": {
+    "on": true,
+    "amount": 1,
+    "decay": 1.5,
+    "preDelay": 18,
+    "damping": 4000,
+    "fade": 8,
+    "inside": 0.25
+  },
+  "mixer": {
+    "output": {
+      "db": 7.3,
+      "width": 0.35,
+      "balance": 0
+    },
+    "groups": {
+      "train": {
+        "db": 0.4,
+        "mute": false
+      },
+      "door": {
+        "db": 0,
+        "mute": false
+      },
+      "station": {
+        "db": 0,
+        "mute": false
+      },
+      "city": {
+        "db": 0,
+        "mute": false
+      },
+      "traffic": {
+        "db": 0,
+        "mute": false
+      },
+      "wildlife": {
+        "db": 0,
+        "mute": false
+      },
+      "prayer": {
+        "db": 0,
+        "mute": false
+      }
+    },
+    "channels": {
+      "motors": {
+        "db": 0,
+        "mute": false
+      },
+      "growl": {
+        "db": 0,
+        "mute": false
+      },
+      "surge": {
+        "db": 0,
+        "mute": false
+      },
+      "screech": {
+        "db": 0,
+        "mute": false
+      },
+      "rumble": {
+        "db": -7.9,
+        "mute": false
+      },
+      "rolling": {
+        "db": 0,
+        "mute": false
+      },
+      "joints": {
+        "db": 0,
+        "mute": false
+      },
+      "bogies": {
+        "db": 0,
+        "mute": false
+      },
+      "rattle": {
+        "db": 0,
+        "mute": false
+      },
+      "wind": {
+        "db": -10.9,
+        "mute": false
+      },
+      "whoosh": {
+        "db": 0,
+        "mute": false
+      },
+      "pantograph": {
+        "db": -27.7,
+        "mute": false
+      },
+      "aircon": {
+        "db": 0,
+        "mute": false
+      },
+      "fans": {
+        "db": 0,
+        "mute": false
+      },
+      "hum": {
+        "db": 0,
+        "mute": false
+      },
+      "thump": {
+        "db": 0,
+        "mute": false
+      },
+      "doors": {
+        "db": 0,
+        "mute": false
+      },
+      "beeps": {
+        "db": 0,
+        "mute": false
+      },
+      "crowd": {
+        "db": 0,
+        "mute": false
+      },
+      "announce": {
+        "db": 0,
+        "mute": false
+      },
+      "street": {
+        "db": 0,
+        "mute": false
+      },
+      "junction": {
+        "db": 0,
+        "mute": false
+      },
+      "people": {
+        "db": 0,
+        "mute": false
+      },
+      "quiet": {
+        "db": 0,
+        "mute": false
+      },
+      "nature": {
+        "db": 0,
+        "mute": false
+      },
+      "truck": {
+        "db": 0,
+        "mute": false
+      },
+      "bus": {
+        "db": 0,
+        "mute": false
+      },
+      "car": {
+        "db": 0,
+        "mute": false
+      },
+      "bike": {
+        "db": 0,
+        "mute": false
+      },
+      "cng": {
+        "db": 0,
+        "mute": false
+      },
+      "rickshaw": {
+        "db": 0,
+        "mute": false
+      },
+      "horns": {
+        "db": 0,
+        "mute": false
+      },
+      "crows": {
+        "db": -7,
+        "mute": false
+      },
+      "birds": {
+        "db": 0,
+        "mute": false
+      },
+      "dogs": {
+        "db": 0,
+        "mute": false
+      },
+      "works": {
+        "db": 0,
+        "mute": false
+      },
+      "azanRegular": {
+        "db": 0,
+        "mute": false
+      },
+      "azanFajr": {
+        "db": 0,
+        "mute": false
+      }
+    }
+  }
+}

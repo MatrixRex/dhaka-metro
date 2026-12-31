@@ -92,6 +92,7 @@ const CONFIG_FILES: Record<string, string> = {
   rickshaw: 'src/vehiclegen/rickshaw-colours.json',
   wallgen: 'src/wallgen/params.json',
   shopgen: 'src/shopgen/params.json',
+  soundMix: 'src/sound/mix.json',
   // Free-form, edited by the Traffic adapter rather than by a config schema.
   trafficMap: 'src/traffic/map.json',
 }

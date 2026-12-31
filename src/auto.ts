@@ -17,7 +17,7 @@ export function autopilot(sim: Sim) {
     }
     // Doors open: wait for boarding, then close them.
     if (sim.doors > 0) {
-      if (sim.doors === 1 && !sim.dwell) sim.toggleDoors()
+      if (sim.openRequested && sim.doors === 1 && !sim.dwell) sim.toggleDoors()
       return
     }
     if (sim.berthed) {

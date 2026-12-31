@@ -16,6 +16,7 @@ export type ConfigName =
   | 'rickshaw'
   | 'wallgen'
   | 'shopgen'
+  | 'soundMix'
 
 interface BaseParam {
   path: string

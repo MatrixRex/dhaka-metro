@@ -461,6 +461,12 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     if (view === 1 || fly.active) cab.video(renderer, scene, camera, train.cars)
     perf.end(scale)
   }
+  /** Where the camera is in world metres, and the way it faces on the ground. */
+  function ear() {
+    const { x, y, z } = camera.position
+    camera.getWorldDirection(heading)
+    return { x: x + origin.x, y, z: z + origin.z, fx: heading.x, fz: heading.z }
+  }
   /** Switches the free camera on or off, and reports which it now is. */
   function toggleFly(s: Sim) {
     if (fly.active) {
@@ -570,6 +576,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     clock: day.clock,
     rebuild,
     draw,
+    ear,
     switchView,
     toggleFly,
     focus,

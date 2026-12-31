@@ -36,9 +36,9 @@ export function legTargets(from: number, to: number) {
     }
     targets[leg] = Math.ceil(time * 1.1 + 2)
     s.toggleDoors()
-    s.step(8)
+    s.step(15)
     s.toggleDoors()
-    s.step(2.3)
+    s.step(2.5)
   }
   return targets
 }

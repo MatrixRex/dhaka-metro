@@ -5,8 +5,8 @@ import { night } from './nightlight'
 import { envTuning } from './env/atmosphere'
 
 export const DEFAULT_HOUR = 15.5
-/** Speed 1 runs this many game seconds in a real second: a day in 24 minutes. */
-const RATE = 60
+/** Speed 1 runs this many game seconds in a real second: an hour in 4 minutes, a day in 96. */
+export const RATE = 15
 // Shadow contrast by day (envTuning.dayFill / daySun / indoor) eases in from the horizon, so dusk and night keep the table's values.
 
 const colour = (hex: number) => new T.Color(hex)
@@ -101,7 +101,8 @@ function litAt(hour: number) {
 }
 
 export function createDayNight(hour = DEFAULT_HOUR, speed = 1) {
-  const clock = { hour, speed, frozen: speed === 0 }
+  /** `jumps` counts the times the hour was set rather than ran to. */
+  const clock = { hour, speed, frozen: speed === 0, jumps: 0 }
   const state = {
     elevation: 0,
     /** Direction towards whatever casts the shadows: the sun, or the moon after dusk. */
@@ -170,7 +171,9 @@ export function createDayNight(hour = DEFAULT_HOUR, speed = 1) {
   }
 
   function set(hour: number, speed = clock.frozen ? 0 : clock.speed) {
-    clock.hour = ((hour % 24) + 24) % 24
+    const to = ((hour % 24) + 24) % 24
+    if (to !== clock.hour) clock.jumps++
+    clock.hour = to
     clock.frozen = speed === 0
     if (speed) clock.speed = speed
     update()

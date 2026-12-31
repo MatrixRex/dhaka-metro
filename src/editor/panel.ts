@@ -243,7 +243,8 @@ export function buildConfigFolder(
   // Group parameters by sub-folder while preserving declaration order.
   const folderOrder: string[] = []
   const folderMap = new Map<string, FolderApi>()
-  for (const param of schema.params) {
+  const shown = schema.params.filter((param) => !param.hidden)
+  for (const param of shown) {
     if (param.folder && !folderOrder.includes(param.folder)) {
       folderOrder.push(param.folder)
     }
@@ -256,7 +257,7 @@ export function buildConfigFolder(
 
   const proxy: Record<string, any> = {}
   const initialData = getConfig(configName)
-  for (const param of schema.params) {
+  for (const param of shown) {
     proxy[param.path] = getAt(initialData, param.path)
   }
 
@@ -276,7 +277,7 @@ export function buildConfigFolder(
     if (disposed) return
     syncing = true
     try {
-      for (const param of schema.params) {
+      for (const param of shown) {
         proxy[param.path] = getAt(data, param.path)
       }
       folder.refresh()
@@ -290,7 +291,7 @@ export function buildConfigFolder(
     syncFromData(getConfig(configName) as Record<string, any>)
   }
 
-  for (const param of schema.params) {
+  for (const param of shown) {
     const target = param.folder ? folderMap.get(param.folder)! : folder
     const binding = target.addBinding(proxy, param.path, buildBindingOptions(param))
     if (param.description && binding?.element) {

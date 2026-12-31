@@ -129,6 +129,22 @@ const ADAPTERS: AdapterEntry[] = [
     loader: () => import('./adapters/wall.ts'),
   },
   {
+    id: 'sound',
+    group: 'World & Infra',
+    label: 'Sound Mix',
+    summary: 'Train, station, street and environment sounds, mixed by ear',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/sound.ts'),
+  },
+  {
+    id: 'soundscape',
+    group: 'World & Infra',
+    label: 'Soundscape',
+    summary: 'City sound placed in the world, along a test loop with a station, junctions and a lake',
+    cameraMode: 'orbit',
+    loader: () => import('./adapters/soundscape.ts'),
+  },
+  {
     id: 'building',
     group: 'Assets',
     label: 'Buildings',
