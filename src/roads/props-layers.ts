@@ -52,7 +52,7 @@ export const DETAIL_MEAN = 0.6
 
 // ---------------------------------------------------------------------------- print atlas
 
-export type PrintKind = 'banner' | 'board' | 'bill'
+export type PrintKind = 'banner' | 'board' | 'bill' | 'poster' | 'strip' | 'sticker'
 
 /** Atlas layout in pixels (y down). Each cell has `pad` pixels of bleed round its content. */
 export const PRINT = {
@@ -63,7 +63,13 @@ export const PRINT = {
   /** Advert board faces, 1.16 x 1.56 m. */
   board: { count: 6, w: 340, h: 460, x: 0, y: 1420, columns: 6 },
   /** Bills pasted on poles, 0.36 x 0.45 m. */
-  bill: { count: 5, w: 136, h: 168, x: 0, y: 1880, columns: 5 },
+  bill: { count: 8, w: 136, h: 168, x: 0, y: 1880, columns: 8 },
+  /** Wide posters pasted round poles, 0.56 x 0.42 m. */
+  poster: { count: 2, w: 216, h: 168, x: 1088, y: 1880, columns: 2 },
+  /** Vertical strip banners tied on poles, 0.16 x 0.7 m. */
+  strip: { count: 5, w: 48, h: 168, x: 1520, y: 1880, columns: 5 },
+  /** Small stickers, 0.08 x 0.1 m: two rows of four. */
+  sticker: { count: 8, w: 72, h: 84, x: 1760, y: 1880, columns: 4 },
 } as const
 
 /** Pixel rectangle [x, y, w, h] of a cell's content (inside the bleed). */

@@ -7,7 +7,8 @@
 // (every channel's linear mean DETAIL_MEAN) at 512 px: <name>-color.webp, and <name>-normal.webp
 // derived from it. The wrap is measured on the result (edge step against the typical step between
 // neighbouring texels; 1 is invisible) and shown 3x3 in the contact sheet.
-// Print atlas: prints.webp, guard rail banners, advert boards and pole bills, lettered in Bangla
+// Print atlas: prints.webp, guard rail banners, advert boards, and what is pasted on poles (bills,
+// wide posters, vertical strip banners, stickers; torn, faded and grimed), lettered in Bangla
 // (Noto Sans Bengali) and English (Inter) from node_modules, with invented text only, then grimed.
 // PNG copies for the GLB go to tools/road-preview-3d/props-textures/. Sheet and numbers:
 // Docs/Features/roads/textures/props-contact-sheet.png and props-report.json.
@@ -54,7 +55,7 @@ const fonts = {
   inter: dataUrl('node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2', 'font/woff2'),
 }
 const cells = {}
-for (const kind of ['banner', 'board', 'bill']) cells[kind] = Array.from({ length: PRINT[kind].count }, (_, i) => printPixels(kind, i))
+for (const kind of ['banner', 'board', 'bill', 'poster', 'strip', 'sticker']) cells[kind] = Array.from({ length: PRINT[kind].count }, (_, i) => printPixels(kind, i))
 
 const browser = await launchChromium()
 const page = await browser.newPage()
@@ -618,6 +619,33 @@ const result = await page.evaluate(
       { bg: '#3d8ad0', ink: '#ffffff', head: 'কম্পিউটার', body: ['শিখুন মাত্র', '৩ মাসে', 'ভর্তি চলছে'], num: '01012-' },
       { bg: '#f0c53a', ink: '#1d1d1d', head: 'জরুরি', body: ['লোক নিয়োগ', 'অফিস সহকারী', 'যোগাযোগ করুন'], num: '01019-' },
       { bg: '#66b05a', ink: '#ffffff', head: 'হারানো', body: ['বিজ্ঞপ্তি', 'একটি ব্যাগ', 'পাওয়া গেলে'], num: '01017-' },
+      { bg: '#f6f3ea', ink: '#1d3f9a', head: 'ইংলিশ কোচিং', body: ['স্পোকেন ইংলিশ', 'সকাল ও বিকাল ব্যাচ', 'সীমিত আসন'], num: '01014-', fade: 0.3 },
+      { bg: '#efa0b2', ink: '#3a0f1f', head: 'দাঁতের চিকিৎসা', body: ['প্রতিদিন বিকাল ৪টা', 'অভিজ্ঞ ডাক্তার', 'স্বল্প খরচে'], num: '01018-', fade: 0.35 },
+      { bg: '#222222', ink: '#f3d23a', head: 'মোবাইল সার্ভিস', body: ['সব ধরনের ফোন', 'দ্রুত মেরামত', 'গ্যারান্টি সহ'], num: '01016-' },
+    ]
+    // Wide posters: a greeting from a made-up neighbourhood club, a cricket tournament. Faces are
+    // plain silhouettes.
+    const POSTERS = [
+      { bg: ['#1d7a3a', '#c8352c'], ink: '#ffffff', band: '#f3d23a', head: 'শুভেচ্ছা ও অভিনন্দন', sub: 'মহল্লা যুব সংঘের পক্ষ থেকে', faces: 2 },
+      { bg: ['#1f4f9e', '#2a6fb5'], ink: '#f3d23a', band: '#ffffff', head: 'বিরাট ক্রিকেট টুর্নামেন্ট', sub: 'মাঠে আসুন, খেলা দেখুন · ১৫ জানুয়ারি', faces: 1 },
+    ]
+    // Vertical strips: one syllable a line, as signwriters stack them.
+    const STRIPS = [
+      { bg: '#c8352c', ink: '#ffffff', stack: ['টু', 'লে', 'ট'], num: '01016-31' },
+      { bg: '#f0c53a', ink: '#c8352c', stack: ['ভ', 'র্তি', 'চ', 'ল', 'ছে'], num: '01012-44' },
+      { bg: '#2f8a55', ink: '#ffffff', stack: ['কো', 'চিং'], num: '01015-72' },
+      { bg: '#f6f3ea', ink: '#1d3f9a', stack: ['অ', 'ফা', 'র'], num: '01019-08' },
+      { bg: '#7a1f6e', ink: '#f3d23a', stack: ['ছা', 'ড়'], num: '01013-65' },
+    ]
+    const STICKERS = [
+      { bg: '#f0c53a', ink: '#1a1a1a', text: 'প্লাম্বার' },
+      { bg: '#c8352c', ink: '#ffffff', text: 'ডিশ লাইন' },
+      { bg: '#ffffff', ink: '#1d3f9a', text: 'তালা চাবি' },
+      { bg: '#1f5f9e', ink: '#ffffff', text: 'ইন্টারনেট' },
+      { bg: '#66b05a', ink: '#ffffff', text: 'কুরিয়ার' },
+      { bg: '#1a1a1a', ink: '#f3d23a', text: 'ইলেকট্রিক' },
+      { bg: '#efa0b2', ink: '#3a0f1f', text: 'টিউশন' },
+      { bg: '#e8e1c8', ink: '#c8352c', text: 'বাসা ভাড়া' },
     ]
 
     function bannerArt(g, w, h, d, seed) {
@@ -715,6 +743,142 @@ const result = await page.evaluate(
       grime(g, w, h, seed, { fade: 0.14, dust: 0.4, drips: 14, rust: 0.6, blotches: 30, scratches: 14, edge: 0.6 })
     }
 
+    /**
+     * Torn corners and a ragged bite out of one edge, filled with what shows under a torn bill:
+     * old paper, glue stains and grey concrete.
+     */
+    function torn(g, w, h, r, chance, size) {
+      const holes = []
+      for (const [cx, cy] of [
+        [0, 0],
+        [w, 0],
+        [w, h],
+        [0, h],
+      ]) {
+        if (r() > chance) continue
+        const pts = [[cx, cy]]
+        const s = size * (1 + r())
+        for (let k = 0; k <= 7; k++) {
+          const t = (k / 7) * Math.PI * 0.5
+          const rr = s * (0.5 + r() * 0.8)
+          pts.push([cx + (cx ? -1 : 1) * Math.cos(t) * rr, cy + (cy ? -1 : 1) * Math.sin(t) * rr])
+        }
+        holes.push(pts)
+      }
+      if (r() < chance) {
+        // A ragged strip torn off one side.
+        const left = r() < 0.5,
+          y0 = h * (0.2 + r() * 0.4),
+          y1 = y0 + h * (0.15 + r() * 0.3)
+        const x = left ? 0 : w
+        const pts = [[x, y0]]
+        for (let k = 0; k <= 8; k++) pts.push([x + (left ? 1 : -1) * size * (0.3 + r() * 1.1), y0 + ((y1 - y0) * k) / 8])
+        pts.push([x, y1])
+        holes.push(pts)
+      }
+      for (const pts of holes) {
+        g.save()
+        g.beginPath()
+        pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)))
+        g.closePath()
+        g.clip()
+        g.fillStyle = r() < 0.5 ? 'rgb(214,206,186)' : 'rgb(132,127,118)'
+        g.fillRect(0, 0, w, h)
+        for (let k = 0; k < 12; k++) {
+          g.fillStyle = `rgba(${[[236, 230, 214], [120, 104, 82], [200, 80, 60], [70, 110, 170]][Math.floor(r() * 4)]},${0.25 + r() * 0.4})`
+          g.fillRect(r() * w, r() * h, 3 + r() * size, 2 + r() * size * 0.6)
+        }
+        g.restore()
+        // The paper's torn edge is lighter.
+        g.strokeStyle = 'rgba(245,240,226,0.7)'
+        g.lineWidth = 1.2
+        g.beginPath()
+        pts.slice(1).forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)))
+        g.stroke()
+      }
+    }
+
+    /** A head and shoulders, as a flat silhouette. */
+    function figure(g, x, y, s, col) {
+      g.fillStyle = col
+      g.beginPath()
+      g.arc(x, y - s * 0.35, s * 0.22, 0, Math.PI * 2)
+      g.fill()
+      g.beginPath()
+      g.ellipse(x, y + s * 0.2, s * 0.42, s * 0.3, 0, Math.PI, 0)
+      g.fill()
+    }
+
+    function posterArt(g, w, h, d, seed) {
+      const r = random(seed)
+      const bg = g.createLinearGradient(0, 0, w, h)
+      bg.addColorStop(0, d.bg[0])
+      bg.addColorStop(1, d.bg[1])
+      g.fillStyle = bg
+      g.fillRect(0, 0, w, h)
+      // Portraits in round frames on the left, the headline on the right.
+      const fw = w * (d.faces === 1 ? 0.36 : 0.44)
+      for (let k = 0; k < d.faces; k++) {
+        const cx = fw * (d.faces === 1 ? 0.5 : 0.3 + k * 0.4),
+          cy = h * 0.42,
+          cr = h * (d.faces === 1 ? 0.3 : 0.17)
+        g.fillStyle = d.band
+        g.beginPath()
+        g.arc(cx, cy, cr + 3, 0, Math.PI * 2)
+        g.fill()
+        g.fillStyle = '#c9c2b4'
+        g.beginPath()
+        g.arc(cx, cy, cr, 0, Math.PI * 2)
+        g.fill()
+        g.save()
+        g.beginPath()
+        g.arc(cx, cy, cr, 0, Math.PI * 2)
+        g.clip()
+        figure(g, cx, cy + cr * 0.35, cr * 1.6, '#3b3631')
+        g.restore()
+      }
+      g.fillStyle = d.ink
+      // The headline in two lines, as large as it goes.
+      const words = d.head.split(' '),
+        cut = Math.ceil(words.length / 2)
+      fit(g, words.slice(0, cut).join(' '), fw + (w - fw) / 2, h * 0.32, (w - fw) * 0.92, h * 0.22, BN)
+      fit(g, words.slice(cut).join(' '), fw + (w - fw) / 2, h * 0.6, (w - fw) * 0.92, h * 0.22, BN)
+      g.fillStyle = d.band
+      g.fillRect(0, h * 0.74, w, h * 0.16)
+      g.fillStyle = d.bg[0]
+      fit(g, d.sub, w / 2, h * 0.86, w * 0.9, h * 0.1, BN)
+      grime(g, w, h, seed, { fade: 0.25, dust: 0.5, drips: 10, blotches: 30, scratches: 6, edge: 0.9 })
+      torn(g, w, h, r, 0.55, 14)
+    }
+
+    function stripArt(g, w, h, d, seed) {
+      const r = random(seed)
+      g.fillStyle = d.bg
+      g.fillRect(0, 0, w, h)
+      g.fillStyle = d.ink
+      const n = d.stack.length,
+        room = h * 0.66
+      d.stack.forEach((t, k) => fit(g, t, w / 2, h * 0.04 + (room / n) * (k + 0.82), w * 0.9, Math.min(w * 0.8, room / n), BN))
+      // The number turned on its side along the foot.
+      g.save()
+      g.translate(w * 0.62, h * 0.98)
+      g.rotate(-Math.PI / 2)
+      fit(g, d.num + String(Math.floor(r() * 9000 + 1000)), 0, 0, h * 0.24, w * 0.34, EN, 700, 'left')
+      g.restore()
+      grime(g, w, h, seed, { fade: 0.15, dust: 0.4, drips: 3, blotches: 10, scratches: 2, edge: 0.6 })
+    }
+
+    function stickerArt(g, w, h, d, seed) {
+      const r = random(seed)
+      g.fillStyle = d.bg
+      g.fillRect(0, 0, w, h)
+      g.fillStyle = d.ink
+      g.fillRect(3, 3, w - 6, h * 0.08)
+      fit(g, d.text, w / 2, h * 0.5, w * 0.9, h * 0.26, BN)
+      fit(g, '0101' + String(Math.floor(r() * 9000000 + 1000000)), w / 2, h * 0.82, w * 0.9, h * 0.16, EN, 700)
+      grime(g, w, h, seed, { fade: 0.15 + r() * 0.2, dust: 0.3, drips: 1, blotches: 6, scratches: 2, edge: 0.7 })
+    }
+
     function billArt(g, w, h, d, seed) {
       const r = random(seed)
       g.fillStyle = d.bg
@@ -728,27 +892,8 @@ const result = await page.evaluate(
         y += h * 0.12
       }
       fit(g, d.num + String(Math.floor(r() * 900000 + 100000)), w / 2, h * 0.86, w * 0.84, h * 0.08, EN, 700)
-      grime(g, w, h, seed, { fade: 0.2, dust: 0.45, drips: 6, blotches: 20, scratches: 4, edge: 0.9 })
-      // Torn at a corner or two: the grey of the pole shows.
-      g.fillStyle = 'rgb(128,124,116)'
-      for (const [cx, cy] of [
-        [0, 0],
-        [w, 0],
-        [w, h],
-        [0, h],
-      ]) {
-        if (r() < 0.5) continue
-        g.beginPath()
-        g.moveTo(cx, cy)
-        const s = 10 + r() * 18
-        for (let k = 0; k <= 6; k++) {
-          const t = (k / 6) * Math.PI * 0.5
-          const rr = s * (0.6 + r() * 0.6)
-          g.lineTo(cx + (cx ? -1 : 1) * Math.cos(t) * rr, cy + (cy ? -1 : 1) * Math.sin(t) * rr)
-        }
-        g.closePath()
-        g.fill()
-      }
+      grime(g, w, h, seed, { fade: d.fade ?? 0.2, dust: 0.45, drips: 6, blotches: 20, scratches: 4, edge: 0.9 })
+      torn(g, w, h, r, 0.5, 10 + w * 0.05)
       // Creases from folding.
       g.strokeStyle = 'rgba(60,50,40,0.25)'
       g.lineWidth = 1
@@ -776,6 +921,9 @@ const result = await page.evaluate(
     cells.banner.forEach((rect, i) => draw(rect, bannerArt, BANNERS[i], 1000 + i))
     cells.board.forEach((rect, i) => draw(rect, boardArt, BOARDS[i], 2000 + i))
     cells.bill.forEach((rect, i) => draw(rect, billArt, BILLS[i], 3000 + i))
+    cells.poster.forEach((rect, i) => draw(rect, posterArt, POSTERS[i], 4000 + i))
+    cells.strip.forEach((rect, i) => draw(rect, stripArt, STRIPS[i], 5000 + i))
+    cells.sticker.forEach((rect, i) => draw(rect, stickerArt, STICKERS[i], 6000 + i))
     files['prints.webp'] = webp(atlas, 0.92)
     pngs['prints.png'] = png(atlas)
 
@@ -804,7 +952,7 @@ const result = await page.evaluate(
     })
     const foot = made.length * ROW + 24
     g.fillStyle = '#fff'
-    g.fillText('print atlas (banners, advert boards, pole bills)', 4, foot + 10)
+    g.fillText('print atlas (banners, advert boards; pole bills, posters, strips, stickers along the foot)', 4, foot + 10)
     g.drawImage(atlas, 0, foot + 20, 1024, 1024)
 
     return { files, pngs, stats, sheet: png(sheet) }

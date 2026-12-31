@@ -3,6 +3,7 @@
 // atlas for banners, boards and bills (./props-layers.ts). Vertex colours tint the detail layers.
 // Files come from tools/road-textures/process-props.mjs; until they load, every layer is plain.
 import * as T from 'three'
+import { withLodDither } from '../lod/dither.ts'
 import { patch } from '../nightlight'
 import { ARRAY_LAYERS, DETAIL_MEAN, LAYER, PRINT, PROP_LAYERS } from './props-layers'
 
@@ -95,6 +96,8 @@ export function createPropMaterial(options: PropMaterialOptions = {}) {
   }
   // Street lamps and the sky's share of the fill, as for the roads.
   patch(material, {})
+  // Cross-fades between LOD levels with the shared dither (LodController, fade: true).
+  withLodDither(material)
 
   const loader = new T.ImageLoader()
   const canvas = typeof document === 'undefined' ? null : document.createElement('canvas')

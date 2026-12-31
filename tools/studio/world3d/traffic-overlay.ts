@@ -14,6 +14,9 @@ import type { World3d } from './world'
 /** Names, rings and bays are drawn this far round the sim's focus, and again once it has moved REBUILD. */
 const ROAD_REACH = 700
 const REBUILD = 150
+/** Junction names are fully shown within NAME_NEAR of the camera and fade out by NAME_FAR. */
+const NAME_NEAR = 150
+const NAME_FAR = 300
 /** Inspector colours: the chosen way, its part in the junction box, and lines to the vehicles involved. */
 export const INSPECT_COLOURS = { path: '#2ee6ff', box: '#ffd21f', limit: '#ff3b30', why: '#ff9f0a', yieldTo: '#d65bff', me: '#ffffff' }
 const PATH_MAX = 600
@@ -81,6 +84,8 @@ export function createTrafficOverlay(stage: StudioStage, world: World3d) {
 
   let selected = -1
   let labels = true
+  let namesOn = true
+  const eye = new T.Vector3()
   let simSeen = debug.sim
   let built: { x: number; z: number } | null = null
   let queueWait = 0
@@ -95,6 +100,17 @@ export function createTrafficOverlay(stage: StudioStage, world: World3d) {
       material.dispose()
     }
     names.clear()
+  }
+
+  /** Names near the camera stay, farther ones fade out, so far crossings don't pile up into a band. */
+  function fadeNames() {
+    names.worldToLocal(stage.camera.getWorldPosition(eye))
+    for (const s of names.children) {
+      const d = s.position.distanceTo(eye)
+      const a = Math.min(1, Math.max(0, (NAME_FAR - d) / (NAME_FAR - NAME_NEAR)))
+      s.visible = a > 0
+      ;(s as T.Sprite).material.opacity = a
+    }
   }
 
   /** A name floating over every crossing, the same size at any distance. */
@@ -397,8 +413,14 @@ export function createTrafficOverlay(stage: StudioStage, world: World3d) {
     },
     showLabels(on: boolean) {
       labels = on
-      queues.visible = names.visible = bays.visible = overseerGroup.visible = on
+      queues.visible = bays.visible = overseerGroup.visible = on
+      names.visible = on && namesOn
       built = null
+    },
+    /** Junction names on their own, under the overlay switch. */
+    showNames(on: boolean) {
+      namesOn = on
+      names.visible = labels && namesOn
     },
     /** Every frame, after the world has moved. */
     update() {
@@ -423,6 +445,7 @@ export function createTrafficOverlay(stage: StudioStage, world: World3d) {
         queueWait = 10
         drawQueues(debug.t, at)
       }
+      if (names.visible) fadeNames()
     },
     dispose() {
       root.removeFromParent()

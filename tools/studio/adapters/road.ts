@@ -11,6 +11,7 @@ import { createRoadMaterial } from '../../../src/roads/material'
 import { buildRoadGeometry, splitRoads, toBufferGeometry, type Lod } from '../../../src/roads/mesh'
 import { loadRoads } from '../../../src/roads/network'
 import { buildPropGeometry, createPropMaterial, toPropBufferGeometry, type Obstacle } from '../../../src/roads/props'
+import { LodController, clearLodFade } from '../../../src/lod/index'
 import { createRoadSections } from '../../../src/roads/section'
 import type { MedianType, Profile, RoadEdge, RoadNetwork } from '../../../src/roads/types'
 import type { CameraPreset, StudioAdapter } from './types'
@@ -19,6 +20,8 @@ type NetworkKind = 'mirpur' | 'test'
 type Pose = [[number, number, number], [number, number, number], number?]
 
 const LODS: Lod[] = ['near', 'mid', 'far']
+/** 'auto' switches each chunk by camera distance through the shared LodController; the others show one level everywhere. */
+type LodChoice = 'auto' | Lod
 const MIDDLE = 6920
 const RADIUS = 320
 const VIADUCT = 2.15
@@ -216,7 +219,7 @@ export const adapter: StudioAdapter = {
 
     const state = {
       network: 'mirpur' as NetworkKind,
-      lod: 'near' as Lod,
+      lod: 'auto' as LodChoice,
       view: 'train',
       props: true,
       wireframe: false,
@@ -230,6 +233,14 @@ export const adapter: StudioAdapter = {
     let decalCount = 0
     let levels = {} as Record<Lod, T.Group>
     let propLevels = {} as Record<Lod, T.Group>
+    // Distance LOD (AGENTS.md LOD rules): each chunk's road is one `large` item (LOD0-2, never
+    // culled), its props one `medium` item (near as LOD0, mid as LOD1 and beyond, hidden at the
+    // class's cull distance), so props switch on their own, apart from the road under them.
+    const roadLod = new LodController()
+    const propLod = new LodController()
+    let lodItems: (() => void)[] = []
+    /** Every chunk mesh, so that fixed levels can show them all again. */
+    let chunkMeshes: T.Mesh[] = []
     let city = new T.Group()
     let metro = new T.Group()
     let deck = new T.Group()
@@ -248,6 +259,7 @@ export const adapter: StudioAdapter = {
     const lodBinding = panel.addBinding(state, 'lod', {
       label: 'LOD',
       options: {
+        auto: 'auto',
         near: 'near',
         mid: 'mid',
         far: 'far',
@@ -287,10 +299,22 @@ export const adapter: StudioAdapter = {
     }
 
     const applyLod = () => {
+      const auto = state.lod === 'auto'
       for (const l of LODS) {
-        if (levels[l]) levels[l].visible = l === state.lod
-        if (propLevels[l]) propLevels[l].visible = l === state.lod && state.props
+        if (levels[l]) levels[l].visible = auto || l === state.lod
+        if (propLevels[l]) propLevels[l].visible = (auto || l === state.lod) && state.props
       }
+      if (auto) {
+        roadLod.snapAll()
+        propLod.snapAll()
+        roadLod.update(stage.camera)
+        propLod.update(stage.camera)
+      } else
+        for (const mesh of chunkMeshes) {
+          // A fade cut short by leaving Auto must not leave a chunk half dithered.
+          clearLodFade(mesh)
+          mesh.visible = true
+        }
       stage.sun.shadow.needsUpdate = true
     }
 
@@ -366,6 +390,9 @@ export const adapter: StudioAdapter = {
       scaleGroup = new T.Group()
       levels = {} as Record<Lod, T.Group>
       propLevels = {} as Record<Lod, T.Group>
+      for (const off of lodItems) off()
+      lodItems = []
+      chunkMeshes = []
       networkRoot.add(city, metro, deck, scaleGroup)
 
       const addSolid = (geo: T.BufferGeometry | null, mat: T.Material, into: T.Group) => {
@@ -559,33 +586,57 @@ export const adapter: StudioAdapter = {
         return [Math.round(points[at * 2]), Math.round(points[at * 2 + 1])]
       }
 
+      /** Per chunk, its road and prop mesh at each level (null where a level has nothing). */
+      const chunks = new Map<number, { road: (T.Mesh | null)[]; prop: (T.Mesh | null)[] }>()
       for (const lod of LODS) {
         const pGroup = new T.Group()
         const rGroup = new T.Group()
-        for (const part of parts.values()) {
+        for (const [key, part] of parts) {
           const origin = originOf(part)
+          let chunk = chunks.get(key)
+          if (!chunk) chunks.set(key, (chunk = { road: [], prop: [] }))
           const pData = buildPropGeometry(activeNetwork, lod, { origin, part, obstacles: piers, islands, beams, underLine })
+          let pMesh: T.Mesh | null = null
           if (pData.index.length) {
-            const pMesh = new T.Mesh(toPropBufferGeometry(pData), props.material)
+            pMesh = new T.Mesh(toPropBufferGeometry(pData), props.material)
             pMesh.position.set(origin[0] - centre.x, 0, origin[1] - centre.z)
             pMesh.castShadow = lod === 'near'
             pMesh.receiveShadow = true
             pGroup.add(pMesh)
           }
+          chunk.prop.push(pMesh)
           const rData = buildRoadGeometry(activeNetwork, lod, { origin, part, islands })
+          let rMesh: T.Mesh | null = null
           if (rData.index.length) {
-            const rMesh = new T.Mesh(toBufferGeometry(rData), roads.material)
+            rMesh = new T.Mesh(toBufferGeometry(rData), roads.material)
             rMesh.position.set(origin[0] - centre.x, 0, origin[1] - centre.z)
             rMesh.castShadow = lod === 'near'
             rMesh.receiveShadow = true
             rGroup.add(rMesh)
           }
+          chunk.road.push(rMesh)
         }
-        pGroup.visible = lod === state.lod && state.props
-        rGroup.visible = lod === state.lod
         networkRoot.add(pGroup, rGroup)
         propLevels[lod] = pGroup
         levels[lod] = rGroup
+      }
+      // One LOD item per chunk for its road and one for its props, bounded by their detailed level.
+      networkRoot.updateMatrixWorld(true)
+      const boundsOf = (meshes: (T.Mesh | null)[]) => {
+        const box = new T.Box3()
+        for (const m of meshes) if (m) box.union(new T.Box3().setFromObject(m))
+        return box
+      }
+      const tris = (m: T.Mesh | null) => (m?.geometry.index ? m.geometry.index.count / 3 : 0)
+      for (const [key, chunk] of chunks) {
+        for (const m of [...chunk.road, ...chunk.prop]) if (m) chunkMeshes.push(m)
+        const levelsOf = (list: (T.Mesh | null)[]) => list.map((m) => m ?? new T.Object3D())
+        if (chunk.road.some(Boolean))
+          lodItems.push(roadLod.register({ id: `road-${key}`, lodClass: 'large', levels: levelsOf(chunk.road), bounds: boundsOf(chunk.road), triangles: chunk.road.map(tris), manageShadows: true, fade: true }))
+        // Props have LOD0 and LOD1 only: the near and mid meshes.
+        const pl = chunk.prop.slice(0, 2)
+        if (pl.some(Boolean))
+          lodItems.push(propLod.register({ id: `props-${key}`, lodClass: 'medium', levels: levelsOf(pl), bounds: boundsOf(pl), triangles: pl.map(tris), manageShadows: true, fade: true }))
       }
 
       // Place decals and attach close-up decal views in Mirpur 10 mode.
@@ -666,6 +717,9 @@ export const adapter: StudioAdapter = {
       viewBinding?.dispose()
       viewBinding = null
       disposeGroupGeometries(networkRoot)
+      for (const off of lodItems) off()
+      roadLod.dispose()
+      propLod.dispose()
       ground.geometry.dispose()
       groundMat.dispose()
       cityMat.dispose()
@@ -725,20 +779,26 @@ export const adapter: StudioAdapter = {
 
     return {
       presets: keyPresets,
+      update(dt) {
+        if (state.lod !== 'auto') return
+        // dt drives the timed, dithered cross-fade between levels (src/lod/dither.ts).
+        roadLod.update(stage.camera, undefined, dt)
+        propLod.update(stage.camera, undefined, dt)
+      },
       stats() {
-        const roadTris =
-          levels[state.lod]?.children.reduce(
-            (n, m) => n + (((m as T.Mesh).geometry?.index?.count ?? 0) / 3),
+        const visibleTris = (groups: Record<Lod, T.Group>) =>
+          LODS.reduce(
+            (n, l) => n + (groups[l]?.visible ? groups[l].children.reduce((k, m) => k + (m.visible ? ((m as T.Mesh).geometry?.index?.count ?? 0) / 3 : 0), 0) : 0),
             0,
-          ) ?? 0
-        const propTris = state.props
-          ? propLevels[state.lod]?.children.reduce(
-              (n, m) => n + (((m as T.Mesh).geometry?.index?.count ?? 0) / 3),
-              0,
-            ) ?? 0
-          : 0
+          )
         const label = state.network === 'mirpur' ? 'Mirpur 10' : 'Test'
-        return `${label} · LOD ${state.lod} · ${activeNetwork.edges.length} edges · ${activeNetwork.junctions.length} jct · ${Math.round(roadTris + propTris).toLocaleString()} tris · ${decalCount.toLocaleString()} decals`
+        let lod = `LOD ${state.lod}`
+        if (state.lod === 'auto') {
+          const r = roadLod.stats(),
+            p = propLod.stats()
+          lod = `LOD auto · roads ${r.byLevel.join('/')} · props ${p.byLevel[0]}/${p.byLevel[1]}, ${p.culled} gone`
+        }
+        return `${label} · ${lod} · ${activeNetwork.edges.length} edges · ${activeNetwork.junctions.length} jct · ${Math.round(visibleTris(levels) + visibleTris(propLevels)).toLocaleString()} tris · ${decalCount.toLocaleString()} decals`
       },
       dispose: cleanup,
     }

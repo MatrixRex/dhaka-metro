@@ -2,8 +2,10 @@
 // Evaluates camera-to-bounds distance (or logical screen size), applies quality scaling,
 // enforces timer-based transitions (zero stuck double-renders), and drives a shared debug view.
 import * as T from 'three'
+import { clearLodFade, setLodFade } from './dither.ts'
 import {
   createFadeState,
+  fadeDitherPair,
   getActiveProfile,
   getFadeDuration,
   logicalProjScale,
@@ -35,7 +37,11 @@ export interface LodItemSpec {
   switchDistances?: number[]
   /** Optional explicit cull distance (null = never cull). */
   cullDistance?: number | null
-  /** Whether this item uses timer-based cross-fade visibility (default false = snap with hysteresis). */
+  /**
+   * Timer-based cross-fade (default false = snap with hysteresis). The two levels are dithered
+   * against each other with the trees' screen-door noise (./dither.ts): their materials need
+   * withLodDither(), else both simply show for the fade's length.
+   */
   fade?: boolean
   /** Optional triangle counts per level for diagnostics. */
   triangles?: number[]
@@ -68,6 +74,8 @@ interface InternalItem {
   distance: number
   origMaterials: Map<T.Mesh, T.Material | T.Material[]>
   origShadows: Map<T.Mesh, boolean>
+  /** A dithered cross-fade was applied last update (so the end of it puts the materials back). */
+  dithering: boolean
 }
 
 interface InternalHlod {
@@ -165,6 +173,7 @@ export class LodController {
       distance: Infinity,
       origMaterials,
       origShadows,
+      dithering: false,
     }
     this.items.set(spec.id, item)
     return () => this.unregister(spec.id)
@@ -173,6 +182,7 @@ export class LodController {
   unregister(id: string): void {
     const item = this.items.get(id)
     if (!item) return
+    this.clearFade(item)
     if (this.debugOn) {
       for (const [mesh, mat] of item.origMaterials) mesh.material = mat
     }
@@ -282,6 +292,17 @@ export class LodController {
           })
         }
       })
+      // The dither: from-level at +t, to-level at -t (or alone, fading to or from culled).
+      if (spec.fade && !this.debugOn && (item.fade.active || item.dithering)) {
+        const pair = fadeDitherPair(item.fade)
+        spec.levels.forEach((obj, i) => {
+          const value = !item.fade.active ? 0 : i === pair.primary ? pair.primaryFade : i === pair.secondary ? pair.secondaryFade : 0
+          obj.traverse((child) => {
+            if ((child as T.Mesh).isMesh) setLodFade(child as T.Mesh, value)
+          })
+        })
+        item.dithering = item.fade.active
+      }
       item.level = item.fade.to
     }
 
@@ -325,6 +346,16 @@ export class LodController {
     this.snapNext = true
   }
 
+  /** Puts back an item's own materials and frees its fade copies. */
+  private clearFade(item: InternalItem) {
+    if (!item.spec.fade) return
+    for (const root of item.spec.levels)
+      root.traverse((child) => {
+        if ((child as T.Mesh).isMesh) clearLodFade(child as T.Mesh)
+      })
+    item.dithering = false
+  }
+
   private getDebugMat(level: number): T.MeshLambertMaterial {
     if (!this.debugMats.length) {
       this.debugMats = DEBUG_COLORS.map((color) => new T.MeshLambertMaterial({ color }))
@@ -336,6 +367,7 @@ export class LodController {
     if (on === this.debugOn) return
     this.debugOn = on
     for (const item of this.items.values()) {
+      if (on) this.clearFade(item)
       item.spec.levels.forEach((root, L) => {
         root.traverse((obj) => {
           const mesh = obj as T.Mesh
@@ -378,6 +410,7 @@ export class LodController {
   }
 
   dispose(): void {
+    for (const item of this.items.values()) this.clearFade(item)
     this.unsubQuality()
     this.setDebug(false)
     for (const m of this.debugMats) m.dispose()

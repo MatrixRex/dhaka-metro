@@ -254,6 +254,55 @@ export class PropMesh {
   }
 
   /**
+   * A round cable along a polyline (closed: a loop), smooth shaded. Rings are shared between
+   * segments and stand on the bisecting plane at each bend (mitred), turned along the path by
+   * parallel transport, so a loop closes without a twist when `normal` is its plane's normal.
+   */
+  sweep(points: T.Vector3[], radius: number, sides: number, c: Rgb, closed = false, normal?: T.Vector3) {
+    const n = points.length
+    if (n < 2) return
+    const tangent = (i: number) => {
+      const prev = points[closed ? (i - 1 + n) % n : Math.max(0, i - 1)],
+        next = points[closed ? (i + 1) % n : Math.min(n - 1, i + 1)]
+      const t = new T.Vector3()
+      if (closed || (i > 0 && i < n - 1))
+        t.subVectors(points[i], prev).normalize().add(_p.subVectors(next, points[i]).normalize())
+      else t.subVectors(next, prev)
+      return t.normalize()
+    }
+    const rings = closed ? n + 1 : n
+    let t0 = tangent(0)
+    const nrm = normal ? normal.clone() : new T.Vector3().crossVectors(Math.abs(t0.y) > 0.95 ? SIDEWAYS : UP, t0)
+    nrm.addScaledVector(t0, -nrm.dot(t0)).normalize()
+    const turns = this.repeats(Math.PI * 2 * radius),
+      m = this.metres
+    const start = this.vertices
+    let along = 0
+    for (let r = 0; r < rings; r++) {
+      const i = r % n
+      const t = r === 0 ? t0 : tangent(i)
+      if (r > 0) {
+        along += points[i].distanceTo(points[(r - 1) % n])
+        nrm.addScaledVector(t, -nrm.dot(t)).normalize()
+      }
+      const bin = new T.Vector3().crossVectors(t, nrm)
+      for (let k = 0; k <= sides; k++) {
+        const a = (k / sides) * Math.PI * 2
+        const dir = nrm.clone().multiplyScalar(Math.cos(a)).addScaledVector(bin, Math.sin(a))
+        const p = points[i]
+        this.vertex(p.x + dir.x * radius, p.y + dir.y * radius, p.z + dir.z * radius, dir.x, dir.y, dir.z, (k / sides) * turns, -along / m, c)
+      }
+      t0 = t
+    }
+    for (let r = 0; r < rings - 1; r++)
+      for (let k = 0; k < sides; k++) {
+        const i = start + r * (sides + 1) + k,
+          j = i + sides + 1
+        this.index.push(i, i + 1, j, j, i + 1, j + 1)
+      }
+  }
+
+  /**
    * A rough, flat shaded blob (an icosahedron pushed about): bushes and crowns. The shader maps
    * foliage by position from three sides; the UVs (each face projected on its main axis) are
    * for tools without that.

@@ -1,6 +1,6 @@
 // From the project root: node tools/road-preview-3d/export-props.mjs
-// Writes every roadside prop (src/roads/props-models.ts), near and mid LOD, side by side in a row
-// along +X, to tools/road-preview-3d/props.glb for a look in Blender. Blender has no texture
+// Writes every roadside prop (src/roads/props-models.ts), LOD0 (near) and LOD1 (mid), side by side
+// in a row along +X, to tools/road-preview-3d/props.glb for a look in Blender. Blender has no texture
 // arrays, so each texture layer (src/roads/props-layers.ts) is its own double-sided material with
 // the PNGs from tools/road-textures/process-props.mjs embedded (colour, normal; the print atlas).
 // UVs as in the game; COLOR_0 is the vertex colour times the layer's gain (clamped to 1), so that
@@ -16,6 +16,8 @@ import {
   RAILING,
   advertBoard,
   bollard,
+  cable,
+  cableCoil,
   drainGrate,
   guardBay,
   lampPost,
@@ -33,42 +35,60 @@ const TEXTURES = 'tools/road-preview-3d/props-textures'
 const items = []
 const add = (name, mesh) => items.push({ name, mesh })
 
-for (const v of [0, 1, 2]) add(`utility-pole-${['plain', 'transformer', 'coil'][v]}_near`, utilityPole('near', v + v * 3))
-for (const v of [0, 1]) add(`utility-pole-${['plain', 'transformer'][v]}_mid`, utilityPole('mid', v))
-add('lamp-post_near', lampPost('near'))
-add('lamp-post_mid', lampPost('mid'))
-for (const v of [0, 3]) add(`advert-board-${v}_near`, advertBoard('near', v))
-add('advert-board_mid', advertBoard('mid', 0))
+// Messy poles 0 (street light), 1 (transformer), 2, 5 (two cans); clean poles 12 (old bill), 13 (transformer).
+for (const v of [0, 1, 2, 5, POLE.messy, POLE.messy + 1]) {
+  const name = `utility-pole-${v < POLE.messy ? 'messy' : 'clean'}-${v}`
+  add(`${name}_LOD0`, utilityPole('near', v))
+  add(`${name}_LOD1`, utilityPole('mid', v))
+}
+add('lamp-post_LOD0', lampPost('near'))
+add('lamp-post_LOD1', lampPost('mid'))
+for (const v of [0, 3]) add(`advert-board-${v}_LOD0`, advertBoard('near', v))
+add('advert-board_LOD1', advertBoard('mid', 0))
 for (const lod of ['near', 'mid']) {
   const m = new PropMesh()
   for (let k = 0; k < 3; k++)
     railingBay(m, new T.Vector3(0, 0, k * RAILING.bay), new T.Vector3(0, 0, (k + 1) * RAILING.bay), lod, k === 2)
-  add(`metro-railing-3-bays_${lod}`, m)
+  add(`metro-railing-3-bays_${lod === 'near' ? 'LOD0' : 'LOD1'}`, m)
 }
 for (const lod of ['near', 'mid']) {
   const m = new PropMesh()
   for (let k = 0; k < 3; k++)
     guardBay(m, new T.Vector3(0, 0, k * GUARD.bay), new T.Vector3(0, 0, (k + 1) * GUARD.bay), lod, k === 1 ? undefined : k, k === 2)
-  add(`guard-rail-3-bays_${lod}`, m)
+  add(`guard-rail-3-bays_${lod === 'near' ? 'LOD0' : 'LOD1'}`, m)
 }
-add('drain-grate_near', drainGrate())
-add('bollard_near', bollard())
-for (const size of [0, 1, 2]) add(`sapling-size${size}_near`, sapling(size, size / 2))
-for (const size of [0, 1, 2]) add(`shrub-size${size}_near`, shrub(size, size / 2))
-{
-  // Two poles 30 m apart with their wires, as placed along a footpath.
+add('drain-grate_LOD0', drainGrate())
+add('bollard_LOD0', bollard())
+for (const size of [0, 1, 2]) add(`sapling-size${size}_LOD0`, sapling(size, size / 2))
+for (const size of [0, 1, 2]) add(`shrub-size${size}_LOD0`, shrub(size, size / 2))
+for (const [name, va, vb] of [
+  ['messy', 2, 7],
+  ['clean', POLE.messy, POLE.messy + 2],
+]) {
+  // Two poles 32 m apart with their wires, as placed along a footpath (as src/roads/props.ts does,
+  // without its random sags): the messy poles' extra cables only between two messy poles.
+  const both = va < POLE.messy && vb < POLE.messy
   const m = new PropMesh()
-  const pole = utilityPole('near', 0).done()
-  const a = new T.Matrix4(),
-    b = new T.Matrix4().makeTranslation(0, 0, 30)
-  m.append(pole, a)
-  m.append(pole, b)
+  m.append(utilityPole('near', va).done(), new T.Matrix4())
+  m.append(utilityPole('near', vb).done(), new T.Matrix4().makeTranslation(0, 0, 32))
+  const wires = new PropMesh()
   POLE.wires.forEach((w, j) => {
+    if (w.messy && !both) return
     const from = new T.Vector3(w.x, w.y, 0),
-      to = new T.Vector3(w.x, w.y, 30)
-    wire(m, from, to, w.sag * (0.8 + 0.1 * j), w.r, j < 5 ? 6 : 8)
+      to = new T.Vector3(w.x, w.y, 32)
+    const sag = Math.min(w.sag * (32 / 35) * (j % 4 === 1 ? 1.5 : 0.9), w.y - 3.2)
+    const segments = Math.round(Math.min(12, Math.max(6, 5 + sag * 2.2)))
+    if (j < POLE.power) wire(wires, from, to, sag, w.r, segments)
+    else if (w.r < 0.03) cable(wires, from, to, sag, w.r, segments)
+    else for (let n = 0; n < 3; n++) cable(wires, from.clone().setY(w.y + (n - 1) * w.r * 0.9), to.clone().setY(w.y + (n - 1) * w.r * 0.9), sag * (1 + (n - 1) * 0.04), w.r * 0.55, segments)
+    if (both && j === 12) {
+      const t = 0.4
+      cableCoil(wires, new T.Vector3(w.x, w.y - 4 * sag * t * (1 - t) - w.r, 32 * t), new T.Vector3(0.5, 0, 0.87), new T.Vector3(0, -1, 0), 0.25, 2, 0.012, 5)
+    }
   })
-  add('pole-span-30m-wires_near', m)
+  console.log(`span ${name}: ${wires.triangles} wire triangles`)
+  m.append(wires.done(), new T.Matrix4())
+  add(`pole-span-32m-${name}_LOD0`, m)
 }
 
 // ------------------------------------------------------------------ GLB
