@@ -367,7 +367,7 @@ export function createWalls(scene: T.Object3D, groundAt?: (x: number, z: number)
         const add = (g: T.BufferGeometry, mat: T.Material, name: string) => {
           const mesh = new T.Mesh(g, mat)
           mesh.name = name
-          mesh.castShadow = l < 2
+          mesh.castShadow = l === 0
           mesh.receiveShadow = true
           const depth = mat.userData.depth as T.Material | undefined
           if (depth) mesh.customDepthMaterial = depth

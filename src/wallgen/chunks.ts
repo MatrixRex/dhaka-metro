@@ -13,7 +13,7 @@ import { buildWallDetailed } from './build.ts'
 import type { WallPiece, WallSpec, WallgenParams } from './types.ts'
 
 /** Grid cell size, metres. See Docs/Systems/walls.md (Streaming and merging) for why. */
-export const WALL_CHUNK = 128
+export const WALL_CHUNK = 256
 
 export type ChunkableSite = { id: string; line: number[]; s0: number; s1: number }
 

@@ -54,7 +54,7 @@ function savedRoute() {
   return { from: 0, to: stations.length - 1 }
 }
 const QUALITY_KEY = 'dhaka-metro.quality'
-const levels = ['Auto', 'Low', 'Balanced', 'High']
+const levels = ['Auto', 'Low', 'Balanced', 'High', 'Custom']
 function savedQuality() {
   try {
     const saved = localStorage.getItem(QUALITY_KEY)
@@ -385,8 +385,25 @@ function show(title: string) {
       '<div class="list">' +
       controls.map(([k, t]) => `<p>${t}<kbd>${k}</kbd></p>`).join('') +
       '</div><p>Stop within 6 m of the marker. Open the doors, wait five seconds, then close them to depart.</p>'
-  else if (title === 'Settings')
-    content = `<small>GRAPHICS</small><div class="choices">${levels.map((q) => '<button class="' + (q === quality ? 'selected' : '') + '" data-level="' + q + '">' + q + '</button>').join('')}</div><p>Auto adjusts resolution and view distance to target 60 FPS. A higher level adds its train and station lights when the game is next loaded.</p><small>MOTION BLUR</small><div class="choices">${(['off', 'low', 'high'] as const).map((b) => '<button class="' + (b === world.blur ? 'selected' : '') + '" data-blur="' + b + '">' + b[0].toUpperCase() + b.slice(1) + '</button>').join('')}</div><small>TIME OF DAY</small><p>Now <b id="now">${timeOfDay(world.clock.hour)}</b> · a run starts at <select id="hour">${Array.from({ length: 48 }, (_, i) => `<option value="${i / 2}"${i / 2 === time.hour ? ' selected' : ''}>${timeOfDay(i / 2)}</option>`).join('')}</select></p><div class="choices">${speeds.map(([v, name]) => '<button class="' + (v === (world.clock.frozen ? 0 : world.clock.speed) ? 'selected' : '') + '" data-speed="' + v + '">' + name + '</button>').join('')}</div><p>The clock runs while you drive. At 1× an hour takes 4 minutes.</p><small>ACTIVE RENDERER</small><p id="gpu"></p><p>${world.stats()}</p><p>On Windows, set your browser to High performance in System → Display → Graphics and restart it to request the dedicated GPU.</p><small>ABOUT</small><p>Map data © OpenStreetMap contributors, available under the <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">Open Database License</a>.</p><p>Calls to prayer: recordings by Aaqib Azeez and Adam-synagda (CC0), and at Fajr by Besim Azemi, Islamic Center Malmö (<a href="https://commons.wikimedia.org/wiki/File:Eid_al-Fitr_Fajr_azan_at_Malm%C3%B6_Mosque_-_19_August_2012.webm" target="_blank" rel="noopener">source</a>, <a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>, shortened and mixed down to mono).</p>`
+  else if (title === 'Settings') {
+    const g = world.getGraphics()
+    const s = g.settings
+    const row = <T extends string | number>(labelText: string, attr: string, current: T, opts: [T, string][]) =>
+      `<small>${labelText}</small><div class="choices">${opts.map(([val, name]) => `<button class="${val === current ? 'selected' : ''}" data-${attr}="${val}">${name}</button>`).join('')}</div>`
+    content =
+      row('GRAPHICS MODE', 'level', g.mode, levels.map((q) => [q, q] as [string, string])) +
+      `<p>Auto detects your GPU (<b>${g.tier.toUpperCase()}</b>) and runs a short frame-time probe${g.probed ? ' (tuned)' : ' (pending)'}. Changing any setting below switches to Custom.</p>` +
+      row('RESOLUTION SCALE', 'scale', Math.round(s.scale * 100), [[60, '60%'], [70, '70%'], [85, '85%'], [100, '100%']]) +
+      row('ANTI-ALIASING', 'aa', s.aa, [['off', 'Off'], ['fxaa', 'FXAA'], ['msaa2', '2× MSAA'], ['msaa4', '4× MSAA'], ['smaa', 'SMAA']]) +
+      row('AMBIENT OCCLUSION', 'ao', s.ao, [['off', 'Off'], ['half', 'Half'], ['full', 'Full']]) +
+      row('SHADOWS', 'shadows', s.shadows, [['low', 'Low'], ['medium', 'Med'], ['high', 'High']]) +
+      row('DISTANT SKYLINE', 'horizon', s.horizon, [['off', 'Off'], ['ray35', '0.35× Fast'], ['ray50', '0.5×'], ['ray100', '1×']]) +
+      row('WORLD DETAIL (LOD)', 'lod', s.lod, [['low', 'Low'], ['balanced', 'Balanced'], ['high', 'High']]) +
+      row('REFLECTIONS', 'probes', s.probes, [['off', 'Off'], ['low', 'Low'], ['balanced', 'Balanced'], ['high', 'High']]) +
+      row('BLOOM', 'bloom', s.bloom, [['off', 'Off'], ['low', 'Low'], ['high', 'High']]) +
+      row('MOTION BLUR', 'blur', s.blur, [['off', 'Off'], ['low', 'Low'], ['high', 'High']]) +
+      `<small>TIME OF DAY</small><p>Now <b id="now">${timeOfDay(world.clock.hour)}</b> · a run starts at <select id="hour">${Array.from({ length: 48 }, (_, i) => `<option value="${i / 2}"${i / 2 === time.hour ? ' selected' : ''}>${timeOfDay(i / 2)}</option>`).join('')}</select></p><div class="choices">${speeds.map(([v, name]) => '<button class="' + (v === (world.clock.frozen ? 0 : world.clock.speed) ? 'selected' : '') + '" data-speed="' + v + '">' + name + '</button>').join('')}</div><p>The clock runs while you drive. At 1× an hour takes 4 minutes.</p><small>ACTIVE RENDERER</small><p id="gpu"></p><p>${world.stats()}</p><p>On Windows, set your browser to High performance in System → Display → Graphics and restart it to request the dedicated GPU.</p><small>ABOUT</small><p>Map data © OpenStreetMap contributors, available under the <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">Open Database License</a>.</p><p>Calls to prayer: recordings by Aaqib Azeez and Adam-synagda (CC0), and at Fajr by Besim Azemi, Islamic Center Malmö (<a href="https://commons.wikimedia.org/wiki/File:Eid_al-Fitr_Fajr_azan_at_Malm%C3%B6_Mosque_-_19_August_2012.webm" target="_blank" rel="noopener">source</a>, <a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>, shortened and mixed down to mono).</p>`
+  }
   else if (title === 'Route') {
     const options = (first: number, last: number, chosen: number) =>
       stations
@@ -435,20 +452,29 @@ function show(title: string) {
     (el) =>
       (el.onclick = () => {
         quality = el.dataset.level!
-        try {
-          localStorage.setItem(QUALITY_KEY, quality)
-        } catch {}
-        world.setQuality(quality)
+        if (quality !== 'Custom') world.setQuality(quality)
+        else world.setGraphics('Custom', {})
         show(title)
       }),
   )
-  document.querySelectorAll<HTMLButtonElement>('[data-blur]').forEach(
-    (el) =>
-      (el.onclick = () => {
-        world.blur = el.dataset.blur as typeof world.blur
+  const bindSetting = (attr: string, apply: (v: string) => void) => {
+    document.querySelectorAll<HTMLButtonElement>(`[data-${attr}]`).forEach((el) => {
+      el.onclick = () => {
+        apply(el.dataset[attr]!)
+        quality = 'Custom'
         show(title)
-      }),
-  )
+      }
+    })
+  }
+  bindSetting('scale', (v) => world.setGraphics('Custom', { scale: +v / 100 }))
+  bindSetting('aa', (v) => world.setGraphics('Custom', { aa: v as any }))
+  bindSetting('ao', (v) => world.setGraphics('Custom', { ao: v as any }))
+  bindSetting('shadows', (v) => world.setGraphics('Custom', { shadows: v as any }))
+  bindSetting('horizon', (v) => world.setGraphics('Custom', { horizon: v as any }))
+  bindSetting('lod', (v) => world.setGraphics('Custom', { lod: v as any }))
+  bindSetting('probes', (v) => world.setGraphics('Custom', { probes: v as any }))
+  bindSetting('bloom', (v) => world.setGraphics('Custom', { bloom: v as any }))
+  bindSetting('blur', (v) => world.setGraphics('Custom', { blur: v as any }))
   const hour = document.getElementById('hour') as HTMLSelectElement | null
   if (hour)
     hour.onchange = () => {

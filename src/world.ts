@@ -30,6 +30,20 @@ import { createStreetLights, lampRoadsFromNetwork } from './streetlights'
 import { roadsOf } from './traffic'
 import { loadCachedHorizonMask } from './horizon/mask'
 import { HorizonPass } from './horizon/shader'
+import {
+  clearAutoProbe,
+  detectGpuTier,
+  loadSavedGraphics,
+  lodToQualityName,
+  PRESET_SETTINGS,
+  presetForTier,
+  saveAutoProbe,
+  saveGraphicsMode,
+  tuneAutoSettings,
+  type GraphicsMode,
+  type GraphicsSettings,
+  type HorizonSetting,
+} from './graphics/settings'
 
 export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 1 }, graphics = 'Auto') {
   // Offline HTML embeds the same static assets as the hosted version.
@@ -252,14 +266,21 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     scale = 1,
     frameTime = 16.67,
     age = 0
-  const autoStart = () =>
-    Math.min(
-      1,
-      Math.sqrt(
-        1340000 / Math.min(3100000, innerWidth * innerHeight * Math.min(devicePixelRatio, 1.65) ** 2),
-      ),
-    )
-  scale = autoStart()
+  const savedGfx = loadSavedGraphics(gpu)
+  let gfxMode: GraphicsMode = graphics === 'Auto' ? savedGfx.mode : (['Low', 'Balanced', 'High'].includes(graphics) ? (graphics as GraphicsMode) : 'Auto')
+  let gfx: GraphicsSettings = graphics === 'Auto' ? { ...savedGfx.settings } : { ...(PRESET_SETTINGS[graphics as 'Low' | 'Balanced' | 'High'] ?? presetForTier(detectGpuTier(gpu))) }
+  // Auto startup perf-probe state (measures ~16 active frames, steps down/up, caches per GPU).
+  let probeSamples: number[] = []
+  let probeWarmup = 4
+  let probeSteps = 0
+  let probeDone = gfxMode !== 'Auto' || (() => {
+    try {
+      const c = JSON.parse(localStorage.getItem('dhaka-metro.auto-probe.v1') ?? '{}')
+      return Boolean(c[gpu])
+    } catch { return false }
+  })()
+  const cabFrontPos = new T.Vector3(),
+    cabRearPos = new T.Vector3()
   const heading = new T.Vector3()
   const calm = matchMedia('(prefers-reduced-motion: reduce)')
   let dirty = true,
@@ -269,7 +290,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   buildings.onReady(() => (dirty = true))
   function resize() {
     dirty = true
-    const dpr = Math.min(devicePixelRatio, quality === 'Low' ? 1.25 : 1.65),
+    const dpr = Math.min(devicePixelRatio, gfx.lod === 'low' ? 1.25 : 1.65),
       ratio = Math.min(dpr, Math.sqrt(3100000 / (innerWidth * innerHeight))) * scale
     renderer.setPixelRatio(ratio)
     renderer.setSize(innerWidth, innerHeight)
@@ -277,26 +298,43 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     camera.aspect = innerWidth / innerHeight
     camera.updateProjectionMatrix()
   }
-  function setQuality(q: string) {
-    quality = q
-    const lodProfile = setActiveQuality(q)
+  function applyGraphics(mode: GraphicsMode, next: GraphicsSettings, persist = true) {
+    gfxMode = mode
+    gfx = { ...next }
+    quality = mode === 'Auto' ? 'Auto' : mode
+    const lodName = lodToQualityName(gfx.lod)
+    const lodProfile = setActiveQuality(lodName)
     traffic.setQuality(lodProfile)
-    lights.setQuality(q)
-    shadows.setQuality(q)
-    post.setQuality(q)
-    probes.setQuality(q)
-    scale = q === 'Auto' ? autoStart() : q === 'Low' ? 0.67 : q === 'Balanced' ? 0.85 : 1
+    lights.setQuality(lodName)
+    shadows.setQuality(gfx.shadows)
+    post.applySettings(gfx)
+    probes.setQuality(gfx.probes)
+    scale = gfx.scale
     age = 0
+    if (persist) saveGraphicsMode(mode, mode === 'Custom' ? gfx : undefined)
     resize()
+  }
+  function setQuality(q: string) {
+    if (q === 'Auto') {
+      const tier = detectGpuTier(gpu)
+      clearAutoProbe(gpu)
+      probeSamples = []
+      probeWarmup = 4
+      probeSteps = 0
+      probeDone = false
+      applyGraphics('Auto', presetForTier(tier), true)
+      return
+    }
+    const preset = PRESET_SETTINGS[q as 'Low' | 'Balanced' | 'High']
+    probeDone = true
+    if (preset) applyGraphics(q as GraphicsMode, preset, true)
+    else applyGraphics('Custom', gfx, true)
   }
   onQualityChange((_q, prof) => {
     traffic.setQuality(prof)
     dirty = true
   })
-  if (graphics === 'Auto') {
-    setActiveQuality(graphics)
-    resize()
-  } else setQuality(graphics)
+  applyGraphics(gfxMode, gfx, false)
   addEventListener('resize', resize)
   let drag: number | null = null
   canvas.onpointerdown = (e) => {
@@ -336,14 +374,37 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     dirty = false
     perf.begin()
     if (dt > 0 && dt < 0.25 && active) {
-      frameTime += 0.055 * (dt * 1000 - frameTime)
+      const ms = dt * 1000
+      frameTime += 0.055 * (ms - frameTime)
       age += dt
-      if (quality === 'Auto' && age > 2) {
+      // Tiny startup Auto perf probe: tune features once, cache per GPU.
+      if (gfxMode === 'Auto' && !probeDone) {
+        if (probeWarmup > 0) {
+          probeWarmup--
+        } else {
+          probeSamples.push(ms)
+          if (probeSamples.length >= 16) {
+            const sorted = probeSamples.slice().sort((a, b) => a - b)
+            const median = sorted[sorted.length >> 1]
+            probeSamples = []
+            const tuned = probeSteps < 3 ? tuneAutoSettings(gfx, median) : null
+            if (tuned) {
+              probeSteps++
+              probeWarmup = 3
+              applyGraphics('Auto', tuned, false)
+            } else {
+              probeDone = true
+              saveAutoProbe(gpu, gfx)
+            }
+          }
+        }
+      } else if (gfxMode === 'Auto' && age > 2) {
         age = 0
         const next =
-          frameTime > 21 ? Math.max(0.56, scale - 0.09) : frameTime < 17.8 ? Math.min(1, scale + 0.05) : scale
+          frameTime > 30 ? Math.max(0.56, scale - 0.08) : frameTime < 16 ? Math.min(1, scale + 0.05) : scale
         if (Math.abs(next - scale) > 0.01) {
           scale = next
+          gfx.scale = next
           resize()
         }
       }
@@ -427,12 +488,19 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       camera.fov = 60
     }
     camera.updateProjectionMatrix()
-    train.updateLod(camera)
-    if (oncoming?.group.visible) oncoming.updateLod(camera)
+    const inside = !fly.active && (view === 1 || view === 3)
+    const insideSaloon = !fly.active && view === 3
+    // Cull high-poly driving cabs (73.7k tris each) when viewing from outside > 18 m away.
+    cabFrontPos.set(0, 2.2, 1.5).applyMatrix4(train.cars[0].matrix)
+    cabRearPos.set(0, 2.2, 118.5).applyMatrix4(train.cars[5].matrix)
+    const inCab = !fly.active && view === 1
+    cab.group.visible = inCab || camera.position.distanceToSquared(cabFrontPos) < 18 * 18
+    rearCab.visible = camera.position.distanceToSquared(cabRearPos) < 18 * 18
+    train.updateLod(camera, insideSaloon)
+    if (oncoming?.group.visible) oncoming.updateLod(camera, false)
     viaduct?.updateLod(camera, origin)
     yard?.updateLod(camera, origin)
-    const inside = !fly.active && (view === 1 || view === 3)
-    probes.update(streamAt, inside, quality === 'Low', reduced)
+    probes.update(streamAt, inside, gfx.lod === 'low', reduced)
     if (present(dt)) dirty = true
     street.update(streamAt)
     if (casters.update(streamAt, shadows.range, !active)) {
@@ -451,8 +519,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       dt,
     )
     if (lights.busy) dirty = true
-    // A parked game draws single frames, which must not show a map from before.
-    shadows.update(camera, origin, !active)
+    // Only redraw shadows when invalidated (camera/origin/scene change); avoids idle redraw waste.
+    shadows.update(camera, origin, false)
     post.render(
       dt,
       {
@@ -466,7 +534,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       },
       halos,
     )
-    if (view === 1 || fly.active) cab.video(renderer, scene, camera, train.cars)
+    if (view === 1) cab.video(renderer, scene, camera, train.cars)
     perf.end(scale)
   }
   /** Where the camera is in world metres, and the way it faces on the ground. */
@@ -599,6 +667,15 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       return fly.active
     },
     setQuality,
+    getGraphics: () => ({ mode: gfxMode, settings: { ...gfx }, probed: probeDone, tier: detectGpuTier(gpu) }),
+    setGraphics(mode: GraphicsMode, patch: Partial<GraphicsSettings>) {
+      probeDone = true
+      applyGraphics(mode, { ...gfx, ...patch }, true)
+    },
+    setHorizonMode(mode: HorizonSetting) {
+      probeDone = true
+      applyGraphics(gfxMode === 'Auto' ? 'Custom' : gfxMode, { ...gfx, horizon: mode }, false)
+    },
     setHorizonEnabled(on: boolean) {
       post.setHorizonEnabled(on)
       dirty = true
@@ -703,6 +780,15 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       const tSh = performance.now()
       renderer.info.reset()
       shadows.update(camera, origin, true)
+      // Run real shadow maps through renderer.render with an empty camera mask so currentRenderState is valid
+      // and shadow cost is isolated cleanly from ScenePass.
+      const prevMask = camera.layers.mask
+      const prevAuto = renderer.shadowMap.autoUpdate
+      renderer.shadowMap.autoUpdate = true
+      camera.layers.set(30)
+      renderer.render(scene, camera)
+      camera.layers.mask = prevMask
+      renderer.shadowMap.autoUpdate = false
       gl.finish()
       cpu.shadowsGpu = +(performance.now() - tSh).toFixed(2)
       const shadowCalls = renderer.info.render.calls
@@ -720,6 +806,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
         },
         halos,
       )
+      renderer.shadowMap.autoUpdate = prevAuto
       gl.finish()
       const tCab = performance.now()
       let cabCalls = 0
@@ -764,11 +851,12 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     },
     /** Motion blur: off, low or high. */
     get blur() {
-      return post.blur
+      return gfx.blur
     },
     set blur(value) {
+      gfx.blur = value
       post.blur = value
-      dirty = true
+      applyGraphics('Custom', gfx, true)
     },
     corridor,
     roads: newNetwork,

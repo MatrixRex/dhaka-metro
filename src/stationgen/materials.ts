@@ -302,6 +302,7 @@ export function createStationMaterials(
 
   const shaded = (moving: boolean, bevel = false) => {
     const surface = new T.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.9, metalness: 0 })
+    surface.name = bevel ? 'station:surfaceBevel' : moving ? 'station:move' : 'station:surface'
     const compile = (shader: T.WebGLProgramParametersWithUniforms) => {
       shader.uniforms.uAlbedo = { value: textures.albedo }
       shader.uniforms.uNormal = { value: textures.normal }
@@ -411,9 +412,11 @@ diffuseColor.rgb *= sFaceShade(sRound.y) / sFaceShade(sWas.y);`,
     depthWrite: false,
     side: T.DoubleSide,
   })
+  glass.name = 'station:glass'
   glass.envMapIntensity = 1.4
 
   const sign = new T.MeshStandardMaterial({
+    name: 'station:sign',
     color: 0xffffff,
     vertexColors: true,
     map: atlas,
@@ -429,6 +432,7 @@ diffuseColor.rgb *= sFaceShade(sRound.y) / sFaceShade(sWas.y);`,
     polygonOffsetUnits: -2,
   })
   const glow = new T.MeshBasicMaterial({
+    name: 'station:glow',
     color: 0xffffff,
     vertexColors: true,
     map: atlas,

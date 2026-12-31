@@ -364,22 +364,35 @@ export async function createGameRoads(
     } while (performance.now() - start < budgetMs)
 
     // Update chunk LOD visibility: show the highest built LOD that covers its range.
+    // Road props switch to mid sooner than the carriageway itself (AGENTS.md size-class rule).
     const maxVis = view + 220
+    const prof = getActiveProfile()
+    const propsNearMax = (prof.distanceScale < 0.8 ? 95 : 165) * Math.min(1, prof.distanceScale + 0.15)
     for (const c of chunks) {
-      const visible = mode === 'mirpur' ? true : Math.abs(c.s - at) < maxVis
+      const dist = Math.abs(c.s - at)
+      const visible = mode === 'mirpur' ? true : dist < maxVis
       const wantNear = visible && within(c, at, 'near') && !!c.near
       const wantMid = visible && !wantNear && within(c, at, 'mid') && !!c.mid
       const wantFar = visible && !wantNear && !wantMid && !!c.far
+      const useMidProps = wantNear && dist > propsNearMax && !!c.mid
       if (c.near) {
         c.near.group.visible = wantNear
-        // Only the nearest chunk(s) cast prop shadows.
-        const shadowRange = 220 * getActiveProfile().distanceScale
-        const castProps = wantNear && getActiveProfile().shadowMaxLod >= 0 && Math.abs(c.s - at) <= shadowRange
+        // Only cast prop shadows on Balanced/High within close range (skip noisy sub-texel pole shadows on Low).
+        const shadowRange = 160 * prof.distanceScale
+        const castProps = wantNear && !useMidProps && prof.shadowMaxLod > 0 && dist <= shadowRange
         for (const ch of c.near.group.children) {
-          if ((ch as T.Mesh).material === propMat.material) ch.castShadow = castProps
+          if ((ch as T.Mesh).material === propMat.material) {
+            ch.visible = !useMidProps
+            ch.castShadow = castProps
+          }
         }
       }
-      if (c.mid) c.mid.group.visible = wantMid
+      if (c.mid) {
+        c.mid.group.visible = wantMid || useMidProps
+        for (const ch of c.mid.group.children) {
+          ch.visible = wantMid || (useMidProps && (ch as T.Mesh).material === propMat.material)
+        }
+      }
       if (c.far) c.far.group.visible = wantFar
     }
 

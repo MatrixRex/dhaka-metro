@@ -69,6 +69,7 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uGroundEnabled;
   uniform float uMaskOverlay;
   uniform float uShowRing;
+  uniform float uFastMode;
 
   // --- Fast deterministic hashes & noise ---
   float hash12(vec2 p) {
@@ -608,20 +609,27 @@ const FRAGMENT_SHADER = /* glsl */ `
     vec3 fogBaseTint = computeFogBaseTint(rd, ro);
     vec3 fogBeyond = skyCity(fogBaseTint, rd, fogPixel, uFogSky[6].z);
 
-    float tc = t0 + jitter01 * 3.6;
+    float tc = t0 + jitter01 * (uFastMode > 0.5 ? 5.5 : 3.6);
+    int maxCanopySteps = uFastMode > 0.5 ? 20 : 56;
     for (int s = 0; s < 56; s++) {
-      if (tc >= t1 || trans < 0.03) break;
+      if (s >= maxCanopySteps || tc >= t1 || trans < 0.03) break;
       vec3 p = ro + rd * tc;
       float horizDist = length(p.xz - ro.xz);
-      // Adaptive step: crisp 3.6 m steps in near/mid forest, widening smoothly to 14 m in distant haze.
-      float stepDt = mix(3.6, 14.0, smoothstep(220.0, 1400.0, horizDist));
+      // Adaptive step: crisp near/mid forest on PC, wider step ramp on fast iGPU preset.
+      float stepDt = uFastMode > 0.5
+        ? mix(5.5, 22.0, smoothstep(180.0, 950.0, horizDist))
+        : mix(3.6, 14.0, smoothstep(220.0, 1400.0, horizDist));
 
-      // Fast empty-space skip: cheap single-tap texture reads only (no procedural noise in inner halo!).
+      // Fast empty-space skip: single-tap texture read in fast mode, 4-tap halo on desktop.
       vec4 probe = sampleMaskTex(p.xz);
       if (uOuterFill > 0.001 && probe.a < 0.99) {
         probe = sampleMask(p.xz);
       }
       if (probe.g < 0.04) {
+        if (uFastMode > 0.5) {
+          tc += max(stepDt, 18.0);
+          continue;
+        }
         float halo = max(
           max(sampleMaskTex(p.xz + vec2(10.0, 0.0)).g, sampleMaskTex(p.xz - vec2(10.0, 0.0)).g),
           max(sampleMaskTex(p.xz + vec2(0.0, 10.0)).g, sampleMaskTex(p.xz - vec2(0.0, 10.0)).g)
@@ -638,7 +646,7 @@ const FRAGMENT_SHADER = /* glsl */ `
 
       if (baseField > -0.42) {
         float lobes = boughLobes(p, leafFreq);
-        float fine = horizDist > 450.0 ? 0.55 : fineLeafGrain(p, leafFreq);
+        float fine = (horizDist > (uFastMode > 0.5 ? 200.0 : 450.0)) ? 0.55 : fineLeafGrain(p, leafFreq);
         float field = baseField + lobeAmp * (lobes - 0.38) + (0.18 + 0.24 * softness) * (fine - 0.48);
 
         if (field > 0.0) {
@@ -747,7 +755,7 @@ const FRAGMENT_SHADER = /* glsl */ `
       abs(rd.y) < 1e-6 ? 1e-6 : 0.0,
       abs(rd.z) < 1e-6 ? 1e-6 : 0.0
     ));
-    int totalSteps = int(clamp(uMaxSteps, 16.0, 140.0));
+    int totalSteps = int(clamp(uFastMode > 0.5 ? min(uMaxSteps, 44.0) : uMaxSteps, 16.0, 140.0));
 
     // Deferred building hit record — shaded ONCE after the DDA loop for fast D3D11 compilation!
     bool hitBldg = false;
@@ -948,8 +956,13 @@ const COMPOSITE_FRAGMENT_SHADER = /* glsl */ `
     float dofRamp = uDofStart <= 0.5 ? 1.0 : smoothstep(uDofStart, uDofStart + max(uDofRange, 1.0), approxDist);
     float blurPx = uDofBlur * dofRamp;
 
+    if (uHasSceneDepth > 0.5 && zFull < uMaxDist * 0.04 && approxDist > 120.0) {
+      // Near foreground geometry strictly occludes the distant horizon raycast: skip 12-tap bokeh.
+      discard;
+    }
+
     vec4 premult;
-    if (blurPx > 0.15) {
+    if (blurPx > 0.15 && uLowResSize.x / max(uFullResSize.x, 1.0) > 0.4) {
       vec2 fullTexel = 1.0 / max(uFullResSize, vec2(1.0));
       float baseAngle = ign(gl_FragCoord.xy) * 6.2831853;
       const float GOLDEN_ANGLE = 2.3999632;
@@ -1095,6 +1108,7 @@ export class HorizonPass {
       uGroundEnabled: { value: +horizonState.groundEnabled },
       uMaskOverlay: { value: horizonState.maskOverlay },
       uShowRing: { value: 1 },
+      uFastMode: { value: 0 },
     }
 
     this.material = new T.ShaderMaterial({
@@ -1178,6 +1192,7 @@ export class HorizonPass {
     u.uHasSceneDepth.value = sceneDepthTex ? 1 : 0
 
     const scale = Math.max(0.25, Math.min(1, renderScaleOverride ?? this.renderScale))
+    u.uFastMode.value = scale <= 0.4 ? 1 : 0
     const fovRad = T.MathUtils.degToRad(camera.fov)
     const tanHalfFov = Math.tan(fovRad * 0.5)
     const needsOffscreen = scale < 0.995 || this.dofBlur > 0.01

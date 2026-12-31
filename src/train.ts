@@ -5,7 +5,7 @@ import { registerLiveObject } from './editor/live'
 import { castByDetail } from './casters'
 import { LED_BLACK, ledGrid, ledInk } from './ledtext'
 import { articulate } from './consist'
-import { LodController, resolveClassRule } from './lod/index'
+import { LodController, getActiveProfile, getActiveQuality, resolveClassRule } from './lod/index'
 import { patchTree, reflect } from './nightlight'
 import { bevelGeometry, chainBevelTree } from './train-bevel'
 import { wear } from './collector'
@@ -308,6 +308,7 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
     mesh: T.InstancedMesh
     members: typeof cars
     level: number
+    partName: string
     slide: number
     cab: boolean
     door: boolean
@@ -347,6 +348,7 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
         mesh,
         members: list,
         level,
+        partName: name,
         slide: part === 'SlideA' ? -1 : part === 'SlideB' ? 1 : 0,
         cab: part === 'Cab',
         door: part === 'Fixed' || part === 'SlideA' || part === 'SlideB',
@@ -366,16 +368,30 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
   let doors = 0,
     side: -1 | 1 = -1,
     last = -1,
-    shadowLevel = -1
+    shadowLevel = -1,
+    lastPlantKey = -1
+  const plantDist = new T.Vector3()
   // Compact only cars selected by LodController into the shared draws for that level.
-  function refresh() {
+  function refresh(cam?: T.Camera) {
     const selected = cars.map((c) => c.levels.findIndex((l) => l.visible))
+    const lowPlant = getActiveQuality() === 'Low' || getActiveProfile().distanceScale < 0.8
+    // Roof/underbody Plant_LOD0 is 33.4k tris/car vs 3.5k for LOD1; drop to LOD1 past 45 m (always on Low).
+    const plantLevel = cars.map((c, idx) => {
+      if (selected[idx] !== 0) return selected[idx]
+      if (lowPlant) return 1
+      if (!cam) return 0
+      c.bounds.getCenter(plantDist)
+      return plantDist.distanceTo(cam.position) > 45 ? 1 : 0
+    })
+    lastPlantKey = plantLevel.reduce((k, v) => k * 3 + v, 0)
     train.bellows.select(Math.min(...selected))
     for (const c of cars) c.collector?.select(selected[c.i])
-    for (const { mesh, members, level, slide, cab, door, at } of batches) {
+    for (const { mesh, members, level, partName, slide, cab, door, at } of batches) {
       mesh.count = 0
       for (const { i, car, levels } of members) {
-        if (!levels[level].visible) continue
+        if (partName === 'Plant') {
+          if (plantLevel[i] !== level) continue
+        } else if (!levels[level].visible) continue
         for (const p of at) {
           if (door && side > 0) {
             // Slid before it is turned, so that the leaves still move apart.
@@ -449,11 +465,18 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
       saloon?.placed(chainage, origin)
       refresh()
     },
-    updateLod(camera: T.Camera) {
+    updateLod(camera: T.Camera, insideSaloon = false) {
       controller.update(camera)
-      saloon?.update(camera)
+      saloon?.update(camera, insideSaloon)
       const selection = cars.reduce((key, c) => key * 3 + c.levels.findIndex((l) => l.visible), 0)
-      if (last !== selection) refresh()
+      const lowPlant = getActiveQuality() === 'Low' || getActiveProfile().distanceScale < 0.8
+      let plantKey = 0
+      for (const c of cars) {
+        const sel = c.levels.findIndex((l) => l.visible)
+        const pl = sel !== 0 ? sel : lowPlant ? 1 : c.bounds.getCenter(plantDist).distanceTo(camera.position) > 45 ? 1 : 0
+        plantKey = plantKey * 3 + pl
+      }
+      if (last !== selection || lastPlantKey !== plantKey) refresh(camera)
       const max = resolveClassRule('large').shadowMaxLod
       if (max !== shadowLevel) {
         for (const { mesh, level } of batches) mesh.castShadow = level <= max && !!mesh.userData.canCast

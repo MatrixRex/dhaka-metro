@@ -7,6 +7,7 @@ import {
   EdgeDetectionMode,
   EffectComposer,
   EffectPass,
+  FXAAEffect,
   Pass,
   SMAAEffect,
   SMAAPreset,
@@ -22,11 +23,12 @@ import { GlarePass, type Glare } from './glare'
 import { MotionBlurPass, markTrain } from './motionblur'
 import { ScenePass } from './scenepass'
 import type { HorizonPass } from './horizon/shader'
+import type { AaSetting, AoSetting, BloomSetting, BlurSetting, HorizonSetting } from './graphics/settings'
 import { bend } from './guideway'
 import { stations } from './sim'
 import { glareSpots, siteOf } from './stationsite'
 
-export type BlurSetting = 'off' | 'low' | 'high'
+export type { BlurSetting }
 const BLUR_KEY = 'dhaka-metro.blur'
 /** Shutter in seconds, how much longer it is at the screen's edges, and the longest smear allowed. */
 const blurs = {
@@ -40,6 +42,7 @@ type Level = {
   ao: null | { half: boolean; samples: number; denoise: number }
   blurSamples: number
   bloomLevels: number
+  fxaa: boolean
   smaa: boolean
 }
 const balanced: Level = {
@@ -47,13 +50,30 @@ const balanced: Level = {
   ao: { half: true, samples: 16, denoise: 8 },
   blurSamples: 12,
   bloomLevels: 7,
+  fxaa: false,
   smaa: false,
 }
 const levels: Record<string, Level> = {
-  Low: { samples: 2, ao: null, blurSamples: 8, bloomLevels: 5, smaa: false },
+  Low: { samples: 0, ao: null, blurSamples: 8, bloomLevels: 4, fxaa: true, smaa: false },
   Balanced: balanced,
   Auto: balanced,
-  High: { samples: 4, ao: { half: false, samples: 16, denoise: 8 }, blurSamples: 20, bloomLevels: 8, smaa: true },
+  High: { samples: 4, ao: { half: false, samples: 16, denoise: 8 }, blurSamples: 20, bloomLevels: 8, fxaa: false, smaa: true },
+}
+
+function levelFromSettings(opts: { aa: AaSetting; ao: AoSetting; bloom: BloomSetting; blur: BlurSetting }): Level {
+  return {
+    samples: opts.aa === 'msaa4' || opts.aa === 'smaa' ? 4 : opts.aa === 'msaa2' ? 2 : 0,
+    ao:
+      opts.ao === 'full'
+        ? { half: false, samples: 16, denoise: 8 }
+        : opts.ao === 'half'
+          ? { half: true, samples: 16, denoise: 8 }
+          : null,
+    blurSamples: opts.blur === 'high' ? 20 : opts.blur === 'low' ? 12 : 8,
+    bloomLevels: opts.bloom === 'off' ? 0 : opts.bloom === 'low' ? 4 : 7,
+    fxaa: opts.aa === 'fxaa',
+    smaa: opts.aa === 'smaa',
+  }
 }
 
 /** What the clock says, as far as this chain needs it. */
@@ -143,7 +163,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     composer.addPass(blur)
     glare = new GlarePass(camera)
     composer.addPass(glare)
-    glow = new GlowEffect(level.bloomLevels)
+    glow = new GlowEffect(Math.max(1, level.bloomLevels))
     grade = new GradeEffect()
     const effects = new EffectPass(
       camera,
@@ -153,9 +173,14 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
       new VignetteEffect({ offset: 0.32, darkness: 0.38 }),
     )
     // Dithering belongs to whichever pass writes the screen.
-    effects.dithering = !level.smaa
+    effects.dithering = !level.smaa && !level.fxaa
     composer.addPass(effects)
-    if (level.smaa) {
+    if (level.fxaa) {
+      const fxaa = new FXAAEffect()
+      const last = new EffectPass(camera, fxaa)
+      last.dithering = true
+      composer.addPass(last)
+    } else if (level.smaa) {
       const smaa = new SMAAEffect({ preset: SMAAPreset.HIGH, edgeDetectionMode: EdgeDetectionMode.COLOR })
       smaa.blendMode.blendFunction = BlendFunction.SRC
       smaa.edgeDetectionMaterial.edgeDetectionThreshold = 0.04
@@ -245,7 +270,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     material.threshold.value = lerp(1.05, 2.3, night)
     material.knee.value = lerp(0.4, 0.6, night)
     material.sky.value = lerp(0.22, 0.5, night)
-    glow.intensity = lerp(0.3, 0.55, night)
+    glow.intensity = level.bloomLevels > 0 ? lerp(0.3, 0.55, night) : 0
     grade.setSun(s.elevation)
     applyLamps()
     if (ao) {
@@ -436,10 +461,33 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     build()
   }
 
+  function applySettings(opts: { aa: AaSetting; ao: AoSetting; bloom: BloomSetting; blur: BlurSetting; horizon: HorizonSetting }) {
+    chosen = opts.blur
+    const next = levelFromSettings(opts)
+    const same =
+      next.samples === level.samples &&
+      !!next.ao === !!level.ao &&
+      next.ao?.half === level.ao?.half &&
+      next.bloomLevels === level.bloomLevels &&
+      next.fxaa === level.fxaa &&
+      next.smaa === level.smaa &&
+      next.blurSamples === level.blurSamples
+    if (!same) {
+      level = next
+      build()
+    } else {
+      applyLight()
+    }
+    if (horizon) {
+      horizon.enabled = opts.horizon === 'ray35' || opts.horizon === 'ray50' || opts.horizon === 'ray100'
+      horizon.scale = opts.horizon === 'ray35' ? 0.35 : opts.horizon === 'ray100' ? 1.0 : 0.5
+    }
+  }
+
   /** Builds shaders for the buffer the scene is drawn into, not for the screen. */
   function compile<R>(work: () => R) {
     const target = renderer.getRenderTarget()
-    renderer.setRenderTarget(world.target)
+    renderer.setRenderTarget(world.target ?? (composer as unknown as { inputBuffer: T.WebGLRenderTarget }).inputBuffer)
     try {
       return work()
     } finally {
@@ -452,6 +500,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     render,
     setSize,
     setQuality,
+    applySettings,
     setLight,
     compile,
     dressTrain,

@@ -24,6 +24,7 @@ export type DevWorld = {
   setHorizonEnabled?: (on: boolean) => void
   horizonEnabled?: boolean
   setHorizonScale?: (scale: number | undefined) => void
+  setHorizonMode?: (mode: 'off' | 'ray35' | 'ray50' | 'ray100') => void
   setQuality?: (q: string) => void
   stats?: () => string
   profile?: (s: any) => unknown
@@ -64,6 +65,7 @@ export interface DevApi {
   reloadShader: typeof reloadShaderScope
   setHorizonEnabled: (on: boolean) => void
   setHorizonScale: (scale: number | undefined) => void
+  setHorizonMode: (mode: 'off' | 'ray35' | 'ray50' | 'ray100') => void
   setQuality: (q: string) => void
   stats: () => string
   profile: () => unknown
@@ -220,6 +222,7 @@ export function installDevGlobal(world: DevWorld, sim: any): void {
     reloadShader: reloadShaderScope,
     setHorizonEnabled: (on) => world.setHorizonEnabled?.(on),
     setHorizonScale: (scale) => world.setHorizonScale?.(scale),
+    setHorizonMode: (mode) => world.setHorizonMode?.(mode),
     setQuality: (q) => world.setQuality?.(q),
     stats: () => world.stats?.() ?? '',
     profile: () => world.profile?.(sim) ?? null,

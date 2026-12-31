@@ -4,7 +4,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { assetUrl } from './assets'
 import { displayReferred } from './agx'
 import { registerLiveHandler } from './editor/live'
-import { LodController, type LodItemSpec } from './lod/index'
+import { LodController, getActiveProfile, type LodItemSpec } from './lod/index'
 import { night, patch, reflect } from './nightlight'
 import { reflectionConfig } from './reflections/shared'
 import { rideFeel } from './ridefeel'
@@ -466,6 +466,8 @@ function rig() {
         spec.cullDistance = p.saloonCull
       }
     })
+    let lastInside = false
+    const panelBatches = batches.filter((b) => b.level <= 1 && b.kind === 'Panel')
     let then = performance.now()
     return {
       group,
@@ -486,10 +488,29 @@ function rig() {
         bounds()
         refresh()
       },
-      update(camera: T.Camera) {
+      update(camera: T.Camera, inside = false) {
         const now = performance.now()
         const dt = Math.min(0.1, (now - then) / 1000)
         then = now
+        const prof = getActiveProfile()
+        const lowMode = !inside && prof.distanceScale < 0.8
+        // Tighter interior LOD & culling from outside the train (174k tris saved at mid/far views).
+        for (const spec of specs) {
+          spec.switchDistances = inside
+            ? [reflectionConfig.saloonLod0, reflectionConfig.saloonLod1]
+            : lowMode
+              ? [0.5, 16]
+              : [0.5, 32]
+          spec.cullDistance = inside
+            ? reflectionConfig.saloonCull
+            : lowMode
+              ? 42
+              : 90
+        }
+        if (inside !== lastInside) {
+          lastInside = inside
+          for (const b of panelBatches) b.mesh.castShadow = inside
+        }
         controller.update(camera)
         selection = items.reduce((key, it) => key * 4 + (it.levels.findIndex((l) => l.visible) + 1), 0)
         if (selection !== last) refresh()

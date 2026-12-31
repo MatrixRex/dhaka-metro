@@ -13,13 +13,16 @@ export type ShadowLevel = {
   every: number[]
 }
 
-const balanced: ShadowLevel = { sizes: [2048, 1536, 1024], splits: [12, 50, 180], every: [1, 1, 4] }
+const balanced: ShadowLevel = { sizes: [2048, 1536, 1024], splits: [12, 50, 180], every: [1, 2, 6] }
 
 export const shadowLevels: Record<string, ShadowLevel> = {
-  Low: { sizes: [1024, 1024], splits: [20, 90], every: [1, 2] },
+  Low: { sizes: [1024, 1024], splits: [18, 85], every: [2, 6] },
+  low: { sizes: [1024, 1024], splits: [18, 85], every: [2, 6] },
+  medium: balanced,
   Balanced: balanced,
   Auto: balanced,
   High: { sizes: [2048, 2048, 2048], splits: [12, 60, 300], every: [1, 1, 2] },
+  high: { sizes: [2048, 2048, 2048], splits: [12, 60, 300], every: [1, 1, 2] },
 }
 const MOST = Math.max(...Object.values(shadowLevels).map((l) => l.sizes.length))
 
@@ -44,7 +47,7 @@ patchChunk(
 	// hands over to the next across the outer part of its map.
 	float getSunShadow() {
 
-		float shadow = 0.0, rest = 1.0, weight;
+		float shadow = 0.0, rest = 1.0, weight, end = 0.0;
 		vec3 at;
 		vec2 off;
 		DirectionalLightShadow cascade;
@@ -52,20 +55,25 @@ patchChunk(
 		#pragma unroll_loop_start
 		for ( int i = 0; i < NUM_DIR_LIGHT_SHADOWS; i ++ ) {
 
-			at = vDirectionalShadowCoord[ i ].xyz / vDirectionalShadowCoord[ i ].w;
-			off = abs( at.xy - 0.5 ) * 2.0;
-			weight = at.z <= 1.0 ? rest * ( 1.0 - smoothstep( 0.84, 0.98, max( off.x, off.y ) ) ) : 0.0;
-			if ( weight > 0.0 ) {
-				cascade = directionalLightShadows[ i ];
-				shadow += weight * getShadow( directionalShadowMap[ i ], cascade.shadowMapSize, 1.0, cascade.shadowBias, cascade.shadowRadius, vDirectionalShadowCoord[ i ] );
-				rest -= weight;
+			cascade = directionalLightShadows[ i ];
+			if ( cascade.shadowIntensity >= 0.0 ) {
+				#if ( UNROLLED_LOOP_INDEX > 0 )
+				end = max( end, cascade.shadowIntensity );
+				#endif
+				at = vDirectionalShadowCoord[ i ].xyz / vDirectionalShadowCoord[ i ].w;
+				off = abs( at.xy - 0.5 ) * 2.0;
+				weight = at.z <= 1.0 ? rest * ( 1.0 - smoothstep( 0.84, 0.98, max( off.x, off.y ) ) ) : 0.0;
+				if ( weight > 0.0 ) {
+					shadow += weight * getShadow( directionalShadowMap[ i ], cascade.shadowMapSize, 1.0, cascade.shadowBias, cascade.shadowRadius, vDirectionalShadowCoord[ i ] );
+					rest -= weight;
+				}
 			}
 
 		}
 		#pragma unroll_loop_end
 
-		// Shadows end at one view distance. The last light carries it in shadowIntensity.
-		float end = directionalLightShadows[ NUM_DIR_LIGHT_SHADOWS - 1 ].shadowIntensity;
+		// Shadows end at the furthest active cascade's view distance.
+		if ( end <= 0.0 ) return 1.0;
 		return mix( shadow + rest, 1.0, smoothstep( 0.82 * end, end, 1.0 / gl_FragCoord.w ) );
 
 	}
@@ -157,6 +165,7 @@ export function createShadows(renderer: T.WebGLRenderer, scene: T.Scene, sun: T.
   const state = lights.map(() => ({ at: new T.Vector3(Infinity, 0, 0), radius: 0 }))
 
   let level = balanced,
+    qualityName = 'Balanced',
     frame = 0,
     stale = true
   const toSun = new T.Vector3(0, 1, 0),
@@ -168,16 +177,24 @@ export function createShadows(renderer: T.WebGLRenderer, scene: T.Scene, sun: T.
     centre = new T.Vector3()
 
   function setQuality(quality: string) {
+    qualityName = quality
     level = shadowLevels[quality] ?? balanced
+    // Keep all cascade lights visible so NUM_DIR_LIGHT_SHADOWS never changes (avoids shader recompiles).
     lights.forEach((light, i) => {
-      light.visible = i < level.sizes.length
-      const size = level.sizes[i] ?? 0,
-        shadow = light.shadow
+      light.visible = true
+      const active = i < level.sizes.length
+      const size = active ? level.sizes[i] : 16
+      const shadow = light.shadow
+      if (!active) {
+        shadow.intensity = -1
+        shadow.needsUpdate = false
+      } else if (shadow.intensity < 0) {
+        shadow.intensity = i ? level.splits[level.splits.length - 1] : 1
+      }
       if (shadow.mapSize.x === size) return
       shadow.map?.depthTexture?.dispose()
       shadow.map?.dispose()
       shadow.map = null
-      if (!size) return
       shadow.mapSize.setScalar(size)
       shadow.map = emptyMap(renderer, size)
     })
@@ -215,6 +232,8 @@ export function createShadows(renderer: T.WebGLRenderer, scene: T.Scene, sun: T.
     const spread = (Math.tan(T.MathUtils.degToRad(camera.fov) / 2) / camera.zoom) * Math.hypot(1, camera.aspect)
     const slack = T.MathUtils.clamp(USUAL / toSun.y, 1, 2.5)
     const end = level.splits[level.splits.length - 1]
+    const maxPerFrame = qualityName === 'Low' || qualityName === 'low' ? 1 : level.sizes.length
+    let redrawn = 0
     level.sizes.forEach((size, i) => {
       const light = lights[i],
         shadow = light.shadow,
@@ -225,13 +244,12 @@ export function createShadows(renderer: T.WebGLRenderer, scene: T.Scene, sun: T.
         depth = Math.min(far, ((near + far) / 2) * (1 + spread * spread)),
         radius = Math.ceil(Math.hypot(far - depth, far * spread) * 4) / 4
       centre.copy(camera.position).addScaledVector(forward, depth).add(origin)
+      const moved = radius !== last.radius || centre.distanceTo(last.at) > 0.05 * radius
       const every = level.every[i]
-      const due =
-        force ||
-        (frame + i) % every === 0 ||
-        radius !== last.radius ||
-        centre.distanceTo(last.at) > 0.05 * radius
-      if (!due) return
+      // Only redraw unchanged cascades when explicitly invalidated (keeps parked/slow cameras fast).
+      const due = force || (moved && (frame + i) % every === 0)
+      if (!due || (!force && redrawn >= maxPerFrame)) return
+      redrawn++
       last.at.copy(centre)
       last.radius = radius
       // A map that lasts several frames has room for the camera to move meanwhile.
@@ -278,6 +296,9 @@ export function createShadows(renderer: T.WebGLRenderer, scene: T.Scene, sun: T.
     /** View distance at which shadows end. */
     get range() {
       return level.splits[level.splits.length - 1]
+    },
+    get quality() {
+      return qualityName
     },
   }
 }

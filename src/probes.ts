@@ -10,10 +10,14 @@ export type Rig = { car: T.Matrix4; origin: T.Vector3 }
 const FACE_ORDER = [0, 1, 4, 5, 2, 3] as const
 
 const TIER_SIZE: Record<string, number> = {
-  Low: 128,
+  off: 64,
+  Low: 96,
+  low: 96,
   Balanced: 192,
+  balanced: 192,
   Auto: 192,
   High: 256,
+  high: 256,
 }
 
 export function createProbes(
@@ -99,8 +103,9 @@ export function createProbes(
   }
 
   function facesPerFrame(): number {
-    if (quality === 'High') return Math.max(1, Math.min(6, Math.round(reflectionConfig.highFacesPerFrame)))
-    if (quality === 'Low') return Math.max(1, Math.min(6, Math.round(reflectionConfig.lowFacesPerFrame)))
+    if (quality === 'off') return 0
+    if (quality === 'High' || quality === 'high') return Math.max(1, Math.min(6, Math.round(reflectionConfig.highFacesPerFrame)))
+    if (quality === 'Low' || quality === 'low') return Math.max(1, Math.min(6, Math.round(reflectionConfig.lowFacesPerFrame)))
     return Math.max(1, Math.min(6, Math.round(reflectionConfig.balancedFacesPerFrame)))
   }
 
@@ -143,8 +148,9 @@ export function createProbes(
     syncUniforms()
   }
 
+  let advanceTick = 0
   function advance(p: number, _low: boolean, freeze = false) {
-    if (!reflectionConfig.enabled) {
+    if (!reflectionConfig.enabled || quality === 'off') {
       syncUniforms()
       return
     }
@@ -152,9 +158,15 @@ export function createProbes(
       prepareExterior(p)
       return
     }
+    advanceTick++
     locateLive(liveWorld)
     const moved = Number.isNaN(lastPos) || Math.abs(p - lastPos) > 0.01
     const budget = facesPerFrame()
+    // Low/iGPU advances every 2nd frame to cut cubemap cost in half while moving.
+    if ((quality === 'Low' || quality === 'low') && face === 0 && advanceTick % 2 !== 0 && !stale) {
+      syncUniforms()
+      return
+    }
     // Keep parked scenes quiet unless light/time invalidated the probe or a slice is mid-cycle.
     if (face === 0 && !stale && (freeze || !moved)) {
       syncUniforms()
