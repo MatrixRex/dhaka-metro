@@ -26,6 +26,7 @@ import { createShadowScene } from './shadowproxy'
 import { createPost } from './post'
 import { rideFeel } from './ridefeel'
 import { createLights } from './lights'
+import { createStationPortals } from './stationportals'
 import { createStreetLights, lampRoadsFromNetwork } from './streetlights'
 import { roadsOf } from './traffic'
 import { GROUND } from './city'
@@ -117,6 +118,14 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     newNetwork ? roads!.sections.groundAt : undefined,
   )
   post.emitter(street.glare)
+  const stationPortals = createStationPortals(worldRoot)
+  const oncomingGlass = new T.MeshStandardMaterial({
+    color: 0x0d1720,
+    roughness: 0.14,
+    metalness: 0.72,
+    transparent: false,
+    depthWrite: true,
+  })
   const sky = createSky(renderer, scene)
   const horizonMask = await loadCachedHorizonMask('/route/horizon-mask.bin.gz')
   const horizonPass = horizonMask ? new HorizonPass(horizonMask) : null
@@ -244,7 +253,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     dirty = true
     if (!next || oncoming || building) return
     building = true
-    const extra = createTrain(steel, probes.glass, createSaloon())
+    // Non-player trains omit the saloon interior (~174k tris saved) and use opaque tinted glass.
+    const extra = createTrain(steel, oncomingGlass)
     extra.setNorthbound()
     if (wire) extra.setWire((s, inverse, z, track) => wire(surveyAtReturn(s), inverse, z, track), 1)
     collect(extra.group)
@@ -269,8 +279,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     frameTime = 16.67,
     age = 0
   const savedGfx = loadSavedGraphics(gpu)
-  let gfxMode: GraphicsMode = graphics === 'Auto' ? savedGfx.mode : (['Low', 'Balanced', 'High'].includes(graphics) ? (graphics as GraphicsMode) : 'Auto')
-  let gfx: GraphicsSettings = graphics === 'Auto' ? { ...savedGfx.settings } : { ...(PRESET_SETTINGS[graphics as 'Low' | 'Balanced' | 'High'] ?? presetForTier(detectGpuTier(gpu))) }
+  let gfxMode: GraphicsMode = graphics === 'Auto' ? savedGfx.mode : (['Low', 'Balanced', 'High', 'Custom'].includes(graphics) ? (graphics as GraphicsMode) : 'Auto')
+  let gfx: GraphicsSettings = graphics === 'Auto' ? { ...savedGfx.settings } : gfxMode === 'Custom' ? { ...savedGfx.settings } : { ...(PRESET_SETTINGS[graphics as 'Low' | 'Balanced' | 'High'] ?? presetForTier(detectGpuTier(gpu))) }
   // Auto startup perf-probe state (measures ~16 active frames, steps down/up, caches per GPU).
   let probeSamples: number[] = []
   let probeWarmup = 4
@@ -418,6 +428,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     if (fly.active) fly.update(dt)
     const streamAt = fly.active && devFocus !== null ? devFocus : p
     camera.far = reduced ? 700 : 1000
+    // Match 3D city far-cull closer to where Horizon Raycast takes over (huge tri win on Low/iGPU).
+    const cityView = gfx.lod === 'low' ? (gfx.horizon !== 'off' ? 280 : 520) : camera.far
     fog.density = (reduced ? envTuning.fogDensityReduced : envTuning.fogDensity) * day.state.density
     train.setDoors(s.doors, platformSide(p))
     if (active) day.advance(dt)
@@ -430,7 +442,6 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     fogSky[19] = origin.z
     placeOncoming()
     if (view === 1 || !active || age % 0.25 < dt) cab.update(s, camera.aspect)
-    updateScene(streamAt, camera.far)
     const ride = rideFeel(p, s.speed, s.reverser < 0 ? -1 : 1)
     if (calm.matches) ride.rush = ride.x = ride.y = ride.pitch = ride.yaw = ride.roll = 0
     const shake = ride.y * 0.5
@@ -448,13 +459,15 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       const r = 14.6 * zoom * closer * Math.max(1, Math.pow(1.48 / camera.aspect, 0.53))
       const az = angle * Math.min(1, camera.aspect / 0.85)
       const z = 6.25
-      const reach = T.MathUtils.lerp(r, 1.9, Math.min(1, blend * 3))
+      // Slightly looser reach inside stations for freer camera movement; keep outside car body.
+      const reach = T.MathUtils.lerp(r, 2.8, Math.min(1, blend * 3))
+      const clampedR = blend < 0.05 ? Math.max(3.6, r) : r
       camera.position.set(
         // At a platform the pose is in the track's opening of the station's end wall, and the
         // orbit keeps inside it on the way in.
-        T.MathUtils.clamp(mix(Math.sin(az) * Math.cos(elevation) * r, 1.8 * platformSide(p)), -reach, reach),
-        mix(1.85 + Math.sin(elevation) * r, 4.65),
-        z - mix(Math.cos(az) * Math.cos(elevation) * r, 13.6),
+        T.MathUtils.clamp(mix(Math.sin(az) * Math.cos(elevation) * clampedR, 1.8 * platformSide(p)), -reach, reach),
+        mix(1.85 + Math.sin(elevation) * clampedR, 4.65),
+        z - mix(Math.cos(az) * Math.cos(elevation) * clampedR, 13.6),
       )
       target.set(0, mix(2.22, 1.68), z)
       camera.position.x += ride.x
@@ -494,14 +507,28 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     camera.updateProjectionMatrix()
     const inside = !fly.active && (view === 1 || view === 3)
     const insideSaloon = !fly.active && view === 3
+    const inCab = !fly.active && view === 1
+    // Two-way station portal fog cards: dark outside->in hides far interiors; bright inside->out hides outer city on Low.
+    const eyeWorld = localCam.copy(camera.position).add(origin)
+    const portalState = stationPortals.update(
+      eyeWorld,
+      streamAt,
+      day.state.lamps,
+      gfx.lod === 'low' && !fly.active && !inside,
+      true,
+    )
+    updateScene(streamAt, cityView, 3, undefined, portalState)
+    const horizonWanted = !portalState.hideOuterCity && gfx.horizon !== 'off'
+    post.setHorizonEnabled(horizonWanted)
     // Cull high-poly driving cabs (73.7k tris each) when viewing from outside > 18 m away.
     cabFrontPos.set(0, 2.2, 1.5).applyMatrix4(train.cars[0].matrix)
     cabRearPos.set(0, 2.2, 118.5).applyMatrix4(train.cars[5].matrix)
-    const inCab = !fly.active && view === 1
+    const cabOnly = inCab && !gfx.cabCctv
+    const hideSaloon = cabOnly || (gfx.lod === 'low' && !insideSaloon && !fly.active)
     cab.group.visible = inCab || camera.position.distanceToSquared(cabFrontPos) < 18 * 18
-    rearCab.visible = camera.position.distanceToSquared(cabRearPos) < 18 * 18
-    train.updateLod(camera, insideSaloon)
-    if (oncoming?.group.visible) oncoming.updateLod(camera, false)
+    rearCab.visible = !cabOnly && camera.position.distanceToSquared(cabRearPos) < 18 * 18
+    train.updateLod(camera, insideSaloon, cabOnly, hideSaloon)
+    if (oncoming?.group.visible) oncoming.updateLod(camera, false, false, true)
     viaduct?.updateLod(camera, origin)
     yard?.updateLod(camera, origin)
     probes.update(streamAt, inside, gfx.lod === 'low', reduced)
@@ -538,7 +565,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       },
       halos,
     )
-    if (view === 1) cab.video(renderer, scene, camera, train.cars)
+    if (view === 1 && gfx.cabCctv) cab.video(renderer, scene, camera, train.cars)
+    else if (!gfx.cabCctv) cab.clearVideo()
     perf.end(scale)
   }
   /** Where the camera is in world metres, and the way it faces on the ground. */
@@ -688,6 +716,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       applyGraphics(gfxMode === 'Auto' ? 'Custom' : gfxMode, { ...gfx, horizon: mode }, false)
     },
     setHorizonEnabled(on: boolean) {
+      gfx = { ...gfx, horizon: on ? (gfx.horizon === 'off' ? 'ray50' : gfx.horizon) : 'off' }
       post.setHorizonEnabled(on)
       dirty = true
     },

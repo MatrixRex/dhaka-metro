@@ -95,5 +95,9 @@ export function cabCameras(onboard?: T.IUniform<boolean>) {
       if (onboard) onboard.value = glassMode!
     }
   }
-  return { capture, target, carLabels, ready, arrival }
+  function clear() {
+    ready.set(0, 0, 0, 0)
+    next = 0
+  }
+  return { capture, clear, target, carLabels, ready, arrival }
 }

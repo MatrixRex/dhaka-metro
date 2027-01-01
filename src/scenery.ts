@@ -583,7 +583,13 @@ export async function scenery(
       }
       return { near, mid }
     },
-    updateScene: (p: number, far: number, budget = 3, eye?: { x: number; z: number }) => {
+    updateScene: (
+      p: number,
+      far: number,
+      budget = 3,
+      eye?: { x: number; z: number },
+      opts?: { hideOuterCity?: boolean; hiddenInteriors?: Set<number> },
+    ) => {
       // The ground stays under the train, in render space.
       const here = bend(0, -p)
       // Far from the line (the depot, seen in the Studio) it is under the eye instead: it only reaches so far.
@@ -597,20 +603,33 @@ export async function scenery(
       city.update(p, far, Math.max(1, budget - used))
       roads?.update(p, far, Math.max(1, budget - (performance.now() - began)))
       yard?.update(Math.max(1, budget - (performance.now() - began)))
+      // Inside-out station fog cards cover the exits on Low/iGPU, letting us hide the outer city.
+      const showCity = !opts?.hideOuterCity
+      if (roads) roads.setVisible(showCity)
+      for (const child of world.children) {
+        if (child.name === 'Buildings' || child.name === 'Walls' || child.name === 'Treeline' || child.name === 'Landmarks') {
+          child.visible = showCity
+        }
+      }
       const prof = getActiveProfile()
       const stationDetailRange = STATION_LOD.detailRange * prof.distanceScale
       const stationHyst = LOD_CONFIG.classes.large.hysteresis
-      for (const { from, to, rail, groups } of line.built) {
+      for (const { index, from, to, rail, groups } of line.built) {
         const gap = Math.abs((from + to) / 2 - p),
           visible = gap < far + (rail ? 70 : 120)
+        const portalHidden = index !== undefined && !!opts?.hiddenInteriors?.has(index)
         for (const group of groups) {
           group.visible = visible
           if (!rail && visible) {
             const cur = group.userData.detailShown === false ? 1 : 0
             const next = pickThresholdsLod(gap, cur, [stationDetailRange], stationHyst, 2).level
-            const showDetail = next === 0
+            const showDetail = !portalHidden && next === 0
             group.userData.detailShown = showDetail
-            for (const o of group.children) if (o.userData.detail) o.visible = showDetail
+            for (const o of group.children) {
+              if (o.userData.detail) o.visible = showDetail
+              // Hide distant station passengers/fittings behind opaque outside-in fog cards (never the shell).
+              else if (o.userData.spotCaster) o.visible = !portalHidden
+            }
             if (stationDebugOn) applyStationDebug(group, rail)
           }
         }

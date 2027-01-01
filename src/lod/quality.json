@@ -1,9 +1,9 @@
 {
   "Low": {
-    "distanceScale": 0.6,
-    "pxScale": 1.5,
-    "cullScale": 0.65,
-    "density": 0.5,
+    "distanceScale": 0.42,
+    "pxScale": 2.0,
+    "cullScale": 0.45,
+    "density": 0.4,
     "shadowMaxLod": 0,
     "skipLod0": {
       "large": false,

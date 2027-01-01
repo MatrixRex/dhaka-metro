@@ -98,7 +98,11 @@ export function createStationReverb(ctx: BaseAudioContext, to: AudioNode) {
     room.disconnect()
     room = null
   }
+  const targets = new WeakMap<AudioParam, number>()
   const ramp = (param: AudioParam, value: number) => {
+    const prev = targets.get(param)
+    if (prev !== undefined && (prev === value || Math.abs(prev - value) < 1e-4)) return
+    targets.set(param, value)
     if (ctx.state === 'running') param.setTargetAtTime(value, ctx.currentTime, 0.15)
     else param.value = value
   }

@@ -52,7 +52,14 @@ export function stereoMatrix(width: number, balance: number): [number, number, n
 }
 
 /** `heard`, if given, is what reaches the speakers, for the master's meter. */
-export function createMixer(ctx: BaseAudioContext, destination: AudioNode, layout: readonly MixerGroup[], heard?: AudioNode) {
+export function createMixer(
+  ctx: BaseAudioContext,
+  destination: AudioNode,
+  layout: readonly MixerGroup[],
+  heard?: AudioNode,
+  options?: { meters?: boolean },
+) {
+  const withMeters = options?.meters !== false
   function stereo(to?: AudioNode) {
     const node = ctx.createGain()
     node.channelCount = 2
@@ -88,8 +95,10 @@ export function createMixer(ctx: BaseAudioContext, destination: AudioNode, layou
 
   type Meter = { out: readonly [AnalyserNode, AnalyserNode]; before?: AnalyserNode; heard: number; read: number; level: Level }
   const meters = new Map<string, Meter>()
-  const meter = (key: string, out: AudioNode, before?: AudioNode) =>
+  const meter = (key: string, out: AudioNode, before?: AudioNode) => {
+    if (!withMeters) return
     meters.set(key, { out: pair(out), before: before && analyser(before), heard: -Infinity, read: -Infinity, level: { left: 0, right: 0, active: false } })
+  }
   meter('master', heard ?? merge)
 
   const groups = new Map<string, GainNode>()
@@ -174,7 +183,8 @@ export function createMixer(ctx: BaseAudioContext, destination: AudioNode, layou
     },
     /** Peaks of a channel, a group or 'master' after its own fader; read at most once a frame. */
     level(id: string): Level {
-      const m = meters.get(id)!
+      const m = meters.get(id)
+      if (!m) return { left: 0, right: 0, active: false }
       const now = performance.now()
       if (now - m.read < 12) return m.level
       m.read = now

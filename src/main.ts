@@ -401,6 +401,7 @@ function show(title: string) {
       row('WORLD DETAIL (LOD)', 'lod', s.lod, [['low', 'Low'], ['balanced', 'Balanced'], ['high', 'High']]) +
       row('REFLECTIONS', 'probes', s.probes, [['off', 'Off'], ['low', 'Low'], ['balanced', 'Balanced'], ['high', 'High']]) +
       row('BLOOM', 'bloom', s.bloom, [['off', 'Off'], ['low', 'Low'], ['high', 'High']]) +
+      row('CAB CCTV', 'cctv', s.cabCctv ? 'on' : 'off', [['off', 'Off'], ['on', 'On']]) +
       row('MOTION BLUR', 'blur', s.blur, [['off', 'Off'], ['low', 'Low'], ['high', 'High']]) +
       `<small>TIME OF DAY</small><p>Now <b id="now">${timeOfDay(world.clock.hour)}</b> · a run starts at <select id="hour">${Array.from({ length: 48 }, (_, i) => `<option value="${i / 2}"${i / 2 === time.hour ? ' selected' : ''}>${timeOfDay(i / 2)}</option>`).join('')}</select></p><div class="choices">${speeds.map(([v, name]) => '<button class="' + (v === (world.clock.frozen ? 0 : world.clock.speed) ? 'selected' : '') + '" data-speed="' + v + '">' + name + '</button>').join('')}</div><p>The clock runs while you drive. At 1× an hour takes 4 minutes.</p><small>ACTIVE RENDERER</small><p id="gpu"></p><p>${world.stats()}</p><p>On Windows, set your browser to High performance in System → Display → Graphics and restart it to request the dedicated GPU.</p><small>ABOUT</small><p>Map data © OpenStreetMap contributors, available under the <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">Open Database License</a>.</p><p>Calls to prayer: recordings by Aaqib Azeez and Adam-synagda (CC0), and at Fajr by Besim Azemi, Islamic Center Malmö (<a href="https://commons.wikimedia.org/wiki/File:Eid_al-Fitr_Fajr_azan_at_Malm%C3%B6_Mosque_-_19_August_2012.webm" target="_blank" rel="noopener">source</a>, <a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>, shortened and mixed down to mono).</p>`
   }
@@ -474,6 +475,7 @@ function show(title: string) {
   bindSetting('lod', (v) => world.setGraphics('Custom', { lod: v as any }))
   bindSetting('probes', (v) => world.setGraphics('Custom', { probes: v as any }))
   bindSetting('bloom', (v) => world.setGraphics('Custom', { bloom: v as any }))
+  bindSetting('cctv', (v) => world.setGraphics('Custom', { cabCctv: v === 'on' }))
   bindSetting('blur', (v) => world.setGraphics('Custom', { blur: v as any }))
   const hour = document.getElementById('hour') as HTMLSelectElement | null
   if (hour)

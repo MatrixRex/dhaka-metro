@@ -93,14 +93,14 @@ test('screen-space helpers stay independent of lowered render scale', () => {
 
 test('scaleStreamWindow scales distances and preserves minimum keep slack', () => {
   const lowWin = scaleStreamWindow([100, 200, 30], LOD_QUALITY.Low, 50)
-  assert.equal(lowWin[0], 60)
-  assert.equal(lowWin[1], 120)
+  assert.equal(lowWin[0], Math.round(100 * LOD_QUALITY.Low.distanceScale))
+  assert.equal(lowWin[1], Math.round(200 * LOD_QUALITY.Low.distanceScale))
   assert.equal(lowWin[2], 50)
 
   const highWin = scaleStreamWindow([100, 200, 100], LOD_QUALITY.High, 50)
-  assert.equal(highWin[0], 140)
-  assert.equal(highWin[1], 280)
-  assert.equal(highWin[2], 140)
+  assert.equal(highWin[0], Math.round(100 * LOD_QUALITY.High.distanceScale))
+  assert.equal(highWin[1], Math.round(200 * LOD_QUALITY.High.distanceScale))
+  assert.equal(highWin[2], Math.round(100 * LOD_QUALITY.High.distanceScale))
 })
 
 test('timer-based fade completes to a single mesh even if camera stops moving', () => {

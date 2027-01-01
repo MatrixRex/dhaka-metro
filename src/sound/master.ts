@@ -91,12 +91,20 @@ export function createNormaliser(ctx: BaseAudioContext, destination: AudioNode, 
   levelled.connect(unlimited).connect(wet)
   wet.connect(output)
 
-  let applied = ''
+  let applied: NormaliserSettings | undefined
   function set(next: NormaliserSettings) {
-    const key = JSON.stringify(next)
-    if (key === applied) return
+    if (
+      applied &&
+      applied.on === next.on &&
+      applied.lowCut === next.lowCut &&
+      applied.leveller === next.leveller &&
+      applied.threshold === next.threshold &&
+      applied.ratio === next.ratio &&
+      applied.limiter === next.limiter &&
+      applied.ceiling === next.ceiling
+    ) return
     const first = !applied
-    applied = key
+    applied = { ...next }
     const put = (param: AudioParam, value: number) => {
       if (first || ctx.state !== 'running') {
         param.cancelScheduledValues(0)

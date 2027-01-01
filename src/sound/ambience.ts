@@ -188,11 +188,8 @@ export function createAmbience(
       return [id, { level: CHANNELS[id], bus: gain(filter), filter, shut }]
     }),
   ) as Record<Channel, { level: (typeof CHANNELS)[Channel]; bus: GainNode; filter: BiquadFilterNode; shut: GainNode }>
-  const targets = new Map<AudioParam, number>()
   /** As `ease`, for a level that mostly stays as it is. */
   function tune(param: AudioParam, value: number, seconds: number) {
-    if (targets.get(param) === value) return
-    targets.set(param, value)
     ease(param, value, seconds)
   }
 
@@ -204,7 +201,13 @@ export function createAmbience(
     node.connect(to)
     return node
   }
-  const ease = (param: AudioParam, value: number, seconds: number) => param.setTargetAtTime(value, ctx.currentTime, seconds)
+  const targets = new WeakMap<AudioParam, number>()
+  const ease = (param: AudioParam, value: number, seconds: number) => {
+    const prev = targets.get(param)
+    if (prev !== undefined && (prev === value || Math.abs(prev - value) < 1e-4)) return
+    targets.set(param, value)
+    param.setTargetAtTime(value, ctx.currentTime, seconds)
+  }
   // Places and the listener step to each new value, twenty times a second, and are never eased: while
   // one of them is gliding, Chrome works out every panner sample by sample, at six times the cost.
   function set(param: AudioParam, value: number) {

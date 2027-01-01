@@ -42,9 +42,12 @@ test('tuneAutoSettings steps up resolution when frame time has headroom', () => 
 })
 
 test('sanitizeSettings clamps invalid values cleanly', () => {
-  const s = sanitizeSettings({ aa: 'bogus' as any, scale: 0.1 }, PRESET_SETTINGS.Low)
-  assert.equal(s.aa, PRESET_SETTINGS.Low.aa)
+  const s = sanitizeSettings({ aa: 'bogus' as any, scale: 0.1, cabCctv: false }, PRESET_SETTINGS.Balanced)
+  assert.equal(s.aa, PRESET_SETTINGS.Balanced.aa)
   assert.equal(s.scale, 0.55)
+  assert.equal(s.cabCctv, false)
+  assert.equal(PRESET_SETTINGS.Low.cabCctv, false)
+  assert.equal(PRESET_SETTINGS.Balanced.cabCctv, true)
   assert.deepEqual(horizonSpec('ray35'), { mode: 'raycast', scale: 0.35 })
   assert.deepEqual(horizonSpec('off'), { mode: 'off', scale: 0.5 })
 })

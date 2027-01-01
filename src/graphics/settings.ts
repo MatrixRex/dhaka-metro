@@ -22,6 +22,7 @@ export interface GraphicsSettings {
   bloom: BloomSetting
   probes: ProbeSetting
   blur: BlurSetting
+  cabCctv: boolean
 }
 
 export type GpuTier = 'igpu' | 'balanced' | 'high'
@@ -44,6 +45,7 @@ export const PRESET_SETTINGS: Record<'igpu' | 'Low' | 'Balanced' | 'High', Graph
     bloom: 'low',
     probes: 'low',
     blur: 'off',
+    cabCctv: false,
   },
   Low: {
     aa: 'off',
@@ -55,6 +57,7 @@ export const PRESET_SETTINGS: Record<'igpu' | 'Low' | 'Balanced' | 'High', Graph
     bloom: 'low',
     probes: 'low',
     blur: 'off',
+    cabCctv: false,
   },
   Balanced: {
     aa: 'msaa4',
@@ -66,6 +69,7 @@ export const PRESET_SETTINGS: Record<'igpu' | 'Low' | 'Balanced' | 'High', Graph
     bloom: 'high',
     probes: 'balanced',
     blur: 'low',
+    cabCctv: true,
   },
   High: {
     aa: 'smaa',
@@ -77,6 +81,7 @@ export const PRESET_SETTINGS: Record<'igpu' | 'Low' | 'Balanced' | 'High', Graph
     bloom: 'high',
     probes: 'high',
     blur: 'high',
+    cabCctv: true,
   },
 }
 
@@ -226,6 +231,7 @@ export function sanitizeSettings(raw: Partial<GraphicsSettings> | null | undefin
     bloom: pick(raw.bloom, ['off', 'low', 'high'], fallback.bloom),
     probes: pick(raw.probes, ['off', 'low', 'balanced', 'high'], fallback.probes),
     blur: pick(raw.blur, ['off', 'low', 'high'], fallback.blur),
+    cabCctv: typeof raw.cabCctv === 'boolean' ? raw.cabCctv : fallback.cabCctv,
   }
 }
 

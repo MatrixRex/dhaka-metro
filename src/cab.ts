@@ -318,5 +318,5 @@ export function createCab(onboard?: T.IUniform<boolean>) {
   function video(renderer: T.WebGLRenderer, world: T.Scene, eye: T.PerspectiveCamera, cars: T.Group[]) {
     feeds.capture(renderer, world, eye, cars, lcd.material)
   }
-  return { group, update, video }
+  return { group, update, video, clearVideo: () => feeds.clear() }
 }

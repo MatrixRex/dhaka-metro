@@ -274,12 +274,19 @@ export function createRunning(
     const source = loop(buffer, bed)
     const hits = volume(to)
     const starts = onsets(buffer)
+    const targets = new WeakMap<AudioParam, number>()
+    const setTarget = (param: AudioParam, value: number, now: number) => {
+      const prev = targets.get(param)
+      if (prev !== undefined && (prev === value || Math.abs(prev - value) < 1e-4)) return
+      targets.set(param, value)
+      param.setTargetAtTime(value, now, 0.1)
+    }
     let next = 0
     return (perSecond: number, level: number, pace: number) => {
       const now = ctx.currentTime
-      source.playbackRate.setTargetAtTime(pace, now, 0.1)
-      bed.gain.setTargetAtTime(level * 0.45, now, 0.1)
-      hits.gain.setTargetAtTime(level, now, 0.1)
+      setTarget(source.playbackRate, pace, now)
+      setTarget(bed.gain, level * 0.45, now)
+      setTarget(hits.gain, level, now)
       if (level > 0) sounding(buffer, now)
       if (next < now) next = now
       while (perSecond > 0 && level > 0 && next < now + 0.12) {
@@ -351,9 +358,15 @@ export function createRunning(
   fans.gain.value = 0.012
   white.connect(filter('lowpass', 600)).connect(fans).connect(machines)
 
+  const runTargets = new WeakMap<AudioParam, number>()
   return (speed: number, on: boolean, level: RunningLevels, near: (z: number) => number = () => 0.35, listener = 30, position?: number) => {
     const s = on ? Math.min(1.25, speed / 80) : 0
-    const set = (param: AudioParam, value: number) => param.setTargetAtTime(value, ctx.currentTime, 0.1)
+    const set = (param: AudioParam, value: number) => {
+      const prev = runTargets.get(param)
+      if (prev !== undefined && (prev === value || Math.abs(prev - value) < 1e-4)) return
+      runTargets.set(param, value)
+      param.setTargetAtTime(value, ctx.currentTime, 0.1)
+    }
     set(wheels.gain, level.rolling * 0.8 * s ** 0.65)
     set(rail.playbackRate, 0.8 + 0.3 * s)
     if (level.rolling * s > 0) sounding(sounds.rolling, ctx.currentTime)
@@ -495,7 +508,13 @@ export async function createTrainSound(
     whooshes: [METAL_SOUNDS.whoosh1, METAL_SOUNDS.whoosh2, METAL_SOUNDS.whoosh3, METAL_SOUNDS.whoosh4].map((url) => buffers.get(url)!),
   })
   const clips = createClips(live, to('doors'), { platform: to('beeps'), thump: to('thump') })
-  const ramp = (param: AudioParam, value: number, seconds = 0.08) => param.setTargetAtTime(value, ctx.currentTime, seconds)
+  const targets = new WeakMap<AudioParam, number>()
+  const ramp = (param: AudioParam, value: number, seconds = 0.08) => {
+    const prev = targets.get(param)
+    if (prev !== undefined && (prev === value || Math.abs(prev - value) < 1e-4)) return
+    targets.set(param, value)
+    param.setTargetAtTime(value, ctx.currentTime, seconds)
+  }
   const closing = (local: Vec3) => {
     const ahead = TRAIN_LENGTH / 2 - local.z
     return ahead / Math.hypot(local.x, local.y - DECK, ahead || 1)

@@ -40,6 +40,8 @@ const JOINTS_OUT = 0.17
 const DEFAULT_INSIDE: Vec3 = { x: 0, y: DECK + 2.5, z: 4.5 }
 const DEFAULT_OUTSIDE: Vec3 = { x: -4.7, y: DECK + 2.3, z: 12 }
 
+const STATION_ZONES = stations.map(stationZone)
+
 /** The box round a station's platforms. Its middle is 60 m short of the stop mark, between the two tracks. */
 function stationZone({ at, length }: (typeof stations)[number]): Zone {
   const dims = dimsFor('side', length)
@@ -150,6 +152,8 @@ function createWheels(ctx: AudioContext, output: AudioNode) {
 
 export class TrainAudio {
   private context?: AudioContext
+  private mixerMuted?: boolean
+  private lastMix?: typeof mix.mixer
   private normaliser?: ReturnType<typeof createNormaliser>
   /** Where everything is played to (before the normaliser). */
   private output?: AudioNode
@@ -200,9 +204,10 @@ export class TrainAudio {
   start() {
     if (typeof AudioContext === 'undefined') return
     if (!this.context) {
-      const ctx = (this.context = new AudioContext())
+      // 'playback' gives a larger hardware buffer so occasional render stalls don't crackle/drop audio.
+      const ctx = (this.context = new AudioContext({ latencyHint: 'playback' }))
       this.output = this.master(ctx)
-      const mixer = (this.mixer = createMixer(ctx, this.output, DESK))
+      const mixer = (this.mixer = createMixer(ctx, this.output, DESK, undefined, { meters: false }))
       mixer.set(mix.mixer)
       // Station reverb returns under the master fader, fed by train, door, and station groups
       // (including platform crowd and announcements).
@@ -211,13 +216,13 @@ export class TrainAudio {
       // Horn goes through the train's motors channel so it shares interior trim and station reverb.
       this.hornSynth = createHorn(ctx, mixer.input('motors'))
       this.announcer = createAnnouncer(ctx, mixer.input('announce'))
-      // Load the full recorded Dhaka Metro train engine; fallback synth stays ready while decoding.
+      // Load the full recorded Dhaka Metro train engine; only fall back to synth if loading fails
+      // (otherwise the fallback's duplicate oscillators/whine keep burning the audio thread silently).
       if (!this.trainLoading && !this.trainSound) {
         this.trainLoading = true
         void createTrainSound(ctx, (ch) => mixer.input(ch), () => mix)
           .then((engine) => {
             this.trainSound = engine
-            // Silence the temporary fallback synth once the recorded engine is ready.
             if (this.sound) this.sound.master.gain.setTargetAtTime(0, ctx.currentTime, 0.08)
           })
           .catch((err) => {
@@ -225,7 +230,6 @@ export class TrainAudio {
             this.ensureFallback(ctx, mixer)
           })
       }
-      this.ensureFallback(ctx, mixer)
     }
     if (this.context.state === 'suspended') void this.context.resume().catch(() => {})
   }
@@ -318,12 +322,20 @@ export class TrainAudio {
     if (this.context?.state !== 'running') return
     const { x, y, z, inside = false, doors = 0 } = listener
     if (this.mixer) {
-      this.mixer.set(muted ? { ...mix.mixer, output: { ...mix.mixer.output, db: -60 } } : mix.mixer)
+      if (import.meta.hot || this.mixerMuted !== muted || this.lastMix !== mix.mixer) {
+        this.mixerMuted = muted
+        this.lastMix = mix.mixer
+        this.mixer.set(muted ? { ...mix.mixer, output: { ...mix.mixer.output, db: -60 } } : mix.mixer)
+      }
       this.mixer.interior(mix.interior, inside, doors)
     }
     if (this.reverb) {
       const settings = mix.stationReverb
-      const near = Math.max(...stations.map((station) => zoneAmount(stationZone(station), x, y, z, settings.fade)))
+      let near = 0
+      for (const zone of STATION_ZONES) {
+        const amt = zoneAmount(zone, x, y, z, settings.fade)
+        if (amt > near) near = amt
+      }
       this.reverb.update(settings, near * reverbShare(inside, doors, settings.inside))
     }
   }

@@ -365,24 +365,27 @@ export async function createGameRoads(
 
     // Update chunk LOD visibility: show the highest built LOD that covers its range.
     // Road props switch to mid sooner than the carriageway itself (AGENTS.md size-class rule).
-    const maxVis = view + 220
+    const maxVis = view + 180
     const prof = getActiveProfile()
-    const propsNearMax = (prof.distanceScale < 0.8 ? 95 : 165) * Math.min(1, prof.distanceScale + 0.15)
+    const isLow = prof.distanceScale < 0.65
+    const propsNearMax = isLow ? 55 : 150 * Math.min(1, prof.distanceScale + 0.1)
+    const propsCullMax = isLow ? 190 : Infinity
     for (const c of chunks) {
       const dist = Math.abs(c.s - at)
       const visible = mode === 'mirpur' ? true : dist < maxVis
       const wantNear = visible && within(c, at, 'near') && !!c.near
       const wantMid = visible && !wantNear && within(c, at, 'mid') && !!c.mid
       const wantFar = visible && !wantNear && !wantMid && !!c.far
-      const useMidProps = wantNear && dist > propsNearMax && !!c.mid
+      const hideProps = dist > propsCullMax
+      const useMidProps = !hideProps && wantNear && dist > propsNearMax && !!c.mid
       if (c.near) {
         c.near.group.visible = wantNear
         // Only cast prop shadows on Balanced/High within close range (skip noisy sub-texel pole shadows on Low).
         const shadowRange = 160 * prof.distanceScale
-        const castProps = wantNear && !useMidProps && prof.shadowMaxLod > 0 && dist <= shadowRange
+        const castProps = !hideProps && wantNear && !useMidProps && prof.shadowMaxLod > 0 && dist <= shadowRange
         for (const ch of c.near.group.children) {
           if ((ch as T.Mesh).material === propMat.material) {
-            ch.visible = !useMidProps
+            ch.visible = !hideProps && !useMidProps
             ch.castShadow = castProps
           }
         }
@@ -390,7 +393,8 @@ export async function createGameRoads(
       if (c.mid) {
         c.mid.group.visible = wantMid || useMidProps
         for (const ch of c.mid.group.children) {
-          ch.visible = wantMid || (useMidProps && (ch as T.Mesh).material === propMat.material)
+          const isProp = (ch as T.Mesh).material === propMat.material
+          ch.visible = isProp ? !hideProps && (wantMid || useMidProps) : wantMid
         }
       }
       if (c.far) c.far.group.visible = wantFar
