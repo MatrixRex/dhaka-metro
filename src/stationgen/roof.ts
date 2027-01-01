@@ -30,7 +30,7 @@ export const SPINE = 2.7
  * Ridge vent over the slot |x| < SPINE (heights over the sheet at the slot edge): kerb top, cap
  * underside and top; the cap's edge reaches `edge` past the slot. `postsPerBay` posts a bay on each side.
  */
-export const RIDGE = { kerb: 0.1, under: 0.6, top: 0.72, edge: 0.25, postsPerBay: 4 }
+export const RIDGE = { kerb: 0.1, under: 0.6, top: 0.72, edge: 0.25, postsPerBay: 2 }
 
 /**
  * The vault's steel (roof-type1-interior-day/night.png): white tubular arches hang `drop` under the
@@ -147,8 +147,8 @@ export function roof(ctx: Ctx, spec: StationSpec) {
   for (const s of [-1, 1]) {
     const a = s * SPINE,
       b = s * E
-    const top = pts(Math.max(a, b), Math.min(a, b), 0, 18)
-    const under = pts(Math.min(a, b), Math.max(a, b), -0.16, 18)
+    const top = pts(Math.max(a, b), Math.min(a, b), 0, 12)
+    const under = pts(Math.min(a, b), Math.max(a, b), -0.16, 12)
     ctx.prism(top, -L2, L2, C.roof, { smooth: true, open: true, swapUV: true })
     ctx.prism(under, -L2, L2, C.roofUnder, { smooth: true, open: true, swapUV: true })
     // eave: fascia (red, or green with red corner pieces) and gutter
@@ -165,7 +165,7 @@ export function roof(ctx: Ctx, spec: StationSpec) {
   // gable fascia following the arc at both ends
   for (const e of [-1, 1]) {
     if (spec.roofEdge === 'red') {
-      const band: [number, number][] = [...pts(E + 0.14, -E - 0.14, 0.12, 28), ...pts(-E - 0.14, E + 0.14, -0.62, 28)]
+      const band: [number, number][] = [...pts(E + 0.14, -E - 0.14, 0.12, 16), ...pts(-E - 0.14, E + 0.14, -0.62, 16)]
       ctx.prism(band, e * L2, e * (L2 + 0.14), C.fascia)
     } else {
       // green gable band with the red corner pieces turning round from the eaves
@@ -186,17 +186,17 @@ export function roof(ctx: Ctx, spec: StationSpec) {
   const { top: cT, under: cU, edge: cE } = RIDGE
   const spineTop = (x: number) => y(x) + cT
   const LC = L2 + 0.6
-  const cap = pts(SPINE + cE, -SPINE - cE, cT, 12)
-  const capUnder = pts(-SPINE - cE, SPINE + cE, cU, 12)
+  const cap = pts(SPINE + cE, -SPINE - cE, cT, 8)
+  const capUnder = pts(-SPINE - cE, SPINE + cE, cU, 8)
   ctx.prism(cap, -LC, LC, C.roofCap, { smooth: true, open: true, swapUV: true })
   ctx.prism(capUnder, -LC, LC, C.skylight, { smooth: true, open: true, swapUV: true })
   for (const s of [-1, 1]) ctx.box(s * (SPINE + cE - 0.12), s * (SPINE + cE + 0.02), spineTop(SPINE + 0.2) - 0.2, spineTop(SPINE + 0.2) + 0.02, -LC, LC, C.roofCap)
   // the cap's ends
   for (const e of [-1, 1]) {
-    const end: [number, number][] = [...pts(SPINE + cE + 0.02, -SPINE - cE - 0.02, cT + 0.02, 12), ...pts(-SPINE - cE - 0.02, SPINE + cE + 0.02, cU - 0.1, 12)]
+    const end: [number, number][] = [...pts(SPINE + cE + 0.02, -SPINE - cE - 0.02, cT + 0.02, 8), ...pts(-SPINE - cE - 0.02, SPINE + cE + 0.02, cU - 0.1, 8)]
     ctx.prism(end, e * LC, e * (LC + 0.06), C.roofCap)
     // the slot closed at the gable, from the gable band up to the cap
-    const plate: [number, number][] = [...pts(SPINE + 0.1, -SPINE - 0.1, cU, 12), ...pts(-SPINE - 0.1, SPINE + 0.1, 0.05, 12)]
+    const plate: [number, number][] = [...pts(SPINE + 0.1, -SPINE - 0.1, cU, 8), ...pts(-SPINE - 0.1, SPINE + 0.1, 0.05, 8)]
     ctx.prism(plate, e * L2, e * (L2 + 0.1), C.roofCap)
   }
 
@@ -272,7 +272,7 @@ export function roof(ctx: Ctx, spec: StationSpec) {
   // arched lattice truss under the gable at each open end (roof-type1-aerial.png)
   for (const e of [-1, 1]) {
     const z = e * (L2 - 0.35)
-    const n = 24
+    const n = 12
     const top: T.Vector3[] = [],
       bot: T.Vector3[] = []
     for (let i = 0; i <= n; i++) {
@@ -376,7 +376,7 @@ export function lightingTruss(ctx: Ctx, spec: StationSpec, x: number, z0: number
     w = 0.32
   for (const s of [-1, 1]) ctx.tube(v3(x + s * w, top, z0), v3(x + s * w, top, z1), 0.04, C.steelWhite, 5)
   ctx.tube(v3(x, bot, z0), v3(x, bot, z1), 0.05, C.steelWhite, 5)
-  const step = 1.2
+  const step = 2.4
   let k = 0
   for (let z = z0; z < z1 - 1e-3; z += step, k++) {
     const za = z,
@@ -384,7 +384,7 @@ export function lightingTruss(ctx: Ctx, spec: StationSpec, x: number, z0: number
     // Warren: the diagonals alternate, so the faces read as a row of Vs
     for (const s of [-1, 1]) ctx.tube(v3(x + s * w, top, k % 2 ? za : zb), v3(x, bot, k % 2 ? zb : za), 0.02, C.steelWhite, 4, false)
     ctx.tube(v3(x - w, top, za), v3(x + w, top, za), 0.018, C.steelWhite, 4, false)
-    if (k % 3 === 0) {
+    if (k % 2 === 0) {
       ctx.box(x - 0.14, x + 0.14, bot - 0.2, bot - 0.05, z - 0.14, z + 0.14, C.steelGrey)
       ctx.box(x - 0.11, x + 0.11, bot - 0.205, bot - 0.2, z - 0.11, z + 0.11, C.lamp)
     }

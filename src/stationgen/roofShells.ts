@@ -178,7 +178,7 @@ export function shellRoof(ctx: Ctx, spec: StationSpec) {
     xCross = VX * (1 - g.W / VL)
   const brk = [g.xAt(g.tj), SHELLS.leafTip, VX, xCross, 0]
   for (let b = 0; b < brk.length - 1; b++) {
-    const n = Math.max(1, Math.ceil((brk[b] - brk[b + 1]) / 0.9 - 1e-6))
+    const n = Math.max(1, Math.ceil((brk[b] - brk[b + 1]) / 1.8 - 1e-6))
     for (let i = 1; i <= n; i++) ts.push(b === brk.length - 2 && i === n ? 1 : g.tAt(brk[b] + ((brk[b + 1] - brk[b]) * i) / n))
   }
   // the full arch, eave (-x) to eave (+x): [side, t]
@@ -252,7 +252,7 @@ export function shellRoof(ctx: Ctx, spec: StationSpec) {
         const lo = (t: number) => H(t)[0],
           hi = (t: number) => H(t)[1]
         const span = (f: (i: number) => number) => Math.max(...rows.map((_, i) => f(i + j0)))
-        const nOf = (w: number) => Math.max(2, Math.round(w / 0.5))
+        const nOf = (w: number) => Math.max(2, Math.round(w / 1.0))
         const wL = span((i) => (holes[i] ?? [0, 0])[0] + 1),
           wR = span((i) => 1 - (holes[i] ?? [0, 0])[1]),
           wH = span((i) => (holes[i] ? holes[i]![1] - holes[i]![0] : 0))
@@ -558,7 +558,7 @@ function diagrid(ctx: Ctx, g: ShellGeom, zMin: number, zMax: number, anchor: num
       va = Math.max(va, lo)
       vb = Math.min(vb, hi)
       if (vb - va < 0.3) continue
-      const n = Math.max(2, Math.round(((vb - va) / (2 * vJ)) * 6))
+      const n = Math.max(2, Math.round(((vb - va) / (2 * vJ)) * 4))
       const pts: T.Vector3[] = []
       for (let i = 0; i <= n; i++) {
         const v = va + ((vb - va) * i) / n
@@ -582,7 +582,7 @@ function legNow(ctx: Ctx, g: ShellGeom, zk: number, side: number, e: number) {
   }
   // start on the post under the shoe
   pts[0].set(side * (g.Es - 0.25), g.ys - 0.75, zk + e * 0.2)
-  ctx.pipe(pts, 0.24, C.rib, 8)
+  ctx.pipe(pts, 0.24, C.rib, 6)
 }
 
 /** A point of a swept member: position, the two section axes (a, b). */

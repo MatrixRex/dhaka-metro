@@ -35,7 +35,7 @@ export function trackway(ctx: Ctx, t: number, y0: number, z0: number, z1: number
     ctx.box(r - 0.075, r + 0.075, -0.17, -0.15, z0, z1, C.railSteel, 'ny')
     ctx.box(r - 0.012, r + 0.012, -0.15, -0.05, z0, z1, C.rust, 'ny')
     ctx.box(r - 0.036, r + 0.036, -0.05, 0, z0, z1, C.railSteel, 'ny')
-    for (let z = z0 + 0.4; z < z1; z += 0.75) ctx.box(r - 0.17, r + 0.17, -0.18, -0.15, z - 0.1, z + 0.1, C.black, 'ny')
+    for (let z = z0 + 0.4; z < z1; z += 2.25) ctx.box(r - 0.17, r + 0.17, -0.18, -0.15, z - 0.1, z + 0.1, C.black, 'ny')
   }
   // drain channel between the plinths
   ctx.box(t - 0.3, t + 0.3, -0.265, -0.26, z0, z1, C.concreteDark, 'ny')

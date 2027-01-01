@@ -617,7 +617,7 @@ export async function scenery(
         }
       }
       const prof = getActiveProfile()
-      const stationDetailRange = STATION_LOD.detailRange * prof.distanceScale
+      const stationDetailRange = prof.distanceScale < 0.65 ? 65 : STATION_LOD.detailRange * prof.distanceScale
       const stationHyst = LOD_CONFIG.classes.large.hysteresis
       for (const { index, from, to, rail, groups } of line.built) {
         const gap = Math.abs((from + to) / 2 - p),

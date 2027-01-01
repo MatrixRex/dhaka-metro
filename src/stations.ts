@@ -137,6 +137,7 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
       group.add(...levels)
       unregister.push(lods.register({ id: en + ' ' + madeCount++, lodClass: 'large', levels, bounds, manageShadows: true, triangles: counts, minLod }))
     }
+    const lowMinLod = () => (getActiveProfile().distanceScale < 0.65 ? 1 : 0)
     if (model) {
       // Boxes along the line, which is not square to the world, one to each quarter.
       const { length } = dimsOf(stations[index]),
@@ -150,10 +151,9 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
       bounds.push(...ways())
       // Uttara North LOD0 is 425k tris (36-sided columns, bolted shoes, 12-sided struts);
       // use its clean LOD1 shell (8-sided columns, 5-sided struts) on Low/iGPU.
-      const lowMinLod = () => (getActiveProfile().distanceScale < 0.65 ? 1 : 0)
       item(shell, bounds, triangles[0], lowMinLod)
       item(inside, bounds, triangles[1], lowMinLod)
-    } else if (shell[0].children.length) item(shell, ways(), entranceTriangles)
+    } else if (shell[0].children.length) item(shell, ways(), entranceTriangles, lowMinLod)
     done = true
   } finally {
     if (!done) group.userData.release()
