@@ -221,8 +221,8 @@ type Piece = {
   failed?: boolean
 }
 
-/** Bytes of a station put up in another's place that go to the graphics card in one frame: all of it at once blocks. */
-const UPLOAD = 3e6
+/** Bytes of a station that go to the graphics card in one frame (prevents upload hitches while driving). */
+const UPLOAD = 1e6
 
 /** Lets a few more of the meshes be uploaded, from `at` on; where it got to. */
 function reveal(meshes: T.Mesh[], at: number) {
@@ -319,6 +319,7 @@ function stream(scene: T.Object3D, includeLegacyGuideway = true) {
   function update(at: number, budget: number) {
     for (const p of built) if (!near(p, at, p.stale ? 0 : KEEP)) dispose(p)
     if (job && !near(job.piece, at, KEEP)) abandon()
+    if (budget < 0) return
     const start = performance.now()
     do {
       if (!job) {
@@ -335,8 +336,8 @@ function stream(scene: T.Object3D, includeLegacyGuideway = true) {
         for (const mesh of meshes) mesh.geometry.setDrawRange(0, Infinity)
       } else {
         if (!job.work.next().done) continue
-        // Only one that takes another's place, in the Studio: what stands is shown until then.
-        if (source && budget > 0 && built.has(job.piece)) {
+        // Stagger GPU mesh upload during play (and Studio replacements) so a full station never stalls one frame.
+        if (budget > 0) {
           const meshes: T.Mesh[] = []
           job.group.traverse((o) => {
             const mesh = o as T.Mesh
@@ -596,13 +597,14 @@ export async function scenery(
       const at = eye && Math.hypot(eye.x - here.x, eye.z - here.z) > 600 ? eye : here
       ground.position.set(at.x + world.position.x, base - 0.01, at.z + world.position.z)
       const began = performance.now()
+      const left = () => (budget <= 0 ? budget : budget - (performance.now() - began))
+      // Pass -1 (visibility/dispose only) once this frame's streaming budget is spent so systems never pile up.
+      const allow = (b: number) => (budget <= 0 ? b : b > 0.25 ? b : -1)
       line.update(p, budget)
-      // Share the frame's streaming budget across viaduct, city, and roads.
-      viaduct?.update(p, far, Math.max(1, budget - (performance.now() - began)))
-      const used = performance.now() - began
-      city.update(p, far, Math.max(1, budget - used))
-      roads?.update(p, far, Math.max(1, budget - (performance.now() - began)))
-      yard?.update(Math.max(1, budget - (performance.now() - began)))
+      viaduct?.update(p, far, allow(left()))
+      city.update(p, far, allow(left()))
+      roads?.update(p, far, allow(left()))
+      if (budget <= 0 || left() > 0.25) yard?.update(Math.max(0, left()))
       // Stations are open-sided above the parapet: on Low, hide unseen street-level roads & walls,
       // while keeping Buildings and Landmarks visible through the open arches.
       const showStreet = !opts?.hideOuterCity

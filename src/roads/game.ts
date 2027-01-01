@@ -347,21 +347,23 @@ export async function createGameRoads(
       }
     }
 
-    // Build missing chunk LODs within frame budget.
+    // Build missing chunk LODs within frame budget (< 0 means visibility/dispose only this frame).
     const start = performance.now()
     let built = 0
-    do {
-      const job = nextMissing(at)
-      if (!job) break
-      if (source) {
-        if (!source.request(job.chunk.id, job.lod)) break
-        asked.add(job.chunk.id + job.lod)
-        continue
-      }
-      put(job.chunk, job.lod, meshesOf(job.chunk, job.lod))
-      built++
-      if (budgetMs <= 0) break
-    } while (performance.now() - start < budgetMs)
+    if (budgetMs >= 0) {
+      do {
+        const job = nextMissing(at)
+        if (!job) break
+        if (source) {
+          if (!source.request(job.chunk.id, job.lod)) break
+          asked.add(job.chunk.id + job.lod)
+          continue
+        }
+        put(job.chunk, job.lod, meshesOf(job.chunk, job.lod))
+        built++
+        if (budgetMs <= 0) break
+      } while (performance.now() - start < budgetMs)
+    }
 
     // Update chunk LOD visibility: show the highest built LOD that covers its range.
     // Road props switch to mid sooner than the carriageway itself (AGENTS.md size-class rule).
@@ -401,10 +403,9 @@ export async function createGameRoads(
       if (c.far) c.far.group.visible = wantFar
     }
 
-    // Refresh decals when chunks changed or train moved significantly (no hitch on small steps).
+    // Refresh decals only when we didn't just build a chunk this frame (avoids stacking two spikes).
     if (decalsDirty || Math.abs(at - lastDecalAt) > chunkSize * 0.6) {
-      // Only spend time refreshing decals when we didn't just burn the whole frame budget building geometry.
-      if (budgetMs <= 0 || built === 0 || performance.now() - start < budgetMs + 4) {
+      if (budgetMs <= 0 || built === 0) {
         refreshDecals(at)
       }
     }

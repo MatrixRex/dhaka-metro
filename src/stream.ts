@@ -152,7 +152,7 @@ export function cityStream(
         c.far = undefined
       }
     }
-    step(at, budget)
+    if (budget >= 0) step(at, budget)
     for (const c of chunks) {
       const visible = Math.abs(c.s - at) < view + 150
       if (c.near) c.near.visible = visible

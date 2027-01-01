@@ -350,27 +350,29 @@ export async function createGameViaduct(
     if (keeper && !(source && budgetMs > 0)) for (const seg of plan.segments) if (!left.has(seg.id) && !built.has(seg.id) && near(seg, at, keep)) void lookUp(seg)
 
     const started = performance.now()
-    do {
-      if (planStep()) continue
-      if (!job) {
-        job = nextJob(at, budgetMs)
-        if (!job) break
-      }
-      const res = job.work.next()
-      if (res.done) {
-        const seg = res.value,
-          old = built.get(seg.plan.id)
-        if (old) disposeSegment(old)
-        // The pillars may have changed while it was built.
-        const now = plan.segments.find((s) => s.id === seg.plan.id)
-        if (now) refit(seg, now)
-        root.add(seg.group)
-        built.set(seg.plan.id, seg)
-        stale.delete(seg.plan.id)
-        job = undefined
-      }
-      if (budgetMs <= 0 && !job && !planning && !toKeep.length) break
-    } while (budgetMs <= 0 || performance.now() - started < budgetMs)
+    if (budgetMs >= 0) {
+      do {
+        if (planStep()) continue
+        if (!job) {
+          job = nextJob(at, budgetMs)
+          if (!job) break
+        }
+        const res = job.work.next()
+        if (res.done) {
+          const seg = res.value,
+            old = built.get(seg.plan.id)
+          if (old) disposeSegment(old)
+          // The pillars may have changed while it was built.
+          const now = plan.segments.find((s) => s.id === seg.plan.id)
+          if (now) refit(seg, now)
+          root.add(seg.group)
+          built.set(seg.plan.id, seg)
+          stale.delete(seg.plan.id)
+          job = undefined
+        }
+        if (budgetMs <= 0 && !job && !planning && !toKeep.length) break
+      } while (budgetMs <= 0 || performance.now() - started < budgetMs)
+    }
 
     for (const seg of built.values()) {
       const gap = Math.max(0, seg.plan.start - at, at - seg.plan.end)
