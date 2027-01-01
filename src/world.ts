@@ -322,6 +322,10 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     lights.setQuality(lodName)
     shadows.setQuality(gfx.shadows)
     post.applySettings(gfx)
+    post.setHorizonDistance(
+      gfx.lod === 'high' ? 720 : gfx.lod === 'balanced' ? 480 : 260,
+      gfx.lod === 'high' ? 120 : gfx.lod === 'balanced' ? 90 : 60,
+    )
     probes.setQuality(gfx.probes)
     scale = gfx.scale
     age = 0

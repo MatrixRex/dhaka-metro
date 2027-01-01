@@ -1,8 +1,8 @@
 {
-  "startDist": 120,
+  "startDist": 450,
   "buildingOffset": 0,
   "treeOffset": 0,
-  "fadeWidth": 25,
+  "fadeWidth": 90,
   "maxDist": 3200,
   "cellSize": 24,
   "maxSteps": 96,

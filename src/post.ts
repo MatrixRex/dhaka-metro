@@ -531,6 +531,9 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     setHorizonScale(scale: number | undefined) {
       if (horizon) horizon.scale = scale
     },
+    setHorizonDistance(startDist: number, fadeWidth: number) {
+      horizon?.pass.setDistance(startDist, fadeWidth)
+    },
     /** One-shot GPU+CPU timing per composer pass (calls gl.finish() between passes; dev/profiling only). */
     profilePasses(view: PostView, halos: { sprite: T.Sprite }[]) {
       const gl = renderer.getContext()

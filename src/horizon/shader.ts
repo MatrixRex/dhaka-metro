@@ -1471,6 +1471,12 @@ export class HorizonPass {
     u.uMaskOverlay.value = p.maskOverlay
   }
 
+  /** Overrides the raymarch handoff distance and fade band per quality tier. */
+  setDistance(startDist: number, fadeWidth: number): void {
+    this.material.uniforms.uStartDist.value = startDist
+    this.material.uniforms.uFadeWidth.value = fadeWidth
+  }
+
   syncFrame(
     camera: T.PerspectiveCamera,
     sun: T.DirectionalLight,
