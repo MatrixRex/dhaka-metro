@@ -13,16 +13,16 @@ export type ShadowLevel = {
   every: number[]
 }
 
-const balanced: ShadowLevel = { sizes: [2048, 1536, 1024], splits: [12, 50, 180], every: [1, 2, 6] }
+const balanced: ShadowLevel = { sizes: [2048, 1536, 1024], splits: [14, 55, 180], every: [1, 3, 8] }
 
 export const shadowLevels: Record<string, ShadowLevel> = {
-  Low: { sizes: [1024, 1024], splits: [18, 85], every: [2, 6] },
-  low: { sizes: [1024, 1024], splits: [18, 85], every: [2, 6] },
+  Low: { sizes: [1024, 1024], splits: [18, 85], every: [1, 8] },
+  low: { sizes: [1024, 1024], splits: [18, 85], every: [1, 8] },
   medium: balanced,
   Balanced: balanced,
   Auto: balanced,
-  High: { sizes: [2048, 2048, 2048], splits: [12, 60, 300], every: [1, 1, 2] },
-  high: { sizes: [2048, 2048, 2048], splits: [12, 60, 300], every: [1, 1, 2] },
+  High: { sizes: [2048, 2048, 2048], splits: [14, 65, 300], every: [1, 2, 6] },
+  high: { sizes: [2048, 2048, 2048], splits: [14, 65, 300], every: [1, 2, 6] },
 }
 const MOST = Math.max(...Object.values(shadowLevels).map((l) => l.sizes.length))
 
@@ -244,7 +244,9 @@ export function createShadows(renderer: T.WebGLRenderer, scene: T.Scene, sun: T.
         depth = Math.min(far, ((near + far) / 2) * (1 + spread * spread)),
         radius = Math.ceil(Math.hypot(far - depth, far * spread) * 4) / 4
       centre.copy(camera.position).addScaledVector(forward, depth).add(origin)
-      const moved = radius !== last.radius || centre.distanceTo(last.at) > 0.05 * radius
+      // Cascade 0 (train + near platform) tracks smoothly; outer environment cascades step less often with wider slack.
+      const moveThreshold = i === 0 ? 0.015 : 0.08
+      const moved = radius !== last.radius || centre.distanceTo(last.at) > moveThreshold * radius
       const every = level.every[i]
       // Only redraw unchanged cascades when explicitly invalidated (keeps parked/slow cameras fast).
       const due = force || (moved && (frame + i) % every === 0)
@@ -253,7 +255,7 @@ export function createShadows(renderer: T.WebGLRenderer, scene: T.Scene, sun: T.
       last.at.copy(centre)
       last.radius = radius
       // A map that lasts several frames has room for the camera to move meanwhile.
-      const half = radius * (every > 1 ? 1.09 : 1.04),
+      const half = radius * (every > 1 ? 1.12 : 1.04),
         texel = (2 * half) / size
       // Moving by whole texels of the surveyed world stops edges crawling.
       for (const axis of [across, along, toSun]) {
