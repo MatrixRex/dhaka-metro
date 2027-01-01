@@ -37,6 +37,19 @@ export function createStationPortals(worldRoot: T.Object3D) {
   worldRoot.add(root)
 
   const quad = new T.PlaneGeometry(1, 1)
+  // Soft vertical alpha gradient so inside-out daylight wash blends into the sky without a hard cut.
+  const gradCanvas = document.createElement('canvas')
+  gradCanvas.width = 4
+  gradCanvas.height = 128
+  const gctx = gradCanvas.getContext('2d')!
+  const grad = gctx.createLinearGradient(0, 0, 0, 128)
+  grad.addColorStop(0, 'rgba(255,255,255,0)')
+  grad.addColorStop(0.32, 'rgba(255,255,255,0.65)')
+  grad.addColorStop(0.7, 'rgba(255,255,255,0.98)')
+  grad.addColorStop(1, 'rgba(255,255,255,1)')
+  gctx.fillStyle = grad
+  gctx.fillRect(0, 0, 4, 128)
+  const insideAlphaMap = new T.CanvasTexture(gradCanvas)
   const portals: StationPortal[] = []
   const hiddenInteriors = new Set<number>()
   const colorDayOut = new T.Color(0x161b21)
@@ -121,6 +134,10 @@ export function createStationPortals(worldRoot: T.Object3D) {
         tmpColor.copy(colorDayIn).lerp(colorNight, Math.min(1, lamps * 1.15))
         for (const m of sp.mats) {
           m.color.copy(tmpColor)
+          if (m.alphaMap !== insideAlphaMap) {
+            m.alphaMap = insideAlphaMap
+            m.needsUpdate = true
+          }
           m.opacity = 0.96
           m.fog = false
         }
@@ -135,6 +152,10 @@ export function createStationPortals(worldRoot: T.Object3D) {
         tmpColor.copy(colorDayOut).lerp(colorNight, lamps * 0.65)
         for (const m of sp.mats) {
           m.color.copy(tmpColor)
+          if (m.alphaMap !== null) {
+            m.alphaMap = null
+            m.needsUpdate = true
+          }
           m.opacity = opacity
           m.fog = true
         }
@@ -151,6 +172,7 @@ export function createStationPortals(worldRoot: T.Object3D) {
 
   function dispose() {
     quad.dispose()
+    insideAlphaMap.dispose()
     for (const sp of portals) for (const m of sp.mats) m.dispose()
     root.removeFromParent()
   }

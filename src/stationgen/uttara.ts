@@ -820,8 +820,20 @@ function ground(ctx: Ctx, spec: StationSpec, lod: EntranceLod) {
 
 function platformsFar(ctx: Ctx, spec: StationSpec) {
   const d = spec.dims
-  for (const p of spec.platforms) ctx.box(p.x0, p.x1, d.yDeck, d.yPlatform, -d.length / 2 + 0.3, d.length / 2 - 0.3, C.floor, 'ny')
-  for (const t of spec.tracks) ctx.box(t - 0.85, t + 0.85, d.yDeck, -0.27, -d.length / 2, d.length / 2, C.trackBed, 'ny')
+  const L2 = d.length / 2
+  for (const p of spec.platforms) {
+    ctx.box(p.x0, p.x1, d.yDeck, d.yPlatform, -L2 + 0.3, L2 - 0.3, C.floor, 'ny')
+    // Keep yellow warning strip visible along the boarding edge on Low/LOD1.
+    for (const edge of p.edges) {
+      const ex = edge > 0 ? p.x1 - 0.45 : p.x0 + 0.45
+      ctx.box(ex - 0.16, ex + 0.16, d.yPlatform, d.yPlatform + 0.008, -L2 + 0.5, L2 - 0.5, C.tactile, 'ny')
+    }
+  }
+  for (const t of spec.tracks) {
+    ctx.box(t - 0.85, t + 0.85, d.yDeck, -0.27, -L2, L2, C.trackBed, 'ny')
+    // Two simple rail strips per track (~16 tris/track) so docked LOD1 never looks rail-less.
+    for (const s of [-1, 1]) ctx.box(t + s * 0.7175 - 0.04, t + s * 0.7175 + 0.04, -0.27, 0.01, -L2, L2, C.railSteel, 'ny')
+  }
 }
 
 /**

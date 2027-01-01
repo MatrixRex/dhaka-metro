@@ -10,7 +10,7 @@ import { assetUrl } from './assets'
 import { GROUND } from './city'
 import { registerLiveObject } from './editor/live'
 import { keeperNow, signOf } from './keep.ts'
-import { LodController } from './lod/index.ts'
+import { getActiveProfile, LodController } from './lod/index.ts'
 import type { LodClass } from './lod/types.ts'
 import { KERB } from './roads/mesh'
 import type { Ground } from './roads/section'
@@ -386,6 +386,8 @@ export function createWalls(scene: T.Object3D, groundAt?: (x: number, z: number)
           levels,
           bounds: merged.bounds,
           manageShadows: true,
+          // Low/iGPU uses clean LOD1 walls/railings (skips high-poly round bent railing bars).
+          minLod: () => (getActiveProfile().distanceScale < 0.65 ? 1 : 0),
           triangles: merged.tris,
         }),
       )

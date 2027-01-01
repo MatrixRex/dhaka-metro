@@ -44,8 +44,8 @@ const R0 = 0.137,
   R1 = 0.09
 /** How far clamp rings stand off the shaft at their middle. */
 const BAND = 0.012
-/** Sides round the shaft: 10 degrees a side close up, 20 at LOD1. Clamp rings: 22.5 degrees. */
-const SIDES = { near: 36, mid: 18, clamp: 16 }
+/** Sides round the shaft: 16 sides close up (round at street scale), 10 at LOD1. Clamp rings: 8. */
+const SIDES = { near: 16, mid: 12, clamp: 8 }
 
 /** Radius of the shaft at height y. */
 export function poleRadius(y: number) {
@@ -427,7 +427,7 @@ export function utilityPole(lod: PropLod, variant: number): PropMesh {
         }
         y += h
       }
-    } else for (const p of pasted) curvedPrint(m, p.kind, p.cell, p.a, p.y, p.w, p.h, p.lean, 0.006, p.tint, step(20))
+    } else for (const p of pasted) curvedPrint(m, p.kind, p.cell, p.a, p.y, p.w, p.h, p.lean, 0.012, p.tint, step(30))
     m.use(LAYER.steel)
     if (L.box !== undefined) m.post(-(poleRadius(L.box) + 0.065 - BAND), 0, L.box, L.box + 0.32, 0.13, 0.24, 0.13, 0.24, grey, false)
     // The three biggest coils as single plain loops, and the longest bundle as a strip.

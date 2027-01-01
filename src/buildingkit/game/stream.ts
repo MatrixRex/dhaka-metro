@@ -61,6 +61,8 @@ export function createKitBuildings(scene: T.Object3D, corridor: Corridor, assets
     waiting: (() => void) | undefined,
     changed = () => {}
   const skipNear = () => shouldSkipLod0('buildings', profile)
+  // On Low/iGPU, skip close (LOD1 AC/mullion detail) too — mid shells keep full textured walls, windows & boards.
+  const skipClose = () => profile.distanceScale < 0.65
   const farWin = () => scaleStreamWindow(BASE.far, profile, 80)
   const midWin = () => scaleStreamWindow(BASE.mid, profile, 60)
   const cellWin = { close: () => scaleStreamWindow(KIT.close, profile, 60), near: () => scaleStreamWindow(KIT.near, profile, 30) }
@@ -92,7 +94,7 @@ export function createKitBuildings(scene: T.Object3D, corridor: Corridor, assets
       const known = cellsOf(j)
       if (!known) continue
       for (const kind of ['close', 'near'] as const) {
-        if (kind === 'near' && skipNear()) continue
+        if ((kind === 'near' && skipNear()) || (kind === 'close' && skipClose())) continue
         const win = cellWin[kind]()
         for (const cell of known.keys) {
           if (kind === 'near' && !known.front.has(cell)) continue
@@ -194,7 +196,7 @@ export function createKitBuildings(scene: T.Object3D, corridor: Corridor, assets
       mid.set(j, { group, layers, cells: reply.cells!, front: new Set(reply.front) })
     } else {
       const win = cellWin[kind]()
-      if ((kind === 'near' && skipNear()) || !cellWithin(cell, at, win[0] + CELL, win[2] + CELL)) return
+      if ((kind === 'near' && skipNear()) || (kind === 'close' && skipClose()) || !cellWithin(cell, at, win[0] + CELL, win[2] + CELL)) return
       const key = j + ':' + cell
       const prev = cells[kind].get(key)
       if (prev) remove(prev)
@@ -226,7 +228,7 @@ export function createKitBuildings(scene: T.Object3D, corridor: Corridor, assets
     for (const kind of ['close', 'near'] as const) {
       const win = cellWin[kind]()
       for (const [key, p] of cells[kind])
-        if ((kind === 'near' && skipNear()) || !cellWithin(p.cell, at, win[0] + CELL, win[2] + CELL)) {
+        if ((kind === 'near' && skipNear()) || (kind === 'close' && skipClose()) || !cellWithin(p.cell, at, win[0] + CELL, win[2] + CELL)) {
           remove(p)
           cells[kind].delete(key)
         }
@@ -282,7 +284,7 @@ export function createKitBuildings(scene: T.Object3D, corridor: Corridor, assets
       const m = mid.get(j)
       if (!m) continue
       for (const kind of ['close', 'near'] as const) {
-        if (kind === 'near' && skipNear()) continue
+        if ((kind === 'near' && skipNear()) || (kind === 'close' && skipClose())) continue
         const win = cellWin[kind]()
         for (const key in m.cells)
           if ((kind === 'close' || m.front.has(+key)) && !cells[kind].has(j + ':' + key) && cellWithin(+key, from, win[0], win[1])) n++

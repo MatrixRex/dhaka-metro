@@ -368,7 +368,8 @@ export async function createGameRoads(
     const maxVis = view + 180
     const prof = getActiveProfile()
     const isLow = prof.distanceScale < 0.65
-    const propsNearMax = isLow ? 55 : 150 * Math.min(1, prof.distanceScale + 0.1)
+    // Near utility poles average 2,559 tris vs 376 tris on mid; always use mid props on Low/iGPU.
+    const propsNearMax = isLow ? -1 : 150 * Math.min(1, prof.distanceScale + 0.1)
     const propsCullMax = isLow ? 190 : Infinity
     for (const c of chunks) {
       const dist = Math.abs(c.s - at)
