@@ -34,9 +34,15 @@ import { getOverlayAtlas } from './wallgen/overlay-atlas'
 import { rayWall, wallShape, wallTop, type WallShape } from './wallgen/pick'
 import { wallSites, type WallSite } from './walls.data'
 
-/** A chunk is built when its chainage range comes within this many metres, and dropped beyond the second. */
-const BUILD = 1500,
-  DROP = 2000
+/** Base wall streaming distances (metres), scaled by active quality profile distanceScale. */
+const BUILD_BASE = 450,
+  DROP_BASE = 620
+function buildRange() {
+  return Math.max(240, Math.round(BUILD_BASE * getActiveProfile().distanceScale))
+}
+function dropRange() {
+  return Math.max(360, Math.round(DROP_BASE * getActiveProfile().distanceScale))
+}
 /** Without workers: milliseconds of wall building per update (at least one step: a wall, or the merge). */
 const BUDGET = 4
 /** Chunk workers (each builds one chunk at a time). */
@@ -452,12 +458,14 @@ export function createWalls(scene: T.Object3D, groundAt?: (x: number, z: number)
 
   /** The nearest chunk in range to be built; first those that are shown, but not as they are now. */
   function nearest(at: number): WallChunk<WallSite> | undefined {
+    const build = buildRange(),
+      drop = dropRange()
     let best: WallChunk<WallSite> | undefined,
-      gap = BUILD
+      gap = build
     for (const chunk of allChunks()) {
       const c = made.get(chunk.key)
       if (c && (c.work || !c.stale)) continue
-      const d = gapTo(chunk, at) - (c?.built ? DROP + 1 : 0)
+      const d = gapTo(chunk, at) - (c?.built ? drop + 1 : 0)
       if (d >= gap) continue
       best = chunk
       gap = d
@@ -524,7 +532,7 @@ export function createWalls(scene: T.Object3D, groundAt?: (x: number, z: number)
     const until = new Map<string, number>()
     for (const chunk of allChunks()) {
       const c = made.get(chunk.key)
-      if (c?.built ? c.stale : gapTo(chunk, at) < BUILD && chunk.sites.some((s) => ids.has(s.id))) until.set(chunk.key, turn)
+      if (c?.built ? c.stale : gapTo(chunk, at) < buildRange() && chunk.sites.some((s) => ids.has(s.id))) until.set(chunk.key, turn)
     }
     return until
   }
@@ -533,7 +541,7 @@ export function createWalls(scene: T.Object3D, groundAt?: (x: number, z: number)
       const needed = until.get(chunk.key)
       if (needed === undefined) continue
       const c = made.get(chunk.key)
-      if (c?.built ? c.stale && c.turn < needed : c?.work || gapTo(chunk, at) < BUILD) return false
+      if (c?.built ? c.stale && c.turn < needed : c?.work || gapTo(chunk, at) < buildRange()) return false
     }
     return true
   }
@@ -571,7 +579,8 @@ export function createWalls(scene: T.Object3D, groundAt?: (x: number, z: number)
       allChunks()
       // A wall alone in its chunk that is picked up stays until it is shown in the hand.
       const lifting = holds.some((h) => !h.down && !h.built)
-      for (const [key, c] of [...made]) if (c.chunk ? gapTo(c.chunk, at) > DROP : !lifting) drop(key, c)
+      const dropAt = dropRange()
+      for (const [key, c] of [...made]) if (c.chunk ? gapTo(c.chunk, at) > dropAt : !lifting) drop(key, c)
       if (!ready()) return
       const t0 = performance.now()
       for (const site of recheck.keys()) {
@@ -686,7 +695,7 @@ export function createWalls(scene: T.Object3D, groundAt?: (x: number, z: number)
       return site ? baseY(onKerb(site)) + wallTop(site, params) : GROUND
     },
     /** Chunks in range that are still to be built, or built again. */
-    pending: (at: number) => allChunks().reduce((n, chunk) => n + +(gapTo(chunk, at) < BUILD && (made.get(chunk.key)?.stale ?? true)), 0),
+    pending: (at: number) => allChunks().reduce((n, chunk) => n + +(gapTo(chunk, at) < buildRange() && (made.get(chunk.key)?.stale ?? true)), 0),
     /** Goes up whenever meshes come or go. */
     get version() {
       return version
