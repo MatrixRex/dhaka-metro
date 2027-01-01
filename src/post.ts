@@ -498,14 +498,21 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     }
   }
 
-  /** Builds shaders for the buffer the scene is drawn into, not for the screen. */
-  function compile<R>(work: () => R) {
+  /** Builds shaders for the buffer the scene is drawn into, not for the screen (handles async work cleanly). */
+  function compile<R>(work: () => R): R {
     const target = renderer.getRenderTarget()
     renderer.setRenderTarget(world.target ?? (composer as unknown as { inputBuffer: T.WebGLRenderTarget }).inputBuffer)
+    const restore = () => renderer.setRenderTarget(target)
     try {
-      return work()
-    } finally {
-      renderer.setRenderTarget(target)
+      const out = work()
+      if (out && typeof (out as { finally?: unknown }).finally === 'function') {
+        return (out as unknown as Promise<unknown>).finally(restore) as R
+      }
+      restore()
+      return out
+    } catch (e) {
+      restore()
+      throw e
     }
   }
 

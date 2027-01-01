@@ -632,21 +632,76 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     applyLight()
     refreshSurroundings(true)
     probes.prepareExterior(s.position)
-    await stage(91, 'Compiling graphics…', api + ' · The first run may take longer')
+    await stage(91, 'Compiling graphics…', api + ' · Starting')
     camera.position.set(-7, 2.6, -6).applyMatrix4(rig.car)
     camera.lookAt(target.set(0, 2.22, 6.25).applyMatrix4(rig.car))
     // Every vehicle and tree batch draws while loading, so none is compiled or uploaded during play.
     vehicles.fleet.warm = trees.warm = true
-    await post.compile(() => renderer.compileAsync(scene, camera))
+    // Batch-compile unique materials in small slices and yield between batches so D3D11/Chrome
+    // never stalls the whole browser compiling 140+ shaders in one blocking burst.
+    const seenMats = new Set<string>()
+    const queue: { mesh: T.Mesh; geo: T.BufferGeometry; mat: T.Material; instanced: boolean }[] = []
+    scene.traverse((obj) => {
+      if (!(obj as T.Mesh).isMesh) return
+      const mesh = obj as T.Mesh
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+      const instanced = !!(mesh as T.InstancedMesh).isInstancedMesh
+      for (const mat of mats) {
+        if (!mat) continue
+        const key = `${mat.uuid}|${instanced ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.castShadow ? 1 : 0}`
+        if (seenMats.has(key)) continue
+        seenMats.add(key)
+        queue.push({ mesh, geo: mesh.geometry, mat, instanced })
+      }
+    })
+    const batchSize = 5
+    const tCompile = performance.now()
+    for (let i = 0; i < queue.length; i += batchSize) {
+      const slice = queue.slice(i, i + batchSize)
+      const group = new T.Group()
+      for (const { mesh, geo, mat, instanced } of slice) {
+        const dummy = instanced ? new T.InstancedMesh(geo, mat, 1) : new T.Mesh(geo, mat)
+        dummy.receiveShadow = mesh.receiveShadow
+        dummy.castShadow = mesh.castShadow
+        dummy.customDepthMaterial = mesh.customDepthMaterial
+        dummy.layers.mask = mesh.layers.mask
+        dummy.frustumCulled = false
+        group.add(dummy)
+      }
+      await stage(
+        91 + Math.round(((i + slice.length) / Math.max(1, queue.length)) * 3),
+        'Compiling graphics…',
+        `${Math.min(i + slice.length, queue.length)} of ${queue.length} shaders`,
+      )
+      await post.compile(() => renderer.compileAsync(group, camera, scene))
+      // Yield a short breath so Windows ANGLE/D3D11 stays responsive to the browser UI.
+      await new Promise((r) => setTimeout(r, 16))
+    }
+    if (import.meta.env.DEV) {
+      const progs = renderer.info.programs ?? []
+      const byName = new Map<string, number>()
+      for (const p of progs) {
+        const k = p.name || 'unnamed'
+        byName.set(k, (byName.get(k) ?? 0) + 1)
+      }
+      const dupes = [...byName.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15)
+      console.info(
+        `[shaders] ${progs.length} programs (${queue.length} unique material slots) compiled in ${Math.round(performance.now() - tCompile)} ms`,
+        dupes,
+      )
+    }
     // Compilation alone misses resources only visible from inside the train.
-    // Draw each view behind the loading screen using the real canvas pipeline.
+    // Draw each view behind the loading screen with a yield between views so Chrome stays responsive.
+    const yieldFrame = () => new Promise((r) => setTimeout(r, 16))
     await stage(94, 'Preparing the driver’s view…', api)
     switchView(1)
     draw(s, 0, false)
+    await yieldFrame()
     await stage(96, 'Preparing passenger and roof views…', api)
     for (const v of [3, 2]) {
       switchView(v)
       draw(s, 0, false)
+      await yieldFrame()
     }
     await stage(98, 'Rendering the first frame…', api)
     vehicles.fleet.warm = trees.warm = false
