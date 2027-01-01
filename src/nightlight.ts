@@ -32,7 +32,7 @@ const mirrors: T.MeshStandardMaterial[] = []
 
 export function reflect<M extends T.MeshStandardMaterial>(material: M) {
   material.envMap = environment
-  material.envMapIntensity = 0.35
+  material.envMapIntensity = 0.85
   mirrors.push(material)
   material.addEventListener('dispose', () => {
     const index = mirrors.indexOf(material)
