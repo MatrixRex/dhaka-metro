@@ -243,7 +243,7 @@ vec4 sShade(vec3 col) {
   }
 
   vec3 N = normalize(vSNormal);
-  // Outdoor architectural surfaces receive world-locked weathering (zero swimming on origin moves).
+  // Outdoor architectural surfaces receive world-locked weathering; interior surfaces get subtle tonal break-up.
   if ((p == 0 || p == 1 || p == 8 || p == 5 || p == 11 || p == 12 || p == 17) && vSLit < 0.5) {
     float wallY = vSWorld.y - uStationBaseY;
     float wScale = (p == 5) ? 0.45 : (p == 11 || p == 12 ? 0.6 : 0.85);
@@ -251,6 +251,13 @@ vec4 sShade(vec3 col) {
     sArchW = archEvalWeather(vSWorld, uOrigin, wallY, N, 1.0, under, 0.29, wScale * max(uWeather / 0.65, 0.0), 0.0);
     sHasArchW = 1.0;
     base = archApplyWeather(base, sArchW, 1.0);
+  } else if (vSLit >= 0.5 && (p == 0 || p == 1 || p == 2 || p == 3 || p == 17)) {
+    vec3 iw = vSWorld + uOrigin;
+    float macro = 0.90 + 0.14 * sNoise(iw * 0.22);
+    float micro = 0.96 + 0.08 * sNoise(iw * 1.9);
+    // Grounding: darken downward faces and lower seam near platform deck slightly.
+    float hemi = mix(0.76, 1.04, N.y * 0.5 + 0.5);
+    base *= macro * micro * hemi;
   }
   return vec4(base, 1.0);
 }
@@ -357,9 +364,14 @@ export function createStationMaterials(
     if (sPart() == 16) totalEmissiveRadiance += vColor.rgb * uLamp * (1.2 + 3.0 * uNight);
     if (sPart() == 20) totalEmissiveRadiance += vec3(1.0, 0.82, 0.56) * uNight * (0.04 + 0.16 * vSLit);
     if (sPart() == 22) totalEmissiveRadiance += vColor.rgb * (1.5 * (1.0 - uNight) + 0.03);
-    float fill = sPart() == 20 || sPart() == 22 ? 0.0 : vSLit * (0.12 + 0.55 * uNight);
+    vec3 iN = normalize(vSNormal);
+    vec3 iw = vSWorld + uOrigin;
+    // Grounded, directional interior fill instead of a flat constant wash so shadows & corners keep real depth.
+    float dirFill = mix(0.42, 1.0, iN.y * 0.5 + 0.5);
+    float pool = 0.65 + 0.55 * smoothstep(0.3, 0.85, sNoise(iw * vec3(0.08, 0.12, 0.16)));
+    float fill = sPart() == 20 || sPart() == 22 ? 0.0 : vSLit * (0.055 + 0.30 * uNight) * dirFill * pool;
     // light off the polished floor: strongest on faces that look down
-    if (sPart() == 23 || sPart() == 24) fill = 0.035 + 0.11 * max(-normalize(vSNormal).y, 0.0) + 0.4 * uNight;
+    if (sPart() == 23 || sPart() == 24) fill = 0.025 + 0.095 * max(-iN.y, 0.0) + 0.28 * uNight * pool;
     totalEmissiveRadiance += diffuseColor.rgb * uLamp * fill;
   }`,
         )
