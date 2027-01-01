@@ -43,10 +43,11 @@ export function createStationPortals(worldRoot: T.Object3D) {
   gradCanvas.height = 128
   const gctx = gradCanvas.getContext('2d')!
   const grad = gctx.createLinearGradient(0, 0, 0, 128)
-  grad.addColorStop(0, 'rgba(255,255,255,0)')
-  grad.addColorStop(0.32, 'rgba(255,255,255,0.65)')
-  grad.addColorStop(0.7, 'rgba(255,255,255,0.98)')
-  grad.addColorStop(1, 'rgba(255,255,255,1)')
+  // Three.js alphaMap reads RGB luminance (not canvas alpha): black = transparent, white = opaque.
+  grad.addColorStop(0, '#000000')
+  grad.addColorStop(0.32, '#8c8c8c')
+  grad.addColorStop(0.7, '#f8f8f8')
+  grad.addColorStop(1, '#ffffff')
   gctx.fillStyle = grad
   gctx.fillRect(0, 0, 4, 128)
   const insideAlphaMap = new T.CanvasTexture(gradCanvas)

@@ -107,8 +107,8 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
   renderer.toneMapping = T.NoToneMapping
   let composer: EffectComposer
   let ao: N8AOPostPass | undefined
-  let world: ScenePass, blur: MotionBlurPass, glare: GlarePass
-  let glow: GlowEffect, grade: GradeEffect
+  let world: ScenePass, blur: MotionBlurPass, glare: GlarePass | undefined
+  let glow: GlowEffect | undefined, grade: GradeEffect
   let horizon: { pass: HorizonPass; sun: T.DirectionalLight; ambient: T.HemisphereLight; enabled: boolean; scale?: number } | null = null
   let currentFog = 0.0022
   let level = balanced,
@@ -162,17 +162,24 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     }
     blur = new MotionBlurPass(level.blurSamples)
     composer.addPass(blur)
-    glare = new GlarePass(camera)
-    composer.addPass(glare)
-    glow = new GlowEffect(Math.max(1, level.bloomLevels))
+    glare = level.bloomLevels > 0 ? new GlarePass(camera) : undefined
+    if (glare) composer.addPass(glare)
+    glow = level.bloomLevels > 0 ? new GlowEffect(level.bloomLevels) : undefined
     grade = new GradeEffect()
-    const effects = new EffectPass(
-      camera,
-      glow,
-      new ToneMappingEffect({ mode: ToneMappingMode.AGX }),
-      grade,
-      new VignetteEffect({ offset: 0.32, darkness: 0.38 }),
-    )
+    const effects = glow
+      ? new EffectPass(
+          camera,
+          glow,
+          new ToneMappingEffect({ mode: ToneMappingMode.AGX }),
+          grade,
+          new VignetteEffect({ offset: 0.32, darkness: 0.38 }),
+        )
+      : new EffectPass(
+          camera,
+          new ToneMappingEffect({ mode: ToneMappingMode.AGX }),
+          grade,
+          new VignetteEffect({ offset: 0.32, darkness: 0.38 }),
+        )
     // Dithering belongs to whichever pass writes the screen.
     effects.dithering = !level.smaa && !level.fxaa
     composer.addPass(effects)
@@ -264,14 +271,16 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
   }
 
   function applyLight() {
-    if (!light || !glow) return
+    if (!light) return
     const s = light
     const night = s.lamps
-    const material = glow.material.uniforms
-    material.threshold.value = lerp(1.05, 2.3, night)
-    material.knee.value = lerp(0.4, 0.6, night)
-    material.sky.value = lerp(0.22, 0.5, night)
-    glow.intensity = level.bloomLevels > 0 ? lerp(0.3, 0.55, night) : 0
+    if (glow) {
+      const material = glow.material.uniforms
+      material.threshold.value = lerp(1.05, 2.3, night)
+      material.knee.value = lerp(0.4, 0.6, night)
+      material.sky.value = lerp(0.22, 0.5, night)
+      glow.intensity = lerp(0.3, 0.55, night)
+    }
     grade.setSun(s.elevation)
     applyLamps()
     if (ao) {
@@ -304,7 +313,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     const up = smooth(s.elevation, -1.5, 2.5),
       low = 1 - smooth(s.elevation, 4, 28)
     colour.copy(s.sunColour)
-    glare.add({
+    glare?.add({
       at,
       colour,
       // Far past white: it has to stand out from the sky around it after tone mapping.
@@ -338,7 +347,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
       // The main lamps have the larger halo of each pair.
       const main = sprite.scale.x > (red ? 0.35 : 0.8)
       const power = facing * through(distance, view.fogDensity, at.y) * lerp(0.14, red ? 0.5 : 1.3, night) * (main ? 1 : 0.55)
-      glare.add({
+      glare?.add({
         at,
         colour: red ? tail : headlight,
         power,
@@ -376,7 +385,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
       at.set(f.x - view.origin.x, f.y, f.z - view.origin.z)
       const distance = at.distanceTo(camera.position)
       if (distance > 260) continue
-      glare.add({
+      glare?.add({
         at,
         colour: tube,
         power: night * 0.4 * through(distance, view.fogDensity, at.y) * (1 - smooth(distance, 180, 260)),
@@ -390,7 +399,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
   /** Other lamps that glare, asked every frame to add their own. */
   type Emitter = (add: (g: Glare) => void, view: PostView, camera: T.PerspectiveCamera) => void
   const emitters: Emitter[] = []
-  const addGlare = (g: Glare) => glare.add(g)
+  const addGlare = (g: Glare) => glare?.add(g)
 
   // ------------------------------------------------------------------- frame
   const travel = new T.Vector3(),
@@ -429,18 +438,22 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     }
     moveBlur(view)
     currentFog = view.fogDensity
-    const prefilter = glow.material.uniforms
-    prefilter.depthBuffer.value = (composer as unknown as { stableDepthTexture: T.Texture }).stableDepthTexture
-    prefilter.cameraNear.value = camera.near
-    prefilter.cameraFar.value = camera.far
-    prefilter.fogDensity.value = view.fogDensity
-    prefilter.exposure.value = renderer.toneMappingExposure
-    glare.clear()
-    if (light) {
-      sunGlare()
-      trainGlare(halos, view)
-      stationGlare(view)
-      for (const emit of emitters) emit(addGlare, view, camera)
+    if (glow) {
+      const prefilter = glow.material.uniforms
+      prefilter.depthBuffer.value = (composer as unknown as { stableDepthTexture: T.Texture }).stableDepthTexture
+      prefilter.cameraNear.value = camera.near
+      prefilter.cameraFar.value = camera.far
+      prefilter.fogDensity.value = view.fogDensity
+      prefilter.exposure.value = renderer.toneMappingExposure
+    }
+    if (glare) {
+      glare.clear()
+      if (light) {
+        sunGlare()
+        trainGlare(halos, view)
+        stationGlare(view)
+        for (const emit of emitters) emit(addGlare, view, camera)
+      }
     }
     renderer.autoClear = false
     composer.render(dt)
@@ -524,18 +537,22 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
       camera.updateMatrixWorld()
       moveBlur(view)
       currentFog = view.fogDensity
-      const prefilter = glow.material.uniforms
-      prefilter.depthBuffer.value = (composer as unknown as { stableDepthTexture: T.Texture }).stableDepthTexture
-      prefilter.cameraNear.value = camera.near
-      prefilter.cameraFar.value = camera.far
-      prefilter.fogDensity.value = view.fogDensity
-      prefilter.exposure.value = renderer.toneMappingExposure
-      glare.clear()
-      if (light) {
-        sunGlare()
-        trainGlare(halos, view)
-        stationGlare(view)
-        for (const emit of emitters) emit(addGlare, view, camera)
+      if (glow) {
+        const prefilter = glow.material.uniforms
+        prefilter.depthBuffer.value = (composer as unknown as { stableDepthTexture: T.Texture }).stableDepthTexture
+        prefilter.cameraNear.value = camera.near
+        prefilter.cameraFar.value = camera.far
+        prefilter.fogDensity.value = view.fogDensity
+        prefilter.exposure.value = renderer.toneMappingExposure
+      }
+      if (glare) {
+        glare.clear()
+        if (light) {
+          sunGlare()
+          trainGlare(halos, view)
+          stationGlare(view)
+          for (const emit of emitters) emit(addGlare, view, camera)
+        }
       }
       const out: { name: string; ms: number; calls: number; tris: number }[] = []
       const passes = (composer as unknown as { passes: { name: string; enabled: boolean; needsSwap: boolean; renderToScreen: boolean; render: (...a: unknown[]) => void }[] }).passes

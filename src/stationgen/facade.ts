@@ -75,7 +75,7 @@ function windowRow(ctx: Ctx, s: number, X: number, z0: number, z1: number, y0: n
   if (o.louvre) ctx.box(gx - 0.03, gx + 0.03, y0, y1, z0, z1, C.louvre)
   // the window's own night brightness (read from aLit by the shader)
   else ctx.box(gx - 0.02, gx + 0.02, y0, y1, z0, z1, lit(C.window, hash(Math.round(z0 * 10), s, Math.round(y0 * 10))))
-  const n = Math.max(2, Math.round((z1 - z0) / (o.pitch ?? 0.75)))
+  const n = Math.max(2, Math.round((z1 - z0) / (o.pitch ?? 1.5)))
   const fx = s * (X - 0.12)
   for (let i = 1; i < n; i++) {
     const z = z0 + ((z1 - z0) * i) / n
