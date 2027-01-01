@@ -221,7 +221,7 @@ export function roof(ctx: Ctx, spec: StationSpec) {
     // one tube from pier to pier: column, bend, arch, bend, column
     const path = fullArch(z, [v3(-cx, y0, z)])
     path.push(v3(cx, y0, z))
-    ctx.pipe(path, ARCH.r, C.steelWhite, 8)
+    ctx.pipe(path, ARCH.r, C.steelWhite, 6)
     for (const s of [-1, 1]) {
       // pedestal plate on the pier
       ctx.box(s * cx - 0.4, s * cx + 0.4, y0, y0 + 0.15, z - Math.min(0.4, half), z + Math.min(0.4, half), C.steelGrey)
@@ -236,11 +236,11 @@ export function roof(ctx: Ctx, spec: StationSpec) {
         const t = i / 5
         br.push(new T.Vector3().addScaledVector(P0, (1 - t) ** 2).addScaledVector(Pc, 2 * (1 - t) * t).addScaledVector(P2, t * t))
       }
-      ctx.pipe(br, 0.16, C.steelWhite, 6)
+      ctx.pipe(br, 0.16, C.steelWhite, 4)
     }
   }
   // arches at mid-bay, from the edge beam
-  for (let i = 0; i < frames.length - 1; i++) ctx.pipe(fullArch((frames[i] + frames[i + 1]) / 2, []), ARCH.r * 0.9, C.steelWhite, 6)
+  for (let i = 0; i < frames.length - 1; i++) ctx.pipe(fullArch((frames[i] + frames[i + 1]) / 2, []), ARCH.r * 0.9, C.steelWhite, 4)
   // short struts from every arch up to the purlins, and from the crown to the ridge cap
   for (const z of archLines(spec))
     for (const s of [-1, 1]) {
@@ -250,7 +250,7 @@ export function roof(ctx: Ctx, spec: StationSpec) {
   // purlins under the sheet (dark lines along the roof in both photos)
   for (const x of [2.9, ...purlinX, 9.8]) for (const s of [-1, 1]) ctx.box(s * x - 0.07, s * x + 0.07, y(x) - 0.4, y(x) - 0.17, -L2, L2, C.steelGrey)
   // eave tube carrying the outward branches
-  for (const s of [-1, 1]) ctx.tube(v3(s * (E - 0.8), y(E - 0.8) - 0.4, -L2), v3(s * (E - 0.8), y(E - 0.8) - 0.4, L2), 0.14, C.steelWhite, 8)
+  for (const s of [-1, 1]) ctx.tube(v3(s * (E - 0.8), y(E - 0.8) - 0.4, -L2), v3(s * (E - 0.8), y(E - 0.8) - 0.4, L2), 0.14, C.steelWhite, 6)
 
   // ridge truss over the arches (roof-type1-roofless-frames.png): bottom chord on the arch crowns,
   // two top chords under the ridge light, a V on every half bay
@@ -260,8 +260,8 @@ export function roof(ctx: Ctx, spec: StationSpec) {
       yt = y(half) + 0.3
     const z0 = -d.length / 2,
       z1 = d.length / 2
-    for (const s of [-1, 1]) ctx.tube(v3(s * half, yt, z0), v3(s * half, yt, z1), 0.07, C.steelWhite, 6, true)
-    ctx.tube(v3(0, yb, z0), v3(0, yb, z1), 0.09, C.steelWhite, 6, true)
+    for (const s of [-1, 1]) ctx.tube(v3(s * half, yt, z0), v3(s * half, yt, z1), 0.07, C.steelWhite, 4, true)
+    ctx.tube(v3(0, yb, z0), v3(0, yb, z1), 0.09, C.steelWhite, 4, true)
     const step = d.bay / 2
     for (let z = z0; z < z1 - 1e-3; z += step)
       for (const s of [-1, 1]) {
@@ -280,14 +280,14 @@ export function roof(ctx: Ctx, spec: StationSpec) {
       top.push(v3(x, y(x) - 0.3, z))
       bot.push(v3(x, y(x) - 1.25, z))
     }
-    ctx.pipe(top, 0.11, C.steelWhiteOut, 6)
-    ctx.pipe(bot, 0.11, C.steelWhiteOut, 6)
+    ctx.pipe(top, 0.11, C.steelWhiteOut, 5)
+    ctx.pipe(bot, 0.11, C.steelWhiteOut, 5)
     for (let i = 0; i < n; i++) ctx.tube(i % 2 ? top[i] : bot[i], i % 2 ? bot[i + 1] : top[i + 1], 0.045, C.steelWhiteOut, 4, false)
   }
 
   for (const s of [-1, 1]) {
     // edge beam along the column heads, where the bends start (carries the mid-bay arches)
-    ctx.tube(v3(s * cx, A.y0, -d.length / 2), v3(s * cx, A.y0, d.length / 2), 0.15, C.steelWhite, 8)
+    ctx.tube(v3(s * cx, A.y0, -d.length / 2), v3(s * cx, A.y0, d.length / 2), 0.15, C.steelWhite, 6)
     // V braces from the columns up to the edge beam at mid-bay (Farmgate side elevation)
     for (const { z } of pierLines(spec))
       for (const dz of [-1, 1]) {

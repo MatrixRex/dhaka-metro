@@ -2,6 +2,7 @@
 // one mapped building; position, footprint size, orientation and facing come from the
 // OSM footprint through src/landmarks.data.ts. All textures are painted in code.
 import * as T from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { createGlassMaterial } from './glass/material'
 import { reflect } from './nightlight'
 import { GROUND } from './city'
@@ -917,6 +918,39 @@ export function createLandmarks(scene: T.Object3D) {
     if (build) build(group, site)
     for (const child of group.children) child.updateMatrix()
     root.add(group)
+  }
+  // Merge matte/metal/glass meshes across all landmarks into 3 shared draws (HLOD-style batch).
+  const byMat = new Map<T.Material, T.BufferGeometry[]>()
+  const drop: T.Mesh[] = []
+  root.updateMatrixWorld(true)
+  for (const group of root.children) {
+    for (const child of [...group.children]) {
+      const m = child as T.Mesh
+      if (!m.isMesh) continue
+      const mat = m.material
+      if (mat === matteMaterial || mat === metalMaterial || mat === glassMaterial) {
+        const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()
+        g.applyMatrix4(m.matrixWorld)
+        let list = byMat.get(mat)
+        if (!list) byMat.set(mat, (list = []))
+        list.push(g)
+        drop.push(m)
+      }
+    }
+  }
+  for (const m of drop) {
+    m.geometry.dispose()
+    m.removeFromParent()
+  }
+  for (const [mat, list] of byMat) {
+    const merged = mergeGeometries(list, false)
+    for (const g of list) g.dispose()
+    if (!merged) continue
+    const mesh = new T.Mesh(merged, mat)
+    mesh.name = mat === matteMaterial ? 'landmarks-matte' : mat === metalMaterial ? 'landmarks-metal' : 'landmarks-glass'
+    mesh.matrixAutoUpdate = false
+    mesh.updateMatrix()
+    root.add(mesh)
   }
   scene.add(root)
   return root

@@ -45,6 +45,8 @@ export interface LodItemSpec {
   fade?: boolean
   /** Optional triangle counts per level for diagnostics. */
   triangles?: number[]
+  /** Optional dynamic minimum LOD level (e.g. skip LOD0 on Low/iGPU for very heavy assets). */
+  minLod?: () => number
   /** Whether to manage castShadow automatically using class/quality shadowMaxLod. */
   manageShadows?: boolean
 }
@@ -265,6 +267,10 @@ export class LodController {
         ).level
       } else {
         target = pickDistanceLod(dist, item.fade.to, spec.lodClass, levelCount, prof).level
+      }
+      if (target >= 0 && spec.minLod && this.forceLod === null) {
+        const floor = spec.minLod()
+        if (target < floor) target = Math.min(floor, levelCount - 1)
       }
 
       const isActive = stepFade(

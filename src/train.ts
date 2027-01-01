@@ -385,7 +385,15 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
       c.bounds.getCenter(plantDist)
       return plantDist.distanceTo(cam.position) > 45 ? 1 : 0
     })
-    lastPlantKey = plantLevel.reduce((k, v) => k * 3 + v, 0)
+    // On Low/iGPU, drop distant car bogies/bodies (RunningGear/Stainless) to LOD1 past 28 m.
+    const lowCarLevel = cars.map((c, idx) => {
+      if (selected[idx] !== 0 || !lowPlant || !cam) return selected[idx]
+      c.bounds.getCenter(plantDist)
+      return plantDist.distanceTo(cam.position) > 28 ? 1 : 0
+    })
+    lastPlantKey =
+      plantLevel.reduce((k, v) => k * 3 + v, 0) * 729 +
+      lowCarLevel.reduce((k, v) => k * 3 + v, 0)
     train.bellows.select(Math.min(...selected))
     for (const c of cars) c.collector?.select(selected[c.i])
     for (const { mesh, members, level, partName, slide, cab, door, at } of batches) {
@@ -394,6 +402,8 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
         if (cabOnly && i > 0) continue
         if (partName === 'Plant') {
           if (plantLevel[i] !== level) continue
+        } else if (partName === 'RunningGear' || partName === 'Stainless') {
+          if (lowCarLevel[i] !== level) continue
         } else if (!levels[level].visible) continue
         for (const p of at) {
           if (door && side > 0) {
@@ -482,6 +492,13 @@ export function createTrain(_steel: T.Material, glass: T.Material, ...fittings: 
         const pl = sel !== 0 ? sel : lowPlant ? 1 : c.bounds.getCenter(plantDist).distanceTo(camera.position) > 45 ? 1 : 0
         plantKey = plantKey * 3 + pl
       }
+      let lowCarKey = 0
+      for (const c of cars) {
+        const sel = c.levels.findIndex((l) => l.visible)
+        const cl = sel !== 0 || !lowPlant ? sel : c.bounds.getCenter(plantDist).distanceTo(camera.position) > 28 ? 1 : 0
+        lowCarKey = lowCarKey * 3 + cl
+      }
+      plantKey = plantKey * 729 + lowCarKey
       if (last !== selection || lastPlantKey !== plantKey || lastCabOnly !== cabOnly) refresh(camera, cabOnly)
       const max = resolveClassRule('large').shadowMaxLod
       if (max !== shadowLevel) {

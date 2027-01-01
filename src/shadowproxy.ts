@@ -212,10 +212,9 @@ export function createShadowScene(renderer: T.WebGLRenderer, scene: T.Scene, wor
   world.add(shade)
 
   const seen = new WeakSet<T.Object3D>([root])
-  /** Lets scenery that has just appeared receive shadows, and instances and landmarks cast. */
+  /** Lets scenery that has just appeared receive shadows, and instances cast. */
   function flag(object: T.Object3D, cast: boolean) {
     if (object.userData.ownShadows) return
-    cast ||= object.name === 'Landmarks'
     const mesh = object as T.Mesh
     const type = (mesh.material as T.Material | undefined)?.type
     if (type === 'MeshLambertMaterial' || type === 'MeshStandardMaterial') {

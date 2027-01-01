@@ -18,7 +18,6 @@ import {
   advertBoard,
   bollard,
   boomBarrier,
-  cable,
   cableCoil,
   drainGrate,
   isMessyPole,
@@ -514,47 +513,39 @@ export function placeProps(network: RoadNetwork, options: PropOptions = {}): Pie
         // The messy poles' extra cables only between two messy poles: both ends have their clamps.
         const both = a.messy && b.messy
         const ground = Math.min(a.m.elements[13], b.m.elements[13])
-        // Wires at both levels, so that they do not all vanish where the poles turn simple. LOD1 draws
-        // fewer of them, each one flat ribbon (two triangles a segment) with fewer segments: the power
-        // lines, the bundles as one wider ribbon, and every other thin cable; no coils.
+        // Wires at both levels, so that they do not all vanish where the poles turn simple.
+        // Use flat tilted ribbons (2 tris/seg) for power lines, telecom singles, and bundles so
+        // they stay cheap on iGPUs and avoid sub-pixel tube aliasing at street/deck distance.
         push(seg, NEAR | MID, (out, lod, ox, oz) => {
           const shift = new T.Vector3(ox, 0, oz)
           POLE.wires.forEach((w, j) => {
             if (w.messy && !both) return
-            if (lod === 'mid') {
-              const bundle = j >= POLE.power && w.r >= 0.03
-              if (j >= POLE.power && !bundle && j % 2) return
-              const from = new T.Vector3(w.x, w.y, 0).applyMatrix4(a.m).sub(shift),
-                to = new T.Vector3(w.x, w.y, 0).applyMatrix4(b.m).sub(shift)
-              const droop = j >= POLE.power && hash01(j, key, 7) < 0.18 ? 1.7 : 1
-              const sag = Math.min(w.sag * loose * (span / 35) * (0.75 + 0.5 * hash01(j, key)) * droop, Math.min(from.y, to.y) - ground - 3.2)
-              // Darker than the round cables: a flat ribbon catches the sky and the sun and reads brown.
-              wire(out, from, to, Math.max(0, sag), bundle ? w.r * 1.5 : w.r, sag > 1.2 ? 6 : 4, MID_WIRE)
-              return
-            }
+            const bundle = j >= POLE.power && w.r >= 0.03
+            if (lod === 'mid' && j >= POLE.power && !bundle && j % 2) return
             const from = new T.Vector3(w.x, w.y, 0).applyMatrix4(a.m).sub(shift),
               to = new T.Vector3(w.x, w.y, 0).applyMatrix4(b.m).sub(shift)
             // Some cables droop a lot; none comes lower than 3.2 m over the footpath.
             const droop = j >= POLE.power && hash01(j, key, 7) < 0.18 ? 1.7 : 1
             const sag = Math.min(w.sag * loose * (span / 35) * (0.75 + 0.5 * hash01(j, key)) * droop, Math.min(from.y, to.y) - ground - 3.2)
-            const segments = Math.round(T.MathUtils.clamp(5 + sag * 2.2, 6, 12))
-            if (j < POLE.power) wire(out, from, to, Math.max(0, sag), w.r, segments)
-            else if (w.r < 0.03) cable(out, from, to, Math.max(0, sag), w.r, segments)
-            else
-              // A bundle: three cables one over another, sagging nearly together.
-              for (let n = 0; n < 3; n++) {
-                const off = new T.Vector3(0, (n - 1) * w.r * 0.9, 0)
-                cable(out, from.clone().add(off), to.clone().add(off), Math.max(0, sag * (1 + (n - 1) * 0.04)), w.r * 0.55, segments)
-              }
-            // Now and then a coil of spare cable hung on a cable mid-span.
-            if (j >= POLE.power && hash01(j, key, 9) < (both ? 0.09 : 0.04)) {
+            const clampedSag = Math.max(0, sag)
+            if (lod === 'mid') {
+              // Darker than the round cables: a flat ribbon catches the sky and the sun and reads brown.
+              wire(out, from, to, clampedSag, bundle ? w.r * 1.5 : w.r, clampedSag > 1.5 ? 4 : 3, MID_WIRE)
+              return
+            }
+            const segments = Math.round(T.MathUtils.clamp(3 + clampedSag * 1.1, 4, 6))
+            if (j < POLE.power) wire(out, from, to, clampedSag, w.r, segments)
+            else if (bundle) wire(out, from, to, clampedSag, w.r * 1.55, segments)
+            else wire(out, from, to, clampedSag, w.r * 1.15, segments)
+            // Now and then a single-loop coil of spare cable hung on a cable mid-span.
+            if (j >= POLE.power && hash01(j, key, 9) < (both ? 0.05 : 0.025)) {
               const t = 0.3 + hash01(j, key, 10) * 0.4
               const top = from.clone().lerp(to, t)
-              top.y = from.y + (to.y - from.y) * t - 4 * Math.max(0, sag) * t * (1 - t) - w.r
+              top.y = from.y + (to.y - from.y) * t - 4 * clampedSag * t * (1 - t) - w.r
               const along = to.clone().sub(from).setY(0).normalize()
               const turn = (hash01(j, key, 11) < 0.5 ? 1 : -1) * (0.9 + hash01(j, key, 12) * 0.4)
               const across = along.applyAxisAngle(new T.Vector3(0, 1, 0), turn)
-              cableCoil(out, top, across, new T.Vector3(0, -1, 0), 0.18 + hash01(j, key, 13) * 0.14, 2, 0.012, j * 977 + key)
+              cableCoil(out, top, across, new T.Vector3(0, -1, 0), 0.18 + hash01(j, key, 13) * 0.14, 1, 0.014, j * 977 + key, 6, 3)
             }
           })
         })

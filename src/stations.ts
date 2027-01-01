@@ -13,7 +13,7 @@ import {
 import type { MatKey } from './stationgen/geom'
 import { centreS, dimsOf, halfOf } from './stationsite'
 import { namesOf, specOf, stationRecords, type StationMade, type StationRecord } from './stationmeshes'
-import { LodController } from './lod/index'
+import { getActiveProfile, LodController } from './lod/index'
 import { line6 } from './route'
 import { stations } from './sim'
 
@@ -133,9 +133,9 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
       return new T.Box3().setFromCenterAndSize(c, new T.Vector3(width, height, long))
     }
     const ways = () => spec.entrances.map((e) => box(-e.z, CENTRE_X + e.side * (e.x ?? STAIR_X), 30, 30))
-    const item = (levels: T.Group[], bounds: T.Box3[], counts: number[]) => {
+    const item = (levels: T.Group[], bounds: T.Box3[], counts: number[], minLod?: () => number) => {
       group.add(...levels)
-      unregister.push(lods.register({ id: en + ' ' + madeCount++, lodClass: 'large', levels, bounds, manageShadows: true, triangles: counts }))
+      unregister.push(lods.register({ id: en + ' ' + madeCount++, lodClass: 'large', levels, bounds, manageShadows: true, triangles: counts, minLod }))
     }
     if (model) {
       // Boxes along the line, which is not square to the world, one to each quarter.
@@ -148,8 +148,11 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
         return b
       })
       bounds.push(...ways())
-      item(shell, bounds, triangles[0])
-      item(inside, bounds, triangles[1])
+      // Uttara North LOD0 is 425k tris (36-sided columns, bolted shoes, 12-sided struts);
+      // use its clean LOD1 shell (8-sided columns, 5-sided struts) on Low/iGPU.
+      const lowMinLod = () => (getActiveProfile().distanceScale < 0.65 ? 1 : 0)
+      item(shell, bounds, triangles[0], lowMinLod)
+      item(inside, bounds, triangles[1], lowMinLod)
     } else if (shell[0].children.length) item(shell, ways(), entranceTriangles)
     done = true
   } finally {
