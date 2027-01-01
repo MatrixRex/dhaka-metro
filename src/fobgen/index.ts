@@ -12,7 +12,7 @@ import type { Arm, Crossing, JunctionSpec, Overbridge, OverbridgeSpec, Stairs, S
 
 export * from './types.ts'
 
-type Detail = 'near' | 'mid' | 'far'
+type Detail = 'LOD0' | 'LOD1' | 'LOD2'
 
 const SCHEMES = [
   { steel: '#6c7d72', trim: '#8d9a90', roof: '#8c3a30' },
@@ -71,16 +71,16 @@ function beam(mb: MeshBuilder, a: T.Vector3, b: T.Vector3, wide: number, deep: n
 function column(kit: Kit, x: number, z: number, top: number, r: number) {
   const { mb, detail, paint } = kit
   const size = r * 2
-  if (detail === 'far') {
+  if (detail === 'LOD2') {
     mb.box(x, top / 2, z, size, top, size, paint.steel, { top: false, bottom: false })
     return
   }
   const band = 0.2,
     foot = size + 0.22
   for (let i = 0; i < 3; i++) mb.box(x, band * (i + 0.5), z, foot, band, foot, i % 2 ? paint.white : paint.black, { bottom: false, top: i === 2 })
-  const segs = detail === 'near' ? 16 : 8
+  const segs = detail === 'LOD0' ? 16 : 8
   mb.cyl([x, 0.6, z], [x, top, z], r, r, segs, paint.steel, false)
-  if (detail === 'near') for (const y of [0.66, top - 0.06]) mb.cyl([x, y - 0.05, z], [x, y + 0.05, z], r + 0.05, r + 0.05, segs, paint.trim)
+  if (detail === 'LOD0') for (const y of [0.66, top - 0.06]) mb.cyl([x, y - 0.05, z], [x, y + 0.05, z], r + 0.05, r + 0.05, segs, paint.trim)
 }
 
 /**
@@ -127,7 +127,7 @@ function strip(mb: MeshBuilder, path: T.Vector3[], wide: number, deep: number, s
 function railing(kit: Kit, path: T.Vector3[]) {
   const { mb, detail, paint } = kit
   const up = (h: number) => path.map((p) => v(p.x, p.y + h, p.z))
-  if (detail === 'far') {
+  if (detail === 'LOD2') {
     strip(mb, up(0.6), 0.03, 0.8, paint.steel)
     return
   }
@@ -143,7 +143,7 @@ function railing(kit: Kit, path: T.Vector3[]) {
       const p = a.clone().lerp(b, i / posts)
       mb.box(p.x, p.y + 0.53, p.z, 0.075, 1.06, 0.075, paint.steel)
     }
-    if (detail !== 'near') continue
+    if (detail !== 'LOD0') continue
     const bars = Math.round(len / 0.16)
     for (let i = 1; i < bars; i++) {
       const p = a.clone().lerp(b, i / bars)
@@ -158,7 +158,7 @@ function lattice(kit: Kit, a: T.Vector3, b: T.Vector3) {
   const up = (p: T.Vector3, h: number) => v(p.x, p.y + h, p.z)
   const len = a.distanceTo(b)
   if (len < 0.1) return
-  if (detail === 'far') {
+  if (detail === 'LOD2') {
     beam(mb, up(a, SIDE * 0.55), up(b, SIDE * 0.55), 0.04, SIDE * 0.8, paint.steel)
     return
   }
@@ -169,12 +169,12 @@ function lattice(kit: Kit, a: T.Vector3, b: T.Vector3) {
   for (let i = 0; i <= panels; i++) {
     const p = a.clone().lerp(b, i / panels)
     beam(mb, up(p, 0), up(p, SIDE), 0.09, 0.08, paint.steel)
-    if (detail === 'near') beam(mb, up(p, 0.06), up(p, 0.24), 0.11, 0.2, paint.trim)
+    if (detail === 'LOD0') beam(mb, up(p, 0.06), up(p, 0.24), 0.11, 0.2, paint.trim)
     if (i === panels) break
     const q = a.clone().lerp(b, (i + 1) / panels)
     beam(mb, up(p, i % 2 ? SIDE : 0.08), up(q, i % 2 ? 0.08 : SIDE), 0.06, 0.07, paint.steel)
     // close-up: pickets so that nobody slips through the lattice
-    if (detail === 'near') {
+    if (detail === 'LOD0') {
       const bars = Math.round(p.distanceTo(q) / 0.17)
       for (let k = 1; k < bars; k++) {
         const c = p.clone().lerp(q, k / bars)
@@ -193,7 +193,7 @@ function deck(kit: Kit, x0: number, x1: number) {
     mid = (x0 + x1) / 2
   mb.box(mid, deckY - SLAB / 2, 0, len, SLAB, deckW + 0.12, paint.concrete)
   for (const z of [-half, half]) {
-    if (detail === 'far') {
+    if (detail === 'LOD2') {
       mb.box(mid, under - GIRDER / 2, z, len, GIRDER, 0.16, paint.steel)
       continue
     }
@@ -202,13 +202,13 @@ function deck(kit: Kit, x0: number, x1: number) {
     mb.box(mid, under - 0.03, z, len, 0.06, 0.2, paint.steel)
     mb.box(mid, under - GIRDER + 0.03, z, len, 0.06, 0.2, paint.steel)
   }
-  if (detail === 'far') return
+  if (detail === 'LOD2') return
   const bays = Math.max(1, Math.round(len / BAY)),
     step = len / bays
   for (let i = 0; i <= bays; i++) {
     const x = Math.min(x1 - 0.06, Math.max(x0 + 0.06, x0 + i * step))
     mb.box(x, under - 0.11, 0, 0.1, 0.2, deckW, paint.steel)
-    if (detail !== 'near') continue
+    if (detail !== 'LOD0') continue
     for (const z of [-half, half]) mb.box(x, under - GIRDER / 2, z, 0.05, GIRDER - 0.1, 0.16, paint.steel)
     // cross bracing under the deck
     if (i < bays) beam(mb, v(x, under - 0.3, i % 2 ? half : -half), v(x + step - 0.12, under - 0.3, i % 2 ? -half : half), 0.05, 0.05, paint.steel)
@@ -222,7 +222,7 @@ function canopy(kit: Kit, x0: number, x1: number) {
   const half = deckW / 2,
     lip = half + 0.28,
     eave = deckY + ROOF_H
-  const segs = detail === 'near' ? 12 : detail === 'mid' ? 5 : 2
+  const segs = detail === 'LOD0' ? 12 : detail === 'LOD1' ? 5 : 2
   const arc = (i: number) => {
     const t = -Math.PI / 2 + (i / segs) * Math.PI
     return v(0, eave - 0.12 + VAULT * Math.cos(t), lip * Math.sin(t))
@@ -233,7 +233,7 @@ function canopy(kit: Kit, x0: number, x1: number) {
   const smooth = (i: number) => v(0, lip * Math.cos(turn(i)), VAULT * Math.sin(turn(i))).normalize()
   const bays = Math.max(1, Math.round((x1 - x0) / BAY)),
     step = (x1 - x0) / bays
-  const sheets = detail === 'far' ? 1 : bays
+  const sheets = detail === 'LOD2' ? 1 : bays
   const sheet = (x1 - x0) / sheets
   for (let n = 0; n < sheets; n++) {
     const a = x0 + n * sheet,
@@ -253,11 +253,11 @@ function canopy(kit: Kit, x0: number, x1: number) {
       mb.polyWorld([drop(pts[3], np), drop(pts[2], nq), drop(pts[1], nq), drop(pts[0], np)], [ip, iq, iq, ip], under, [b, p.z, b, q.z, a, q.z, a, p.z])
     }
   }
-  if (detail === 'far') return
+  if (detail === 'LOD2') return
   for (let n = 0; n <= bays; n++) {
     const x = Math.min(x1 - 0.05, Math.max(x0 + 0.05, x0 + n * step))
     for (const z of [-half, half]) mb.box(x, deckY + ROOF_H / 2, z, 0.06, ROOF_H, 0.06, paint.white, { bottom: false })
-    if (detail === 'near') strip(mb, Array.from({ length: segs + 1 }, (_, i) => arc(i).setX(x).add(v(0, -0.06, 0))), 0.05, 0.05, paint.white, true)
+    if (detail === 'LOD0') strip(mb, Array.from({ length: segs + 1 }, (_, i) => arc(i).setX(x).add(v(0, -0.06, 0))), 0.05, 0.05, paint.white, true)
   }
   // the fascia hangs wholly below the sheet's edge
   const fascia = makeStyle(paint.roof.color, PART.paint, 1, paint.roof.seed)
@@ -267,13 +267,13 @@ function canopy(kit: Kit, x0: number, x1: number) {
 /** A trough of greenery hung on the outside of the lattice. */
 function planter(kit: Kit, x: number, z: number, face: number, rng: Rng) {
   const { mb, detail, paint, deckY } = kit
-  if (detail === 'far') return
+  if (detail === 'LOD2') return
   const y = deckY + 0.12,
     out = z + face * 0.24,
     w = rng.range(1.0, 1.7)
   mb.box(x, y, out, w, 0.26, 0.3, paint.trim)
-  const count = detail === 'near' ? Math.round(w * 55) : Math.round(w * 9)
-  const size = detail === 'near' ? 0.12 : 0.28
+  const count = detail === 'LOD0' ? Math.round(w * 55) : Math.round(w * 9)
+  const size = detail === 'LOD0' ? 0.12 : 0.28
   const height = rng.range(0.35, 0.85)
   const shades = LEAVES.map((c) => makeStyle(c, PART.plaster, 1, rng.next()))
   for (let i = 0; i < count; i++) {
@@ -294,7 +294,7 @@ function banner(kit: Kit, x: number, y: number, z: number, face: number, w: numb
   const { mb, detail } = kit
   const colour = BANNERS[rng.int(0, BANNERS.length - 1)]
   mb.box(x, y, z, w, h, 0.03, makeStyle(colour, PART.sign, 1, rng.next()))
-  if (detail !== 'near') return
+  if (detail !== 'LOD0') return
   const ink = makeStyle(colour === '#e8e4d8' || colour === '#d9d6cc' || colour === '#e0b52e' ? '#2b3440' : '#e9e6da', PART.sign, 1, rng.next())
   const front = z + face * 0.02
   const picture = w > h * 1.6 && rng.chance(0.7)
@@ -354,13 +354,13 @@ function stair(kit: Kit) {
     done += n
     const z1 = z + n * TREAD,
       y1 = y - n * rise
-    if (detail === 'far') beam(mb, v(0, y - 0.15, z), v(0, y1 - 0.15, z1), w, 0.25, paint.concrete)
+    if (detail === 'LOD2') beam(mb, v(0, y - 0.15, z), v(0, y1 - 0.15, z1), w, 0.25, paint.concrete)
     else
       for (let i = 0; i < n; i++) {
         const sz = z + TREAD * (i + 0.5),
           sy = y - rise * (i + 1)
         mb.box(0, sy - 0.025, sz, w - 0.1, 0.05, TREAD + 0.02, paint.tread)
-        if (detail === 'near') {
+        if (detail === 'LOD0') {
           mb.box(0, sy + rise / 2 - 0.035, sz - TREAD / 2, w - 0.1, rise, 0.02, paint.concrete)
           mb.box(0, sy + 0.004, sz + TREAD / 2 - 0.02, w - 0.1, 0.012, 0.05, paint.white)
         }
@@ -377,7 +377,7 @@ function stair(kit: Kit) {
   for (const e of [-1, 1]) {
     const ex = (e * (w - 0.08)) / 2
     const side = path.map((p) => v(ex, p.y, p.z))
-    if (detail !== 'far') strip(mb, side.map((p) => p.clone().setY(p.y - 0.14)), 0.09, 0.3, paint.steel)
+    if (detail !== 'LOD2') strip(mb, side.map((p) => p.clone().setY(p.y - 0.14)), 0.09, 0.3, paint.steel)
     railing(kit, side)
   }
   return { length: z, rest: stairRest(deckY) }
@@ -518,7 +518,7 @@ function tower(kit: Kit, size: number, seed: number) {
   mb.box(0, belt / 2, 0, size * 0.82, belt, size * 0.82, paint.brick, { bottom: false })
   mb.box(0, (belt + top) / 2, 0, size, top - belt, size, paint.clad)
   kit.columns.push({ x: 0, z: 0, size: size * 0.82 })
-  if (detail === 'far') return
+  if (detail === 'LOD2') return
   mb.box(0, belt, 0, size + 0.16, 0.14, size + 0.16, paint.white)
   mb.box(0, top - 0.06, 0, size + 0.12, 0.12, size + 0.12, paint.steel)
   const rng = new Rng(hashSeed(seed, 'tower'))
@@ -544,7 +544,7 @@ function tower(kit: Kit, size: number, seed: number) {
 
 function island(kit: Kit, radius: number) {
   const { mb, detail, paint } = kit
-  const n = detail === 'near' ? 48 : detail === 'mid' ? 24 : 12
+  const n = detail === 'LOD0' ? 48 : detail === 'LOD1' ? 24 : 12
   const at = (i: number, r: number, y: number) => v(Math.cos((i / n) * Math.PI * 2) * r, y, Math.sin((i / n) * Math.PI * 2) * r)
   for (let i = 0; i < n; i++) {
     mb.polyWorld([at(i, radius, 0.3), v(0, 0.3, 0), at(i + 1, radius, 0.3)], v(0, 1, 0), paint.tread)
@@ -573,7 +573,7 @@ function platformRadius(mouths: Mouth[]) {
 function dome(kit: Kit, { edge, axis }: Eave, eave: number) {
   const { mb, detail, paint } = kit
   const apex = VAULT + 0.25
-  const levels = detail === 'near' ? 6 : detail === 'mid' ? 3 : 1
+  const levels = detail === 'LOD0' ? 6 : detail === 'LOD1' ? 3 : 1
   const under = cloneStyle(paint.roof, { ao: 0.95 })
   // `f` runs from the apex (0) to the eave (1)
   const at = (e: T.Vector3, f: number) => v(e.x * f, eave + e.y + (apex - e.y) * Math.cos((f * Math.PI) / 2), e.z * f)
@@ -669,7 +669,7 @@ function platform(kit: Kit, mouths: Mouth[], radius: number) {
     if (open) continue
     beam(mb, lift(p, deckY - SLAB - GIRDER / 2), lift(q, deckY - SLAB - GIRDER / 2), 0.1, GIRDER, paint.steel)
     lattice(kit, lift(p, deckY), lift(q, deckY))
-    if (detail !== 'far' && kit.spec.roof !== false) for (const c of [p, q]) mb.box(c.x, deckY + (ROOF_H - 0.14) / 2, c.z, 0.08, ROOF_H - 0.14, 0.08, paint.white, { bottom: false })
+    if (detail !== 'LOD2' && kit.spec.roof !== false) for (const c of [p, q]) mb.box(c.x, deckY + (ROOF_H - 0.14) / 2, c.z, 0.08, ROOF_H - 0.14, 0.08, paint.white, { bottom: false })
   }
 }
 
@@ -772,14 +772,14 @@ function buildLod(spec: OverbridgeSpec, detail: Detail) {
 }
 
 export function buildOverbridge(spec: OverbridgeSpec): Overbridge {
-  const near = buildLod(spec, 'near')
+  const lod0 = buildLod(spec, 'LOD0')
   return {
-    lods: { near: near.lod, mid: buildLod(spec, 'mid').lod, far: buildLod(spec, 'far').lod },
-    deckY: near.deckY,
-    height: near.deckY + (spec.roof !== false ? ROOF_H + VAULT + 0.3 : SIDE),
-    bays: near.info.bays,
-    spans: near.info.spans,
-    columns: near.columns,
+    lods: { LOD0: lod0.lod, LOD1: buildLod(spec, 'LOD1').lod, LOD2: buildLod(spec, 'LOD2').lod },
+    deckY: lod0.deckY,
+    height: lod0.deckY + (spec.roof !== false ? ROOF_H + VAULT + 0.3 : SIDE),
+    bays: lod0.info.bays,
+    spans: lod0.info.spans,
+    columns: lod0.columns,
   }
 }
 

@@ -19,9 +19,9 @@ import {
 
 const VIADUCT_LOD = LOD_CONFIG.overrides.viaduct
 
-/** 0 near (full detail), 1 mid, 2 far. */
+/** 0 LOD0 (full detail), 1 LOD1, 2 LOD2. */
 export type Detail = 0 | 1 | 2
-export const LOD_NAMES = ['near', 'mid', 'far'] as const
+export const LOD_NAMES = ['LOD0', 'LOD1', 'LOD2'] as const
 
 /** A buffer that also records each vertex's chainage (the Ctx's anchor when it was written). */
 export class VBuffer extends GeomBuffer {

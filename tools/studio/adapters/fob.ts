@@ -13,7 +13,7 @@ import type { CameraPreset, StudioAdapter } from './types'
 
 type ShapeMode = 'straight' | 'x'
 type XStairsMode = 'one' | 'two'
-type DetailLod = 'near' | 'mid' | 'far'
+type DetailLod = 'LOD0' | 'LOD1' | 'LOD2'
 
 const STAIRS_OPTIONS: { text: string; value: Stairs }[] = [
   { text: 'Back (-Z)', value: 'back' },
@@ -76,7 +76,7 @@ export const adapter: StudioAdapter = {
       roof: true,
       banners: true,
       planters: true,
-      lod: 'near' as DetailLod,
+      lod: 'LOD0' as DetailLod,
       weather: 0.65,
     }
 
@@ -293,9 +293,9 @@ export const adapter: StudioAdapter = {
     renderFolder.addBinding(state, 'lod', {
       label: 'LOD',
       options: [
-        { text: 'Near', value: 'near' },
-        { text: 'Mid', value: 'mid' },
-        { text: 'Far', value: 'far' },
+        { text: 'LOD0', value: 'LOD0' },
+        { text: 'LOD1', value: 'LOD1' },
+        { text: 'LOD2', value: 'LOD2' },
       ],
     })
     const weatherBinding = renderFolder.addBinding(state, 'weather', {

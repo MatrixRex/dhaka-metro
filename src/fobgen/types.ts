@@ -62,7 +62,7 @@ export type JunctionSpec = Style & {
 export type OverbridgeSpec = StraightSpec | JunctionSpec
 
 export type Overbridge = {
-  lods: { near: LodGeometry; mid: LodGeometry; far: LodGeometry }
+  lods: { LOD0: LodGeometry; LOD1: LodGeometry; LOD2: LodGeometry }
   /** walking surface height */
   deckY: number
   /** top of the whole structure */

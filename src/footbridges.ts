@@ -62,7 +62,7 @@ export function createFootbridges(scene: T.Object3D, materials: BuildingMaterial
     )
     const group = new T.Group()
     group.name = 'Footbridge ' + site.id
-    const levels = (['near', 'mid', 'far'] as const).map((lod, l) => {
+    const levels = (['LOD0', 'LOD1', 'LOD2'] as const).map((lod, l) => {
       const level = makeOverbridgeMesh(built, lod, materials)
       level.name = 'Footbridge_LOD' + l
       level.visible = l === 0
@@ -78,7 +78,7 @@ export function createFootbridges(scene: T.Object3D, materials: BuildingMaterial
       levels,
       bounds,
       manageShadows: true,
-      triangles: [built.lods.near.tris, built.lods.mid.tris, built.lods.far.tris],
+      triangles: [built.lods.LOD0.tris, built.lods.LOD1.tris, built.lods.LOD2.tris],
     })
     root.add(group)
     made.set(site.id, { site, built, group, levels, bounds, unregister })
