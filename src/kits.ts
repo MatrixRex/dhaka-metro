@@ -8,7 +8,6 @@ import { cngVariant } from './vehiclegen/cng.ts'
 import { setVehicleLight, vehicleLight } from './vehiclegen/shader.ts'
 import { VEHICLE_TYPES, type Lod, type VehicleType } from './vehiclegen/types.ts'
 import { TreeKit, loadTreeTextures, type TreeAsset } from './treegen/index'
-import { bakeTreeline, treelineUniforms } from './treegen/treeline'
 import { MODELS, type TreeSize } from './treeplan.ts'
 import { assetUrl } from './assets.ts'
 import { createBuildingMaterials } from './buildinggen/materials'
@@ -95,8 +94,6 @@ async function loadTrees(renderer: T.WebGLRenderer, mark?: Mark) {
     // Triangle statistics are only for the preview; the bake writes its own entry there.
     return { ...MODELS[i], near, mid, crown, height, drop, stats: {} } as unknown as TreeAsset
   })
-  // The distant rows, baked from the same trees, before their materials are patched for the game.
-  const treeline = { atlas: bakeTreeline(renderer, kit, assets), uniforms: treelineUniforms() }
   // No room left for spot light shadows in these shaders (spotless.ts).
   for (const m of [kit.materials.foliage, kit.materials.foliageKathbadam, kit.materials.barkBroad, kit.materials.barkPalm, kit.materials.barkKathbadam]) spotless(m)
   // The billboards are lit once, then dimmed and tinted by this as the day goes.
@@ -110,11 +107,11 @@ async function loadTrees(renderer: T.WebGLRenderer, mark?: Mark) {
     kit.bakeImpostor(asset, { sun, hemi }, { cell: 128, light })
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
-  mark?.('trees: treeline + billboard bake', true)
+  mark?.('trees: billboard bake', true)
   // The game draws with MSAA (post.ts); the billboard bake above does not.
   kit.materials.foliage.alphaToCoverage = true
   kit.materials.foliageKathbadam.alphaToCoverage = true
-  return { kit, assets, sizes, light, treeline }
+  return { kit, assets, sizes, light }
 }
 export type TreeModels = Awaited<ReturnType<typeof loadTrees>>
 
@@ -212,11 +209,6 @@ export async function loadKits(sun: T.Vector3, renderer: T.WebGLRenderer, mark?:
       setVehicleLight(light, s)
       fleet.contacts.material.uniforms.daylight.value = s.level
       const up = s.sunPower * Math.max(0, sun.y)
-      const line = trees.treeline.uniforms
-      line.uSunDir.value = sun
-      line.uSun.value.copy(s.sunColour).multiplyScalar(s.sunPower)
-      line.uSky.value.copy(s.sky).multiplyScalar(s.ambient)
-      line.uGroundLight.value.copy(s.ground).multiplyScalar(s.ambient)
       trees.light.value.set(
         (s.sky.r * s.ambient + s.sunColour.r * up) / reference.r,
         (s.sky.g * s.ambient + s.sunColour.g * up) / reference.g,

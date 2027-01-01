@@ -12,7 +12,6 @@ import { createTrees } from './trees'
 import { createFootbridges } from './footbridges'
 import { createWalls } from './walls'
 import { presentEntrances } from './stations'
-import { createTreeline } from './treeline'
 import type { FleetKit, View } from './kits'
 import {
   LOD_CONFIG,
@@ -64,7 +63,6 @@ export function cityStream(
   const footbridges = createFootbridges(scene, vehicles.buildings)
   const walls = createWalls(scene, roadData?.groundAt)
   const trees = createTrees(scene, corridor, vehicles.trees, roadData?.groundAt, roadData?.medianBushes)
-  const treeline = createTreeline(scene, corridor, vehicles.trees)
   // The new road network has its own traffic; the old road modes keep the lane followers.
   const dhaka = roadData && withTraffic
     ? createDhakaTraffic(scene, vehicles.fleet, roadData.network, { clock, islands: roadData.islands, corridor })
@@ -167,7 +165,6 @@ export function cityStream(
     trees.update(at, view)
     footbridges.update(at, view)
     walls.update(at, view)
-    treeline.update(at, view)
     traffic.update(at)
   }
 

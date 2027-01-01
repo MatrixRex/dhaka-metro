@@ -479,7 +479,7 @@ export async function scenery(
   // The building worker gets going at once, alongside the rest of the loading.
   city.buildings.prefetch(start)
   const line = stream(world, viaductMode === 'old')
-  mark('city scenery (areas, shore, landmarks, trees, treeline, traffic)')
+  mark('city scenery (areas, shore, landmarks, trees, traffic)')
   const total = line.pending(start)
   /** For the timings: how many of `all` were built. */
   const built = (done: number, all: number) => (nearOnly ? `${done} of ${all}` : `${all}`)
@@ -604,13 +604,13 @@ export async function scenery(
       roads?.update(p, far, Math.max(1, budget - (performance.now() - began)))
       yard?.update(Math.max(1, budget - (performance.now() - began)))
       // Stations are open-sided above the parapet: on Low, hide unseen street-level roads & walls,
-      // while keeping Buildings, Treeline, and Landmarks visible through the open arches.
+      // while keeping Buildings and Landmarks visible through the open arches.
       const showStreet = !opts?.hideOuterCity
       if (roads) roads.setVisible(showStreet)
       for (const child of world.children) {
         if (child.name === 'Walls') {
           child.visible = showStreet
-        } else if (child.name === 'Buildings' || child.name === 'Treeline' || child.name === 'Landmarks') {
+        } else if (child.name === 'Buildings' || child.name === 'Landmarks') {
           child.visible = true
         }
       }
