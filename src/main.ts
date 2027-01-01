@@ -3,28 +3,8 @@ import '@fontsource/noto-sans-bengali/bengali-700.css'
 import './style.css'
 import {
   createElement,
-  Trophy,
-  TrainFront,
-  Volume2,
-  VolumeX,
-  Camera,
-  Settings,
-  Pause,
-  Play,
-  MapPin,
-  ArrowUp,
-  ArrowDown,
-  DoorClosed,
-  Keyboard,
   X,
-  RotateCcw,
-  ChevronsUp,
-  ChevronsDown,
-  Bot,
-  Move3d,
-  Megaphone,
-  Route,
-  Map as MapIcon,
+  ArrowLeft,
 } from 'lucide'
 import { Service } from './service'
 import { Sim, stations } from './sim'
@@ -108,17 +88,7 @@ const clock = (seconds: number) =>
   Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0')
 const button = (id: string, title: string, svg: Parameters<typeof icon>[0]) =>
   `<button id="${id}" title="${title}" aria-label="${title}">${icon(svg)}</button>`
-const point = (v: number, r: number) => {
-  const a = ((v * 2.6 - 130) * Math.PI) / 180
-  return [110 + Math.sin(a) * r, 110 - Math.cos(a) * r]
-}
-const arc = (v: number, r: number) => `M${point(0, r)} A${r} ${r} 0 ${v > 69.23 ? 1 : 0} 1 ${point(v, r)}`
-const ticks = Array.from({ length: 51 }, (_, i) => {
-  const [x, y] = point(i * 2, 84),
-    [a, b] = point(i * 2, i % 5 ? 80 : 75),
-    [tx, ty] = point(i * 2, 64)
-  return `<line x1="${x}" y1="${y}" x2="${a}" y2="${b}" stroke="${i > 40 ? '#ff806e' : '#ebf4f7'}" stroke-width="${i % 5 ? 1 : 2}"/>${i % 10 ? '' : '<text x="' + tx + '" y="' + ty + '">' + i * 2 + '</text>'}`
-}).join('')
+const CAMERA_NAMES = ['Exterior', 'Driver Cab', 'Roof', 'Passenger']
 const controls = [
   ['A / D', 'Power up / brake'],
   ['F', 'Coast'],
@@ -136,25 +106,90 @@ const controls = [
   ['F2', 'Hide / show interface'],
   ['Esc', 'Pause / resume'],
 ]
+const notchLabel = (n: number) => (n === 0 ? 'Coast' : n === -8 ? 'EB' : n > 0 ? 'P' + n : 'B' + -n)
 $('hud').innerHTML = `
-
-<header>
-<div class="brand glass"><i>${icon(TrainFront)}</i><div>Dhaka Metro<small>MRT LINE 6</small></div></div>
-<div class="station glass"><div class="row"><div>${icon(MapPin)}</div><div class="grow"><small id="nextLabel">NEXT STATION</small><b id="stop"></b></div><strong id="distance"></strong></div><div class="track"><div id="progress"></div></div><div id="strip"></div><div class="ends"><span id="first"></span><span id="final"></span></div><div id="ahead"></div><div id="due"></div></div>
-<nav>${button('map', 'Map (M)', MapIcon)}${button('sound', 'Sound', Volume2)}${button('camera', 'Change camera (C)', Camera)}${button('auto', 'Automatic trains (O)', Bot)}${button('noclip', 'Free camera, for inspection (V)', Move3d)}${button('settings', 'Settings', Settings)}${button('pause', 'Pause (Esc)', Pause)}</nav>
-</header>
-<canvas id="minimap" title="Map (M)" aria-label="Map of the line around the train"></canvas>
-<div class="speed glass">
-<svg viewBox="0 0 220 220"><path d="${arc(100, 92)}" stroke="#ffffff38"/><path id="arc"/>${ticks}</svg>
-<div class="reading"><strong id="speed"></strong>km/h</div><div id="limit"></div></div>
-<div class="bottom"><button id="notice" aria-live="polite"></button><div id="modes"><button id="start" title="Assisted braking (Enter)">${icon(Play)}Practice</button><button id="challenge" class="glass">${icon(Trophy)}Timetable</button><button id="route" class="glass">${icon(Route)}Route</button></div>
-<div id="shortcuts" class="glass"><button id="help">${icon(Keyboard)} Controls</button><button id="horn"><kbd>H</kbd>${icon(Megaphone)} Horn</button><button id="open"><kbd>T</kbd> Doors</button></div></div>
-<div class="controller glass">
-<div class="row"><small>MASTER CONTROLLER</small><b id="state"></b></div>
-<div id="segments">${Array.from({ length: 13 }, (_, i) => `<button title="${i === 0 ? 'Emergency brake' : i < 8 ? 'Brake ' + (8 - i) : i === 8 ? 'Coast' : 'Power ' + (i - 8)}" data-notch="${i - 8}"></button>`).join('')}</div>
-<div class="pair"><button id="minus">${icon(ChevronsDown)}Brake <kbd>D</kbd></button><button id="plus">${icon(ChevronsUp)}Power <kbd>A</kbd></button></div>
-<div class="pair info"><button id="dir" title="Cycle direction at rest"></button><button id="doors"></button></div></div>
-<dialog><div class="row"><h2 id="title"></h2>${button('close', 'Close', X)}</div><article id="modal"></article><button id="back">Resume</button></dialog>`
+<section class="hud-top-left">
+  <div class="hud-eyebrow"><span class="hud-dot" id="eyebrowDot"></span><span id="nextLabel">APPROACHING</span><span id="due"></span></div>
+  <div class="hud-station"><span id="stop"></span><span class="bn" id="stopBn"></span></div>
+  <div class="hud-hairline"><div id="progress"></div></div>
+  <div class="hud-dist-row"><span id="distance"></span><span id="ahead"></span></div>
+</section>
+<div class="hud-top-right">
+  <button id="pause" class="hud-esc" title="Menu (Esc)" aria-label="Pause and open menu"><kbd>ESC</kbd>Menu</button>
+</div>
+<section class="hud-speed" id="speedWrap">
+  <strong id="speed"></strong>
+  <div class="hud-speed-side">
+    <div class="hud-limit-row"><span id="limit"></span><span>MAX</span></div>
+    <small>km/h</small>
+  </div>
+</section>
+<div class="hud-center">
+  <button id="notice" aria-live="polite"></button>
+</div>
+<section id="modes" class="main-menu" aria-label="Main menu">
+  <div class="mm-top">
+    <div class="mm-eyebrow"><span class="hud-dot"></span>MRT Line 6 · Dhaka</div>
+    <span class="mm-bn bn">ঢাকা মেট্রো রেল</span>
+  </div>
+  <h1 class="mm-title">Dhaka<br>Metro</h1>
+  <div class="mm-route" id="mmRoute"></div>
+  <nav class="mm-links">
+    <button id="start" class="mm-link primary" title="Assisted braking (Enter)">Drive</button>
+    <button id="challenge" class="mm-link">Timetable</button>
+    <button id="route" class="mm-link">Route</button>
+    <button id="menuMap" class="mm-link">Line Map</button>
+    <button id="menuSettings" class="mm-link">Settings</button>
+    <button id="menuControls" class="mm-link">Controls</button>
+  </nav>
+  <div class="mm-hint"><kbd>Enter</kbd> Drive <span>·</span> <kbd>M</kbd> Map <span>·</span> Drag to look</div>
+</section>
+<section class="hud-ctrl">
+  <div class="hud-notch-read">
+    <b id="state"></b>
+    <div class="hud-meta"><button id="dir" title="Cycle direction at rest"></button><span>·</span><button id="doors" title="Open / close doors (T)"></button></div>
+  </div>
+  <div id="segments" aria-label="Master controller">${Array.from({ length: 14 }, (_, i) => {
+    const n = i - 8
+    return `<button title="${n === -8 ? 'Emergency brake' : n < 0 ? 'Brake ' + -n : n === 0 ? 'Coast' : 'Power ' + n}" data-notch="${n}" class="${n === 0 ? 'zero' : ''}"></button>`
+  }).join('')}</div>
+</section>
+<dialog>
+  <div class="dlg-pause" id="pauseShell" hidden>
+    <div class="pd-left">
+      <small>DHAKA METRO · MRT LINE 6</small>
+      <h2 id="pauseTitle">Paused</h2>
+      <div class="pd-links">
+        <button class="pd-link primary" id="pResume">Resume</button>
+        <button class="pd-link" id="pRoute">Route</button>
+        <button class="pd-link" id="pMap">Line Map</button>
+        <button class="pd-link" id="pTimetable">Timetable Mode</button>
+        <button class="pd-link" id="pSettings">Settings &amp; Graphics</button>
+        <button class="pd-link" id="pControls">Controls</button>
+        <button class="pd-link" id="pRestart">Restart Run</button>
+      </div>
+    </div>
+    <div class="pd-right">
+      <button class="pd-row" id="pCam"><span>Camera (C)</span><b id="pCamVal"></b></button>
+      <button class="pd-row" id="pAuto"><span>Autopilot (O)</span><b id="pAutoVal"></b></button>
+      <button class="pd-row" id="pFly"><span>Free Camera (V)</span><b id="pFlyVal"></b></button>
+      <button class="pd-row" id="pSound"><span>Audio</span><b id="pSoundVal"></b></button>
+      <button class="pd-row" id="pTime"><span>Time of Day</span><b id="pTimeVal"></b></button>
+      <div class="pd-row static"><span>Next Stop</span><b id="pStopVal"></b></div>
+    </div>
+  </div>
+  <div class="dlg-sub" id="subShell">
+    <div class="sub-head">
+      <div><small id="subEyebrow">DHAKA METRO · MRT LINE 6</small><h2 id="title"></h2></div>
+      <div class="sub-head-btns">
+        <button id="subBack" class="sub-icon-btn" title="Back to menu" aria-label="Back to menu">${icon(ArrowLeft)}<span>Menu</span></button>
+        ${button('close', 'Close (Esc)', X)}
+      </div>
+    </div>
+    <article id="modal"></article>
+    <button id="back">Resume</button>
+  </div>
+</dialog>`
 const dialog = document.querySelector('dialog')!
 let view = 0,
   muted = false,
@@ -172,8 +207,6 @@ let auto: ReturnType<typeof autopilot> | undefined,
   finished = 0
 function setAuto(on: boolean) {
   if (on === !!auto) return
-  $('auto').classList.toggle('on', on)
-  $('auto').setAttribute('aria-pressed', String(on))
   finished = 0
   if (!on) {
     auto = undefined
@@ -193,17 +226,19 @@ function selfDrive() {
 }
 function toggleFly() {
   audio.horn(false)
-  $('noclip').classList.toggle('on', world.toggleFly(sim))
+  world.toggleFly(sim)
 }
 const mapState = () => ({ position: sim.position, from: sim.from, to: sim.to, next: sim.next })
 // Static HUD nodes only; dialog contents are rebuilt and looked up each time.
 const ui = Object.fromEntries(
   [
     'speed',
+    'speedWrap',
     'limit',
     'stop',
+    'stopBn',
     'nextLabel',
-    'arc',
+    'eyebrowDot',
     'distance',
     'progress',
     'state',
@@ -215,22 +250,14 @@ const ui = Object.fromEntries(
   ].map((id) => [id, $(id)]),
 )
 const notches = [...document.querySelectorAll<HTMLButtonElement>('[data-notch]')]
-let arcSpeed = -1,
-  arcOver: boolean | undefined
 const label = (id: string, t: string) => {
   const node = ui[id] ?? $(id)
   if (node.textContent !== t) node.textContent = t
 }
-let dots: HTMLElement[] = []
-function drawStrip() {
-  $('strip').innerHTML = stations
-    .slice(route.from, route.to + 1)
-    .map((s) => `<i title="${s.en}"></i>`)
-    .join('')
-  dots = [...$('strip').querySelectorAll('i')]
-  label('first', stations[route.from].en)
-  label('final', stations[route.to].en)
-}
+const distText = (d: number) =>
+  Math.abs(d) > 1000
+    ? (d / 1000).toFixed(2) + ' km'
+    : (Math.abs(d) < 15 ? Math.max(0, d).toFixed(1) : Math.round(d)) + ' m'
 function refresh() {
   const n = sim.notch,
     v = Math.round(sim.speed),
@@ -240,46 +267,37 @@ function refresh() {
   label('speed', String(v))
   label('limit', String(sim.limit))
   label('stop', station.en)
+  label('stopBn', station.bn)
+  if (inMenu() && world) {
+    const stops = route.to - route.from + 1
+    label('mmRoute', `${stations[route.from].en} → ${stations[route.to].en} · ${stops} stops · ${timeOfDay(world.clock.hour)}`)
+  }
+  ui.speedWrap.classList.toggle('over', sim.overspeed)
   const ahead = sim.upcoming
   label(
     'ahead',
     ahead && ahead.distance < 1000
-      ? 'Limit ' + ahead.limit + ' km/h in ' + Math.round(ahead.distance / 10) * 10 + ' m'
+      ? 'Limit ' + ahead.limit + ' in ' + Math.round(ahead.distance / 10) * 10 + ' m'
       : '',
   )
-  dots.forEach((dot, i) => {
-    const k = i + sim.from
-    const name = k < sim.next || (k === sim.next && sim.berthed) ? 'passed' : k === sim.next ? 'next' : ''
-    if (dot.className !== name) dot.className = name
-  })
-  label('nextLabel', sim.berthed ? 'AT PLATFORM' : 'NEXT STATION')
-  if (v !== arcSpeed) {
-    arcSpeed = v
-    ui.arc.setAttribute('d', arc(Math.min(100, v), 92))
-  }
-  if (sim.overspeed !== arcOver) {
-    arcOver = sim.overspeed
-    ui.arc.style.stroke = arcOver ? '#ff7967' : 'var(--green)'
-  }
-  label(
-    'distance',
-    Math.abs(d) > 1000
-      ? (d / 1000).toFixed(2) + ' km'
-      : (Math.abs(d) < 15 ? d.toFixed(1) : Math.round(d)) + ' m',
-  )
+  const tag = sim.berthed ? 'AT PLATFORM' : 'APPROACHING'
+  label('nextLabel', auto && !inMenu() ? tag + ' · AUTO' : tag)
+  ui.eyebrowDot.classList.toggle('warn', sim.overspeed)
+  label('distance', distText(d))
   ui.progress.style.width =
     Math.max(0, Math.min(100, ((sim.position - previous) / (station.at - previous)) * 100)) + '%'
-  label('state', n === 0 ? 'Coast' : n === -8 ? 'Emergency' : n > 0 ? 'P' + n : 'B' + -n)
-  ui.state.style.color = n < 0 ? '#ff9b83' : 'var(--green)'
+  label('state', notchLabel(n))
+  ui.state.className = n > 0 ? 'p' : n < 0 ? 'b' : ''
   for (const el of notches) {
     const k = Number(el.dataset.notch)
-    const name = k === 0 ? 'zero' : k < 0 && k >= n ? 'brake' : k > 0 && k <= n ? 'power' : ''
+    const name = k === 0 ? 'zero' : k < 0 && k >= n ? (n === -8 ? 'eb' : 'brake') : k > 0 && k <= n ? 'power' : ''
     if (el.className !== name) el.className = name
   }
-  const dir = ['Reverse', 'Neutral', 'Forward'][sim.reverser + 1],
-    door = sim.doors ? 'Open' : 'Closed'
-  if (ui.dir.textContent !== dir) ui.dir.innerHTML = icon(sim.reverser < 0 ? ArrowDown : ArrowUp) + dir
-  if (ui.doors.textContent !== door) ui.doors.innerHTML = icon(DoorClosed) + door
+  const dir = ['REV', 'N', 'FWD'][sim.reverser + 1],
+    door = sim.doors ? 'OPEN' : 'CLOSED'
+  label('dir', dir)
+  label('doors', door)
+  ui.doors.classList.toggle('open', sim.doors > 0)
   const due = service.due
   const arriving = service.results.find((r) => r.stop === sim.next)
   const countdown = clock(Math.ceil(Math.abs(due)))
@@ -288,50 +306,60 @@ function refresh() {
     sim.assisted
       ? ''
       : arriving
-        ? 'Stop score · ' + arriving.total + ' / 100'
-        : (due >= 0 ? 'Due in ' : 'Late by ') + countdown + '   ·   ' + service.score + ' pts',
+        ? '· ' + arriving.total + ' / 100'
+        : '· ' + (due >= 0 ? 'DUE ' : 'LATE ') + countdown + ' · ' + service.score + ' PTS',
   )
   let msg = sim.message
-  if (!msg && started) {
+  let keycap = ''
+  if (!msg && started && !inMenu()) {
     const approach = d * sim.reverser
-    if (sim.berthed)
-      msg = sim.doors
-        ? sim.dwell
-          ? 'Boarding · ' + Math.ceil(sim.dwell) + ' s'
-          : 'Press T to close doors'
-        : 'Press T to open doors'
-    else if (sim.overspeed) msg = 'Overspeed · Apply brakes'
-    else if (d < -6 && sim.reverser !== -1)
-      msg = sim.speed ? 'Stop and reverse to the marker' : 'Select reverse with S twice'
-    else if (!sim.speed && sim.reverser === 1 && n <= 0) msg = 'Press A to apply power'
-    else if (
+    if (sim.berthed) {
+      if (sim.doors) {
+        if (sim.dwell) msg = 'Boarding · ' + Math.ceil(sim.dwell) + ' s'
+        else {
+          msg = 'Close doors'
+          keycap = 'T'
+        }
+      } else {
+        msg = 'Open doors'
+        keycap = 'T'
+      }
+    } else if (sim.overspeed) {
+      msg = 'Overspeed · Apply brakes'
+      keycap = 'D'
+    } else if (d < -6 && sim.reverser !== -1) {
+      msg = sim.speed ? 'Stop and reverse to marker' : 'Select reverse'
+      keycap = sim.speed ? '' : 'S'
+    } else if (!sim.speed && sim.reverser === 1 && n <= 0) {
+      msg = 'Apply power'
+      keycap = 'A'
+    } else if (
       sim.assisted &&
       sim.notch === -5 &&
       approach >= 0 &&
       Math.abs(approach - sim.brakingDistance) < 6
-    )
-      msg = 'Hold B5 to stop at marker'
-    else if (sim.assisted && approach > 0 && sim.speed > 2 && approach < sim.brakingDistance + 65) {
+    ) {
+      msg = 'Hold B5 · Stop at marker'
+    } else if (sim.assisted && approach > 0 && sim.speed > 2 && approach < sim.brakingDistance + 65) {
       const gap = approach - sim.brakingDistance
-      msg =
-        gap > 5
-          ? 'Brake in ' + Math.round(gap) + ' m · Press B'
-          : gap < -5
-            ? 'Increase braking · Aim for ±6 m'
-            : n === -5
-              ? 'Hold B5 to stop at marker'
-              : 'Press B now · Station brake'
+      if (gap > 5) {
+        msg = 'Brake in ' + Math.round(gap) + ' m'
+        keycap = 'B'
+      } else if (gap < -5) {
+        msg = 'Increase braking · Aim ±6 m'
+        keycap = 'D'
+      } else if (n === -5) {
+        msg = 'Hold B5 · Stop at marker'
+      } else {
+        msg = 'Station brake'
+        keycap = 'B'
+      }
     }
   }
-  label('notice', msg)
-  maps?.mini($('minimap') as HTMLCanvasElement, mapState())
-  const action = msg.includes('Press B now')
-    ? 'b'
-    : msg.includes('Press T')
-      ? 't'
-      : msg.includes('Press A')
-        ? 'a'
-        : ''
+  const html = msg ? (keycap ? `<kbd>${keycap}</kbd>` : '') + `<span>${msg}</span>` : ''
+  if (ui.notice.innerHTML !== html) ui.notice.innerHTML = html
+  ui.notice.classList.toggle('warn', sim.overspeed && !sim.berthed)
+  const action = keycap ? keycap.toLowerCase() : ''
   ui.notice.toggleAttribute('disabled', !action)
   ui.notice.onclick = action ? () => drive(action) : null
   if (sim.complete && !paused && !auto) show('Run complete')
@@ -362,7 +390,6 @@ function reset() {
   service = new Service(targets, route.from)
   world.setTime(startTime().hour)
   world.rebuild(route.from)
-  drawStrip()
   started = false
   paused = false
   change(0)
@@ -370,14 +397,36 @@ function reset() {
   document.body.classList.remove('moving')
   refresh()
 }
+function syncPausePanel() {
+  label('pCamVal', CAMERA_NAMES[view] ?? 'Exterior')
+  label('pAutoVal', auto ? 'On' : 'Off')
+  $('pAutoVal').className = auto ? 'on' : ''
+  label('pFlyVal', world.flying ? 'Active' : 'Off')
+  $('pFlyVal').className = world.flying ? 'on' : ''
+  label('pSoundVal', muted ? 'Muted' : 'On')
+  $('pSoundVal').className = muted ? '' : 'on'
+  label('pTimeVal', timeOfDay(world.clock.hour) + ' · ' + (world.clock.frozen ? 'Freeze' : world.clock.speed + '×'))
+  label('pStopVal', stations[sim.next].en + ' · ' + distText(sim.distance))
+  label('pTimetable', sim.assisted ? 'Timetable Mode' : 'Practice Mode')
+  label('pResume', started ? 'Resume' : 'Continue')
+}
 function show(title: string) {
   paused = true
   audio.horn(false)
   // At once: a hidden tab draws no more frames.
   audio.hush()
+  const isPause = title === 'Paused'
+  dialog.classList.toggle('pause-mode', isPause)
   dialog.classList.toggle('wide', title === 'Map')
-  label('title', title)
+  $('pauseShell').hidden = !isPause
+  $('subShell').hidden = isPause
   document.body.classList.remove('immersive')
+  if (isPause) {
+    syncPausePanel()
+    if (!dialog.open) dialog.showModal()
+    return
+  }
+  label('title', title)
   let content = ''
   if (title === 'Map') content = '<canvas id="fullmap"></canvas><small>SCROLL TO ZOOM · DRAG TO PAN · M TO CLOSE</small>'
   else if (title === 'Controls')
@@ -445,8 +494,7 @@ function show(title: string) {
           '<p>Accuracy ' + r.accuracy + '/40 · Time ' + r.timing + '/35 · Comfort ' + r.comfort + '/25</p>'
     }
     content += '</div>'
-  } else
-    content = `<p>Line 6 · ${stations[sim.next].en} · ${Math.round(sim.speed)} km/h</p><button id="keys">${icon(Keyboard)} Controls</button><button id="reset">${icon(RotateCcw)} Restart run</button>`
+  }
   $('modal').innerHTML = content
   if ($('gpu')) label('gpu', world.api + ' · ' + world.gpu)
   document.querySelectorAll<HTMLButtonElement>('[data-level]').forEach(
@@ -531,6 +579,8 @@ function show(title: string) {
           begin()
         }
       : resume
+  const showBack = title !== 'Run complete' && !inMenu()
+  $('subBack').hidden = !showBack
   label(
     'back',
     title === 'Route'
@@ -580,42 +630,67 @@ function drive(key: string) {
 function bind() {
   $('start').onclick = () => {
     if (started) reset()
+    setAuto(false)
+    sim.assisted = true
     begin()
+    refresh()
   }
   $('challenge').onclick = () => show('Timetable')
   $('route').onclick = () => show('Route')
+  $('menuMap').onclick = () => show('Map')
+  $('menuSettings').onclick = () => show('Settings')
+  $('menuControls').onclick = () => show('Controls')
   $('pause').onclick = () => show('Paused')
-  $('map').onclick = $('minimap').onclick = () => show('Map')
-  $('help').onclick = () => show('Controls')
-  $('settings').onclick = () => show('Settings')
-  $('sound').onclick = () => {
+  $('pResume').onclick = resume
+  $('pRoute').onclick = () => show('Route')
+  $('pMap').onclick = () => show('Map')
+  $('pTimetable').onclick = () => {
+    if (sim.assisted) show('Timetable')
+    else {
+      reset()
+      sim.assisted = true
+      begin()
+      refresh()
+    }
+  }
+  $('pSettings').onclick = () => show('Settings')
+  $('pControls').onclick = () => show('Controls')
+  $('pRestart').onclick = reset
+  $('pCam').onclick = () => {
+    change((view + 1) % 4)
+    syncPausePanel()
+  }
+  $('pAuto').onclick = () => {
+    setAuto(!auto)
+    syncPausePanel()
+    refresh()
+  }
+  $('pFly').onclick = () => {
+    resume()
+    toggleFly()
+  }
+  $('pSound').onclick = () => {
     audio.start()
     muted = !muted
-    $('sound').innerHTML = icon(muted ? VolumeX : Volume2)
+    syncPausePanel()
   }
-  $('camera').onclick = () => change((view + 1) % 4)
-  $('auto').onclick = () => setAuto(!auto)
-  $('noclip').onclick = toggleFly
+  $('pTime').onclick = () => show('Settings')
+  $('subBack').onclick = () => show('Paused')
   $('close').onclick = $('back').onclick = resume
   dialog.oncancel = (e) => {
     e.preventDefault()
     resume()
   }
-  $('minus').onclick = () => drive('d')
-  $('plus').onclick = () => drive('a')
-  $('doors').onclick = $('open').onclick = () => drive('t')
+  $('doors').onclick = () => drive('t')
   $('dir').onclick = () => {
     begin()
     sim.setReverser(sim.reverser === -1 ? 1 : sim.reverser - 1)
+    refresh()
   }
-  $('horn').onpointerdown = (e) => {
-    $('horn').setPointerCapture(e.pointerId)
-    drive('h')
-  }
-  $('horn').onlostpointercapture = () => audio.horn(false)
   notches.forEach(
     (el) =>
       (el.onclick = () => {
+        setAuto(false)
         begin()
         sim.setNotch(Number(el.dataset.notch))
         refresh()
@@ -673,6 +748,10 @@ function bind() {
       return
     e.preventDefault()
     if (e.repeat && !['a', 'd'].includes(k)) return
+    if (k === 'enter' && inMenu()) {
+      $('start').click()
+      return
+    }
     if (k === 'escape') show('Paused')
     else if (k === '?') show('Controls')
     else if ('1234'.includes(k)) change(+k - 1)
@@ -729,18 +808,20 @@ async function init() {
   world = await createWorld(route.from, startTime(), quality)
   audio.setCity(buildCityDescription(world.corridor, world.roads))
   maps = createMapView(world.corridor, world.roads)
-  drawStrip()
   refresh()
   await world.prepare(sim)
   bind()
   await stage(100, 'Ready to drive', world.api)
-  $('load').remove()
+  const loadEl = $('load')
   if (import.meta.env.DEV) {
     import('./editor/sync').then((m) => m.startSync())
     import('./editor/overlay').then((m) => m.mountDevOverlay({ world, sim })).then(() => import('./editor/url-view')).then((m) => m.applyUrlView(world, sim))
   }
   selfDrive()
+  refresh()
   requestAnimationFrame(frame)
+  loadEl.classList.add('fade-out')
+  setTimeout(() => loadEl.remove(), 480)
 }
 init().catch((err) => {
   console.error(err)

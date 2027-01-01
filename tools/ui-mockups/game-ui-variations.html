@@ -1,0 +1,2948 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dhaka Metro · Modern Game UI Variations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Barlow:wght@400;500;600;700&family=Chakra+Petch:wght@500;600;700&family=Hind+Siliguri:wght@500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --mrt-green: #00a86b;
+    --mrt-bright: #1ce89a;
+    --mrt-deep: #004c33;
+    --mrt-red: #e53935;
+    --mrt-red-soft: #ff6e62;
+    --mrt-amber: #f5b700;
+    --mrt-white: #f4f8f7;
+    --ui-bg: #080d10;
+    --ui-panel: #0e161b;
+    --ui-border: rgba(255,255,255,0.1);
+    --ui-muted: #8ea3ac;
+    --ui-text: #eef5f4;
+  }
+
+  html, body {
+    background: var(--ui-bg);
+    color: var(--ui-text);
+    font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* ─────────────────────────────────────────────────────────────
+     WORKBENCH CHROME (Outside the 16:9 game viewport)
+     ───────────────────────────────────────────────────────────── */
+  .studio-bar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    padding: 10px 18px;
+    background: rgba(8, 13, 16, 0.94);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--ui-border);
+    overflow-x: auto;
+  }
+  .studio-title {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+  .studio-mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    background: linear-gradient(135deg, var(--mrt-green), #007249);
+    display: grid;
+    place-items: center;
+    box-shadow: 0 2px 12px rgba(0,168,107,0.35);
+    flex: none;
+  }
+  .studio-title h1 {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+  }
+  .studio-title span {
+    display: block;
+    font-size: 11px;
+    color: var(--ui-muted);
+    font-weight: 500;
+  }
+
+  .var-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    background: rgba(255,255,255,0.04);
+    padding: 4px;
+    border-radius: 10px;
+    border: 1px solid rgba(255,255,255,0.07);
+  }
+  .var-tab {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    color: #b4c5cc;
+    font: 600 11.5px/1 'Plus Jakarta Sans', system-ui, sans-serif;
+    padding: 7px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+  .var-tab:hover { color: #fff; background: rgba(255,255,255,0.07); }
+  .var-tab.active {
+    background: var(--mrt-green);
+    color: #031f14;
+    box-shadow: 0 2px 10px rgba(0,168,107,0.3);
+  }
+  .var-tab.active.before-tab {
+    background: #3d4d57;
+    color: #f4f8f7;
+    box-shadow: none;
+  }
+  .var-key {
+    font: 700 10px/1 'JetBrains Mono', monospace;
+    opacity: 0.65;
+    padding: 2px 4px;
+    border-radius: 3px;
+    background: rgba(0,0,0,0.22);
+  }
+
+  .quick-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .studio-btn {
+    appearance: none;
+    border: 1px solid var(--ui-border);
+    background: rgba(255,255,255,0.05);
+    color: var(--ui-text);
+    font: 600 11.5px/1 'Plus Jakarta Sans', system-ui, sans-serif;
+    padding: 8px 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    transition: all 0.16s ease;
+  }
+  .studio-btn:hover { background: rgba(255,255,255,0.11); border-color: rgba(255,255,255,0.22); }
+  .studio-btn.on {
+    background: rgba(28, 232, 154, 0.15);
+    border-color: rgba(28, 232, 154, 0.55);
+    color: var(--mrt-bright);
+  }
+  .studio-btn.primary {
+    background: var(--mrt-bright);
+    border-color: var(--mrt-bright);
+    color: #042116;
+  }
+  .studio-btn.primary:hover { background: #64ffc3; }
+
+  /* ─────────────────────────────────────────────────────────────
+     MAIN STAGE WRAPPER
+     ───────────────────────────────────────────────────────────── */
+  .stage-wrap {
+    max-width: 1460px;
+    margin: 0 auto;
+    padding: 18px 20px 44px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  /* Design Brief Banner */
+  .meta-strip {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 18px;
+    background: var(--ui-panel);
+    border: 1px solid var(--ui-border);
+    border-radius: 12px;
+  }
+  .meta-left h2 {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .meta-badge {
+    font: 700 10px/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    padding: 4px 8px;
+    border-radius: 5px;
+    background: rgba(28,232,154,0.14);
+    color: var(--mrt-bright);
+    border: 1px solid rgba(28,232,154,0.3);
+  }
+  .meta-left p {
+    margin-top: 5px;
+    font-size: 13px;
+    color: #9db0b9;
+    line-height: 1.45;
+  }
+  .meta-stats {
+    display: flex;
+    gap: 20px;
+    align-items: center;
+  }
+  .meta-stat {
+    text-align: right;
+  }
+  .meta-stat strong {
+    display: block;
+    font: 700 18px/1 'JetBrains Mono', monospace;
+    color: #fff;
+  }
+  .meta-stat strong.good { color: var(--mrt-bright); }
+  .meta-stat strong.bad { color: var(--mrt-red-soft); }
+  .meta-stat small {
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ui-muted);
+  }
+
+  /* ─────────────────────────────────────────────────────────────
+     16:9 SIMULATED GAME VIEWPORT
+     ───────────────────────────────────────────────────────────── */
+  .viewport-shell {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border-radius: 14px;
+    overflow: hidden;
+    background: #061016;
+    box-shadow: 0 28px 80px rgba(0,0,0,0.65), 0 0 0 1px rgba(255,255,255,0.1);
+    user-select: none;
+    container-type: inline-size;
+  }
+
+  .scene-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: opacity 0.35s ease, filter 0.3s ease, transform 0.3s ease;
+    pointer-events: none;
+  }
+  .viewport-shell.paused .scene-bg {
+    filter: blur(10px) brightness(0.45) saturate(0.75);
+    transform: scale(1.03);
+  }
+
+  /* Subtle vignette scrims so borderless HUD reads over bright skies */
+  .scrim {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    transition: opacity 0.3s ease;
+  }
+  .viewport-shell.var-before .scrim { opacity: 0; }
+  .viewport-shell.var-a .scrim {
+    background:
+      linear-gradient(180deg, rgba(4,10,14,0.52) 0%, transparent 18%, transparent 72%, rgba(4,10,14,0.62) 100%);
+  }
+  .viewport-shell.var-b .scrim {
+    background:
+      linear-gradient(180deg, rgba(0,0,0,0.35) 0%, transparent 12%, transparent 74%, rgba(3,9,12,0.58) 100%);
+  }
+  .viewport-shell.var-c .scrim {
+    background:
+      linear-gradient(180deg, rgba(4,10,14,0.42) 0%, transparent 16%, transparent 76%, rgba(4,10,14,0.48) 100%);
+  }
+  .viewport-shell.var-d .scrim {
+    background:
+      radial-gradient(ellipse at 50% 50%, transparent 48%, rgba(2,8,12,0.58) 100%),
+      linear-gradient(180deg, rgba(2,8,12,0.58) 0%, transparent 24%, transparent 72%, rgba(2,8,12,0.72) 100%);
+  }
+
+  /* HUD Layer Visibility */
+  .hud-layer {
+    position: absolute;
+    inset: 0;
+    display: none;
+    pointer-events: none;
+  }
+  .viewport-shell.var-before .hud-before,
+  .viewport-shell.var-a .hud-a,
+  .viewport-shell.var-b .hud-b,
+  .viewport-shell.var-c .hud-c,
+  .viewport-shell.var-d .hud-d {
+    display: block;
+  }
+  .hud-layer button,
+  .hud-layer [data-click] {
+    pointer-events: auto;
+    cursor: pointer;
+  }
+  .viewport-shell.paused .hud-active {
+    opacity: 0;
+    pointer-events: none;
+    transform: scale(0.99);
+  }
+  .hud-active {
+    position: absolute;
+    inset: 0;
+    transition: opacity 0.22s ease, transform 0.22s ease;
+  }
+
+  /* Bengali font helper */
+  .bn {
+    font-family: 'Hind Siliguri', 'Noto Sans Bengali', sans-serif;
+    font-weight: 600;
+  }
+  .tabular { font-variant-numeric: tabular-nums; }
+
+  /* Hide / show Bangla globally */
+  .viewport-shell.no-bn .bn-wrap { display: none !important; }
+
+  /* Overspeed pulsing */
+  @keyframes alertPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.55; }
+  }
+  .overspeed-anim { animation: alertPulse 0.7s ease-in-out infinite; }
+
+  /* ─────────────────────────────────────────────────────────────
+     COMMON SPEED LIMIT SIGN (Authentic circular red-ring sign)
+     ───────────────────────────────────────────────────────────── */
+  .limit-sign {
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: #fff;
+    color: #14191e;
+    font-weight: 800;
+    line-height: 1;
+    box-shadow: 0 3px 14px rgba(0,0,0,0.42);
+    font-variant-numeric: tabular-nums;
+    flex: none;
+  }
+
+  /* ─────────────────────────────────────────────────────────────
+     PAUSE MENU BASE OVERLAY
+     ───────────────────────────────────────────────────────────── */
+  .pause-overlay {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.24s ease;
+    z-index: 40;
+  }
+  .viewport-shell.paused .pause-overlay {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* Shared tiny Pause button focus / hover */
+  .pause-trigger {
+    appearance: none;
+    cursor: pointer;
+    pointer-events: auto;
+    transition: all 0.16s ease;
+  }
+
+  /* =============================================================
+     VARIATION 0 — BEFORE (Exact Current Game HUD representation)
+     ============================================================= */
+  .hud-before {
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+  }
+  .before-note {
+    position: absolute;
+    top: 1.5cqw;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(229, 57, 53, 0.92);
+    color: #fff;
+    font: 700 0.85cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    padding: 0.45cqw 0.9cqw;
+    border-radius: 99px;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+    z-index: 20;
+    pointer-events: none;
+  }
+  .before-img-tint {
+    position: absolute;
+    inset: 0;
+    background: rgba(0,0,0,0.04);
+  }
+  .before-callout {
+    position: absolute;
+    border: 2px dashed rgba(255, 96, 86, 0.92);
+    border-radius: 10px;
+    background: rgba(229, 57, 53, 0.08);
+    pointer-events: none;
+  }
+  .before-callout span {
+    position: absolute;
+    bottom: -1.8cqw;
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    background: #1b0a0a;
+    color: #ff9c94;
+    border: 1px solid rgba(255, 96, 86, 0.65);
+    font: 700 0.72cqw/1 'JetBrains Mono', monospace;
+    padding: 0.28cqw 0.55cqw;
+    border-radius: 4px;
+  }
+
+  /* =============================================================
+     VARIATION A — TSW MINIMAL EDGE (Train Sim World 5 / SimRail)
+     ============================================================= */
+  .hud-a {
+    font-family: 'Barlow', system-ui, sans-serif;
+    color: #f6fbfa;
+  }
+  .a-top-center {
+    position: absolute;
+    top: 1.5cqw;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.45cqw;
+    min-width: 24cqw;
+  }
+  .a-station-line {
+    display: flex;
+    align-items: baseline;
+    gap: 1.1cqw;
+    text-shadow: 0 2px 12px rgba(0,0,0,0.75);
+  }
+  .a-station-name {
+    font: 700 1.65cqw/1 'Barlow Condensed', sans-serif;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .a-station-bn {
+    font-size: 1.05cqw;
+    color: rgba(244,248,247,0.82);
+  }
+  .a-station-dist {
+    font: 700 1.6cqw/1 'Barlow Condensed', sans-serif;
+    color: var(--mrt-bright);
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .a-progress-track {
+    position: relative;
+    width: 100%;
+    height: 3px;
+    background: rgba(255,255,255,0.22);
+    border-radius: 99px;
+    box-shadow: 0 1px 6px rgba(0,0,0,0.5);
+  }
+  .a-progress-fill {
+    height: 100%;
+    border-radius: 99px;
+    background: linear-gradient(90deg, var(--mrt-green), var(--mrt-bright));
+    position: relative;
+  }
+  .a-progress-fill::after {
+    content: '';
+    position: absolute;
+    right: -4px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 0 10px var(--mrt-bright);
+  }
+  .a-subline {
+    display: flex;
+    align-items: center;
+    gap: 1cqw;
+    font: 600 0.78cqw/1 'Barlow', sans-serif;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: rgba(244,248,247,0.78);
+    text-shadow: 0 1px 6px rgba(0,0,0,0.7);
+  }
+  .a-subline .amber { color: #ffd15c; }
+  .a-subline .green { color: var(--mrt-bright); }
+
+  /* Single minimal top-right Pause trigger + clock */
+  .a-top-right {
+    position: absolute;
+    top: 1.5cqw;
+    right: 2cqw;
+    display: flex;
+    align-items: center;
+    gap: 0.8cqw;
+  }
+  .a-clock {
+    font: 600 0.95cqw/1 'JetBrains Mono', monospace;
+    color: rgba(255,255,255,0.82);
+    text-shadow: 0 2px 8px rgba(0,0,0,0.7);
+  }
+  .a-esc {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45cqw;
+    padding: 0.42cqw 0.75cqw;
+    border-radius: 5px;
+    background: rgba(8, 16, 20, 0.42);
+    border: 1px solid rgba(255,255,255,0.2);
+    color: rgba(255,255,255,0.92);
+    font: 600 0.75cqw/1 'Barlow', sans-serif;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    backdrop-filter: blur(8px);
+  }
+  .a-esc:hover { background: rgba(255,255,255,0.16); border-color: rgba(255,255,255,0.45); }
+
+  /* Bottom-left Open Arc Speedometer (NO heavy box!) */
+  .a-speed {
+    position: absolute;
+    left: 2.2cqw;
+    bottom: 1.9cqw;
+    width: 14.5cqw;
+    aspect-ratio: 1;
+    display: grid;
+    place-items: center;
+  }
+  .a-speed svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    filter: drop-shadow(0 3px 12px rgba(0,0,0,0.65));
+  }
+  .a-speed-center {
+    text-align: center;
+    margin-top: -0.4cqw;
+    text-shadow: 0 3px 16px rgba(0,0,0,0.78);
+  }
+  .a-speed-val {
+    display: block;
+    font: 700 4.3cqw/0.9 'Barlow Condensed', sans-serif;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .a-speed-unit {
+    display: block;
+    font: 600 0.72cqw/1 'Barlow', sans-serif;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: rgba(244,248,247,0.72);
+    margin-top: 0.2cqw;
+  }
+  .a-limit {
+    position: absolute;
+    bottom: 0.5cqw;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 2.75cqw;
+    height: 2.75cqw;
+    border: 0.34cqw solid var(--mrt-red);
+    font: 800 1.05cqw/1 'Barlow Condensed', sans-serif;
+  }
+  .a-next-limit {
+    position: absolute;
+    left: 102%;
+    bottom: 1cqw;
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 0.45cqw;
+    font: 600 0.78cqw/1 'Barlow Condensed', sans-serif;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #ffd15c;
+    text-shadow: 0 2px 8px rgba(0,0,0,0.8);
+  }
+  .a-next-limit .mini-sign {
+    width: 1.7cqw;
+    height: 1.7cqw;
+    border: 0.22cqw solid var(--mrt-red);
+    font: 800 0.7cqw/1 'Barlow Condensed', sans-serif;
+  }
+
+  /* Bottom-right Vertical Detent Controller (Borderless hairline ladder!) */
+  .a-controller {
+    position: absolute;
+    right: 2.4cqw;
+    bottom: 2.1cqw;
+    display: flex;
+    align-items: flex-end;
+    gap: 1.1cqw;
+  }
+  .a-ctrl-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.55cqw;
+    padding-bottom: 0.25cqw;
+    text-shadow: 0 2px 10px rgba(0,0,0,0.8);
+  }
+  .a-notch-big {
+    font: 800 2.5cqw/0.95 'Barlow Condensed', sans-serif;
+    letter-spacing: 0.02em;
+    color: var(--mrt-bright);
+  }
+  .a-notch-big.brake { color: var(--mrt-red-soft); }
+  .a-notch-big.coast { color: #f4f8f7; }
+  .a-ctrl-chips {
+    display: flex;
+    gap: 0.5cqw;
+  }
+  .a-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3cqw;
+    padding: 0.24cqw 0.55cqw;
+    border-radius: 3px;
+    border: 1px solid rgba(255,255,255,0.22);
+    background: rgba(6,12,16,0.45);
+    font: 700 0.68cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.06em;
+    color: rgba(255,255,255,0.86);
+    text-transform: uppercase;
+  }
+  .a-chip.open {
+    background: rgba(245, 183, 0, 0.2);
+    border-color: rgba(245, 183, 0, 0.65);
+    color: #ffd75e;
+  }
+  .a-ctrl-keys {
+    font: 600 0.68cqw/1 'JetBrains Mono', monospace;
+    color: rgba(255,255,255,0.62);
+    letter-spacing: 0.05em;
+  }
+  .a-ladder {
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 2.5px;
+    padding: 0.35cqw;
+    border-left: 1px solid rgba(255,255,255,0.22);
+  }
+  .a-rung {
+    width: 2.6cqw;
+    height: 0.52cqw;
+    border-radius: 1.5px;
+    background: rgba(255,255,255,0.16);
+    transition: all 0.12s ease;
+    position: relative;
+  }
+  .a-rung.zero {
+    height: 0.32cqw;
+    background: rgba(255,255,255,0.55);
+    margin: 2px 0;
+  }
+  .a-rung.on-power { background: var(--mrt-bright); box-shadow: 0 0 8px rgba(28,232,154,0.6); }
+  .a-rung.on-brake { background: var(--mrt-red-soft); box-shadow: 0 0 8px rgba(255,110,98,0.55); }
+  .a-rung.on-eb { background: var(--mrt-red); box-shadow: 0 0 12px rgba(229,57,53,0.9); }
+  .a-rung.active-notch::before {
+    content: '';
+    position: absolute;
+    left: -0.7cqw;
+    top: 50%;
+    transform: translateY(-50%);
+    border-top: 0.28cqw solid transparent;
+    border-bottom: 0.28cqw solid transparent;
+    border-left: 0.42cqw solid #fff;
+  }
+
+  /* Contextual prompt (only when needed) */
+  .a-prompt {
+    position: absolute;
+    left: 50%;
+    bottom: 2.6cqw;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.65cqw;
+    padding: 0.5cqw 1.1cqw;
+    border-radius: 4px;
+    background: rgba(5, 14, 18, 0.72);
+    border-left: 3px solid var(--mrt-bright);
+    backdrop-filter: blur(8px);
+    font: 600 0.9cqw/1 'Barlow', sans-serif;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+  }
+  .a-prompt.warn { border-left-color: var(--mrt-red-soft); color: #ffd4cf; }
+  .a-prompt.amber { border-left-color: var(--mrt-amber); color: #ffe7a3; }
+  .a-prompt kbd {
+    font: 700 0.78cqw/1 'JetBrains Mono', monospace;
+    padding: 0.22cqw 0.45cqw;
+    border-radius: 3px;
+    background: #fff;
+    color: #0b161b;
+  }
+
+  /* Variation A Pause Menu (Left-rail TSW5 / Forza style) */
+  .pause-a {
+    display: grid;
+    grid-template-columns: 34% 1fr;
+    background: linear-gradient(90deg, rgba(5, 12, 16, 0.94) 0%, rgba(5, 12, 16, 0.72) 55%, rgba(5, 12, 16, 0.42) 100%);
+    padding: 3.4cqw 3.8cqw;
+    color: #fff;
+    font-family: 'Barlow', system-ui, sans-serif;
+  }
+  .pa-rail {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    border-right: 1px solid rgba(255,255,255,0.12);
+    padding-right: 2.6cqw;
+  }
+  .pa-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.8cqw;
+  }
+  .pa-brand-bar {
+    width: 4px;
+    height: 2.6cqw;
+    background: linear-gradient(180deg, var(--mrt-bright), var(--mrt-red));
+  }
+  .pa-brand b {
+    display: block;
+    font: 800 1.9cqw/0.95 'Barlow Condensed', sans-serif;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .pa-brand small {
+    display: block;
+    font: 600 0.7cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.16em;
+    color: var(--mrt-bright);
+    margin-top: 0.25cqw;
+  }
+  .pa-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25cqw;
+    margin: 1.8cqw 0;
+  }
+  .pa-item {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    text-align: left;
+    color: rgba(255,255,255,0.68);
+    font: 700 1.55cqw/1.1 'Barlow Condensed', sans-serif;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 0.45cqw 0.8cqw;
+    border-left: 3px solid transparent;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    transition: all 0.14s ease;
+  }
+  .pa-item:hover, .pa-item.primary {
+    color: #fff;
+    border-left-color: var(--mrt-bright);
+    background: linear-gradient(90deg, rgba(28,232,154,0.14), transparent);
+    padding-left: 1.15cqw;
+  }
+  .pa-item span.k {
+    font: 600 0.68cqw/1 'JetBrains Mono', monospace;
+    color: rgba(255,255,255,0.42);
+  }
+  .pa-footer {
+    font: 500 0.72cqw/1.4 'Barlow', sans-serif;
+    color: rgba(255,255,255,0.45);
+  }
+  .pa-right {
+    padding-left: 3.2cqw;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .pa-section-title {
+    font: 700 0.74cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--mrt-bright);
+    margin-bottom: 0.9cqw;
+  }
+  .pa-tiles {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.8cqw;
+    max-width: 38cqw;
+  }
+  .pa-tile {
+    padding: 1cqw 1.1cqw;
+    background: rgba(255,255,255,0.055);
+    border: 1px solid rgba(255,255,255,0.11);
+    border-radius: 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45cqw;
+  }
+  .pa-tile-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font: 700 0.78cqw/1 'Barlow', sans-serif;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: rgba(255,255,255,0.82);
+  }
+  .pa-tile-val {
+    font: 700 1.25cqw/1 'Barlow Condensed', sans-serif;
+    color: var(--mrt-bright);
+  }
+  .pa-run-info {
+    display: flex;
+    gap: 2.6cqw;
+    padding-top: 1.4cqw;
+    border-top: 1px solid rgba(255,255,255,0.12);
+    max-width: 38cqw;
+  }
+  .pa-run-info div small {
+    display: block;
+    font: 600 0.68cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.12em;
+    color: rgba(255,255,255,0.5);
+    text-transform: uppercase;
+  }
+  .pa-run-info div b {
+    display: block;
+    margin-top: 0.3cqw;
+    font: 700 1.3cqw/1 'Barlow Condensed', sans-serif;
+    letter-spacing: 0.02em;
+  }
+
+  /* =============================================================
+     VARIATION B — TOKYO RAIL TRANSIT (Densha de GO! / MRT-6 TIMS)
+     ============================================================= */
+  .hud-b {
+    font-family: 'Chakra Petch', system-ui, sans-serif;
+    color: #fff;
+  }
+  .b-top-ribbon {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3.35cqw;
+    background: linear-gradient(90deg, #071314 0%, #0a1f1b 45%, #071314 100%);
+    border-bottom: 2px solid var(--mrt-green);
+    display: flex;
+    align-items: center;
+    padding: 0 1.4cqw 0 0;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.45);
+  }
+  .b-line-tag {
+    height: 100%;
+    padding: 0 1.3cqw;
+    background: var(--mrt-green);
+    color: #031f14;
+    display: flex;
+    align-items: center;
+    gap: 0.55cqw;
+    font: 700 1.15cqw/1 'Chakra Petch', sans-serif;
+    letter-spacing: 0.06em;
+    clip-path: polygon(0 0, 100% 0, 88% 100%, 0 100%);
+    padding-right: 2.1cqw;
+    flex: none;
+  }
+  .b-line-tag .red-dot {
+    width: 0.6cqw;
+    height: 0.6cqw;
+    border-radius: 50%;
+    background: var(--mrt-red);
+    box-shadow: 0 0 0 2px rgba(255,255,255,0.4);
+  }
+  .b-station-block {
+    display: flex;
+    align-items: center;
+    gap: 1.1cqw;
+    padding: 0 1.4cqw;
+    flex: 1;
+    min-width: 0;
+  }
+  .b-st-label {
+    font: 600 0.62cqw/1 'JetBrains Mono', monospace;
+    color: var(--mrt-bright);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+  .b-st-main {
+    display: flex;
+    align-items: baseline;
+    gap: 0.65cqw;
+  }
+  .b-st-main strong {
+    font: 700 1.3cqw/1 'Chakra Petch', sans-serif;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+  }
+  .b-st-main .bn {
+    font-size: 0.95cqw;
+    color: #c2dad3;
+  }
+  .b-strip-dots {
+    display: flex;
+    align-items: center;
+    gap: 0.45cqw;
+    margin-left: auto;
+    padding: 0 1.5cqw;
+  }
+  .b-dot {
+    width: 0.55cqw;
+    height: 0.55cqw;
+    border-radius: 50%;
+    background: rgba(255,255,255,0.22);
+    position: relative;
+  }
+  .b-dot.done { background: var(--mrt-green); }
+  .b-dot.curr {
+    width: 0.85cqw;
+    height: 0.85cqw;
+    background: #fff;
+    border: 2px solid var(--mrt-bright);
+    box-shadow: 0 0 8px var(--mrt-bright);
+  }
+  .b-dot-line {
+    width: 1.4cqw;
+    height: 2px;
+    background: rgba(255,255,255,0.16);
+  }
+  .b-dot-line.done { background: var(--mrt-green); }
+  .b-dist-box {
+    display: flex;
+    align-items: baseline;
+    gap: 0.3cqw;
+    padding: 0 1.2cqw;
+    border-left: 1px solid rgba(255,255,255,0.14);
+    border-right: 1px solid rgba(255,255,255,0.14);
+    height: 60%;
+    align-self: center;
+  }
+  .b-dist-box strong {
+    font: 700 1.4cqw/1 'JetBrains Mono', monospace;
+    color: #ffd75e;
+  }
+  .b-dist-box span {
+    font: 600 0.7cqw/1 'JetBrains Mono', monospace;
+    color: rgba(255,255,255,0.65);
+  }
+  .b-esc-btn {
+    margin-left: 1cqw;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.2);
+    color: #fff;
+    font: 700 0.72cqw/1 'JetBrains Mono', monospace;
+    padding: 0.48cqw 0.78cqw;
+    clip-path: polygon(0.4cqw 0, 100% 0, calc(100% - 0.4cqw) 100%, 0 100%);
+  }
+  .b-esc-btn:hover { background: var(--mrt-bright); color: #031f14; border-color: var(--mrt-bright); }
+
+  /* Bottom-left Chamfered Digital Speed Cluster */
+  .b-speed-block {
+    position: absolute;
+    left: 1.6cqw;
+    bottom: 1.6cqw;
+    display: flex;
+    align-items: flex-end;
+    gap: 0.6cqw;
+  }
+  .b-speed-card {
+    background: rgba(7, 17, 20, 0.88);
+    border-left: 4px solid var(--mrt-green);
+    padding: 0.85cqw 1.3cqw 0.9cqw 1.1cqw;
+    clip-path: polygon(0 0, calc(100% - 1.1cqw) 0, 100% 1.1cqw, 100% 100%, 0 100%);
+    min-width: 14cqw;
+    box-shadow: 0 8px 28px rgba(0,0,0,0.48);
+  }
+  .b-speed-card.over { border-left-color: var(--mrt-red); }
+  .b-speed-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.35cqw;
+  }
+  .b-speed-top small {
+    font: 600 0.62cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.14em;
+    color: rgba(255,255,255,0.55);
+  }
+  .b-atp {
+    font: 700 0.62cqw/1 'JetBrains Mono', monospace;
+    padding: 0.18cqw 0.4cqw;
+    background: rgba(28,232,154,0.18);
+    color: var(--mrt-bright);
+  }
+  .b-speed-row {
+    display: flex;
+    align-items: baseline;
+    gap: 0.45cqw;
+  }
+  .b-speed-num {
+    font: 700 3.7cqw/0.88 'Chakra Petch', sans-serif;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .b-speed-unit {
+    font: 600 0.82cqw/1 'JetBrains Mono', monospace;
+    color: #9cb3b0;
+  }
+  .b-speed-bar {
+    position: relative;
+    height: 0.52cqw;
+    background: rgba(255,255,255,0.12);
+    margin-top: 0.65cqw;
+    overflow: hidden;
+  }
+  .b-speed-fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--mrt-green), var(--mrt-bright));
+    transition: width 0.15s ease;
+  }
+  .b-speed-card.over .b-speed-fill {
+    background: linear-gradient(90deg, var(--mrt-amber), var(--mrt-red));
+  }
+  .b-limit-tick {
+    position: absolute;
+    top: -1px;
+    bottom: -1px;
+    width: 3px;
+    background: var(--mrt-red);
+    box-shadow: 0 0 6px var(--mrt-red);
+  }
+  .b-sign-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4cqw;
+  }
+  .b-limit-main {
+    width: 3.1cqw;
+    height: 3.1cqw;
+    border: 0.36cqw solid var(--mrt-red);
+    font: 700 1.25cqw/1 'Chakra Petch', sans-serif;
+  }
+  .b-upcoming-chip {
+    background: rgba(16, 20, 22, 0.9);
+    border: 1px solid rgba(245,183,0,0.65);
+    color: #ffd75e;
+    font: 700 0.62cqw/1 'JetBrains Mono', monospace;
+    padding: 0.25cqw 0.45cqw;
+    white-space: nowrap;
+  }
+
+  /* Bottom-right Quadrant Notch Bar */
+  .b-notch-block {
+    position: absolute;
+    right: 1.6cqw;
+    bottom: 1.6cqw;
+    background: rgba(7, 17, 20, 0.88);
+    border-right: 4px solid var(--mrt-green);
+    padding: 0.78cqw 1.05cqw 0.85cqw 1.25cqw;
+    clip-path: polygon(1.1cqw 0, 100% 0, 100% 100%, 0 100%, 0 1.1cqw);
+    box-shadow: 0 8px 28px rgba(0,0,0,0.48);
+    min-width: 19cqw;
+  }
+  .b-notch-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 0.55cqw;
+  }
+  .b-notch-head b {
+    font: 700 1.35cqw/1 'Chakra Petch', sans-serif;
+    letter-spacing: 0.04em;
+    color: var(--mrt-bright);
+  }
+  .b-notch-head b.brake { color: var(--mrt-red-soft); }
+  .b-notch-head b.coast { color: #fff; }
+  .b-notch-status {
+    display: flex;
+    gap: 0.45cqw;
+    font: 700 0.65cqw/1 'JetBrains Mono', monospace;
+  }
+  .b-led {
+    padding: 0.2cqw 0.42cqw;
+    background: rgba(255,255,255,0.08);
+    color: #c7d9d4;
+  }
+  .b-led.lit { background: var(--mrt-amber); color: #191200; }
+  .b-led.door-open { background: var(--mrt-red); color: #fff; }
+  .b-cells {
+    display: flex;
+    gap: 2.5px;
+    align-items: center;
+  }
+  .b-cell {
+    flex: 1;
+    height: 1.45cqw;
+    background: rgba(255,255,255,0.1);
+    transform: skewX(-16deg);
+    display: grid;
+    place-items: center;
+    font: 700 0.55cqw/1 'JetBrains Mono', monospace;
+    color: rgba(255,255,255,0.35);
+    transition: all 0.1s ease;
+  }
+  .b-cell span { transform: skewX(16deg); }
+  .b-cell.zero { width: 1.35cqw; flex: 0 0 1.35cqw; background: rgba(255,255,255,0.22); color: #fff; }
+  .b-cell.on-p { background: var(--mrt-bright); color: #032116; }
+  .b-cell.on-b { background: var(--mrt-red-soft); color: #240705; }
+  .b-cell.on-eb { background: var(--mrt-red); color: #fff; }
+  .b-cell.sel { box-shadow: inset 0 0 0 2px #fff; }
+
+  /* Center-bottom alert strip */
+  .b-alert {
+    position: absolute;
+    left: 50%;
+    bottom: 1.8cqw;
+    transform: translateX(-50%);
+    background: #ffd75e;
+    color: #161000;
+    font: 700 0.92cqw/1 'Chakra Petch', sans-serif;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    padding: 0.52cqw 1.3cqw;
+    clip-path: polygon(0.7cqw 0, 100% 0, calc(100% - 0.7cqw) 100%, 0 100%);
+    box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+    display: flex;
+    align-items: center;
+    gap: 0.5cqw;
+  }
+  .b-alert.danger { background: var(--mrt-red); color: #fff; }
+  .b-alert.go { background: var(--mrt-bright); color: #031f14; }
+
+  /* Variation B Pause Menu (Arcade Transit Diagonal Split) */
+  .pause-b {
+    background: linear-gradient(115deg, rgba(0, 76, 51, 0.95) 0%, rgba(5, 19, 17, 0.96) 38%, rgba(6, 11, 14, 0.9) 100%);
+    display: grid;
+    grid-template-columns: 38% 1fr;
+    font-family: 'Chakra Petch', system-ui, sans-serif;
+    color: #fff;
+  }
+  .pb-left {
+    padding: 3.5cqw 3cqw 3cqw 3.4cqw;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    position: relative;
+    border-right: 3px solid var(--mrt-bright);
+    background: linear-gradient(180deg, rgba(0,168,107,0.28), rgba(0,0,0,0.1));
+  }
+  .pb-head small {
+    display: inline-block;
+    background: var(--mrt-red);
+    color: #fff;
+    font: 700 0.68cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.14em;
+    padding: 0.28cqw 0.55cqw;
+    margin-bottom: 0.65cqw;
+  }
+  .pb-head h3 {
+    font: 700 2.7cqw/0.95 'Chakra Petch', sans-serif;
+    letter-spacing: -0.02em;
+    text-transform: uppercase;
+  }
+  .pb-head .bn { display: block; font-size: 1.05cqw; color: var(--mrt-bright); margin-top: 0.4cqw; }
+  .pb-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55cqw;
+  }
+  .pb-btn {
+    appearance: none;
+    background: rgba(255,255,255,0.08);
+    border: 0;
+    border-left: 4px solid rgba(255,255,255,0.25);
+    color: #fff;
+    font: 700 1.15cqw/1 'Chakra Petch', sans-serif;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 0.85cqw 1.15cqw;
+    text-align: left;
+    cursor: pointer;
+    clip-path: polygon(0 0, 100% 0, calc(100% - 0.8cqw) 100%, 0 100%);
+    transition: all 0.14s ease;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .pb-btn.primary { background: var(--mrt-bright); color: #032116; border-left-color: #fff; }
+  .pb-btn:hover { background: #fff; color: #041d14; }
+  .pb-right {
+    padding: 3.4cqw 3.8cqw;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5cqw;
+    justify-content: center;
+  }
+  .pb-group-label {
+    font: 700 0.72cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.14em;
+    color: var(--mrt-bright);
+    margin-bottom: 0.6cqw;
+  }
+  .pb-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.65cqw;
+  }
+  .pb-tile {
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.14);
+    padding: 0.9cqw;
+    clip-path: polygon(0 0, calc(100% - 0.65cqw) 0, 100% 0.65cqw, 100% 100%, 0 100%);
+  }
+  .pb-tile small {
+    display: block;
+    font: 600 0.6cqw/1 'JetBrains Mono', monospace;
+    color: rgba(255,255,255,0.55);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+  .pb-tile b {
+    display: block;
+    margin-top: 0.42cqw;
+    font: 700 1cqw/1 'Chakra Petch', sans-serif;
+    color: #fff;
+  }
+  .pb-tile b.active { color: var(--mrt-bright); }
+  .pb-line-map {
+    background: rgba(0,0,0,0.35);
+    border: 1px solid rgba(255,255,255,0.12);
+    padding: 1.1cqw 1.4cqw;
+  }
+  .pb-track-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 0.8cqw;
+    position: relative;
+  }
+  .pb-track-row::before {
+    content: '';
+    position: absolute;
+    left: 0; right: 0; top: 50%;
+    height: 3px;
+    background: linear-gradient(90deg, var(--mrt-green) 50%, rgba(255,255,255,0.2) 50%);
+    transform: translateY(-50%);
+  }
+  .pb-stop {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35cqw;
+  }
+  .pb-stop i {
+    width: 0.72cqw;
+    height: 0.72cqw;
+    border-radius: 50%;
+    background: #172726;
+    border: 2px solid rgba(255,255,255,0.45);
+  }
+  .pb-stop.done i { background: var(--mrt-green); border-color: var(--mrt-green); }
+  .pb-stop.curr i { background: #fff; border-color: var(--mrt-red); width: 1cqw; height: 1cqw; }
+  .pb-stop span {
+    position: absolute;
+    top: 1.15cqw;
+    white-space: nowrap;
+    font: 600 0.56cqw/1 'JetBrains Mono', monospace;
+    color: rgba(255,255,255,0.68);
+  }
+
+  /* =============================================================
+     VARIATION C — GLASS COCKPIT (MSFS 2024 / Unified Bottom Deck)
+     ============================================================= */
+  .hud-c {
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    color: #f3f7f8;
+  }
+  .c-top-pill {
+    position: absolute;
+    top: 1.3cqw;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 0.9cqw;
+    padding: 0.48cqw 1.1cqw;
+    border-radius: 99px;
+    background: rgba(10, 18, 23, 0.62);
+    backdrop-filter: blur(18px) saturate(1.4);
+    border: 1px solid rgba(255,255,255,0.16);
+    box-shadow: 0 8px 28px rgba(0,0,0,0.34), inset 0 1px 0 rgba(255,255,255,0.12);
+    font-size: 0.88cqw;
+  }
+  .c-pill-dot {
+    width: 0.5cqw;
+    height: 0.5cqw;
+    border-radius: 50%;
+    background: var(--mrt-bright);
+    box-shadow: 0 0 8px var(--mrt-bright);
+  }
+  .c-top-pill strong { font-weight: 700; letter-spacing: -0.01em; }
+  .c-top-pill .bn { color: rgba(243,247,248,0.72); font-size: 0.82cqw; }
+  .c-top-pill .sep { width: 1px; height: 1cqw; background: rgba(255,255,255,0.18); }
+  .c-top-pill .dist { font: 700 0.86cqw/1 'JetBrains Mono', monospace; color: var(--mrt-bright); }
+
+  .c-top-right {
+    position: absolute;
+    top: 1.3cqw;
+    right: 1.5cqw;
+    display: flex;
+    align-items: center;
+    gap: 0.5cqw;
+  }
+  .c-ghost-btn {
+    padding: 0.45cqw 0.78cqw;
+    border-radius: 99px;
+    background: rgba(10, 18, 23, 0.52);
+    backdrop-filter: blur(14px);
+    border: 1px solid rgba(255,255,255,0.14);
+    color: rgba(255,255,255,0.9);
+    font: 600 0.72cqw/1 'JetBrains Mono', monospace;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4cqw;
+  }
+  .c-ghost-btn:hover { background: rgba(255,255,255,0.16); }
+
+  /* Unified Low-Profile Glass Deck (leaves ~87% of viewport clean!) */
+  .c-deck {
+    position: absolute;
+    bottom: 1.45cqw;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 68cqw;
+    padding: 0.72cqw 1.3cqw;
+    border-radius: 1.15cqw;
+    background: rgba(9, 17, 22, 0.68);
+    backdrop-filter: blur(22px) saturate(1.45);
+    border: 1px solid rgba(255,255,255,0.15);
+    box-shadow: 0 16px 46px rgba(0,0,0,0.46), inset 0 1px 0 rgba(255,255,255,0.18);
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 1.6cqw;
+  }
+  .c-speed-col {
+    display: flex;
+    align-items: center;
+    gap: 0.9cqw;
+    padding-right: 1.4cqw;
+    border-right: 1px solid rgba(255,255,255,0.12);
+  }
+  .c-mini-arc {
+    position: relative;
+    width: 4.5cqw;
+    height: 4.5cqw;
+    display: grid;
+    place-items: center;
+  }
+  .c-mini-arc svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .c-mini-arc b {
+    font: 700 1.65cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: -0.04em;
+  }
+  .c-speed-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35cqw;
+  }
+  .c-limit-row {
+    display: flex;
+    align-items: center;
+    gap: 0.45cqw;
+  }
+  .c-limit-sign {
+    width: 2.1cqw;
+    height: 2.1cqw;
+    border: 0.25cqw solid var(--mrt-red);
+    font: 800 0.8cqw/1 'Plus Jakarta Sans', sans-serif;
+  }
+  .c-speed-meta small {
+    font: 600 0.62cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.08em;
+    color: rgba(255,255,255,0.58);
+    text-transform: uppercase;
+  }
+
+  .c-mid-col {
+    display: flex;
+    flex-direction: column;
+    gap: 0.48cqw;
+    min-width: 0;
+  }
+  .c-mid-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font: 600 0.72cqw/1 'Plus Jakarta Sans', sans-serif;
+    color: rgba(255,255,255,0.78);
+  }
+  .c-mid-toast {
+    color: var(--mrt-bright);
+    font-weight: 700;
+  }
+  .c-mid-toast.warn { color: var(--mrt-red-soft); }
+  .c-mid-toast.amber { color: #ffd75e; }
+  .c-track {
+    position: relative;
+    height: 0.42cqw;
+    background: rgba(255,255,255,0.14);
+    border-radius: 99px;
+  }
+  .c-track-fill {
+    height: 100%;
+    border-radius: 99px;
+    background: linear-gradient(90deg, var(--mrt-green), var(--mrt-bright));
+  }
+  .c-brake-zone {
+    position: absolute;
+    right: 0;
+    top: -2px;
+    bottom: -2px;
+    width: 14%;
+    border-radius: 99px;
+    background: rgba(245, 183, 0, 0.32);
+    border: 1px solid rgba(245, 183, 0, 0.7);
+  }
+  .c-mid-foot {
+    display: flex;
+    justify-content: space-between;
+    font: 500 0.62cqw/1 'JetBrains Mono', monospace;
+    color: rgba(255,255,255,0.48);
+  }
+
+  .c-ctrl-col {
+    padding-left: 1.4cqw;
+    border-left: 1px solid rgba(255,255,255,0.12);
+    display: flex;
+    flex-direction: column;
+    gap: 0.45cqw;
+    min-width: 16.5cqw;
+  }
+  .c-ctrl-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .c-ctrl-state {
+    font: 700 1.05cqw/1 'JetBrains Mono', monospace;
+    color: var(--mrt-bright);
+  }
+  .c-ctrl-state.brake { color: var(--mrt-red-soft); }
+  .c-ctrl-state.coast { color: #fff; }
+  .c-pills {
+    display: flex;
+    gap: 0.3cqw;
+  }
+  .c-pill {
+    padding: 0.18cqw 0.45cqw;
+    border-radius: 99px;
+    background: rgba(255,255,255,0.1);
+    font: 700 0.56cqw/1 'JetBrains Mono', monospace;
+    color: rgba(255,255,255,0.85);
+    letter-spacing: 0.04em;
+  }
+  .c-pill.open { background: rgba(245,183,0,0.22); color: #ffd75e; }
+  .c-bar {
+    display: flex;
+    gap: 2.5px;
+    height: 0.95cqw;
+  }
+  .c-seg {
+    flex: 1;
+    border-radius: 2px;
+    background: rgba(255,255,255,0.13);
+  }
+  .c-seg.zero { background: rgba(255,255,255,0.38); flex: 0.6; }
+  .c-seg.on-p { background: var(--mrt-bright); }
+  .c-seg.on-b { background: var(--mrt-red-soft); }
+  .c-seg.on-eb { background: var(--mrt-red); }
+  .c-ctrl-labels {
+    display: flex;
+    justify-content: space-between;
+    font: 600 0.55cqw/1 'JetBrains Mono', monospace;
+    color: rgba(255,255,255,0.42);
+  }
+
+  /* Variation C Pause Menu (Floating MSFS Glass Bento) */
+  .pause-c {
+    display: grid;
+    place-items: center;
+    background: rgba(5, 11, 16, 0.52);
+    backdrop-filter: blur(18px) saturate(1.2);
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+  }
+  .pc-frame {
+    width: 78cqw;
+    padding: 2.2cqw;
+    border-radius: 1.5cqw;
+    background: rgba(11, 20, 26, 0.78);
+    border: 1px solid rgba(255,255,255,0.15);
+    box-shadow: 0 32px 90px rgba(0,0,0,0.58), inset 0 1px 0 rgba(255,255,255,0.16);
+    display: flex;
+    flex-direction: column;
+    gap: 1.3cqw;
+  }
+  .pc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 1.1cqw;
+    border-bottom: 1px solid rgba(255,255,255,0.1);
+  }
+  .pc-head h3 { font-size: 1.75cqw; font-weight: 800; letter-spacing: -0.03em; }
+  .pc-head p { font-size: 0.85cqw; color: #9db4bd; margin-top: 0.15cqw; }
+  .pc-head-btns { display: flex; gap: 0.6cqw; }
+  .pc-resume {
+    appearance: none;
+    border: 0;
+    cursor: pointer;
+    padding: 0.75cqw 1.5cqw;
+    border-radius: 0.7cqw;
+    background: var(--mrt-bright);
+    color: #032116;
+    font: 700 0.88cqw/1 'Plus Jakarta Sans', sans-serif;
+  }
+  .pc-restart {
+    appearance: none;
+    cursor: pointer;
+    padding: 0.75cqw 1.2cqw;
+    border-radius: 0.7cqw;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.14);
+    color: #fff;
+    font: 600 0.85cqw/1 'Plus Jakarta Sans', sans-serif;
+  }
+  .pc-bento {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.85cqw;
+  }
+  .pc-card {
+    padding: 1.1cqw;
+    border-radius: 0.95cqw;
+    background: rgba(255,255,255,0.045);
+    border: 1px solid rgba(255,255,255,0.09);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 0.85cqw;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .pc-card:hover { background: rgba(255,255,255,0.08); border-color: rgba(28,232,154,0.45); }
+  .pc-card.span-2 { grid-column: span 2; }
+  .pc-card small {
+    font: 700 0.62cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.12em;
+    color: #8ea6b0;
+    text-transform: uppercase;
+  }
+  .pc-card b { font-size: 1.05cqw; font-weight: 700; display: block; margin-top: 0.2cqw; }
+  .pc-chips { display: flex; gap: 0.35cqw; flex-wrap: wrap; }
+  .pc-chip {
+    padding: 0.35cqw 0.65cqw;
+    border-radius: 0.45cqw;
+    background: rgba(255,255,255,0.07);
+    font: 600 0.7cqw/1 'Plus Jakarta Sans', sans-serif;
+    color: #c8dae0;
+  }
+  .pc-chip.sel { background: rgba(28,232,154,0.2); color: var(--mrt-bright); box-shadow: inset 0 0 0 1px rgba(28,232,154,0.5); }
+
+  /* =============================================================
+     VARIATION D — CINEMATIC ULTRA-MINIMAL (Pure Immersion)
+     ============================================================= */
+  .hud-d {
+    font-family: 'Outfit', system-ui, sans-serif;
+    color: #ffffff;
+  }
+  .d-top-left {
+    position: absolute;
+    top: 2.3cqw;
+    left: 2.6cqw;
+    text-shadow: 0 2px 18px rgba(0,0,0,0.8);
+  }
+  .d-eyebrow {
+    font: 600 0.68cqw/1 'Outfit', sans-serif;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: rgba(255,255,255,0.7);
+    display: flex;
+    align-items: center;
+    gap: 0.5cqw;
+  }
+  .d-eyebrow span.dot {
+    width: 0.35cqw;
+    height: 0.35cqw;
+    border-radius: 50%;
+    background: var(--mrt-bright);
+  }
+  .d-station {
+    font: 600 2.1cqw/1.05 'Outfit', sans-serif;
+    letter-spacing: -0.02em;
+    margin-top: 0.35cqw;
+    display: flex;
+    align-items: baseline;
+    gap: 0.7cqw;
+  }
+  .d-station .bn { font-size: 1.15cqw; opacity: 0.72; font-weight: 500; }
+  .d-hairline {
+    width: 14cqw;
+    height: 2px;
+    background: rgba(255,255,255,0.22);
+    margin-top: 0.6cqw;
+    position: relative;
+  }
+  .d-hairline i {
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    background: #fff;
+    box-shadow: 0 0 10px rgba(255,255,255,0.65);
+  }
+  .d-dist {
+    margin-top: 0.45cqw;
+    font: 500 0.85cqw/1 'JetBrains Mono', monospace;
+    color: rgba(255,255,255,0.84);
+  }
+
+  .d-top-right {
+    position: absolute;
+    top: 2.3cqw;
+    right: 2.6cqw;
+  }
+  .d-esc {
+    background: none;
+    border: 0;
+    color: rgba(255,255,255,0.62);
+    font: 600 0.72cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45cqw;
+    text-shadow: 0 2px 10px rgba(0,0,0,0.85);
+    padding: 0.35cqw 0.5cqw;
+  }
+  .d-esc:hover { color: #fff; }
+  .d-esc kbd {
+    border: 1px solid rgba(255,255,255,0.38);
+    padding: 0.18cqw 0.4cqw;
+    border-radius: 3px;
+    font-size: 0.64cqw;
+  }
+
+  .d-bottom-left {
+    position: absolute;
+    left: 2.6cqw;
+    bottom: 2.2cqw;
+    display: flex;
+    align-items: flex-end;
+    gap: 1.1cqw;
+    text-shadow: 0 4px 24px rgba(0,0,0,0.82);
+  }
+  .d-speed-num {
+    font: 300 5.4cqw/0.82 'Outfit', sans-serif;
+    letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums;
+  }
+  .d-speed-side {
+    display: flex;
+    flex-direction: column;
+    gap: 0.38cqw;
+    padding-bottom: 0.35cqw;
+  }
+  .d-limit-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4cqw;
+    font: 600 0.78cqw/1 'JetBrains Mono', monospace;
+    color: rgba(255,255,255,0.82);
+  }
+  .d-limit-dot {
+    width: 1.55cqw;
+    height: 1.55cqw;
+    border-radius: 50%;
+    border: 2px solid var(--mrt-red-soft);
+    display: grid;
+    place-items: center;
+    font: 700 0.62cqw/1 'Outfit', sans-serif;
+    color: #fff;
+  }
+  .d-unit {
+    font: 500 0.68cqw/1 'Outfit', sans-serif;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: rgba(255,255,255,0.62);
+  }
+
+  .d-bottom-right {
+    position: absolute;
+    right: 2.6cqw;
+    bottom: 2.4cqw;
+    display: flex;
+    align-items: flex-end;
+    gap: 1cqw;
+    text-shadow: 0 3px 18px rgba(0,0,0,0.85);
+  }
+  .d-notch-read {
+    text-align: right;
+  }
+  .d-notch-read b {
+    display: block;
+    font: 500 2.4cqw/0.9 'Outfit', sans-serif;
+    letter-spacing: -0.02em;
+  }
+  .d-notch-read b.p { color: var(--mrt-bright); }
+  .d-notch-read b.b { color: var(--mrt-red-soft); }
+  .d-notch-read small {
+    display: block;
+    margin-top: 0.35cqw;
+    font: 500 0.65cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.16em;
+    color: rgba(255,255,255,0.64);
+    text-transform: uppercase;
+  }
+  .d-pips {
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 3px;
+  }
+  .d-pip {
+    width: 1.1cqw;
+    height: 3px;
+    background: rgba(255,255,255,0.22);
+    border-radius: 99px;
+  }
+  .d-pip.z { width: 1.5cqw; background: rgba(255,255,255,0.65); }
+  .d-pip.on-p { background: var(--mrt-bright); box-shadow: 0 0 8px var(--mrt-bright); }
+  .d-pip.on-b { background: var(--mrt-red-soft); box-shadow: 0 0 8px var(--mrt-red-soft); }
+
+  .d-prompt {
+    position: absolute;
+    left: 50%;
+    bottom: 2.8cqw;
+    transform: translateX(-50%);
+    font: 500 0.92cqw/1 'Outfit', sans-serif;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: rgba(255,255,255,0.92);
+    text-shadow: 0 2px 16px rgba(0,0,0,0.95);
+    display: flex;
+    align-items: center;
+    gap: 0.65cqw;
+  }
+  .d-prompt kbd {
+    border: 1px solid rgba(255,255,255,0.65);
+    border-radius: 3px;
+    padding: 0.2cqw 0.48cqw;
+    font: 600 0.72cqw/1 'JetBrains Mono', monospace;
+    background: rgba(0,0,0,0.35);
+  }
+
+  /* Variation D Pause Menu (Editorial Cinematic Fullscreen) */
+  .pause-d {
+    background: radial-gradient(circle at 22% 40%, rgba(0, 72, 48, 0.56), rgba(4, 10, 13, 0.92) 68%);
+    padding: 4.5cqw 5.5cqw;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+    gap: 4cqw;
+    font-family: 'Outfit', system-ui, sans-serif;
+    color: #fff;
+  }
+  .pd-left small {
+    font: 500 0.7cqw/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.24em;
+    color: var(--mrt-bright);
+    text-transform: uppercase;
+  }
+  .pd-left h3 {
+    font: 300 3.6cqw/1 'Outfit', sans-serif;
+    letter-spacing: -0.03em;
+    margin: 0.5cqw 0 2cqw;
+  }
+  .pd-links {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55cqw;
+  }
+  .pd-link {
+    appearance: none;
+    background: none;
+    border: 0;
+    color: rgba(255,255,255,0.58);
+    text-align: left;
+    font: 400 1.65cqw/1.25 'Outfit', sans-serif;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    padding: 0.15cqw 0;
+  }
+  .pd-link:hover, .pd-link.primary {
+    color: #fff;
+    padding-left: 0.9cqw;
+    font-weight: 600;
+  }
+  .pd-link.primary::before {
+    content: '— ';
+    color: var(--mrt-bright);
+  }
+  .pd-right {
+    border-left: 1px solid rgba(255,255,255,0.12);
+    padding-left: 3.4cqw;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5cqw;
+  }
+  .pd-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 0.95cqw;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+  }
+  .pd-row span { font-size: 0.95cqw; color: rgba(255,255,255,0.68); }
+  .pd-row b { font: 500 0.95cqw/1 'JetBrains Mono', monospace; color: #fff; }
+  .pd-row b.on { color: var(--mrt-bright); }
+
+  /* ─────────────────────────────────────────────────────────────
+     INTERACTIVE SIMULATOR CONTROLS DOCK (Below Viewport)
+     ───────────────────────────────────────────────────────────── */
+  .controls-dock {
+    display: grid;
+    grid-template-columns: 1.15fr 1.5fr 0.9fr 0.9fr 1.2fr;
+    gap: 14px;
+    padding: 15px 18px;
+    background: var(--ui-panel);
+    border: 1px solid var(--ui-border);
+    border-radius: 12px;
+    align-items: center;
+  }
+  .ctrl-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .ctrl-label {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font: 700 10px/1 'JetBrains Mono', monospace;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ui-muted);
+  }
+  .ctrl-label b { color: var(--mrt-bright); font-size: 11px; }
+  .seg-row {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .seg-btn {
+    flex: 1;
+    appearance: none;
+    border: 1px solid rgba(255,255,255,0.1);
+    background: rgba(255,255,255,0.04);
+    color: #bacbd2;
+    font: 600 11.5px/1 'Plus Jakarta Sans', system-ui, sans-serif;
+    padding: 8px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.14s ease;
+  }
+  .seg-btn:hover { background: rgba(255,255,255,0.1); color: #fff; }
+  .seg-btn.active {
+    background: rgba(28, 232, 154, 0.16);
+    border-color: rgba(28, 232, 154, 0.55);
+    color: var(--mrt-bright);
+  }
+  .seg-btn.warn.active {
+    background: rgba(229, 57, 53, 0.22);
+    border-color: rgba(255, 110, 98, 0.65);
+    color: #ff9c94;
+  }
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--mrt-bright);
+    cursor: pointer;
+  }
+
+  /* ─────────────────────────────────────────────────────────────
+     SIDE-BY-SIDE COMPARISON & BUTTON AUDIT
+     ───────────────────────────────────────────────────────────── */
+  .audit-grid {
+    display: grid;
+    grid-template-columns: 1.1fr 0.9fr;
+    gap: 16px;
+  }
+  .card {
+    background: var(--ui-panel);
+    border: 1px solid var(--ui-border);
+    border-radius: 12px;
+    padding: 18px 20px;
+  }
+  .card h3 {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #d7e5e9;
+    margin-bottom: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .card h3 span {
+    font: 600 10px/1 'JetBrains Mono', monospace;
+    color: var(--mrt-bright);
+  }
+  .compare-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+  .compare-table th {
+    text-align: left;
+    font: 700 10px/1 'JetBrains Mono', monospace;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ui-muted);
+    padding: 8px 8px 10px;
+    border-bottom: 1px solid var(--ui-border);
+  }
+  .compare-table td {
+    padding: 9px 8px;
+    border-bottom: 1px solid rgba(255,255,255,0.05);
+    color: #d2e0e5;
+  }
+  .compare-table tr:last-child td { border-bottom: 0; }
+  .pill-good {
+    font: 700 10px/1 'JetBrains Mono', monospace;
+    padding: 3px 7px;
+    border-radius: 4px;
+    background: rgba(28,232,154,0.14);
+    color: var(--mrt-bright);
+  }
+  .pill-old {
+    font: 700 10px/1 'JetBrains Mono', monospace;
+    padding: 3px 7px;
+    border-radius: 4px;
+    background: rgba(229,57,53,0.16);
+    color: #ff9c94;
+  }
+  .pill-move {
+    font: 700 10px/1 'JetBrains Mono', monospace;
+    padding: 3px 7px;
+    border-radius: 4px;
+    background: rgba(245,183,0,0.14);
+    color: #ffd75e;
+  }
+
+  .notes-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 13px;
+    color: #a7bac2;
+    line-height: 1.5;
+  }
+  .notes-list strong { color: #eef5f4; }
+  .kbd-hint {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(255,255,255,0.07);
+    font-size: 11px;
+    color: var(--ui-muted);
+  }
+  .kbd-hint kbd {
+    font: 700 10px/1 'JetBrains Mono', monospace;
+    padding: 3px 6px;
+    border-radius: 4px;
+    border: 1px solid rgba(255,255,255,0.2);
+    background: rgba(255,255,255,0.06);
+    color: #e4f0ee;
+    margin-right: 4px;
+  }
+
+  @media (max-width: 1120px) {
+    .controls-dock { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  }
+  @media (max-width: 960px) {
+    .audit-grid { grid-template-columns: 1fr; }
+    .meta-strip { grid-template-columns: 1fr; }
+    .meta-stats { justify-content: flex-start; }
+    .meta-stat { text-align: left; }
+  }
+</style>
+</head>
+<body>
+
+  <!-- ═══ TOP PICKER BAR ═══ -->
+  <header class="studio-bar">
+    <div class="studio-title">
+      <div class="studio-mark">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round">
+          <rect x="5" y="3" width="14" height="14" rx="3.5"/>
+          <path d="M5 11h14M12 3v8M8 17l-2.5 4M16 17l2.5 4"/>
+        </svg>
+      </div>
+      <div>
+        <h1>Dhaka Metro · Game UI Variations</h1>
+        <span>Compare 4 modern simulator HUDs vs current UI — zero clutter, full Pause Menu</span>
+      </div>
+    </div>
+
+    <div class="var-tabs" role="tablist" aria-label="UI Variations">
+      <button class="var-tab before-tab" data-var="before"><span class="var-key">0</span>Current</button>
+      <button class="var-tab active" data-var="a"><span class="var-key">1</span>A · Minimal Edge</button>
+      <button class="var-tab" data-var="b"><span class="var-key">2</span>B · Rail Transit</button>
+      <button class="var-tab" data-var="c"><span class="var-key">3</span>C · Glass Cockpit</button>
+      <button class="var-tab" data-var="d"><span class="var-key">4</span>D · Cinematic</button>
+    </div>
+
+    <div class="quick-actions">
+      <button class="studio-btn" id="toggle-pause-btn">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+        Pause Menu (Esc)
+      </button>
+      <button class="studio-btn primary" id="pick-btn">Pick Variation A</button>
+    </div>
+  </header>
+
+  <main class="stage-wrap">
+    <!-- ═══ SELECTED VARIATION DESCRIPTION ═══ -->
+    <section class="meta-strip">
+      <div class="meta-left">
+        <h2><span id="meta-title">A · Minimal Edge (Train Sim World / SimRail)</span> <span class="meta-badge" id="meta-badge">Recommended</span></h2>
+        <p id="meta-desc">Borderless corner telemetry anchored directly to the screen edges — no heavy cards, no floating toolbar. Speed arc, vertical detent ladder, and crisp station distance leave over 90% of the Dhaka view completely clear.</p>
+      </div>
+      <div class="meta-stats">
+        <div class="meta-stat">
+          <strong class="good" id="stat-buttons">1</strong>
+          <small>HUD Buttons</small>
+        </div>
+        <div class="meta-stat">
+          <strong class="good" id="stat-clear">~91%</strong>
+          <small>Clear View</small>
+        </div>
+        <div class="meta-stat">
+          <strong id="stat-ref">TSW 5 / SimRail</strong>
+          <small>Inspiration</small>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ 16:9 INTERACTIVE GAME VIEWPORT ═══ -->
+    <section class="viewport-shell var-a" id="viewport">
+      <!-- Real HUD-free game screenshots -->
+      <img class="scene-bg" id="scene-img" src="../../Docs/Features/full-line/previews/phase3-cab-curve.jpg" alt="Dhaka Metro game view">
+      <div class="scrim"></div>
+
+      <!-- ── VARIATION 0: CURRENT UI (Screenshot showing exact clutter) ── -->
+      <div class="hud-layer hud-before">
+        <div class="before-img-tint"></div>
+        <div class="before-note">Actual Current Game Screen — 12+ Buttons On Screen</div>
+        <div class="before-callout" style="top:3.5%; left:1.8%; width:14.2%; height:10.5%;"><span>Redundant Brand Box</span></div>
+        <div class="before-callout" style="top:3.2%; right:1.8%; width:25%; height:8.5%;"><span>7 Buttons → Move to Pause</span></div>
+        <div class="before-callout" style="top:11%; left:34.2%; width:38.5%; height:10.5%;"><span>Heavy Box + Detached Minimap</span></div>
+        <div class="before-callout" style="bottom:5%; left:35%; width:30%; height:15.5%;"><span style="bottom:auto; top:-1.8cqw;">Mode Pills + Shortcuts → Pause</span></div>
+        <div class="before-callout" style="bottom:4%; right:2%; width:21.5%; height:22%;"><span style="bottom:auto; top:-1.8cqw;">Bulky Web Card</span></div>
+      </div>
+
+      <!-- ── VARIATION A: TSW MINIMAL EDGE ── -->
+      <div class="hud-layer hud-a">
+        <div class="hud-active">
+          <div class="a-top-center">
+            <div class="a-station-line">
+              <span class="a-station-name" id="a-station">Farmgate</span>
+              <span class="a-station-bn bn bn-wrap" id="a-station-bn">ফার্মগেট</span>
+              <span class="a-station-dist" id="a-dist">492 m</span>
+            </div>
+            <div class="a-progress-track">
+              <div class="a-progress-fill" id="a-progress" style="width:66%"></div>
+            </div>
+            <div class="a-subline">
+              <span id="a-mode-text">Practice</span>
+              <span>·</span>
+              <span class="amber" id="a-ahead">Limit 35 in 110 m</span>
+            </div>
+          </div>
+
+          <div class="a-top-right">
+            <span class="a-clock">14:22</span>
+            <button class="a-esc pause-trigger" data-open-pause title="Pause (Esc)">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="5" height="16" rx="1"/><rect x="14" y="4" width="5" height="16" rx="1"/></svg>
+              Esc
+            </button>
+          </div>
+
+          <div class="a-speed">
+            <svg viewBox="0 0 220 220">
+              <path d="" id="a-arc-bg" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="6" stroke-linecap="round"/>
+              <path d="" id="a-arc-val" fill="none" stroke="#1ce89a" stroke-width="7" stroke-linecap="round"/>
+              <g id="a-ticks"></g>
+            </svg>
+            <div class="a-speed-center">
+              <span class="a-speed-val" id="a-speed">37</span>
+              <span class="a-speed-unit">km/h</span>
+            </div>
+            <div class="limit-sign a-limit" id="a-limit">35</div>
+            <div class="a-next-limit" id="a-next-limit">
+              <span>Next</span>
+              <span class="limit-sign mini-sign">50</span>
+            </div>
+          </div>
+
+          <div class="a-prompt" id="a-prompt">
+            <kbd>B</kbd>
+            <span id="a-prompt-text">Hold B5 · Stop at marker</span>
+          </div>
+
+          <div class="a-controller">
+            <div class="a-ctrl-meta">
+              <div class="a-notch-big" id="a-notch">B5</div>
+              <div class="a-ctrl-chips">
+                <span class="a-chip" id="a-rev">FWD</span>
+                <span class="a-chip" id="a-door">CLOSED</span>
+              </div>
+              <span class="a-ctrl-keys">A/D · B · T · H</span>
+            </div>
+            <div class="a-ladder" id="a-ladder"></div>
+          </div>
+        </div>
+
+        <!-- Pause Menu A -->
+        <div class="pause-overlay pause-a">
+          <div class="pa-rail">
+            <div class="pa-brand">
+              <div class="pa-brand-bar"></div>
+              <div>
+                <b>Dhaka Metro</b>
+                <small>MRT LINE 6 · PAUSED</small>
+              </div>
+            </div>
+            <div class="pa-nav">
+              <button class="pa-item primary" data-close-pause>Resume <span class="k">ESC</span></button>
+              <button class="pa-item">Route Selection <span class="k">UTTARA → MOTIJHEEL</span></button>
+              <button class="pa-item">Line Map <span class="k">M</span></button>
+              <button class="pa-item">Timetable Mode <span class="k">SCORED</span></button>
+              <button class="pa-item">Settings &amp; Graphics <span class="k">HIGH</span></button>
+              <button class="pa-item">Controls Guide <span class="k">?</span></button>
+              <button class="pa-item">Restart Run <span class="k">R</span></button>
+            </div>
+            <div class="pa-footer">All HUD buttons live here · Keyboard shortcuts stay active while driving.</div>
+          </div>
+          <div class="pa-right">
+            <div>
+              <div class="pa-section-title">Quick Systems (moved from HUD)</div>
+              <div class="pa-tiles">
+                <div class="pa-tile"><div class="pa-tile-top">Camera View <span>C / 1–4</span></div><div class="pa-tile-val">Cab View</div></div>
+                <div class="pa-tile"><div class="pa-tile-top">Autopilot <span>O</span></div><div class="pa-tile-val">Off</div></div>
+                <div class="pa-tile"><div class="pa-tile-top">Free Camera <span>V</span></div><div class="pa-tile-val">Off</div></div>
+                <div class="pa-tile"><div class="pa-tile-top">Audio Master <span>Vol / Mute</span></div><div class="pa-tile-val">100% · On</div></div>
+                <div class="pa-tile"><div class="pa-tile-top">Time of Day <span>1×</span></div><div class="pa-tile-val">14:22 · Day</div></div>
+                <div class="pa-tile"><div class="pa-tile-top">UI Overlay <span>F2</span></div><div class="pa-tile-val">Minimal</div></div>
+              </div>
+            </div>
+            <div class="pa-run-info">
+              <div><small>Next Station</small><b id="pa-stop">Farmgate</b></div>
+              <div><small>Speed</small><b id="pa-speed">37 km/h</b></div>
+              <div><small>Distance</small><b id="pa-dist">492 m</b></div>
+              <div><small>Mode</small><b id="pa-mode">Practice</b></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── VARIATION B: TOKYO RAIL TRANSIT ── -->
+      <div class="hud-layer hud-b">
+        <div class="hud-active">
+          <div class="b-top-ribbon">
+            <div class="b-line-tag"><span class="red-dot"></span>MRT-6</div>
+            <div class="b-station-block">
+              <span class="b-st-label" id="b-label">NEXT</span>
+              <div class="b-st-main">
+                <strong id="b-station">Farmgate</strong>
+                <span class="bn bn-wrap" id="b-station-bn">ফার্মগেট</span>
+              </div>
+            </div>
+            <div class="b-strip-dots">
+              <i class="b-dot done"></i><span class="b-dot-line done"></span>
+              <i class="b-dot done"></i><span class="b-dot-line done"></span>
+              <i class="b-dot curr"></i><span class="b-dot-line"></span>
+              <i class="b-dot"></i><span class="b-dot-line"></span>
+              <i class="b-dot"></i>
+            </div>
+            <div class="b-dist-box">
+              <strong id="b-dist">492</strong><span>m</span>
+            </div>
+            <button class="b-esc-btn pause-trigger" data-open-pause>ESC · PAUSE</button>
+          </div>
+
+          <div class="b-speed-block">
+            <div class="b-speed-card" id="b-speed-card">
+              <div class="b-speed-top">
+                <small>VELOCITY</small>
+                <span class="b-atp" id="b-atp">ATP OK</span>
+              </div>
+              <div class="b-speed-row">
+                <span class="b-speed-num" id="b-speed">37</span>
+                <span class="b-speed-unit">KM/H</span>
+              </div>
+              <div class="b-speed-bar">
+                <div class="b-speed-fill" id="b-fill" style="width:37%"></div>
+                <div class="b-limit-tick" id="b-lim-tick" style="left:35%"></div>
+              </div>
+            </div>
+            <div class="b-sign-col">
+              <div class="limit-sign b-limit-main" id="b-limit">35</div>
+              <div class="b-upcoming-chip" id="b-upcoming">50 → 110m</div>
+            </div>
+          </div>
+
+          <div class="b-alert" id="b-alert">
+            <span>▶</span> <span id="b-alert-text">HOLD B5 · STATION BRAKE</span>
+          </div>
+
+          <div class="b-notch-block">
+            <div class="b-notch-head">
+              <b id="b-notch">B5</b>
+              <div class="b-notch-status">
+                <span class="b-led lit" id="b-rev">FWD</span>
+                <span class="b-led" id="b-door">DOOR CLOSED</span>
+              </div>
+            </div>
+            <div class="b-cells" id="b-cells"></div>
+          </div>
+        </div>
+
+        <!-- Pause Menu B -->
+        <div class="pause-overlay pause-b">
+          <div class="pb-left">
+            <div class="pb-head">
+              <small>MRT LINE 6 · SOUTHBOUND</small>
+              <h3>Paused</h3>
+              <span class="bn bn-wrap">ঢাকা মেট্রো · বিরতি</span>
+            </div>
+            <div class="pb-actions">
+              <button class="pb-btn primary" data-close-pause>Resume Service <span>ESC</span></button>
+              <button class="pb-btn">Route &amp; Stops <span>▸</span></button>
+              <button class="pb-btn">Timetable Challenge <span>▸</span></button>
+              <button class="pb-btn">Full Line Map <span>M</span></button>
+              <button class="pb-btn">Graphics &amp; Audio <span>▸</span></button>
+              <button class="pb-btn">Restart Run <span>↺</span></button>
+            </div>
+          </div>
+          <div class="pb-right">
+            <div>
+              <div class="pb-group-label">ONBOARD CONTROLS (MOVED FROM HUD)</div>
+              <div class="pb-grid">
+                <div class="pb-tile"><small>Camera (C)</small><b class="active">Cab Driver</b></div>
+                <div class="pb-tile"><small>Autopilot (O)</small><b>Manual</b></div>
+                <div class="pb-tile"><small>Free Cam (V)</small><b>Locked</b></div>
+                <div class="pb-tile"><small>Audio</small><b class="active">On · 100%</b></div>
+                <div class="pb-tile"><small>Clock</small><b>14:22 · 1×</b></div>
+                <div class="pb-tile"><small>Controls</small><b>Key Guide</b></div>
+              </div>
+            </div>
+            <div class="pb-line-map">
+              <div class="pb-group-label">ACTIVE CORRIDOR · UTTARA NORTH → MOTIJHEEL</div>
+              <div class="pb-track-row">
+                <div class="pb-stop done"><i></i><span>Uttara N</span></div>
+                <div class="pb-stop done"><i></i><span>Mirpur 10</span></div>
+                <div class="pb-stop curr"><i></i><span>Farmgate</span></div>
+                <div class="pb-stop"><i></i><span>Shahbagh</span></div>
+                <div class="pb-stop"><i></i><span>Motijheel</span></div>
+              </div>
+              <div style="height:1.4cqw"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── VARIATION C: GLASS COCKPIT ── -->
+      <div class="hud-layer hud-c">
+        <div class="hud-active">
+          <div class="c-top-pill">
+            <span class="c-pill-dot"></span>
+            <strong id="c-station">Farmgate</strong>
+            <span class="bn bn-wrap" id="c-station-bn">ফার্মগেট</span>
+            <span class="sep"></span>
+            <span class="dist" id="c-dist">492 m</span>
+          </div>
+
+          <div class="c-top-right">
+            <span class="c-ghost-btn" id="c-mode-chip">14:22</span>
+            <button class="c-ghost-btn pause-trigger" data-open-pause>
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="5" height="16" rx="1"/><rect x="14" y="4" width="5" height="16" rx="1"/></svg>
+              ESC
+            </button>
+          </div>
+
+          <div class="c-deck">
+            <div class="c-speed-col">
+              <div class="c-mini-arc">
+                <svg viewBox="0 0 100 100">
+                  <path d="M18 76 A38 38 0 1 1 82 76" pathLength="100" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="7" stroke-linecap="round"/>
+                  <path id="c-arc-val" d="M18 76 A38 38 0 1 1 82 76" pathLength="100" fill="none" stroke="#1ce89a" stroke-width="7" stroke-linecap="round"/>
+                </svg>
+                <b id="c-speed">37</b>
+              </div>
+              <div class="c-speed-meta">
+                <div class="c-limit-row">
+                  <span class="limit-sign c-limit-sign" id="c-limit">35</span>
+                  <small>LIMIT<br>KM/H</small>
+                </div>
+                <small id="c-next-lim" style="color:#ffd75e">50 IN 110 M</small>
+              </div>
+            </div>
+
+            <div class="c-mid-col">
+              <div class="c-mid-head">
+                <span id="c-leg">Bijoy Shoroni → Farmgate</span>
+                <span class="c-mid-toast" id="c-toast">Hold B5 · Stop at marker</span>
+              </div>
+              <div class="c-track">
+                <div class="c-track-fill" id="c-fill" style="width:66%"></div>
+                <div class="c-brake-zone" title="Stop Zone ±6 m"></div>
+              </div>
+              <div class="c-mid-foot">
+                <span>MRT LINE 6 · SOUTHBOUND</span>
+                <span id="c-score">PRACTICE MODE</span>
+              </div>
+            </div>
+
+            <div class="c-ctrl-col">
+              <div class="c-ctrl-top">
+                <span class="c-ctrl-state" id="c-notch">B5</span>
+                <div class="c-pills">
+                  <span class="c-pill" id="c-rev">FWD</span>
+                  <span class="c-pill" id="c-door">CLOSED</span>
+                </div>
+              </div>
+              <div class="c-bar" id="c-bar"></div>
+              <div class="c-ctrl-labels">
+                <span>EB</span><span>BRAKE</span><span>N</span><span>POWER</span><span>P5</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pause Menu C -->
+        <div class="pause-overlay pause-c">
+          <div class="pc-frame">
+            <div class="pc-head">
+              <div>
+                <h3>Dhaka Metro · Paused</h3>
+                <p id="pc-sub">Farmgate · 37 km/h · Practice Mode · 14:22</p>
+              </div>
+              <div class="pc-head-btns">
+                <button class="pc-restart">Restart</button>
+                <button class="pc-resume" data-close-pause>Resume (Esc)</button>
+              </div>
+            </div>
+            <div class="pc-bento">
+              <div class="pc-card span-2">
+                <div><small>Camera View · C / 1–4</small><b>Driver Cab</b></div>
+                <div class="pc-chips">
+                  <span class="pc-chip">Exterior</span>
+                  <span class="pc-chip sel">Cab</span>
+                  <span class="pc-chip">Roof</span>
+                  <span class="pc-chip">Passenger</span>
+                </div>
+              </div>
+              <div class="pc-card">
+                <div><small>Mode</small><b>Practice</b></div>
+                <div class="pc-chips"><span class="pc-chip sel">Practice</span><span class="pc-chip">Timetable</span></div>
+              </div>
+              <div class="pc-card">
+                <div><small>Audio &amp; Ambience</small><b>Master On</b></div>
+                <div class="pc-chips"><span class="pc-chip sel">100%</span><span class="pc-chip">Mute</span></div>
+              </div>
+              <div class="pc-card">
+                <div><small>Autopilot · O</small><b>Manual Drive</b></div>
+                <div class="pc-chips"><span class="pc-chip sel">Off</span><span class="pc-chip">On</span></div>
+              </div>
+              <div class="pc-card">
+                <div><small>Free Camera · V</small><b>Inspection</b></div>
+                <div class="pc-chips"><span class="pc-chip sel">Off</span><span class="pc-chip">Enter</span></div>
+              </div>
+              <div class="pc-card">
+                <div><small>Route &amp; Map · M</small><b>Full Line</b></div>
+                <div class="pc-chips"><span class="pc-chip">Set Route</span><span class="pc-chip">Open Map</span></div>
+              </div>
+              <div class="pc-card">
+                <div><small>System</small><b>Settings</b></div>
+                <div class="pc-chips"><span class="pc-chip">Graphics</span><span class="pc-chip">Controls</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── VARIATION D: CINEMATIC ULTRA-MINIMAL ── -->
+      <div class="hud-layer hud-d">
+        <div class="hud-active">
+          <div class="d-top-left">
+            <div class="d-eyebrow"><span class="dot"></span><span id="d-label">Approaching</span></div>
+            <div class="d-station">
+              <span id="d-station">Farmgate</span>
+              <span class="bn bn-wrap" id="d-station-bn">ফার্মগেট</span>
+            </div>
+            <div class="d-hairline"><i id="d-progress" style="width:66%"></i></div>
+            <div class="d-dist" id="d-dist">492 m</div>
+          </div>
+
+          <div class="d-top-right">
+            <button class="d-esc pause-trigger" data-open-pause><kbd>ESC</kbd> Menu</button>
+          </div>
+
+          <div class="d-bottom-left">
+            <span class="d-speed-num" id="d-speed">37</span>
+            <div class="d-speed-side">
+              <div class="d-limit-chip">
+                <span class="d-limit-dot" id="d-limit">35</span>
+                <span>MAX</span>
+              </div>
+              <span class="d-unit">km/h</span>
+            </div>
+          </div>
+
+          <div class="d-prompt" id="d-prompt">
+            <kbd>B</kbd>
+            <span id="d-prompt-text">Station Brake</span>
+          </div>
+
+          <div class="d-bottom-right">
+            <div class="d-notch-read">
+              <b id="d-notch" class="b">B5</b>
+              <small id="d-meta">FWD · CLOSED</small>
+            </div>
+            <div class="d-pips" id="d-pips"></div>
+          </div>
+        </div>
+
+        <!-- Pause Menu D -->
+        <div class="pause-overlay pause-d">
+          <div class="pd-left">
+            <small>Dhaka Metro · MRT Line 6</small>
+            <h3>Paused</h3>
+            <div class="pd-links">
+              <button class="pd-link primary" data-close-pause>Resume</button>
+              <button class="pd-link">Route &amp; Line Map</button>
+              <button class="pd-link">Timetable Challenge</button>
+              <button class="pd-link">Settings &amp; Graphics</button>
+              <button class="pd-link">Controls</button>
+              <button class="pd-link">Restart Run</button>
+            </div>
+          </div>
+          <div class="pd-right">
+            <div class="pd-row"><span>Camera (C)</span><b>Driver Cab</b></div>
+            <div class="pd-row"><span>Autopilot (O)</span><b>Off</b></div>
+            <div class="pd-row"><span>Free Camera (V)</span><b>Off</b></div>
+            <div class="pd-row"><span>Audio</span><b class="on">On</b></div>
+            <div class="pd-row"><span>Time of Day</span><b>14:22 · 1×</b></div>
+            <div class="pd-row"><span>Next Stop</span><b id="pd-stop">Farmgate · 492 m</b></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ LIVE SIMULATOR STATE CONTROLS ═══ -->
+    <section class="controls-dock" aria-label="Interactive simulation controls">
+      <div class="ctrl-group">
+        <div class="ctrl-label">Scene Background <b>HUD-FREE</b></div>
+        <div class="seg-row" id="scene-btns">
+          <button class="seg-btn active" data-scene="cab">Cab Curve</button>
+          <button class="seg-btn" data-scene="station">Day Station</button>
+          <button class="seg-btn" data-scene="night">Night Station</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label">Train State <b>LIVE</b></div>
+        <div class="seg-row" id="state-btns">
+          <button class="seg-btn active" data-state="approach">Approach</button>
+          <button class="seg-btn" data-state="cruise">Cruise</button>
+          <button class="seg-btn" data-state="boarding">Boarding</button>
+          <button class="seg-btn warn" data-state="overspeed">Overspeed</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label">Speed <b id="lbl-speed">32 km/h</b></div>
+        <input type="range" id="rng-speed" min="0" max="100" value="32">
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label">Master Controller <b id="lbl-notch">B5</b></div>
+        <input type="range" id="rng-notch" min="-8" max="5" value="-5">
+      </div>
+
+      <div class="ctrl-group">
+        <div class="ctrl-label">Options</div>
+        <div class="seg-row">
+          <button class="seg-btn active" id="opt-bn">বাংলা ON</button>
+          <button class="seg-btn" id="opt-mode">Practice</button>
+          <button class="seg-btn" id="opt-doors">Doors Closed</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ BUTTON CLEANUP AUDIT & COMPARISON ═══ -->
+    <section class="audit-grid">
+      <div class="card">
+        <h3>Where Every Current HUD Button Goes <span>12 → 1</span></h3>
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th>Element</th>
+              <th>Current Screen</th>
+              <th>New Home</th>
+              <th>Shortcut</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Pause button</td><td><span class="pill-old">Top-right row</span></td><td><span class="pill-good">Tiny Esc glyph</span></td><td><code>Esc</code></td></tr>
+            <tr><td>Map &amp; Minimap</td><td><span class="pill-old">HUD box + icon</span></td><td><span class="pill-move">Pause Menu</span></td><td><code>M</code></td></tr>
+            <tr><td>Sound / Mute</td><td><span class="pill-old">Top-right icon</span></td><td><span class="pill-move">Pause Menu</span></td><td>—</td></tr>
+            <tr><td>Camera switch</td><td><span class="pill-old">Top-right icon</span></td><td><span class="pill-move">Pause Menu</span></td><td><code>C / 1–4</code></td></tr>
+            <tr><td>Autopilot</td><td><span class="pill-old">Top-right icon</span></td><td><span class="pill-move">Pause Menu</span></td><td><code>O</code></td></tr>
+            <tr><td>Free camera</td><td><span class="pill-old">Top-right icon</span></td><td><span class="pill-move">Pause Menu</span></td><td><code>V</code></td></tr>
+            <tr><td>Settings / Graphics</td><td><span class="pill-old">Top-right icon</span></td><td><span class="pill-move">Pause Menu</span></td><td>—</td></tr>
+            <tr><td>Practice / Timetable / Route</td><td><span class="pill-old">Bottom pills</span></td><td><span class="pill-move">Pause &amp; Start</span></td><td>—</td></tr>
+            <tr><td>Controls / Horn / Doors bar</td><td><span class="pill-old">Always visible</span></td><td><span class="pill-move">Contextual only</span></td><td><code>H · T · ?</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h3>Which One Fits Dhaka Metro Best? <span>Quick Guide</span></h3>
+        <div class="notes-list">
+          <div><strong>A · Minimal Edge (Recommended)</strong> — Closest to <em>Train Sim World 5</em> &amp; <em>SimRail</em>. Instantly reads like a serious modern simulator, keeps Dhaka's sky &amp; cab desk wide open, and feels super crisp at both day and night.</div>
+          <div><strong>B · Rail Transit</strong> — Inspired by <em>Densha de GO!</em>. Most unmistakable Dhaka Metro Line 6 identity (emerald/vermilion signage, station dot ribbon, bold LCD readouts). Great if you want maximum transit personality.</div>
+          <div><strong>C · Glass Cockpit</strong> — Inspired by <em>MSFS 2024</em>. Cleanest horizontal organization — combines speed, route brake-zone, and controller into one slim frosted bar with a modern bento Pause Menu.</div>
+          <div><strong>D · Cinematic</strong> — Pure floating type &amp; pips. Best if you mostly drive inside the 3D cab where the real desk monitors already show everything.</div>
+        </div>
+        <div class="kbd-hint">
+          <span><kbd>0</kbd>Current</span>
+          <span><kbd>1</kbd>–<kbd>4</kbd>Variations</span>
+          <span><kbd>Esc</kbd>Pause Menu</span>
+          <span><kbd>A</kbd>/<kbd>D</kbd>Notch</span>
+          <span><kbd>T</kbd>Doors</span>
+          <span><kbd>S</kbd>Scene</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+<script>
+(() => {
+  const SCENES = {
+    cab: { src: '../../Docs/Features/full-line/previews/phase3-cab-curve.jpg', station: 'Farmgate', bn: 'ফার্মগেট', prev: 'Bijoy Shoroni', dist: 492, limit: 35, progress: 66 },
+    station: { src: '../../Docs/Features/stations/previews/game/farmgate-day-exterior.jpg', station: 'Farmgate', bn: 'ফার্মগেট', prev: 'Bijoy Shoroni', dist: 0, limit: 80, progress: 100 },
+    night: { src: '../../Docs/Features/stations/previews/game/shahbagh-night-exterior.jpg', station: 'Shahbagh', bn: 'শাহবাগ', prev: 'Karwan Bazar', dist: 120, limit: 60, progress: 88 },
+  };
+  const BEFORE_IMG = '../../initial.jpg';
+
+  const META = {
+    before: {
+      title: '0 · Current Game UI (Before)',
+      badge: 'Baseline',
+      desc: 'Heavy opaque web cards, redundant brand box, detached minimap, 7 top-right icon buttons, and floating mode/shortcut pills crowd the screen and hide the 3D train and station.',
+      buttons: '12+',
+      clear: '~62%',
+      ref: 'Current Build',
+      btnLabel: 'Compare Current',
+    },
+    a: {
+      title: 'A · Minimal Edge (Train Sim World / SimRail)',
+      badge: 'Recommended',
+      desc: 'Borderless corner telemetry anchored directly to the screen edges — no heavy cards, no floating toolbar. Speed arc, vertical detent ladder, and crisp station distance leave over 91% of the Dhaka view completely clear.',
+      buttons: '1',
+      clear: '~91%',
+      ref: 'TSW 5 / SimRail',
+      btnLabel: 'Pick Variation A',
+    },
+    b: {
+      title: 'B · Rail Transit (Densha de GO! / MRT-6 TIMS)',
+      badge: 'Most Branded',
+      desc: 'Authentic Dhaka Metro Line 6 transit identity with a slim overhead departure strip, chamfered LCD telemetry, bilingual Bangla-English labels, and a bold diagonal-split Pause Menu with live corridor map.',
+      buttons: '1',
+      clear: '~85%',
+      ref: 'Densha de GO!',
+      btnLabel: 'Pick Variation B',
+    },
+    c: {
+      title: 'C · Glass Cockpit (MSFS 2024 / Unified Deck)',
+      badge: 'Most Polished',
+      desc: 'Translucent smoked-glass bottom console unites speed, route braking-zone bar, and master controller into one low-profile strip, paired with a floating bento-grid Pause Menu.',
+      buttons: '1',
+      clear: '~87%',
+      ref: 'MSFS 2024',
+      btnLabel: 'Pick Variation C',
+    },
+    d: {
+      title: 'D · Cinematic Ultra-Minimal (Pure Immersion)',
+      badge: 'Most Minimal',
+      desc: 'Zero boxes, pure floating typography and hairline pips. Designed especially for Cab view where the real 3D dashboard monitors already handle detailed train readouts.',
+      buttons: '1',
+      clear: '~95%',
+      ref: 'ETS2 Minimal',
+      btnLabel: 'Pick Variation D',
+    },
+  };
+
+  const state = {
+    variation: 'a',
+    scene: 'cab',
+    paused: false,
+    speed: 32,
+    limit: 35,
+    notch: -5,
+    doors: false,
+    timetable: false,
+    bn: true,
+    dist: 492,
+    progress: 66,
+    station: 'Farmgate',
+    stationBn: 'ফার্মগেট',
+    prev: 'Bijoy Shoroni',
+    prompt: 'Hold B5 · Stop at marker',
+    promptKind: 'normal',
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const vp = $('viewport');
+
+  // Build SVG arc helpers for Variation A
+  const pt = (v, r) => {
+    const a = ((v * 2.6 - 130) * Math.PI) / 180;
+    return [110 + Math.sin(a) * r, 110 - Math.cos(a) * r];
+  };
+  const arcPath = (v, r) => {
+    const [x, y] = pt(v, r);
+    const [sx, sy] = pt(0, r);
+    return `M${sx.toFixed(1)} ${sy.toFixed(1)} A${r} ${r} 0 ${v > 69.23 ? 1 : 0} 1 ${x.toFixed(1)} ${y.toFixed(1)}`;
+  };
+  $('a-arc-bg').setAttribute('d', arcPath(100, 94));
+  $('a-ticks').innerHTML = Array.from({ length: 21 }, (_, i) => {
+    const v = i * 5;
+    const [x1, y1] = pt(v, 84);
+    const [x2, y2] = pt(v, i % 2 === 0 ? 75 : 80);
+    return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${v >= 80 ? '#ff6e62' : 'rgba(255,255,255,0.55)'}" stroke-width="${i % 2 === 0 ? 2 : 1}"/>`;
+  }).join('');
+
+  // Build controller ladders
+  // A: vertical -8..+5
+  $('a-ladder').innerHTML = Array.from({ length: 14 }, (_, i) => {
+    const n = i - 8;
+    return `<div class="a-rung${n === 0 ? ' zero' : ''}" data-n="${n}"></div>`;
+  }).join('');
+  // B: horizontal cells EB, B7..B1, N, P1..P5
+  $('b-cells').innerHTML = Array.from({ length: 14 }, (_, i) => {
+    const n = i - 8;
+    const lbl = n === -8 ? 'E' : n < 0 ? -n : n === 0 ? 'N' : n;
+    return `<div class="b-cell${n === 0 ? ' zero' : ''}" data-n="${n}"><span>${lbl}</span></div>`;
+  }).join('');
+  // C: slim horizontal bar
+  $('c-bar').innerHTML = Array.from({ length: 14 }, (_, i) => {
+    const n = i - 8;
+    return `<div class="c-seg${n === 0 ? ' zero' : ''}" data-n="${n}"></div>`;
+  }).join('');
+  // D: vertical hairline pips
+  $('d-pips').innerHTML = Array.from({ length: 14 }, (_, i) => {
+    const n = i - 8;
+    return `<div class="d-pip${n === 0 ? ' z' : ''}" data-n="${n}"></div>`;
+  }).join('');
+
+  function notchLabel(n) {
+    if (n === -8) return 'EB';
+    if (n < 0) return 'B' + (-n);
+    if (n === 0) return 'N';
+    return 'P' + n;
+  }
+
+  function applyStatePreset(name) {
+    if (name === 'approach') {
+      Object.assign(state, { speed: 32, limit: 35, notch: -5, doors: false, dist: 492, progress: 66, prompt: 'Hold B5 · Stop at marker', promptKind: 'normal' });
+    } else if (name === 'cruise') {
+      Object.assign(state, { speed: 74, limit: 80, notch: 4, doors: false, dist: 1080, progress: 28, prompt: '', promptKind: 'normal' });
+    } else if (name === 'boarding') {
+      Object.assign(state, { speed: 0, limit: 80, notch: -5, doors: true, dist: 0, progress: 100, prompt: 'Boarding · Doors close in 5 s', promptKind: 'amber' });
+    } else if (name === 'overspeed') {
+      Object.assign(state, { speed: 62, limit: 35, notch: 3, doors: false, dist: 240, progress: 82, prompt: 'Overspeed · Apply brakes', promptKind: 'warn' });
+    }
+    $('rng-speed').value = state.speed;
+    $('rng-notch').value = state.notch;
+    document.querySelectorAll('#state-btns .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.state === name));
+    render();
+  }
+
+  function render() {
+    const m = META[state.variation];
+    vp.className = `viewport-shell var-${state.variation}${state.paused && state.variation !== 'before' ? ' paused' : ''}${state.bn ? '' : ' no-bn'}`;
+    $('scene-img').src = state.variation === 'before' ? BEFORE_IMG : SCENES[state.scene].src;
+
+    // Top studio bar & meta
+    document.querySelectorAll('.var-tab').forEach(t => t.classList.toggle('active', t.dataset.var === state.variation));
+    $('meta-title').textContent = m.title;
+    $('meta-badge').textContent = m.badge;
+    $('meta-desc').textContent = m.desc;
+    $('stat-buttons').textContent = m.buttons;
+    $('stat-buttons').className = state.variation === 'before' ? 'bad' : 'good';
+    $('stat-clear').textContent = m.clear;
+    $('stat-clear').className = state.variation === 'before' ? 'bad' : 'good';
+    $('stat-ref').textContent = m.ref;
+    $('pick-btn').textContent = m.btnLabel;
+    $('toggle-pause-btn').classList.toggle('on', state.paused && state.variation !== 'before');
+    $('toggle-pause-btn').disabled = state.variation === 'before';
+
+    const nText = notchLabel(state.notch);
+    const isBrake = state.notch < 0;
+    const isPower = state.notch > 0;
+    const over = state.speed > state.limit;
+    const distTxt = state.dist === 0 ? '0.0 m' : state.dist >= 1000 ? (state.dist / 1000).toFixed(2) + ' km' : state.dist + ' m';
+    const doorTxt = state.doors ? 'OPEN' : 'CLOSED';
+    const modeTxt = state.timetable ? 'Timetable · 285 pts' : 'Practice';
+
+    $('lbl-speed').textContent = state.speed + ' km/h';
+    $('lbl-notch').textContent = nText;
+    $('opt-bn').classList.toggle('active', state.bn);
+    $('opt-bn').textContent = state.bn ? 'বাংলা ON' : 'বাংলা OFF';
+    $('opt-mode').classList.toggle('active', state.timetable);
+    $('opt-mode').textContent = state.timetable ? 'Timetable' : 'Practice';
+    $('opt-doors').classList.toggle('active', state.doors);
+    $('opt-doors').textContent = state.doors ? 'Doors Open' : 'Doors Closed';
+
+    // Variation A updates
+    $('a-station').textContent = state.station;
+    $('a-station-bn').textContent = state.stationBn;
+    $('a-dist').textContent = distTxt;
+    $('a-progress').style.width = state.progress + '%';
+    $('a-mode-text').textContent = modeTxt;
+    $('a-ahead').textContent = state.dist === 0 ? 'At platform' : over ? 'OVERSPEED' : 'Limit 50 in 110 m';
+    $('a-ahead').className = over ? 'overspeed-anim' : 'amber';
+    $('a-ahead').style.color = over ? '#ff6e62' : '';
+    $('a-speed').textContent = state.speed;
+    $('a-speed').style.color = over ? '#ff6e62' : '#fff';
+    $('a-limit').textContent = state.limit;
+    $('a-arc-val').setAttribute('d', arcPath(Math.max(0.5, Math.min(100, state.speed)), 94));
+    $('a-arc-val').setAttribute('stroke', over ? '#ff6e62' : '#1ce89a');
+    $('a-notch').textContent = nText;
+    $('a-notch').className = 'a-notch-big' + (isBrake ? ' brake' : state.notch === 0 ? ' coast' : '');
+    $('a-door').textContent = doorTxt;
+    $('a-door').className = 'a-chip' + (state.doors ? ' open' : '');
+    $('a-prompt').style.display = state.prompt ? 'inline-flex' : 'none';
+    $('a-prompt').className = 'a-prompt' + (state.promptKind === 'warn' ? ' warn overspeed-anim' : state.promptKind === 'amber' ? ' amber' : '');
+    $('a-prompt').querySelector('kbd').textContent = state.doors ? 'T' : over ? 'D' : 'B';
+    $('a-prompt-text').textContent = state.prompt;
+    $('pa-stop').textContent = state.station;
+    $('pa-speed').textContent = state.speed + ' km/h';
+    $('pa-dist').textContent = distTxt;
+    $('pa-mode').textContent = modeTxt;
+
+    // Variation B updates
+    $('b-label').textContent = state.dist === 0 ? 'PLATFORM' : 'NEXT';
+    $('b-station').textContent = state.station;
+    $('b-station-bn').textContent = state.stationBn;
+    $('b-dist').textContent = state.dist;
+    $('b-speed').textContent = state.speed;
+    $('b-speed-card').classList.toggle('over', over);
+    $('b-fill').style.width = Math.min(100, state.speed) + '%';
+    $('b-lim-tick').style.left = Math.min(100, state.limit) + '%';
+    $('b-limit').textContent = state.limit;
+    $('b-upcoming').style.display = state.dist === 0 ? 'none' : 'block';
+    $('b-upcoming').textContent = over ? 'BRAKE NOW' : `50 → ${Math.min(state.dist, 110)}m`;
+    $('b-atp').textContent = over ? 'ATP BRAKE' : 'ATP OK';
+    $('b-atp').style.background = over ? 'rgba(229,57,53,0.35)' : 'rgba(28,232,154,0.18)';
+    $('b-atp').style.color = over ? '#ff9c94' : '#1ce89a';
+    $('b-notch').textContent = nText;
+    $('b-notch').className = isBrake ? 'brake' : state.notch === 0 ? 'coast' : '';
+    $('b-door').textContent = 'DOOR ' + doorTxt;
+    $('b-door').className = 'b-led' + (state.doors ? ' door-open' : '');
+    $('b-alert').style.display = state.prompt ? 'flex' : 'none';
+    $('b-alert').className = 'b-alert' + (state.promptKind === 'warn' ? ' danger overspeed-anim' : state.promptKind === 'amber' ? ' go' : '');
+    $('b-alert-text').textContent = state.prompt.toUpperCase();
+
+    // Variation C updates
+    $('c-station').textContent = state.station;
+    $('c-station-bn').textContent = state.stationBn;
+    $('c-dist').textContent = distTxt;
+    $('c-speed').textContent = state.speed;
+    $('c-speed').style.color = over ? '#ff6e62' : '#fff';
+    $('c-limit').textContent = state.limit;
+    $('c-arc-val').setAttribute('stroke', over ? '#ff6e62' : '#1ce89a');
+    $('c-arc-val').setAttribute('stroke-dasharray', `${Math.max(0.5, state.speed)} 120`);
+    $('c-leg').textContent = `${state.prev} → ${state.station}`;
+    $('c-fill').style.width = state.progress + '%';
+    $('c-score').textContent = state.timetable ? 'TIMETABLE · 285 PTS' : 'PRACTICE MODE';
+    $('c-toast').textContent = state.prompt || 'Clear · On Schedule';
+    $('c-toast').className = 'c-mid-toast' + (state.promptKind === 'warn' ? ' warn overspeed-anim' : state.promptKind === 'amber' ? ' amber' : '');
+    $('c-notch').textContent = nText;
+    $('c-notch').className = 'c-ctrl-state' + (isBrake ? ' brake' : state.notch === 0 ? ' coast' : '');
+    $('c-door').textContent = doorTxt;
+    $('c-door').className = 'c-pill' + (state.doors ? ' open' : '');
+    $('pc-sub').textContent = `${state.station} · ${state.speed} km/h · ${modeTxt} · 14:22`;
+
+    // Variation D updates
+    $('d-label').textContent = state.dist === 0 ? 'At Platform' : 'Approaching';
+    $('d-station').textContent = state.station;
+    $('d-station-bn').textContent = state.stationBn;
+    $('d-progress').style.width = state.progress + '%';
+    $('d-dist').textContent = distTxt;
+    $('d-speed').textContent = state.speed;
+    $('d-speed').style.color = over ? '#ff6e62' : '#fff';
+    $('d-limit').textContent = state.limit;
+    $('d-notch').textContent = nText;
+    $('d-notch').className = isPower ? 'p' : isBrake ? 'b' : '';
+    $('d-meta').textContent = `FWD · ${doorTxt}`;
+    $('d-prompt').style.display = state.prompt ? 'flex' : 'none';
+    $('d-prompt').querySelector('kbd').textContent = state.doors ? 'T' : over ? 'D' : 'B';
+    $('d-prompt-text').textContent = state.prompt;
+    $('pd-stop').textContent = `${state.station} · ${distTxt}`;
+
+    // Active notch segments across all 4 variations
+    document.querySelectorAll('.a-rung').forEach(el => {
+      const k = +el.dataset.n;
+      el.className = 'a-rung' + (k === 0 ? ' zero' : '');
+      if (k > 0 && k <= state.notch) el.classList.add('on-power');
+      if (k < 0 && k >= state.notch) el.classList.add(state.notch === -8 ? 'on-eb' : 'on-brake');
+      if (k === state.notch) el.classList.add('active-notch');
+    });
+    document.querySelectorAll('.b-cell').forEach(el => {
+      const k = +el.dataset.n;
+      el.className = 'b-cell' + (k === 0 ? ' zero' : '');
+      if (k > 0 && k <= state.notch) el.classList.add('on-p');
+      if (k < 0 && k >= state.notch) el.classList.add(state.notch === -8 ? 'on-eb' : 'on-b');
+      if (k === state.notch) el.classList.add('sel');
+    });
+    document.querySelectorAll('.c-seg').forEach(el => {
+      const k = +el.dataset.n;
+      el.className = 'c-seg' + (k === 0 ? ' zero' : '');
+      if (k > 0 && k <= state.notch) el.classList.add('on-p');
+      if (k < 0 && k >= state.notch) el.classList.add(state.notch === -8 ? 'on-eb' : 'on-b');
+    });
+    document.querySelectorAll('.d-pip').forEach(el => {
+      const k = +el.dataset.n;
+      el.className = 'd-pip' + (k === 0 ? ' z' : '');
+      if (k > 0 && k <= state.notch) el.classList.add('on-p');
+      if (k < 0 && k >= state.notch) el.classList.add('on-b');
+    });
+  }
+
+  // Wire controls
+  document.querySelectorAll('.var-tab').forEach(btn => {
+    btn.onclick = () => {
+      state.variation = btn.dataset.var;
+      if (state.variation === 'before') state.paused = false;
+      render();
+    };
+  });
+  document.querySelectorAll('#scene-btns .seg-btn').forEach(btn => {
+    btn.onclick = () => {
+      state.scene = btn.dataset.scene;
+      const s = SCENES[state.scene];
+      Object.assign(state, { station: s.station, stationBn: s.bn, prev: s.prev, dist: s.dist, progress: s.progress, limit: s.limit });
+      document.querySelectorAll('#scene-btns .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+      if (state.scene === 'station') applyStatePreset('boarding');
+      else render();
+    };
+  });
+  document.querySelectorAll('#state-btns .seg-btn').forEach(btn => {
+    btn.onclick = () => applyStatePreset(btn.dataset.state);
+  });
+  $('rng-speed').oninput = (e) => { state.speed = +e.target.value; render(); };
+  $('rng-notch').oninput = (e) => { state.notch = +e.target.value; render(); };
+  $('opt-bn').onclick = () => { state.bn = !state.bn; render(); };
+  $('opt-mode').onclick = () => { state.timetable = !state.timetable; render(); };
+  $('opt-doors').onclick = () => {
+    state.doors = !state.doors;
+    state.prompt = state.doors ? 'Boarding · Doors close in 5 s' : '';
+    state.promptKind = state.doors ? 'amber' : 'normal';
+    render();
+  };
+  $('toggle-pause-btn').onclick = () => {
+    if (state.variation === 'before') return;
+    state.paused = !state.paused;
+    render();
+  };
+  document.querySelectorAll('[data-open-pause]').forEach(el => {
+    el.onclick = () => { state.paused = true; render(); };
+  });
+  document.querySelectorAll('[data-close-pause]').forEach(el => {
+    el.onclick = () => { state.paused = false; render(); };
+  });
+
+  // Pick button copies choice summary
+  $('pick-btn').onclick = () => {
+    const label = META[state.variation].title;
+    const msg = `Let's build Variation ${label} (Bangla: ${state.bn ? 'ON' : 'OFF'}, Pause menu holds all secondary buttons).`;
+    navigator.clipboard?.writeText(msg).catch(() => {});
+    const btn = $('pick-btn');
+    const orig = btn.textContent;
+    btn.textContent = 'Copied choice!';
+    setTimeout(() => btn.textContent = orig, 1400);
+  };
+
+  // Keyboard shortcuts
+  addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === '0') { state.variation = 'before'; state.paused = false; render(); }
+    else if (k === '1') { state.variation = 'a'; render(); }
+    else if (k === '2') { state.variation = 'b'; render(); }
+    else if (k === '3') { state.variation = 'c'; render(); }
+    else if (k === '4') { state.variation = 'd'; render(); }
+    else if (k === 'escape' && state.variation !== 'before') { state.paused = !state.paused; render(); }
+    else if (k === 'a') { state.notch = Math.min(5, state.notch + 1); $('rng-notch').value = state.notch; render(); }
+    else if (k === 'd') { state.notch = Math.max(-8, state.notch - 1); $('rng-notch').value = state.notch; render(); }
+    else if (k === 't') { $('opt-doors').click(); }
+    else if (k === 's') {
+      const order = ['cab', 'station', 'night'];
+      const next = order[(order.indexOf(state.scene) + 1) % order.length];
+      document.querySelector(`#scene-btns [data-scene="${next}"]`).click();
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
