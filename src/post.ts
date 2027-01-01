@@ -119,6 +119,7 @@ export function createPost(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.
     constructor() {
       super('HorizonEffectPass')
       this.needsSwap = false
+      this.needsDepthTexture = true
     }
     render(renderer: T.WebGLRenderer, inputBuffer: T.WebGLRenderTarget) {
       if (!horizon || !horizon.enabled) return

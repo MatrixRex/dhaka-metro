@@ -15,7 +15,9 @@ export class ScenePass extends Pass {
     this.world = world
     this.view = view
     this.needsSwap = false
-    this.needsDepthBlit = samples > 0
+    // Always blit depth into EffectComposer.stableDepthTexture (including zero-MSAA FXAA/Off paths)
+    // so HorizonPass, MotionBlurPass, and bloom prefilter never read a stale depth buffer.
+    this.needsDepthBlit = true
     if (samples > 0) {
       this.target = new T.WebGLRenderTarget(1, 1, {
         type: T.HalfFloatType,

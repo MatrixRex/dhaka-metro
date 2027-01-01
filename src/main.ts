@@ -709,17 +709,18 @@ function frame(t: number) {
     sim.step(delta)
     service.step(sim, delta)
   }
-  audio.update(sim, paused || !started || (world.flying && !auto), muted, view === 1 || view === 3)
   if (t - lastPaint > 65) {
     refresh()
     lastPaint = t
   }
   if (!paused) world.draw(sim, dt, started)
   const inside = !world.flying && (view === 1 || view === 3)
-  const ear = { ...world.ear(), inside, doors: sim.doors }
-  audio.surroundings(ear)
-  audio.prayers(dt, world.clock, paused || !started, muted, ear)
-  audio.city(paused || !started, muted, ear)
+  const ear = { ...world.ear(), inside, doors: sim.doors, hour: world.clock.hour }
+  const silent = paused || !started
+  audio.update(sim, silent, muted, inside, world.trainLocal())
+  audio.surroundings(ear, silent || muted)
+  audio.prayers(dt, world.clock, silent, muted, ear)
+  audio.city(silent, muted, ear)
   requestAnimationFrame(frame)
 }
 async function init() {

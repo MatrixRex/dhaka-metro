@@ -67,6 +67,7 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uShadowStrength;
   uniform float uFogScale;
   uniform float uGroundEnabled;
+  uniform float uGroundY;
   uniform float uMaskOverlay;
   uniform float uShowRing;
   uniform float uFastMode;
@@ -606,7 +607,8 @@ const FRAGMENT_SHADER = /* glsl */ `
     float rds = max(dot(rd, uSunDir), 0.0);
     float sunForward = rds > 1e-4 ? pow(rds, 3.5) : 0.0;
     // Compute sky fog tint ONCE outside the 56-step canopy loop (zero skyClear/skyCity/fwidth in loop!).
-    vec3 fogBaseTint = computeFogBaseTint(rd, ro);
+    vec3 roFog = vec3(ro.x, ro.y + uGroundY, ro.z);
+    vec3 fogBaseTint = computeFogBaseTint(rd, roFog);
     vec3 fogBeyond = skyCity(fogBaseTint, rd, fogPixel, uFogSky[6].z);
 
     float tc = t0 + jitter01 * (uFastMode > 0.5 ? 5.5 : 3.6);
@@ -700,6 +702,10 @@ const FRAGMENT_SHADER = /* glsl */ `
   void main() {
     vec3 rd = normalize(vRayDir);
     vec3 ro = cameraPosition + uOrigin;
+    // Shift ray origin into ground-relative height (uGroundY = -14 in game, 0 in Studio)
+    // so ground, water, building bases, canopies, and AO all sit at true ground level.
+    ro.y -= uGroundY;
+    vec3 roWorld = vec3(ro.x, ro.y + uGroundY, ro.z);
     // Compute screen derivative ONCE outside all loops (fixes D3D11 warning X3595!).
     float fogPixel = max(length(fwidth(rd)), 1e-4);
 
@@ -735,7 +741,7 @@ const FRAGMENT_SHADER = /* glsl */ `
     float horizLen = max(length(rd.xz), 1e-4);
     float tMarchStart = max(0.0, (minLayerStart - uCellSize * 1.5) / horizLen);
 
-    bool canHitGround = uGroundEnabled > 0.5 && rd.y < -1e-4 && tGround > 0.0 && tGround < uMaxDist && tGround < tScene - 0.05;
+    bool canHitGround = uGroundEnabled > 0.5 && rd.y < -1e-4 && tGround > 0.0 && tGround < uMaxDist && tGround < tScene - 1.5;
     if (tMarchStart >= tLimit && !canHitGround) {
       if (uOutputPremult > 0.5) { gl_FragColor = vec4(0.0); return; }
       discard;
@@ -832,7 +838,7 @@ const FRAGMENT_SHADER = /* glsl */ `
         vec4 hm = sampleMask(hitP.xz);
         bCol = mix(bCol, vec3(hm.r * 1.3, hm.g * 0.95, hm.b * 1.1) * 0.7, uMaskOverlay * 0.65);
       }
-      accumCol += applyDhakaFog(bCol, rd * bHitT, ro, fogPixel) * trans;
+      accumCol += applyDhakaFog(bCol, rd * bHitT, roWorld, fogPixel) * trans;
       trans = 0.0;
     }
 
@@ -883,7 +889,7 @@ const FRAGMENT_SHADER = /* glsl */ `
         groundCol = mix(groundCol, vec3(0.85, 0.95, 1.0), ring * 0.42);
       }
 
-      groundCol = applyDhakaFog(groundCol, rd * tGround, ro, fogPixel);
+      groundCol = applyDhakaFog(groundCol, rd * tGround, roWorld, fogPixel);
       float gAlpha = 1.0 - smoothstep(uMaxDist * 0.88, uMaxDist, tGround);
       accumCol += groundCol * (trans * gAlpha);
       trans *= (1.0 - gAlpha);
@@ -1047,6 +1053,7 @@ export class HorizonPass {
   private horizonTarget: T.WebGLRenderTarget | null = null
   private renderScale = horizonState.renderScale
   private dofBlur = horizonState.dofBlur
+  private groundY = 0
   private lastFullW = 1
   private lastFullH = 1
   private lastRayW = 1
@@ -1106,6 +1113,7 @@ export class HorizonPass {
       uShadowStrength: { value: horizonState.shadowStrength },
       uFogScale: { value: horizonState.fogScale },
       uGroundEnabled: { value: +horizonState.groundEnabled },
+      uGroundY: { value: 0 },
       uMaskOverlay: { value: horizonState.maskOverlay },
       uShowRing: { value: 1 },
       uFastMode: { value: 0 },
@@ -1257,7 +1265,7 @@ export class HorizonPass {
     ;(cu.uFullResSize.value as T.Vector2).set(w, h)
     cu.uCamNear.value = camera.near
     cu.uCamFar.value = camera.far
-    cu.uCamY.value = camera.position.y + atmosphere.uOrigin.value.y
+    cu.uCamY.value = camera.position.y + atmosphere.uOrigin.value.y - this.groundY
 
     renderer.autoClear = false
     renderer.setRenderTarget(target)
@@ -1355,7 +1363,7 @@ export class HorizonPass {
     ;(cu.uFullResSize.value as T.Vector2).set(w, h)
     cu.uCamNear.value = camera.near
     cu.uCamFar.value = camera.far
-    cu.uCamY.value = camera.position.y + atmosphere.uOrigin.value.y
+    cu.uCamY.value = camera.position.y + atmosphere.uOrigin.value.y - this.groundY
     this.mesh.material = this.compositeMaterial
   }
 
@@ -1422,6 +1430,12 @@ export class HorizonPass {
 
   setShowRing(on: boolean): void {
     this.material.uniforms.uShowRing.value = on ? 1 : 0
+  }
+
+  /** World Y elevation of the ground plane (-14 in the game, 0 in Studio). */
+  setGroundY(y: number): void {
+    this.groundY = y
+    this.material.uniforms.uGroundY.value = y
   }
 
   applyParams(p: HorizonParams): void {

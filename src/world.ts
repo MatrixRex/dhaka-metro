@@ -28,6 +28,7 @@ import { rideFeel } from './ridefeel'
 import { createLights } from './lights'
 import { createStreetLights, lampRoadsFromNetwork } from './streetlights'
 import { roadsOf } from './traffic'
+import { GROUND } from './city'
 import { loadCachedHorizonMask } from './horizon/mask'
 import { HorizonPass } from './horizon/shader'
 import {
@@ -120,6 +121,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   const horizonMask = await loadCachedHorizonMask('/route/horizon-mask.bin.gz')
   const horizonPass = horizonMask ? new HorizonPass(horizonMask) : null
   if (horizonPass) {
+    horizonPass.setGroundY(GROUND)
     horizonPass.setShowRing(false)
     post.setHorizon(horizonPass, sun, ambient)
   }
@@ -282,6 +284,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
   const cabFrontPos = new T.Vector3(),
     cabRearPos = new T.Vector3()
   const heading = new T.Vector3()
+  const invCar = new T.Matrix4()
+  const localCam = new T.Vector3()
   const calm = matchMedia('(prefers-reduced-motion: reduce)')
   let dirty = true,
     pan = 0,
@@ -543,6 +547,12 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     camera.getWorldDirection(heading)
     return { x: x + origin.x, y, z: z + origin.z, fx: heading.x, fz: heading.z }
   }
+  /** Camera position in the leading car's local frame (matching src/sound/space.ts). */
+  function trainLocal() {
+    invCar.copy(rig.car).invert()
+    localCam.copy(camera.position).applyMatrix4(invCar)
+    return { x: localCam.x, y: localCam.y + 11, z: localCam.z }
+  }
   /** Switches the free camera on or off, and reports which it now is. */
   function toggleFly(s: Sim) {
     if (fly.active) {
@@ -653,6 +663,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
     rebuild,
     draw,
     ear,
+    trainLocal,
     switchView,
     toggleFly,
     focus,

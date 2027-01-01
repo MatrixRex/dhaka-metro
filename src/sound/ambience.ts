@@ -20,14 +20,24 @@ export type AmbienceLevels = typeof mix.ambience
  * World metres; fx, fz is the way the listener faces, on the ground. `inside` the train the city is
  * muffled by the `inside...` levels, less so as the doors open (`doors`, 0 to 1).
  */
-export type Listener = { x: number; y: number; z: number; fx: number; fz: number; inside?: boolean; doors?: number }
+export type Listener = { x: number; y: number; z: number; fx: number; fz: number; inside?: boolean; doors?: number; hour?: number }
 
 export const CITY = '/audio/city/'
 /** Recordings elsewhere that are layers here. */
 export const OTHERS: Record<string, string[]> = {
   crowd: ['/audio/crowd/crowd-mid.ogg'],
+  'crowd-low': ['/audio/crowd/crowd-low.ogg'],
+  'crowd-mid': ['/audio/crowd/crowd-mid.ogg'],
+  'crowd-heavy': ['/audio/crowd/crowd-heavy.ogg'],
   birds: ['/audio/environment/birds.ogg'],
   wind: ['/audio/environment/wind.ogg'],
+}
+
+function crowdGroup(hour?: number) {
+  if (hour === undefined) return 'crowd'
+  if (hour >= 23 || hour < 5.5) return 'crowd-low'
+  if ((hour >= 7.5 && hour < 10.5) || (hour >= 16.5 && hour < 21)) return 'crowd-heavy'
+  return 'crowd-mid'
 }
 const BEDS = ['junction', 'street', 'people', 'quiet'] as const
 const ENGINES = ['truck', 'bus', 'car', 'bike', 'cng'] as const
@@ -439,7 +449,7 @@ export function createAmbience(
       const t = Math.min(1, (spot.range - d) / (spot.range * 0.3))
       for (const c of spot.chains) {
         ease(c.level.gain, spot.gain * t * t * (3 - 2 * t), 0.2)
-        feed(c, spot.group)
+        feed(c, spot.group === 'crowd' ? crowdGroup(listener.hour) : spot.group)
       }
     }
 
