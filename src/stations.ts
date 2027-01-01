@@ -72,9 +72,9 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
   try {
     yield
     group.position.copy(origin)
-    /** The three levels of one item, the far ones hidden until the eye says so. */
-    const levelsOf = (name: string, spot: boolean) =>
-      [0, 1, 2].map((l) => {
+    /** The LOD levels of one item (3 for Uttara North, 4 for standard stations). */
+    const levelsOf = (name: string, spot: boolean, count: number) =>
+      Array.from({ length: count }, (_, l) => {
         const level = new T.Group()
         level.name = name + '_LOD' + l
         level.visible = l === 0
@@ -82,9 +82,9 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
         if (!spot) level.userData.noSpot = true
         return level
       })
-    const shell = levelsOf(model ? 'uttara' : 'entrances', false)
-    const inside = model ? levelsOf('uttara_inside', true) : []
-    const triangles = [shell, inside].map(() => [0, 0, 0])
+    const shell = levelsOf(model ? 'uttara' : 'station', false, model ? 3 : 4)
+    const inside = model ? levelsOf('uttara_inside', true, 3) : []
+    const triangles = [shell.map(() => 0), inside.map(() => 0)]
     const add = (r: StationRecord) => {
       const lod = +(r.part.split('_LOD')[1] ?? 0)
       const near = !!model && INSIDE.includes(r.part)
@@ -95,27 +95,25 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
       if (r.sphere) geometry.boundingSphere = new T.Sphere(new T.Vector3(r.sphere[0], r.sphere[1], r.sphere[2]), r.sphere[3])
       const mesh = new T.Mesh(geometry, rec[r.mat])
       mesh.name = entrance ? 'entrances_LOD' + lod + r.name.slice(r.name.indexOf(':')) : r.name
-      mesh.castShadow = r.cast
-      mesh.receiveShadow = r.receive
+      mesh.castShadow = r.cast && lod <= 1
+      mesh.receiveShadow = r.receive && lod <= 2
       mesh.renderOrder = r.order
       mesh.frustumCulled = r.culled
       const surface = r.mat === 'surface' || r.mat === 'surfaceBevel'
-      const solid = model ? !near : r.part === 'roof' || r.part === 'facade' || r.part === 'structure' || entrance
+      const solid = model ? !near : r.part === 'roof' || r.part === 'facade' || r.part === 'structure' || entrance || lod > 0
       // Reflect the whole station shell (canopy, trusses, facade, entrances, platforms).
       if (surface || solid) mesh.layers.enable(7)
       if (solid) mesh.userData.noSpot = true
       // Small things that are not missed from far off (scenery.ts).
       if (r.part === 'circulation' || (r.part === 'platform' && !surface)) mesh.userData.detail = true
       triangles[near ? 1 : 0][lod] += r.index.length / 3
-      ;(near ? inside[lod] : model || entrance ? shell[lod] : group).add(mesh)
+      ;(near ? inside[lod] : shell[lod]).add(mesh)
     }
-    let entranceTriangles: number[]
     if (made) {
       for (const r of made.records) {
         add(r)
         yield
       }
-      entranceTriangles = made.triangles
     } else {
       const work = stationRecords(index, origin, { ...rec, surfaceBevel: BEVEL ? rec.surfaceBevel : undefined, setTime: mats.setTime }, atlas)
       let next = work.next()
@@ -124,7 +122,6 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
         yield
         next = work.next()
       }
-      entranceTriangles = next.value
     }
     // One box, or several, in surveyed metres like the eye: the nearest of them sets the level.
     const box = (along: number, u: number, width: number, long: number, height = 14) => {
@@ -133,27 +130,47 @@ export function* buildKitStation(group: T.Object3D, index: number, origin: T.Vec
       return new T.Box3().setFromCenterAndSize(c, new T.Vector3(width, height, long))
     }
     const ways = () => spec.entrances.map((e) => box(-e.z, CENTRE_X + e.side * (e.x ?? STAIR_X), 30, 30))
-    const item = (levels: T.Group[], bounds: T.Box3[], counts: number[], minLod?: () => number) => {
+    const item = (
+      levels: T.Group[],
+      bounds: T.Box3[],
+      counts: number[],
+      minLod?: () => number,
+      switchDistances?: number[],
+    ) => {
       group.add(...levels)
-      unregister.push(lods.register({ id: en + ' ' + madeCount++, lodClass: 'large', levels, bounds, manageShadows: true, triangles: counts, minLod }))
+      unregister.push(
+        lods.register({
+          id: en + ' ' + madeCount++,
+          lodClass: 'large',
+          levels,
+          bounds,
+          manageShadows: true,
+          triangles: counts,
+          minLod,
+          switchDistances,
+          cullDistance: null,
+        }),
+      )
     }
     const lowMinLod = () => (getActiveProfile().distanceScale < 0.65 ? 1 : 0)
+    const { length } = dimsOf(stations[index]),
+      wide = 2 * halfOf(stations[index])
+    const bounds = [-1.5, -0.5, 0.5, 1.5].map((k) => {
+      const b = box((k * length) / 4, CENTRE_X, wide, length / 4)
+      b.min.y = spec.dims.yGround
+      b.max.y = spec.dims.yCrest
+      return b
+    })
+    bounds.push(...ways())
     if (model) {
-      // Boxes along the line, which is not square to the world, one to each quarter.
-      const { length } = dimsOf(stations[index]),
-        wide = 2 * halfOf(stations[index])
-      const bounds = [-1.5, -0.5, 0.5, 1.5].map((k) => {
-        const b = box((k * length) / 4, CENTRE_X, wide, length / 4)
-        b.min.y = spec.dims.yGround
-        b.max.y = spec.dims.yCrest
-        return b
-      })
-      bounds.push(...ways())
       // Uttara North LOD0 is 425k tris (36-sided columns, bolted shoes, 12-sided struts);
       // use its clean LOD1 shell (8-sided columns, 5-sided struts) on Low/iGPU.
       item(shell, bounds, triangles[0], lowMinLod)
       item(inside, bounds, triangles[1], lowMinLod)
-    } else if (shell[0].children.length) item(shell, ways(), entranceTriangles, lowMinLod)
+    } else {
+      // Standard stations: 4 full-station levels matching buildingkit (LOD0..LOD3).
+      item(shell, bounds, triangles[0], lowMinLod, [65, 190, 460])
+    }
     done = true
   } finally {
     if (!done) group.userData.release()

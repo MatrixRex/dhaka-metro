@@ -116,8 +116,15 @@ export function* stationRecords(
   const matOf = new Map<unknown, StationRecord['mat']>(keys)
   const own = spec.variant === 'uttara'
   let triangles: number[] = []
-  for (const lod of own ? ([0, 1, 2] as const) : ([0] as const)) {
-    const steps = buildStationSteps(spec, materials, atlas, { ground: false, approach: false, concourse: false, lods: !own, lod })
+  // Build 3 levels for Uttara North (0,1,2) and 4 full-station levels for standard stations (0,1,2,3).
+  for (const lod of own ? ([0, 1, 2] as const) : ([0, 1, 2, 3] as const)) {
+    const steps = buildStationSteps(spec, materials, atlas, {
+      ground: false,
+      approach: false,
+      concourse: false,
+      lods: false,
+      lod,
+    })
     let next = steps.next()
     while (!next.done) {
       yield undefined
@@ -133,14 +140,18 @@ export function* stationRecords(
           bendMoving(mesh.geometry, at, origin)
           yield recordOf(part, mesh, mat, mesh.geometry)
         } else
-          // the far levels are small: nothing is gained by cutting them
+          // the far levels are small: nothing is gained by cutting them into slabs or tiny bend slices
           for (const piece of surface && !lod ? slabs(mesh.geometry, spec.dims.length) : [mesh.geometry]) {
             // cutting and bending a large mesh are each a step of their own
             if (own) yield undefined
-            yield recordOf(part, mesh, mat, bendGeometry(piece, at, origin))
+            const bendStep = lod === 0 ? undefined : lod === 1 ? 15 : lod === 2 ? 30 : 90
+            yield recordOf(part, mesh, mat, bendGeometry(piece, at, origin, bendStep))
           }
       }
-    if (!own) triangles = [0, 1, 2].map((l) => station.stats.perGroup[l ? 'entrances_LOD' + l : 'entrances'])
+    if (!own) {
+      if (lod === 0) triangles = [0, 0, 0, 0]
+      else triangles[lod] = station.stats.triangles
+    }
   }
   return triangles
 }

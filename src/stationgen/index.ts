@@ -22,6 +22,7 @@ import { concourse } from './concourse'
 import { circulationSet } from './vertical'
 import { entrances, type EntranceLod } from './entrance'
 import { ground, approach } from './ground'
+import { buildStandardStationLod, type StandardFarLod } from './standardLod'
 import { uttaraSteps } from './uttara'
 import { surfaceMeshes } from './instancing'
 
@@ -67,8 +68,8 @@ export interface BuildOptions {
   /** Draw the most repeated pieces as InstancedMesh copies of masters shared by all stations
    *  (instancing.ts). Only for stations that stand straight: a bent one needs its vertices. */
   copies?: boolean
-  /** The level of detail of a whole 'uttara' variant station. */
-  lod?: EntranceLod
+  /** The level of detail of a whole 'uttara' or standard station (0..3). */
+  lod?: EntranceLod | 3
 }
 
 /** The game's centre line between the tracks (src/scenery.ts, src/guideway.ts). */
@@ -89,8 +90,11 @@ export function* buildStationSteps(
   opts: BuildOptions = {},
 ): Generator<void, BuiltStation> {
   const ctx = new Ctx()
-  if (spec.variant === 'uttara') yield* uttaraSteps(ctx, spec, atlas, opts.lod ?? 0, opts)
-  else {
+  if (spec.variant === 'uttara') yield* uttaraSteps(ctx, spec, atlas, Math.min(2, opts.lod ?? 0) as EntranceLod, opts)
+  else if (opts.lod && opts.lod >= 1) {
+    buildStandardStationLod(ctx, spec, atlas, opts.lod as StandardFarLod)
+    yield
+  } else {
     structure(ctx, spec)
     yield
     facades(ctx, spec, atlas)

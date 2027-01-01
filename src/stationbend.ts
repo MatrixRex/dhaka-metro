@@ -174,9 +174,11 @@ function slice(line: BendLine, g: T.BufferGeometry, chainage: (i: number) => num
 /**
  * Lays station-space geometry of the station at chainage `at` onto the route, relative to
  * `origin`. Returns new geometry, or the one passed in where the line is straight enough.
+ * Optional `step` coarsens the bend slicing on far LODs so long boxes do not explode into slivers.
  */
-export function bendGeometry(g: T.BufferGeometry, at: number, origin: T.Vector3) {
-  return bendAlong(g, SURVEY, (z) => at - 60 - z, (x) => x + CENTRE, origin)
+export function bendGeometry(g: T.BufferGeometry, at: number, origin: T.Vector3, step?: number) {
+  const line = step && step > SURVEY.step ? knotted(frameAt, step) : SURVEY
+  return bendAlong(g, line, (z) => at - 60 - z, (x) => x + CENTRE, origin)
 }
 
 /** The same onto any line: `sOf` gives the chainage of a local z, `uOf` the distance across of a local x. */
