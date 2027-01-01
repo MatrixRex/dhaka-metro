@@ -518,7 +518,7 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       true,
     )
     updateScene(streamAt, cityView, 3, undefined, portalState)
-    const horizonWanted = !portalState.hideOuterCity && gfx.horizon !== 'off'
+    const horizonWanted = gfx.horizon !== 'off'
     post.setHorizonEnabled(horizonWanted)
     // Cull high-poly driving cabs (73.7k tris each) when viewing from outside > 18 m away.
     cabFrontPos.set(0, 2.2, 1.5).applyMatrix4(train.cars[0].matrix)

@@ -603,12 +603,15 @@ export async function scenery(
       city.update(p, far, Math.max(1, budget - used))
       roads?.update(p, far, Math.max(1, budget - (performance.now() - began)))
       yard?.update(Math.max(1, budget - (performance.now() - began)))
-      // Inside-out station fog cards cover the exits on Low/iGPU, letting us hide the outer city.
-      const showCity = !opts?.hideOuterCity
-      if (roads) roads.setVisible(showCity)
+      // Stations are open-sided above the parapet: on Low, hide unseen street-level roads & walls,
+      // while keeping Buildings, Treeline, and Landmarks visible through the open arches.
+      const showStreet = !opts?.hideOuterCity
+      if (roads) roads.setVisible(showStreet)
       for (const child of world.children) {
-        if (child.name === 'Buildings' || child.name === 'Walls' || child.name === 'Treeline' || child.name === 'Landmarks') {
-          child.visible = showCity
+        if (child.name === 'Walls') {
+          child.visible = showStreet
+        } else if (child.name === 'Buildings' || child.name === 'Treeline' || child.name === 'Landmarks') {
+          child.visible = true
         }
       }
       const prof = getActiveProfile()

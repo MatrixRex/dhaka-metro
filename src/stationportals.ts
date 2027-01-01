@@ -37,24 +37,9 @@ export function createStationPortals(worldRoot: T.Object3D) {
   worldRoot.add(root)
 
   const quad = new T.PlaneGeometry(1, 1)
-  // Soft vertical alpha gradient so inside-out daylight wash blends into the sky without a hard cut.
-  const gradCanvas = document.createElement('canvas')
-  gradCanvas.width = 4
-  gradCanvas.height = 128
-  const gctx = gradCanvas.getContext('2d')!
-  const grad = gctx.createLinearGradient(0, 0, 0, 128)
-  // Three.js alphaMap reads RGB luminance (not canvas alpha): black = transparent, white = opaque.
-  grad.addColorStop(0, '#000000')
-  grad.addColorStop(0.32, '#8c8c8c')
-  grad.addColorStop(0.7, '#f8f8f8')
-  grad.addColorStop(1, '#ffffff')
-  gctx.fillStyle = grad
-  gctx.fillRect(0, 0, 4, 128)
-  const insideAlphaMap = new T.CanvasTexture(gradCanvas)
   const portals: StationPortal[] = []
   const hiddenInteriors = new Set<number>()
   const colorDayOut = new T.Color(0x161b21)
-  const colorDayIn = new T.Color(0xf4f7fb)
   const colorNight = new T.Color(0x0c1118)
   const tmpColor = new T.Color()
 
@@ -131,18 +116,9 @@ export function createStationPortals(worldRoot: T.Object3D) {
       const inside = along < sp.halfLen - INSIDE_PAD && across < sp.halfW - 0.8 && eyeWorld.y > -4 && eyeWorld.y < 14
 
       if (enableInsideOut && inside) {
-        // Bright daylight wash from inside (emulates exposure adaptation), dark haze at night.
-        tmpColor.copy(colorDayIn).lerp(colorNight, Math.min(1, lamps * 1.15))
-        for (const m of sp.mats) {
-          m.color.copy(tmpColor)
-          if (m.alphaMap !== insideAlphaMap) {
-            m.alphaMap = insideAlphaMap
-            m.needsUpdate = true
-          }
-          m.opacity = 0.96
-          m.fog = false
-        }
-        sp.group.visible = true
+        // Dhaka Metro stations are open-sided, so don't draw a bright white wall over the exits;
+        // just signal scenery.ts to hide street-level roads/walls unseen behind the platform parapet.
+        sp.group.visible = false
         hideOuterCity = true
         continue
       }
@@ -173,7 +149,6 @@ export function createStationPortals(worldRoot: T.Object3D) {
 
   function dispose() {
     quad.dispose()
-    insideAlphaMap.dispose()
     for (const sp of portals) for (const m of sp.mats) m.dispose()
     root.removeFromParent()
   }
