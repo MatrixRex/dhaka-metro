@@ -107,13 +107,27 @@ function L(x: number, y: number, z: number): [number, number, number] {
   return [x + CENTRE_X, y, z]
 }
 
-function buildPresets(spec: StationSpec): CameraPreset[] {
+function buildPresets(spec: StationSpec, compare = false): CameraPreset[] {
   const d = spec.dims
   const yG = d.yGround + 1.65
   const yP = d.yPlatform + 1.65
   const trainX = spec.tracks[spec.trainTrack]
   // Doors open on the -X side of the train (src/train.ts), so the platform faces that way.
   const edgeX = trainX - (d.edge + 1.4)
+
+  if (compare) {
+    const count = spec.variant === 'uttara' ? 3 : 4
+    const step = spec.variant === 'uttara' ? 62 : 52
+    const mid = ((count - 1) * step) / 2
+    return [
+      { label: 'Compare: Aerial', eye: L(mid - 140, 72, 185), target: L(mid, 0, 0), fov: 46 },
+      { label: 'Compare: Side Elevation', eye: L(mid, 6, 165), target: L(mid, 0, 0), fov: 55 },
+      { label: 'Compare: Roofs', eye: L(mid, 68, 120), target: L(mid, 4, -20), fov: 48 },
+      { label: 'LOD0: Platform', eye: L(edgeX, yP, 62), target: L(trainX - 0.6, yP - 0.4, 0), fov: 62 },
+      { label: 'LOD1: Platform', eye: L(step + edgeX, yP, 62), target: L(step + trainX - 0.6, yP - 0.4, 0), fov: 62 },
+      { label: 'LOD2: Platform', eye: L(step * 2 + edgeX, yP, 62), target: L(step * 2 + trainX - 0.6, yP - 0.4, 0), fov: 62 },
+    ]
+  }
 
   return [
     { label: 'Aerial', eye: L(-120, 62, 150), target: L(0, -6, 5), fov: 55 },
@@ -216,7 +230,8 @@ export const adapter: StudioAdapter = {
       station: number
       kind: PlatformKind | 'uttara'
       outer: number
-      lod: 'auto' | 0 | 1 | 2
+      lod: 'auto' | 0 | 1 | 2 | 3
+      compareLods: boolean
       lifts: number
       roof: RoofType
       edge: 'auto' | RoofEdge
@@ -227,7 +242,8 @@ export const adapter: StudioAdapter = {
       station: initialStation,
       kind: stations[initialStation]?.en === 'Agargaon' ? 'island' : 'side',
       outer: UTTARA.outer,
-      lod: 'auto',
+      lod: 0,
+      compareLods: false,
       lifts: 1,
       roof: 'vault',
       edge: 'auto',
@@ -341,7 +357,11 @@ export const adapter: StudioAdapter = {
     }
 
     function refreshPresets() {
-      const next = spec.variant === 'uttara' ? uttaraPresets(spec) : buildPresets(spec)
+      const next = state.compareLods
+        ? buildPresets(spec, true)
+        : spec.variant === 'uttara'
+          ? uttaraPresets(spec)
+          : buildPresets(spec, false)
       presets.length = 0
       presets.push(...next)
       // the bar was drawn from the old list
@@ -349,7 +369,7 @@ export const adapter: StudioAdapter = {
     }
 
     function clearBuilt() {
-      lod.unregister('uttara')
+      lod.unregister('station')
       for (const b of built ? [built, ...far] : []) {
         stage.adapterRoot.remove(b.group)
         b.dispose()
@@ -382,14 +402,22 @@ export const adapter: StudioAdapter = {
       materials.setAtlas(atlas.texture)
       built = buildStation(spec, materials, atlas, { entranceLod: state.entranceLod, copies: true })
       stage.adapterRoot.add(built.group)
-      if (spec.variant === 'uttara') {
-        far = ([1, 2] as const).map((l) => buildStation(spec, materials, atlas!, { lod: l }))
-        for (const b of far) stage.adapterRoot.add(b.group)
-        const all = [built, ...far]
+      const farLevels = spec.variant === 'uttara' ? ([1, 2] as const) : ([1, 2, 3] as const)
+      far = farLevels.map((l) => buildStation(spec, materials, atlas!, { lod: l }))
+      for (const b of far) stage.adapterRoot.add(b.group)
+      const all = [built, ...far]
+      if (state.compareLods) {
+        // Place LOD0, LOD1, LOD2 (and LOD3 for standard stations) side by side for visual comparison.
+        const step = spec.variant === 'uttara' ? 62 : 52
+        all.forEach((b, i) => {
+          b.group.position.x = CENTRE_X + i * step
+          b.group.visible = true
+        })
+      } else {
         built.group.updateMatrixWorld(true)
         const d = spec.dims
         lod.register({
-          id: 'uttara',
+          id: 'station',
           lodClass: 'large',
           levels: all.map((b) => b.group),
           // the station itself, not its approaches and the street
@@ -397,7 +425,8 @@ export const adapter: StudioAdapter = {
           triangles: all.map((b) => b.stats.triangles),
           manageShadows: true,
         })
-        lod.forceLod = state.lod === 'auto' ? null : state.lod
+        const maxLod = all.length - 1
+        lod.forceLod = (state.lod === 'auto' ? null : Math.min(state.lod, maxLod)) as 0 | 1 | 2 | null
       }
 
       // Front of the train at z = -60 (chainage 60 past the platform centre), matching the game.
@@ -452,8 +481,15 @@ export const adapter: StudioAdapter = {
 
     panel.addBinding(state, 'outer', { label: 'Outer tracks ±', min: 12.2, max: 14.5, step: 0.1 }).on('change', (e: { last?: boolean }) => e.last && state.kind === 'uttara' && rebuildBusy())
     panel
-      .addBinding(state, 'lod', { label: 'Uttara LOD', options: { Auto: 'auto', LOD0: 0, LOD1: 1, LOD2: 2 } })
-      .on('change', () => (lod.forceLod = state.lod === 'auto' ? null : state.lod))
+      .addBinding(state, 'compareLods', { label: 'Compare all LODs' })
+      .on('change', () => rebuildBusy())
+    panel
+      .addBinding(state, 'lod', { label: 'Station LOD', options: { Auto: 'auto', LOD0: 0, LOD1: 1, LOD2: 2, LOD3: 3 } })
+      .on('change', () => {
+        if (state.compareLods) return
+        const maxLod = far.length
+        lod.forceLod = (state.lod === 'auto' ? null : Math.min(state.lod, maxLod)) as 0 | 1 | 2 | null
+      })
 
     stationBinding.on('change', () => {
       const en = stations[state.station]?.en
@@ -492,15 +528,11 @@ export const adapter: StudioAdapter = {
       stats() {
         if (!built) return 'station: none'
         const nm = stations[state.station]?.en ?? 'Station'
-        const tris = (built.stats.triangles / 1000).toFixed(0)
         const clk = clockText(stage.getHour() * 3600 + lastElapsed)
-        const exits = built.stats.perGroup.entrances ?? 0
-        if (spec.variant === 'uttara') {
-          const levels = [built, ...far].map((b, i) => `LOD${i} ${b.stats.triangles} tris/${b.stats.meshes} draws`).join(' · ')
-          const shown = [built, ...far].findIndex((b) => b.group.visible)
-          return `${nm}: showing LOD${shown} · ${levels} · clock ${clk}`
-        }
-        return `${nm} (${state.kind}): ${built.stats.meshes} meshes, ${tris}k tris · entrances ${exits} tris · clock ${clk}`
+        const levels = [built, ...far].map((b, i) => `LOD${i} ${b.stats.triangles} tris/${b.stats.meshes}d`).join(' · ')
+        if (state.compareLods) return `${nm} [Compare]: ${levels} · clock ${clk}`
+        const shown = [built, ...far].findIndex((b) => b.group.visible)
+        return `${nm} (${state.kind}): showing LOD${shown} · ${levels} · clock ${clk}`
       },
       dispose() {
         clearBuilt()
