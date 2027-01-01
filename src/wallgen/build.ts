@@ -975,10 +975,29 @@ export function buildWallDetailed(spec: WallSpec, params: WallgenParams, opts: {
       }
       const buf = new Buf(seed)
       const bands = bandsFor(lod, spec, plan, bury)
-      for (const k of piece.panels) {
-        const panel = plan.panels[k]
-        const span = plan.spans.find((sp) => sp.s0 <= panel.s0 + 1e-4 && panel.s1 <= sp.s1 + 1e-4)
-        if (span) emitSweep(buf, plan, panel, span, lod, bands, faces, ox, oz, overlays)
+      if (lod === 0) {
+        for (const k of piece.panels) {
+          const panel = plan.panels[k]
+          const span = plan.spans.find((sp) => sp.s0 <= panel.s0 + 1e-4 && panel.s1 <= sp.s1 + 1e-4)
+          if (span) emitSweep(buf, plan, panel, span, lod, bands, faces, ox, oz, overlays)
+        }
+      } else {
+        // LOD1/LOD2: merge contiguous panels in the same span into one swept wall run (metres UVs repeat identically).
+        const emptyOv = new Map<number, OverlayItem[]>()
+        const runs: { panel: PanelPlan; span: SpanPlan }[] = []
+        for (const k of piece.panels) {
+          const panel = plan.panels[k]
+          const span = plan.spans.find((sp) => sp.s0 <= panel.s0 + 1e-4 && panel.s1 <= sp.s1 + 1e-4)
+          if (!span) continue
+          const prev = runs[runs.length - 1]
+          if (prev && prev.span === span && Math.abs(prev.panel.s1 - panel.s0) < 1e-3) {
+            prev.panel.s1 = panel.s1
+            prev.panel.inset1 = panel.inset1
+          } else {
+            runs.push({ panel: { ...panel }, span })
+          }
+        }
+        for (const r of runs) emitSweep(buf, plan, r.panel, r.span, lod, bands, faces, ox, oz, emptyOv)
       }
       if (lod < 2) for (const k of piece.posts) emitPost(buf, plan.posts[k], plan, lod, faces, ox, oz, bury)
       let g = toCreasedNormals(buf.geometry(), CREASE)
