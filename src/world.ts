@@ -648,7 +648,10 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       const instanced = !!(mesh as T.InstancedMesh).isInstancedMesh
       for (const mat of mats) {
         if (!mat) continue
-        const key = `${mat.uuid}|${instanced ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.castShadow ? 1 : 0}`
+        const mAny = mat as T.Material & { customProgramCacheKey?: () => string; map?: unknown; normalMap?: unknown; roughnessMap?: unknown; alphaMap?: unknown; vertexColors?: boolean; transparent?: boolean; envMap?: unknown; side?: number }
+        const pkey = typeof mAny.customProgramCacheKey === 'function' ? mAny.customProgramCacheKey() : ''
+        // Dedupe by shader signature (not uuid) so we don't call compileAsync 3x+ on identical programs.
+        const key = `${mat.type}|${pkey}|${instanced ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.castShadow ? 1 : 0}|${mAny.map ? 1 : 0}${mAny.normalMap ? 1 : 0}${mAny.roughnessMap ? 1 : 0}${mAny.alphaMap ? 1 : 0}${mAny.vertexColors ? 1 : 0}${mAny.transparent ? 1 : 0}${mAny.envMap ? 1 : 0}${mAny.side ?? 0}`
         if (seenMats.has(key)) continue
         seenMats.add(key)
         queue.push({ mesh, geo: mesh.geometry, mat, instanced })
@@ -686,8 +689,8 @@ export async function createWorld(from = 0, time = { hour: DEFAULT_HOUR, speed: 
       }
       const dupes = [...byName.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15)
       console.info(
-        `[shaders] ${progs.length} programs (${queue.length} unique material slots) compiled in ${Math.round(performance.now() - tCompile)} ms`,
-        dupes,
+        `[shaders] ${progs.length} programs (${queue.length} unique signatures) compiled in ${Math.round(performance.now() - tCompile)} ms`,
+        JSON.stringify(dupes),
       )
     }
     // Compilation alone misses resources only visible from inside the train.
